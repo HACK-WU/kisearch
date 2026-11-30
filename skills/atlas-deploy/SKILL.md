@@ -10,7 +10,7 @@ description: 把 project-atlas 生成的图集包部署进 kisearch：校验压�
 ## 概述（AI 说明层）
 
 - **目的**：补上「图集画完了怎么装进 kisearch」这一步，避免 agent 自己拼命令、漏校验、装完不验。
-- **功能**：包形状校验（唯一 html / baked / 无外链 / 体积）→ 本地副本落 `<项目根>/.ki-atlas/<图集库>/`（导出或 `ki-client atlas get`）→ `ki atlas upload` 装机到**图集库** → 把本地 md 导入图集库的「知识地图」group → `ki atlas link` 把图集库加入主库所在视图并补授权 → 写主库 AI 规则 + 刷 AGENTS.md 大纲 → 四步验证 → 按错误码排障 → 红线清单。
+- **功能**：包形状校验（唯一 html / baked / 无外链 / 体积）→ 本地副本落 `<项目根>/.ki-atlas/<图集库>/`（导出或 `ki-client atlas get`）→ `ki atlas upload` 装机到**图集库** → 把本地 md 导入图集库的「知识地图」group → `ki atlas link` 把图集库加入主库所在视图并补授权 → 写主库永久规则（`permanent: true`）+ 刷 AGENTS.md 大纲 → 四步验证 → 按错误码排障 → 红线清单。
 - **使用场景**：本地或远端 agent 拿到 `project-atlas` 产物后要上架；**要让 AI 也能检索图集内容**；图集装不上要定位；回滚上一版。
 - **不适用**：普通文档上传（用 `ki-upload`）、图集怎么画（用 `project-atlas`）。
 
@@ -42,7 +42,7 @@ description: 把 project-atlas 生成的图集包部署进 kisearch：校验压�
    ├─ ③ ki atlas upload --scope <主库> --file dist/atlas.zip   （§3.1）
    ├─ ④ ki import --scope <图集库> --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune（§3.2）
    ├─ ⑤ ki atlas link --scope <主库>（自动发现视图 + 补授权）（§3.3）
-   ├─ ⑥ 写主库 AI 规则 + 刷 AGENTS.md 知识地图章节（§3.4，幂等）
+   ├─ ⑥ 写主库永久规则（`permanent: true`）+ 刷 AGENTS.md 知识地图章节（§3.4，幂等）
    ├─ ⑦ ki atlas status --scope <图集库> --json 核对 sha/基线（§4.1）
    ├─ ⑧ 主库页 /atlas 直接出图；顶栏显示写入的是哪个库（§4.2）
    ├─ ⑨ AI 按视图检索命中一页 + 取回一张图（§4.4）
@@ -294,31 +294,40 @@ ki import --scope <库> --source <项目根>/.ki-atlas/<图集库> --group 知�
 - **删除只有同机 CLI 和页面能做**：`ki-client` 的 `--prune` 是只读的（open-api 不提供删除端点）；级联删 group 也只在同机 CLI（MCP 的 `ki_group_delete_empty` 只删空叶子组，HTTP 无该接口）。远端 agent 只能算候选、不能删 —— 见事件 #105 的分权拍板。
 - **删 group 会进回收站**（`KI_TRASH_DISABLED=1` 才硬删），彻底清零要等过期或走治理页 purge。
 
-### 3.4 写主库 AI 规则 + 刷 AGENTS.md 大纲（幂等）
+### 3.4 写主库永久规则 + 刷 AGENTS.md 大纲（幂等）
 
-图集与 md 都落库之后，让「下次遇到架构问题时 AI 知道该看哪」：
+图集与 md 都落库之后，让「下次遇到架构问题时 AI 知道该看哪」。**必须用 `permanent: true`**：临时 AI 规则在每库超过 20 条时，满 1 天的会被淘汰，图集提示会消失。
 
 ```bash
-# ① 查主库现有规则，找固定前缀
+# ① 查主库现有规则，找 【知识地图】 前缀
 ki_rule_list(scope: "<主库>")
-# ② 有同前缀旧规则先删（规则无 update 接口，只能删后加）
-ki_rule_delete(scope: "<主库>", id: "<旧 id>")
-# ③ 新增一条（AI 规则 ≤200 字，每库软上限 20 条）
-ki_rule_add(scope: "<主库>", text: "【知识地图】<主库> 的图集在 <图集库> 的「知识地图」group；本地副本在 <项目根>/.ki-atlas/<图集库>/。要了解系统架构、核心链路、模块地图时先读该目录 README 与分类页；需要最新版执行 ki-client atlas get --scope <图集库>。")
+
+# ② 新增 / 升级为永久规则（落「我的规则」，不占 20 条临时额度）
+ki_rule_add(scope: "<主库>", text: "【知识地图】<主库> 的图集在 <图集库> 的「知识地图」group；本地副本在 <项目根>/.ki-atlas/<图集库>/。要了解系统架构、核心链路、模块地图时先读该目录 README 与分类页；需要最新版执行 ki-client atlas get --scope <图集库>。", permanent: true)
 ```
 
-规则文本四条约束：
+**幂等与更新**：
+
+- 同文本重复执行 → `deduped: true`，不会新增。
+- 同文本已有 AI 临时规则 → 原地转永久（`promoted: true`），**不要先删**。
+- 同文本已有有期限人工规则 → 改为永久（`promoted: true`）。
+- 文案要改且旧规则是人工规则（永久或有期限）→ MCP 不支持删改（`ki_rule_delete` 会返回 `RULE_NOT_AI`），直接去设置页「AI 设置 → 我的规则」编辑文案（有期限的把有效期改为永久），不要走 MCP。
+- 只有旧规则是 AI 临时规则且文案要换掉时，才用 `ki_rule_delete` 删除（`source=ai`），再 add 新的永久规则。
+
+规则文本与写入方式（6 条约束）：
 
 | # | 约束 | 理由 |
 |---|---|---|
-| 1 | 固定前缀 `【知识地图】` | 幂等靠它找旧规则；换前缀 = 多一条，挤占每库 20 条上限 |
+| 1 | 固定前缀 `【知识地图】` | 方便 `ki_rule_list` 找到同一条；换前缀 = 多一条，挤占人工 2000 字配额 |
 | 2 | **只写主库**（不写图集库） | 用户在主库检索；视图按成员并集加载规则，写图集库在主库会话里命中不到 |
-| 3 | ≤200 字 | `ki_rule_add` 硬限制，超了直接被拒 |
-| 4 | 不写易变信息（branch / commit） | 规则会被淘汰重建；版本信息留在 `manifest.json` 与图集页 |
+| 3 | **`permanent: true`** | 落「我的规则」，不参与 20 条 AI 淘汰；否则超过 20 条后满 1 天会被淘汰，图集提示消失 |
+| 4 | ≤200 字/条；主库人工规则总字数 ≤2000 | `ki_rule_add` 单条硬限制 + 人工规则池配额 |
+| 5 | 改文案走设置页，不用 `ki_rule_delete` | 永久规则属人工池，MCP 删除会返回 `RULE_NOT_AI` |
+| 6 | 不写易变信息（branch / commit） | 版本信息留在 `manifest.json` 与图集页；规则只做稳定指路 |
 
 **AGENTS.md 冗余**（`agents-md-init` 的「知识地图」章节）：写库名、本地路径、查看方式、大纲（分类 + 页标题，≤15 行，超出按分类折叠）、更新命令。规则是"提示"，AGENTS.md 是"说明书"，内容一致但不互相替代。
 
-> 规则写入需要 **MCP 会话**（`/api/chat/rules` 是登录态，open-api 没有规则端点）。纯 CLI 环境跑不了这一步 → 降级为打印上面的命令，**不阻塞部署**。
+> 规则写入需要 **MCP 会话**（`/api/chat/rules` 是登录态，open-api 没有规则端点）。纯 CLI 环境跑不了这一步 → 降级为打印上面的命令，**不阻塞部署**。永久规则同样只能经 MCP 或设置页写入，没有 CLI 端点。
 
 ## 4. 验证（§4.1 + §4.2 必做；做了 §3.2 还要过 §4.4）
 
@@ -401,6 +410,7 @@ ki view audit-grants
 | 主库页仍显示「都还没有知识地图」 | — | 图集还在主库旧路径，或前端未拿到 `atlas` 映射 | `ki atlas status --scope <主库>-atlas --json`；旧部署用 `--legacy-scope` 或按 §3.3 搬迁 |
 | 切到图集库后浏览页没有正文 | — | 图集库只存图集 md，不是业务知识 | 正常。浏览正文回主库；图集库只供图集与 AI 引用 |
 | AI 检索命中不到图集内容 | — | 没做 §3.2 / 没做 §3.3 关联，或 group 名不是 `知识地图` | 按 §3.2 重导 + §3.3 link；`ki search --scope <视图>` 确认命中 |
+| 知识地图规则删不掉 / 改不了 | `RULE_NOT_AI` | `permanent=true` 写入的是人工规则，MCP 只删 AI 池 | 文案不变：同文本 `ki_rule_add(permanent=true)` 幂等；文案要改：到「AI 设置 → 我的规则」编辑 |
 | 文档里图裂 | — | 图片没随包上传，或 group 路径对不上 | 查 `{group}/assets/images/` 是否有文件；远端上传时看缺图 fail-loud 报错（退出码 1） |
 | 检索片段里没有 `file:line` | — | 正常现象：chunk 被 `codePath` 清洗 | 用 `ki_get_module_info` 读全文，位置列在 |
 | 图集改版后 AI 仍引旧页 | — | 导入不删除，下线页残留 | 重导带 `--prune` 看候选，再 `--prune --yes` 或页面勾选删除（§3.3）；不必删 group |
@@ -418,6 +428,7 @@ ki view audit-grants
 | 🔴 6 | **不宣称"已部署"却没做 §4**（状态对得上 + 页面点得开，两条缺一不可） |
 | 🔴 7 | **主库不落图集产物**：图集与 md 只进 `<主库>-atlas`。主库里出现 `.atlas/` 或 `知识地图/` 说明落点走错 |
 | 🔴 8 | **不跳过 `atlas link` 就宣称「AI 能查到」**：图集库未入视图，检索覆盖不到 |
+| 🔴 9 | **知识地图规则必须 `permanent: true`**；不要用 `ki_rule_delete` 删它（人工池规则，会返回 `RULE_NOT_AI`），改文案走设置页 |
 
 ## 7. 与相邻 skill 的分工
 
