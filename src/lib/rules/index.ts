@@ -30,6 +30,7 @@ export { readRules, rulesFilePath, writeRules } from './store.js';
 
 export {
   addAiRule,
+  addPermanentRule,
   createHumanRule,
   deleteAiRule,
   deleteRule,

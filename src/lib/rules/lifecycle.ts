@@ -401,6 +401,96 @@ export function promoteAiRule(
 }
 
 /**
+ * 写入一条人工永久规则（Agent 的 `ki_rule_add(permanent=true)` 落点）。
+ *
+ * 参数：config、input（scope / text / createdBy）、now 可选
+ * 返回：`{ rule, deduped, promoted }`
+ *   · `deduped`  — 同文本已存在，未新增记录
+ *   · `promoted` — 已有记录被改为永久（AI 转人工 / 人工有期限转永久）
+ * 异常：
+ *   `RULE_TEXT_INVALID` — text 空 / 超 200 字
+ *   `RULE_SCOPE_QUOTA` — 该 scope 人工规则总字数将超 2000
+ *   `RULES_BUSY` / `RULES_WRITE_FAILED`
+ * 预期行为（单次持锁内完成，**禁止**嵌套调用 createHumanRule / promoteAiRule）：
+ *   1. 校验并归一 text
+ *   2. 人工池同文本：已永久 → 幂等返回；有有效期 → 改为永久
+ *   3. AI 池同文本 → 原地转人工永久（id 不变）
+ *   4. 都没有 → 校验人工配额 → 新建
+ * 设计文档：§ S-01 §5.1 / §6
+ */
+export function addPermanentRule(
+  config: KiConfig,
+  input: { scope: string; text: string; createdBy: string },
+  now?: Date,
+): { rule: RuleRecord; deduped: boolean; promoted: boolean } {
+  const text = validateText(input.text);
+  // 旧数据可能带换行（store 不归一、block 渲染时才归一）：比较前统一归一，避免重复永久规则
+  const sameText = (raw: string): boolean => raw.replace(/[\r\n]+/g, ' ').trim() === text;
+
+  return withRulesLock(config, () => {
+    const nowMs = (now ?? new Date()).getTime();
+    const ts = iso(nowMs);
+    const file = readRules(config);
+
+    const human = file.rules
+      .filter((r) => r.scope === input.scope && r.source === 'human' && sameText(r.text))
+      .sort(oldestFirst);
+
+    if (human.length > 0) {
+      const permanent = human.find((r) => r.expiresAt === null);
+      if (permanent) return { rule: permanent, deduped: true, promoted: false };
+
+      const current = human[0]!;
+      const idx = file.rules.indexOf(current);
+      const updated: RuleRecord = { ...current, expiresAt: null, updatedAt: ts };
+      file.rules[idx] = updated;
+      writeRules(config, file);
+      rulesLog('add', {
+        who: input.createdBy,
+        scope: input.scope,
+        ruleId: updated.id,
+        chars: updated.text.length,
+      });
+      return { rule: updated, deduped: true, promoted: true };
+    }
+
+    const ai = aiRulesOf(file, input.scope).find((r) => sameText(r.text));
+    const nextChars = humanChars(file, input.scope) + (ai ? ai.text.length : text.length);
+    if (nextChars > MAX_INJECT_CHARS) {
+      throw quotaError(input.scope, nextChars);
+    }
+
+    const rule: RuleRecord = ai
+      ? { ...ai, source: 'human', expiresAt: null, updatedAt: ts }
+      : {
+        id: newRuleId(),
+        scope: input.scope,
+        text,
+        source: 'human',
+        expiresAt: null,
+        createdAt: ts,
+        updatedAt: ts,
+        createdBy: input.createdBy,
+      };
+
+    if (ai) {
+      const idx = file.rules.indexOf(ai);
+      file.rules[idx] = rule;
+    } else {
+      file.rules.push(rule);
+    }
+    writeRules(config, file);
+    rulesLog('add', {
+      who: input.createdBy,
+      scope: input.scope,
+      ruleId: rule.id,
+      chars: rule.text.length,
+    });
+    return { rule, deduped: false, promoted: Boolean(ai) };
+  });
+}
+
+/**
  * 按 id 删除任意规则（人工管理面使用）。
  *
  * 参数：config、id、actor

@@ -15,9 +15,11 @@ import path from 'node:path';
 import type { KiConfig } from '../../src/lib/config.js';
 import {
   addAiRule,
+  addPermanentRule,
   createHumanRule,
   deleteAiRule,
   deleteRule,
+  gcRules,
   loadRulesForScopes,
   promoteAiRule,
   updateHumanRule,
@@ -267,5 +269,120 @@ describe('rules/lifecycle', () => {
       createdBy: 'user:1',
     });
     assert.equal(rule.text, '第一行 第二行');
+  });
+
+  it('permanent=true：新建人工永久规则', () => {
+    const config = makeConfig();
+    const res = addPermanentRule(config, { scope: 's', text: '永久规则', createdBy: 'token:1' });
+
+    assert.equal(res.deduped, false);
+    assert.equal(res.promoted, false);
+    assert.equal(res.rule.source, 'human');
+    assert.equal(res.rule.expiresAt, null);
+    assert.equal(res.rule.createdBy, 'token:1');
+    assert.equal(readRules(config).rules.length, 1);
+  });
+
+  it('permanent=true：AI 同文本原地转永久', () => {
+    const config = makeConfig();
+    const ai = addAiRule(config, { scope: 's', text: 'AI 规则', createdBy: 'token:1' });
+    const res = addPermanentRule(config, { scope: 's', text: ' AI 规则 ', createdBy: 'token:1' });
+
+    assert.equal(res.deduped, false);
+    assert.equal(res.promoted, true);
+    assert.equal(res.rule.id, ai.rule.id);
+    assert.equal(res.rule.source, 'human');
+    assert.equal(res.rule.expiresAt, null);
+    assert.equal(readRules(config).rules.filter((r) => r.source === 'ai').length, 0);
+  });
+
+  it('permanent=true：人工有期限规则改为永久', () => {
+    const config = makeConfig();
+    const expiring = createHumanRule(config, {
+      scope: 's',
+      text: '会过期的人工规则',
+      expiresAt: new Date(Date.now() + DAY).toISOString(),
+      createdBy: 'user:1',
+    });
+    const res = addPermanentRule(config, { scope: 's', text: '会过期的人工规则', createdBy: 'token:1' });
+
+    assert.equal(res.deduped, true);
+    assert.equal(res.promoted, true);
+    assert.equal(res.rule.id, expiring.id);
+    assert.equal(res.rule.expiresAt, null);
+    assert.equal(readRules(config).rules.length, 1);
+  });
+
+  it('permanent=true：同文本永久规则幂等', () => {
+    const config = makeConfig();
+    const first = addPermanentRule(config, { scope: 's', text: '永久规则', createdBy: 'token:1' });
+    const second = addPermanentRule(config, { scope: 's', text: '永久规则', createdBy: 'token:1' });
+
+    assert.equal(second.deduped, true);
+    assert.equal(second.promoted, false);
+    assert.equal(second.rule.id, first.rule.id);
+    assert.equal(readRules(config).rules.length, 1);
+  });
+
+  it('permanent=true：旧数据换行文本按归一后去重', () => {
+    const config = makeConfig();
+    withRulesLock(config, () => {
+      writeRules(config, {
+        version: 1,
+        rules: [makeRule({ scope: 's', text: '永久\n规则', source: 'human', expiresAt: null })],
+      });
+    });
+    const res = addPermanentRule(config, { scope: 's', text: '永久 规则', createdBy: 'token:1' });
+
+    assert.equal(res.deduped, true);
+    assert.equal(res.promoted, false);
+    assert.equal(readRules(config).rules.length, 1);
+  });
+
+  it('permanent=true：人工配额超限时拒绝且不落盘', () => {
+    const config = makeConfig();
+    for (let i = 0; i < 10; i += 1) {
+      createHumanRule(
+        config,
+        { scope: 's', text: `${'规'.repeat(196)}${String(i).padStart(4, '0')}`, expiresAt: null, createdBy: 'user:1' },
+      );
+    }
+    const before = readRules(config).rules.length;
+
+    assert.throws(
+      () => addPermanentRule(config, { scope: 's', text: '再多一条', createdBy: 'token:1' }),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_QUOTA',
+    );
+    assert.equal(readRules(config).rules.length, before);
+  });
+
+  it('permanent=true：AI 转永久同样校验人工配额', () => {
+    const config = makeConfig();
+    for (let i = 0; i < 10; i += 1) {
+      createHumanRule(
+        config,
+        { scope: 's', text: `${'规'.repeat(196)}${String(i).padStart(4, '0')}`, expiresAt: null, createdBy: 'user:1' },
+      );
+    }
+    addAiRule(config, { scope: 's', text: '十个字的AI规则', createdBy: 'token:1' });
+
+    assert.throws(
+      () => addPermanentRule(config, { scope: 's', text: '十个字的AI规则', createdBy: 'token:1' }),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_QUOTA',
+    );
+  });
+
+  it('GC 只淘汰 AI 规则，永久规则保留', () => {
+    const config = makeConfig();
+    const now = new Date();
+    const permanent = addPermanentRule(config, { scope: 's', text: '永久规则', createdBy: 'token:1' }, now);
+    seedAi(config, 's', 21, new Date(now.getTime() - 25 * 60 * 60 * 1000).toISOString());
+
+    const res = gcRules(config, ['s'], now);
+    const rules = readRules(config).rules;
+
+    assert.equal(res.removed, 1);
+    assert.equal(rules.filter((r) => r.source === 'ai').length, 20);
+    assert.ok(rules.some((r) => r.id === permanent.rule.id && r.expiresAt === null));
   });
 });

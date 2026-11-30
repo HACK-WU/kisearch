@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { z } from 'zod';
 
 import type { KiConfig } from '../../src/lib/config.js';
 import {
@@ -19,7 +20,9 @@ import {
   rulesOk,
   toToolRule,
 } from '../../src/lib/mcp-tools/rule-helpers.js';
+import { registerRuleAddTool } from '../../src/lib/mcp-tools/rule-add.js';
 import { addAiRule, createHumanRule } from '../../src/lib/rules/lifecycle.js';
+import { readRules } from '../../src/lib/rules/index.js';
 import { RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
 
 let root = '';
@@ -114,5 +117,49 @@ describe('S-04 规则工具公共逻辑', () => {
     const ok = JSON.parse(rulesOk({ value: 1 }).content[0].text) as { ok: boolean; value: number };
     assert.equal(ok.ok, true);
     assert.equal(ok.value, 1);
+  });
+
+  it('ki_rule_add：permanent 接线与默认值', async () => {
+    const captured: {
+      shape?: z.ZodRawShape;
+      handler?: (args: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    } = {};
+    const fakeServer = {
+      tool: (
+        _name: string,
+        _description: string,
+        shape: z.ZodRawShape,
+        handler: (args: unknown) => Promise<{ content: Array<{ text: string }> }>,
+      ) => {
+        captured.shape = shape;
+        captured.handler = handler;
+      },
+    };
+    registerRuleAddTool(fakeServer as never, 'test-token');
+
+    const schema = z.object(captured.shape!);
+    const permanentArgs = schema.parse({ scope: 'alpha', text: '永久测试规则', permanent: true });
+    const permanentRes = JSON.parse((await captured.handler!(permanentArgs)).content[0].text) as {
+      ok: boolean;
+      rule: { source: string; expiresAt: string | null };
+      promoted: boolean;
+    };
+    assert.equal(permanentRes.ok, true);
+    assert.equal(permanentRes.rule.source, 'human');
+    assert.equal(permanentRes.rule.expiresAt, null);
+    assert.equal(permanentRes.promoted, false);
+
+    const defaultArgs = schema.parse({ scope: 'alpha', text: '默认临时规则' });
+    assert.equal(defaultArgs.permanent, false);
+    const defaultRes = JSON.parse((await captured.handler!(defaultArgs)).content[0].text) as {
+      rule: { source: string };
+      promoted?: boolean;
+    };
+    assert.equal(defaultRes.rule.source, 'ai');
+    assert.equal(defaultRes.promoted, undefined);
+
+    const rules = readRules(config).rules;
+    assert.ok(rules.some((r) => r.text === '永久测试规则' && r.source === 'human' && r.expiresAt === null));
+    assert.ok(rules.some((r) => r.text === '默认临时规则' && r.source === 'ai'));
   });
 });

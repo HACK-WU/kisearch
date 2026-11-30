@@ -13,8 +13,8 @@ import { loadConfig } from '../config.js';
 import { RulesError, deleteAiRule } from '../rules/index.js';
 import { actorOf, resolveRuleTarget, rulesFail, rulesOk } from './rule-helpers.js';
 
-const DESCRIPTION = '删除一条由 Agent 写入的 AI 规则（人工规则不能通过 MCP 删除）。'
-  + '优先用 id；也可以传精确 text。修改规则 = 先删除再 ki_rule_add。';
+const DESCRIPTION = '删除一条由 Agent 写入的 AI 规则（人工规则与 permanent=true 写入的永久规则不能通过 MCP 删除，'
+  + '请在设置页「我的规则」操作）。优先用 id；也可以传精确 text。修改临时规则 = 先删除再 ki_rule_add。';
 
 export function registerRuleDeleteTool(server: McpServer, principalKey: string): void {
   server.tool(
