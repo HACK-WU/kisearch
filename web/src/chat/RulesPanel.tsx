@@ -8,7 +8,7 @@
  * 前端预校验仅用于即时反馈。导入导出按钮保留位置，S-05 上线后接线。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   ChatApiError,
@@ -29,6 +29,7 @@ import type {
 } from '@/api/chatContract';
 import type { ScopeInfo } from '@/api/mcpClient';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
+import { useScopeValue } from '@/lib/scopeContext';
 
 import '@/styles/ai-rules.css';
 
@@ -50,6 +51,14 @@ function ruleScopeEntry(scope: string, kind: ScopeKind): ScopeInfo {
     wikiCount: 0,
     ftsOnlyDocCount: 0,
   };
+}
+
+/** 该名字是否在本页候选内（物理库 / 视图 / 孤儿库）；顶栏值可能不可见或已删除 */
+function isVisibleRuleScope(meta: RulesMetaView, name: string): boolean {
+  if (!name) return false;
+  return meta.scopes.includes(name)
+    || Object.prototype.hasOwnProperty.call(meta.views, name)
+    || meta.orphans.some((o) => o.scope === name);
 }
 
 interface FormState {
@@ -124,6 +133,12 @@ function metaText(rule: RuleView): string {
 export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: boolean }): JSX.Element {
   const [meta, setMeta] = useState<RulesMetaView | null>(null);
   const [scope, setScope] = useState('');
+  /** 顶栏当前 scope/视图：进入时优先对齐；之后顶栏切换也跟随 */
+  const topScope = useScopeValue();
+  /** 供异步 meta 回调读取最新值；在 effect 中同步，不在渲染期写 ref */
+  const topScopeRef = useRef(topScope);
+  const lastTopScope = useRef(topScope);
+  useEffect(() => { topScopeRef.current = topScope; }, [topScope]);
   const [list, setList] = useState<RulesListView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -186,7 +201,11 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
         const m = await getRulesMeta();
         if (!alive) return;
         setMeta(m);
-        const initial = m.scopes[0] ?? Object.keys(m.views)[0] ?? m.orphans[0]?.scope ?? '';
+        // 优先顶栏当前 scope/视图（用户口径）；不可见（无权限/已删除）时维持原回退
+        const preferred = topScopeRef.current;
+        const initial = isVisibleRuleScope(m, preferred)
+          ? preferred
+          : (m.scopes[0] ?? Object.keys(m.views)[0] ?? m.orphans[0]?.scope ?? '');
         setScope(initial);
         if (!initial) setLoading(false);
       } catch (err) {
@@ -197,6 +216,16 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     })();
     return () => { alive = false; };
   }, []);
+
+  /**
+   * 顶栏切换时跟随。用 ref 判断「顶栏真的变了」：导入规则后 `setMeta` 会重建
+   * `meta`，此时不得把用户在面板内手动选的作用域顶回顶栏值。
+   */
+  useEffect(() => {
+    if (!meta || lastTopScope.current === topScope) return;
+    lastTopScope.current = topScope;
+    if (isVisibleRuleScope(meta, topScope)) setScope(topScope);
+  }, [topScope, meta]);
 
   useEffect(() => {
     if (scope) void loadRules(scope);
