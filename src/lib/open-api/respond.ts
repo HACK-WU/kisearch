@@ -24,6 +24,29 @@ export function sendJson(res: http.ServerResponse, status: number, body: unknown
 }
 
 /**
+ * 发送二进制响应（图集 md 的 tar.gz 等）。
+ *
+ * `Content-Length` 必须显式写：不写会走 chunked，客户端拿不到总大小，也就无法在
+ * 下载中途判断「包被截断」。`Cache-Control: no-store` 与 JSON 同口径。
+ */
+export function sendBinary(
+  res: http.ServerResponse,
+  status: number,
+  body: Buffer,
+  contentType: string,
+  headers: Record<string, string> = {},
+): void {
+  if (res.writableEnded) return;
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Content-Length': String(body.length),
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(body);
+}
+
+/**
  * 统一错误响应 `{ ok: false, code, error }` + 可选附加字段。
  *
  * 附加字段（如 `{limit, actual}` / `skippedSample`）直接铺在同层：agent 读文档即可拼出

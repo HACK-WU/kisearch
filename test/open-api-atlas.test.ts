@@ -32,6 +32,7 @@ import type { TokenAuth } from '../src/lib/mcp-token.js';
 import { registerTestScope, cleanupTestConfig, testConfigPath } from './test-config.ts';
 import { ensureScopeDir } from '../src/lib/store.ts';
 import { archiveDir, atlasDir, readStatus } from '../src/lib/atlas/index.ts';
+import { knowledgeMapDir } from '../src/lib/atlas/md-package.ts';
 
 // ─── 测试库 ───
 const TAG = `${Date.now()}`.slice(-6);
@@ -40,10 +41,17 @@ const SCOPE_RO = `atlas-oar-${TAG}`;
 const SCOPE_MISSING = `atlas-oam-${TAG}`; // 故意不建目录
 // 归档用例要「干净的首装」，与 SCOPE 分开：SCOPE 在更早的用例里已经装过包了
 const SCOPE_ARCH = `atlas-oaa-${TAG}`;
+// 知识地图 md 取回：已装图集 + 已导 md / 未装图集 / 已装但未导 md
+const SCOPE_MD = `atlas-md-${TAG}`;
+const SCOPE_MD_NOPKG = `atlas-mdn-${TAG}`;
+const SCOPE_MD_NOFILES = `atlas-mdf-${TAG}`;
 
 registerTestScope(SCOPE);
 registerTestScope(SCOPE_RO);
 registerTestScope(SCOPE_ARCH);
+registerTestScope(SCOPE_MD);
+registerTestScope(SCOPE_MD_NOPKG);
+registerTestScope(SCOPE_MD_NOFILES);
 
 // ─── token ───
 const TOKENS: Record<string, TokenAuth> = {
@@ -121,14 +129,16 @@ interface Handle { base: string; close: () => Promise<void> }
 let open: Handle;
 let closed: Handle;
 let tiny: Handle; // uploadMaxBytes 极小，验证上限取 min()
+let closedDownload: Handle; // downloadApi=false，验证 md 取回随读开关关闭
 
-async function start(opts: { uploadApi: boolean; uploadMaxBytes: number }): Promise<Handle> {
+async function start(opts: { uploadApi: boolean; uploadMaxBytes: number; downloadApi?: boolean }): Promise<Handle> {
   const { httpServer, closeAllSessions } = createMcpHttpServer({
     authEnabled: false,
     resolveClientAddr: () => '127.0.0.1',
     resolveTokenAuth: (t: string) => TOKENS[t],
     uploadApi: opts.uploadApi,
     uploadMaxBytes: opts.uploadMaxBytes,
+    ...(opts.downloadApi === undefined ? {} : { downloadApi: opts.downloadApi }),
     buildServer: buildTestServer,
   });
   await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
@@ -182,18 +192,38 @@ before(async () => {
   ensureScopeDir(SCOPE);
   ensureScopeDir(SCOPE_RO);
   ensureScopeDir(SCOPE_ARCH);
+  ensureScopeDir(SCOPE_MD);
+  ensureScopeDir(SCOPE_MD_NOPKG);
+  ensureScopeDir(SCOPE_MD_NOFILES);
   markReadonly(SCOPE_RO);
 
   open = await start({ uploadApi: true, uploadMaxBytes: 8 * 1024 * 1024 });
   closed = await start({ uploadApi: false, uploadMaxBytes: 8 * 1024 * 1024 });
   tiny = await start({ uploadApi: true, uploadMaxBytes: 1024 });
+  closedDownload = await start({ uploadApi: true, uploadMaxBytes: 8 * 1024 * 1024, downloadApi: false });
+
+  // SCOPE_MD：装图集 + 写一份「知识地图」副本（正文在 group 的 index.json，图片在 assets）
+  await upload(open.base, SCOPE_MD, okZip());
+  const mdDir = knowledgeMapDir(SCOPE_MD);
+  fs.mkdirSync(path.join(mdDir, '01-架构总览', 'assets', 'images'), { recursive: true });
+  fs.writeFileSync(path.join(mdDir, 'index.json'), JSON.stringify({ README: '# 知识地图\n', version: 1, updatedAt: '2026-11-30T00:00:00.000Z' }), 'utf-8');
+  fs.writeFileSync(path.join(mdDir, '01-架构总览', 'index.json'), JSON.stringify({ 架构总览页: '# 架构总览\n', version: 1, updatedAt: '2026-11-30T00:00:00.000Z' }), 'utf-8');
+  fs.writeFileSync(path.join(mdDir, '01-架构总览', 'assets', 'images', 'runtime.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>', 'utf-8');
+
+  // SCOPE_MD_NOFILES：装了图集但没导 md
+  await upload(open.base, SCOPE_MD_NOFILES, okZip());
 });
 
 after(async () => {
   await open?.close();
   await closed?.close();
   await tiny?.close();
+  await closedDownload?.close();
   fs.rmSync(atlasDir(SCOPE), { recursive: true, force: true });
+  for (const s of [SCOPE_MD, SCOPE_MD_NOPKG, SCOPE_MD_NOFILES]) {
+    fs.rmSync(atlasDir(s), { recursive: true, force: true });
+    fs.rmSync(knowledgeMapDir(s), { recursive: true, force: true });
+  }
   cleanupTestConfig();
   resetConfigCache();
 });
@@ -426,8 +456,8 @@ describe('开关与能力位', () => {
     assert.equal(r.status, 200);
     assert.equal(r.body.capabilities.atlas.upload, true);
     assert.equal(r.body.capabilities.atlas.maxPackageSize, 20 * 1024 * 1024);
-    // 取回端点尚未上线，能力位必须说实话
-    assert.equal(r.body.capabilities.atlas.download, false);
+    // 取回端点已上线（GET /open/v1/atlas/md），能力位随 downloadApi（默认 true）
+    assert.equal(r.body.capabilities.atlas.download, true);
   });
 
   it('㉒ ping 在 uploadApi=false 时仍可用（诊断入口不被写开关关死）', async () => {
@@ -440,5 +470,58 @@ describe('开关与能力位', () => {
     const r = await call(open.base, `/open/v1/atlas/status?scope=${SCOPE}`, { method: 'POST', token: 'tok-rw' });
     assert.equal(r.status, 405);
     assert.equal(r.body.code, 'OPEN_API_METHOD_NOT_ALLOWED');
+  });
+});
+
+describe('知识地图 md 取回（2026-11-30 · GET /open/v1/atlas/md）', () => {
+  it('㉔ format=json 返回内容指纹与文件清单（相对知识地图目录）', async () => {
+    const r = await call(open.base, `/open/v1/atlas/md?scope=${SCOPE_MD}&format=json`, { token: 'tok-rw' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ok, true);
+    assert.match(r.body.mdDigest, /^[0-9a-f]{64}$/);
+    assert.equal(r.body.fileCount, 3);
+    const paths = (r.body.files as Array<{ path: string }>).map((f) => f.path).sort();
+    assert.deepEqual(paths, ['01-架构总览/images/runtime.svg', '01-架构总览/架构总览页.md', 'README.md']);
+    assert.ok(!paths.some((p) => p.includes('atlas.html')), 'md 取回不得包含 atlas.html');
+  });
+
+  it('㉕ tar.gz 与 json 回显同一 mdDigest；包内无 html / zip / meta', async () => {
+    const json = await call(open.base, `/open/v1/atlas/md?scope=${SCOPE_MD}&format=json`, { token: 'tok-rw' });
+    const res = await fetch(`${open.base}/open/v1/atlas/md?scope=${SCOPE_MD}`, {
+      headers: { Authorization: 'Bearer tok-rw' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/gzip');
+    assert.equal(res.headers.get('x-md-digest'), json.body.mdDigest);
+
+    const raw = zlib.gunzipSync(Buffer.from(await res.arrayBuffer()));
+    assert.ok(raw.includes(Buffer.from('README.md')), '包内应有 README.md');
+    assert.ok(raw.includes(Buffer.from('01-架构总览/架构总览页.md')), '中文路径按 UTF-8 写入');
+    assert.ok(!raw.includes(Buffer.from('atlas.html')), '不得包含 atlas.html');
+    assert.ok(!raw.includes(Buffer.from('package.zip')), '不得包含图集包');
+  });
+
+  it('㉖ 库存在但未装图集 → 404 OPEN_API_ATLAS_NOT_INSTALLED', async () => {
+    const r = await call(open.base, `/open/v1/atlas/md?scope=${SCOPE_MD_NOPKG}`, { token: 'tok-rw' });
+    assert.equal(r.status, 404);
+    assert.equal(r.body.code, 'OPEN_API_ATLAS_NOT_INSTALLED');
+  });
+
+  it('㉗ 装了图集但「知识地图」没导 md → 404 OPEN_API_ATLAS_MD_NOT_SYNCED', async () => {
+    const r = await call(open.base, `/open/v1/atlas/md?scope=${SCOPE_MD_NOFILES}`, { token: 'tok-rw' });
+    assert.equal(r.status, 404);
+    assert.equal(r.body.code, 'OPEN_API_ATLAS_MD_NOT_SYNCED');
+  });
+
+  it('㉘ downloadApi=false → 404（与 asset/doc 同侧，不泄露接口存在性）', async () => {
+    const r = await call(closedDownload.base, `/open/v1/atlas/md?scope=${SCOPE_MD}`, { token: 'tok-rw' });
+    assert.equal(r.status, 404);
+    assert.equal(r.body.code, 'OPEN_API_NOT_FOUND');
+  });
+
+  it('㉙ 未授权该库的 token → 403', async () => {
+    const r = await call(open.base, `/open/v1/atlas/md?scope=${SCOPE_MD}`, { token: 'tok-limited' });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'OPEN_API_SCOPE_FORBIDDEN');
   });
 });

@@ -109,3 +109,94 @@ export function createTar(entries: TarEntry[]): Buffer {
 export function createTarGz(entries: TarEntry[], level = 6): Buffer {
   return zlib.gzipSync(createTar(entries), { level });
 }
+
+// ─── 解包（atlas get 用）─────────────────────────────
+
+export interface ExtractedFile {
+  /** 包内相对路径（POSIX 分隔符） */
+  path: string;
+  content: Buffer;
+}
+
+/** 读 NUL 结尾的字符串字段（UTF-8；ustar 不声明编码，两端统一按 UTF-8） */
+function readField(buf: Buffer, offset: number, length: number): string {
+  const raw = buf.subarray(offset, offset + length);
+  const nul = raw.indexOf(0);
+  return raw.subarray(0, nul === -1 ? raw.length : nul).toString('utf8');
+}
+
+/** 读八进制数值字段（前导空格 / NUL 都按结束处理） */
+function readOctal(buf: Buffer, offset: number, length: number): number {
+  const text = buf.subarray(offset, offset + length).toString('ascii').replace(/[\0 ]+$/, '').trim();
+  if (!text) return 0;
+  const value = Number.parseInt(text, 8);
+  if (!Number.isFinite(value) || value < 0) throw new Error(`tar 条目长度字段非法：${JSON.stringify(text)}`);
+  return value;
+}
+
+/**
+ * 路径安全闸门：拒绝绝对路径、盘符、反斜杠、`..` 与空段。
+ *
+ * 解包写盘前必须先过这一关——包来自远端，服务端打包正确不代表中间链路没被替换。
+ */
+function assertSafeTarPath(p: string): void {
+  if (!p) throw new Error('tar 条目路径为空');
+  if (p.startsWith('/') || /^[a-zA-Z]:/.test(p) || p.includes('\\')) {
+    throw new Error(`tar 条目路径不安全（绝对路径或反斜杠）：${p}`);
+  }
+  const segs = p.split('/');
+  if (segs.some((s) => s === '..' || s === '')) {
+    throw new Error(`tar 条目路径不安全（含 .. 或空段）：${p}`);
+  }
+}
+
+/**
+ * 解 tar.gz，只接受普通文件。
+ *
+ * 拒绝：符号链接/硬链接/设备文件/GNU 长名条目（服务端不生成，出现即视为异常包）。
+ * 目录条目直接跳过（目标目录由文件路径隐式创建）。
+ */
+export function extractTarGz(gz: Buffer): ExtractedFile[] {
+  let tar: Buffer;
+  try {
+    tar = zlib.gunzipSync(gz);
+  } catch (err) {
+    throw new Error(`不是合法的 gzip 归档：${(err as Error).message}`);
+  }
+
+  const out: ExtractedFile[] = [];
+  let offset = 0;
+  while (offset + BLOCK <= tar.length) {
+    const header = tar.subarray(offset, offset + BLOCK);
+    // 结尾是两个全零块；第一个全零块即可结束（容忍只写一个的实现）
+    let allZero = true;
+    for (const byte of header) {
+      if (byte !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const name = readField(header, 0, NAME_MAX);
+    const prefix = readField(header, 345, PREFIX_MAX);
+    const full = prefix ? `${prefix}/${name}` : name;
+    const size = readOctal(header, 124, 12);
+    const type = String.fromCharCode(header[156] ?? 0);
+    offset += BLOCK;
+
+    if (offset + size > tar.length) throw new Error(`tar 条目越界（声明 ${size} 字节）：${full}`);
+    const content = Buffer.from(tar.subarray(offset, offset + size));
+    const pad = size % BLOCK;
+    offset += size + (pad === 0 ? 0 : BLOCK - pad);
+
+    if (type === '0' || type === '\0') {
+      assertSafeTarPath(full);
+      out.push({ path: full, content });
+      continue;
+    }
+    if (type === '5') continue;
+    throw new Error(`不支持的 tar 条目类型「${type}」（只接受普通文件）：${full}`);
+  }
+  return out;
+}

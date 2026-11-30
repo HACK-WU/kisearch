@@ -38,17 +38,6 @@ export const MAX_UPLOAD_MAX_BYTES = 4 * 1024 * 1024 * 1024;
 export const OPEN_API_UPLOAD_PATH = `${OPEN_API_PREFIX}/import`;
 
 /**
- * 只读取件端点（2026-11-24 · REQ-20261124-002）：附件原始字节 + 文档正文与附图清单。
- *
- * 与 `OPEN_API_UPLOAD_PATH` 语义相反：`downloadApi` 关闭时这**两个**路径一律 404
- * （不泄露接口存在性），`ping` / `events` 不受影响。
- */
-export const OPEN_API_READ_PATHS: readonly string[] = [
-  `${OPEN_API_PREFIX}/asset`,
-  `${OPEN_API_PREFIX}/doc`,
-] as const;
-
-/**
  * 图集（atlas）远程部署的路径前缀（2026-11-25）。
  *
  * 为什么单开一条前缀而不复用 `/import`：图集不是知识文档，落点是 `<kb>/<scope>/.atlas/`
@@ -58,9 +47,29 @@ export const OPEN_API_READ_PATHS: readonly string[] = [
  * 开关归属（按「写 / 取」两侧各自语义，不合并）：
  *   - `POST /atlas/package`（写）与 `GET /atlas/status`（上传流程内的状态查询）→ 受 `uploadApi` 管，
  *     与 `POST /import/upload` + `GET /import/status` 同侧；
- *   - `GET /atlas/download`（取件）→ 登记进 {@link OPEN_API_READ_PATHS}，受 `downloadApi` 管。
+ *   - `GET /atlas/md`（取件）→ 登记进 {@link OPEN_API_READ_PATHS}，受 `downloadApi` 管。
  */
 export const OPEN_API_ATLAS_PATH = `${OPEN_API_PREFIX}/atlas`;
+
+/**
+ * `GET /open/v1/atlas/md`：图集「知识地图」group 的 md + 图片取回（2026-11-30）。
+ *
+ * 只回 md 与图片，**不含 atlas.html** —— html 是给人看的单页，md 是给 AI 读的副本，
+ * 两者版本由 `mdDigest` 区分。`format=json` 时只回清单与指纹，供客户端判断是否跳过下载。
+ */
+export const OPEN_API_ATLAS_MD_PATH = `${OPEN_API_ATLAS_PATH}/md`;
+
+/**
+ * 只读取件端点（2026-11-24 · REQ-20261124-002）：附件原始字节 + 文档正文与附图清单。
+ *
+ * 与 `OPEN_API_UPLOAD_PATH` 语义相反：`downloadApi` 关闭时这些路径一律 404
+ * （不泄露接口存在性），`ping` / `events` 不受影响。
+ */
+export const OPEN_API_READ_PATHS: readonly string[] = [
+  `${OPEN_API_PREFIX}/asset`,
+  `${OPEN_API_PREFIX}/doc`,
+  OPEN_API_ATLAS_MD_PATH,
+] as const;
 
 /**
  * `/open/v1` 契约版本：**破坏性变更**才 +1，与 `package.json` 的发布版本解耦
@@ -90,7 +99,7 @@ export interface OpenApiCapabilities {
   atlas: {
     /** `POST /open/v1/atlas/package` 是否可用 */
     upload: boolean;
-    /** `GET /open/v1/atlas/download` 是否可用 */
+    /** `GET /open/v1/atlas/md` 是否可用（受 `downloadApi` 管） */
     download: boolean;
     /** 图集包上限（与 `MAX_ZIP_BYTES` 同源同值）：客户端据此预检，不必等 413 */
     maxPackageSize: number;
@@ -177,4 +186,13 @@ export type OpenApiErrorCode =
    * 具体包级原因仍走图集自己的 14xx 数字码（`extra.atlasCode` / `extra.atlasKey`）。
    */
   | 'OPEN_API_ATLAS_SCOPE_NOT_FOUND'
-  | 'OPEN_API_ATLAS_PACKAGE_INVALID';
+  | 'OPEN_API_ATLAS_PACKAGE_INVALID'
+  /**
+   * 知识地图 md 取回（2026-11-30）。
+   *
+   * 与 `ATLAS_SCOPE_NOT_FOUND` 分开：库不存在去建库，图集没装去上传，md 没同步去
+   * `ki import --group 知识地图` —— 三种处置完全不同，客户端必须能分支。
+   */
+  | 'OPEN_API_ATLAS_NOT_INSTALLED'
+  | 'OPEN_API_ATLAS_MD_NOT_SYNCED'
+  | 'OPEN_API_ATLAS_MD_TOO_LARGE';

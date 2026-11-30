@@ -10,7 +10,7 @@ description: 把 project-atlas 生成的图集包部署进 kisearch：校验压�
 ## 概述（AI 说明层）
 
 - **目的**：补上「图集画完了怎么装进 kisearch」这一步，避免 agent 自己拼命令、漏校验、装完不验。
-- **功能**：包形状校验（唯一 html / baked / 无外链 / 体积）→ `ki atlas upload` 装机到**图集库** → `export_markdown.py` 导出 md 导入图集库的「知识地图」group → `ki atlas link` 把图集库加入主库所在视图并补授权 → 四步验证 → 按错误码排障 → 红线清单。
+- **功能**：包形状校验（唯一 html / baked / 无外链 / 体积）→ 本地副本落 `<项目根>/.ki-atlas/<图集库>/`（导出或 `ki-client atlas get`）→ `ki atlas upload` 装机到**图集库** → 把本地 md 导入图集库的「知识地图」group → `ki atlas link` 把图集库加入主库所在视图并补授权 → 写主库 AI 规则 + 刷 AGENTS.md 大纲 → 四步验证 → 按错误码排障 → 红线清单。
 - **使用场景**：本地或远端 agent 拿到 `project-atlas` 产物后要上架；**要让 AI 也能检索图集内容**；图集装不上要定位；回滚上一版。
 - **不适用**：普通文档上传（用 `ki-upload`）、图集怎么画（用 `project-atlas`）。
 
@@ -31,18 +31,22 @@ description: 把 project-atlas 生成的图集包部署进 kisearch：校验压�
 ## 0. 速览
 
 ```
-有 atlas.zip 与 atlas-md/ 吗？
-├─ 没有 → 先用 project-atlas 生成并打包（见 §2）
-└─ 有
+本地副本在 <项目根>/.ki-atlas/<图集库>/
+├─ 已有且 mdDigest 与远端一致 → 直接复用（不重复导出、不重复下载）
+├─ 没有或版本旧
+│  ├─ 生成侧有图集目录 → export_markdown.py 导出到该目录（§2.3）
+│  └─ 部署机只有 atlas.zip → ki-client atlas get 从远端取回（§3.0）
+└─ 然后
    ├─ ① 校验包形状（§2.2：根目录唯一 html、baked、无外链、体积）
    ├─ ② 定主库（--scope kisearch），图集库自动推导为 kisearch-atlas
    ├─ ③ ki atlas upload --scope <主库> --file dist/atlas.zip   （§3.1）
-   ├─ ④ ki import --scope <图集库> --source dist/atlas-md --group 知识地图 --prune（§3.2）
+   ├─ ④ ki import --scope <图集库> --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune（§3.2）
    ├─ ⑤ ki atlas link --scope <主库>（自动发现视图 + 补授权）（§3.3）
-   ├─ ⑥ ki atlas status --scope <图集库> --json 核对 sha/基线（§4.1）
-   ├─ ⑦ 主库页 /atlas 直接出图；顶栏显示写入的是哪个库（§4.2）
-   ├─ ⑧ AI 按视图检索命中一页 + 取回一张图（§4.4）
-   └─ ⑨ 失败 → §5 排障表按错误码查
+   ├─ ⑥ 写主库 AI 规则 + 刷 AGENTS.md 知识地图章节（§3.4，幂等）
+   ├─ ⑦ ki atlas status --scope <图集库> --json 核对 sha/基线（§4.1）
+   ├─ ⑧ 主库页 /atlas 直接出图；顶栏显示写入的是哪个库（§4.2）
+   ├─ ⑨ AI 按视图检索命中一页 + 取回一张图（§4.4）
+   └─ ⑩ 失败 → §5 排障表按错误码查
 ```
 
 **只做四件事**：包形状、装哪、装完怎么验、**图集怎么让 AI 也读得到**。**不做**：策划视图、画图、判断图集内容对不对。
@@ -59,7 +63,7 @@ description: 把 project-atlas 生成的图集包部署进 kisearch：校验压�
 | 主库/图集库可写 | `ki scope list --json` 的 `readonly` 字段 | 解除只读：`ki scope readonly <库> --off`（需用户拍板）。⚠️ 只读**只拦 §3.1**，`ki import` 放行 —— 在只读库上跑完 §3.2 会出现「md 已入库、图集没装成」 |
 | 映射已确认 | `ki scope list --json` 的 `atlas` 字段 | 非 `<主库>-atlas` 命名时，在 `config.yaml` 的 `atlas.mappings` 登记，或上传时给 `--atlas-scope` |
 | 图集已打包 | 有 `dist/atlas.zip` | 走 §2 |
-| 图集目录在手 | 有 `site.json` + `nav/` + `views/` | 想同步 AI 可读层（§2.3）就必须在生成侧做；部署机只有 zip 时，让生成侧把 `dist/atlas-md/` 一起带过来 |
+| 本地副本 | `<项目根>/.ki-atlas/<图集库>/` 下有 md | 生成侧导出（§2.3）；部署机只有 zip 时用 `ki-client atlas get`（§3.0） |
 | 有权限看结果 | 浏览器已登录该库 | 请求登录态；`/atlas` 页需要 `knowledge.read` |
 | 视图授权可改 | `ki view audit-grants` | 不改授权就只能 `atlas link --no-grant`，并在结果里说明「AI 检索可能看不到」 |
 
@@ -91,25 +95,59 @@ python3 <project-atlas>/scripts/pack_atlas.py <图集目录> dist/ --zip
 > config（`<script id="demo-config">`）自动提取，比另带一份 meta.json 更可靠（不会与内容不同步）。
 > 早期手工打包才需要 meta.json，现已不是必需。
 
-### 2.3 导出 AI 可读的 Markdown
+### 2.3 导出 AI 可读的 Markdown（落本地副本目录）
 
 ```bash
-python3 <project-atlas>/scripts/export_markdown.py <图集目录> dist/atlas-md/ --clean
+# <项目根> = git root；没有 git 时用当前工作目录
+python3 <project-atlas>/scripts/export_markdown.py <图集目录> <项目根>/.ki-atlas/<图集库>/ --clean
 ```
 
-产物：`README.md` + `<分类>/<page>.md` + `<分类>/images/<page>.svg`。与页面「导出 ↓」逐字节一致（共用模板），但命令行能在 CI / agent 里跑。
-
-三条硬约定：
+产物：`README.md` + `<分类>/<page>.md` + `<分类>/images/<page>.svg`，**与 `ki-client atlas get` 的落点是同一个目录**（`<项目根>/.ki-atlas/<图集库>/`，见 §3.0）。与页面「导出 ↓」逐字节一致（共用模板），但命令行能在 CI / agent 里跑。
 
 | # | 约定 | 理由 |
 |---|---|---|
 | 1 | **不要加 `--no-images`** | 加了 md 连图引用都不写，人和 AI 都看不到图。带图的代价是本项目 8 页实测 32 KB 正文 + 1.4 MB 图 |
-| 2 | **必须在生成侧执行** | 脚本读的是图集目录（`site.json` + `nav/` + `views/`）。部署机只有 `atlas.html` 单文件，跑不起来 → 把 `dist/atlas-md/` 和 `dist/atlas.zip` 一起交付 |
+| 2 | **只在生成侧导出** | 脚本读的是图集目录（`site.json` + `nav/` + `views/`）。部署机只有 `atlas.html` 单文件，跑不起来 → 部署机改用 `ki-client atlas get`（§3.0） |
 | 3 | **不要手工整形目录** | `images/` 不用改名为 `assets/`。ki-client 曾只收 `assets/` 目录导致静默丢图（事件 #101），2026-11-26 已修（`isWanted` 去目录判定 + `refCandidates` 相对解析 + 缺图 fail-loud 退出码 1） |
 
-> ⚠️ `--clean` 会**先清空目标目录**再写。目标必须是专用空目录（`dist/atlas-md/`），别指向仓库根或已有内容的目录 —— 没有二次确认。
+> ⚠️ `--clean` 会**先清空目标目录**再写，连 `manifest.json` 一起删。因此：
+> - 该目录只放知识地图副本，别指向仓库根或已有内容的目录；
+> - 导出后首次 `atlas get` 会因缺 manifest 重新下载一次（安全兜底，不是缺陷）；
+> - 部署机**不要**跑导出，直接 `atlas get`（它按 `mdDigest` 跳过，不重复下载）。
 
 ## 3. 上传
+
+### 3.0 本地副本：统一落点与「已有则不重复下载」
+
+**唯一落点**：`<项目根>/.ki-atlas/<图集库>/`（`<项目根>` = git root，无 git 用 CWD）。部署导出、远端下载、人查看、AI 引用全部指向这里，**不存在第二份 `dist/atlas-md/`**。
+
+```bash
+# 部署机没有生成侧产物时：从远端取回（md + 图片，不含 atlas.html）
+ki-client atlas get --scope <图集库> --remote <源名>
+ki-client atlas get --scope <图集库> --remote <源名> --json   # 机器可读
+```
+
+口径：
+
+- **跳过判据是 `mdDigest`**（服务端对「知识地图」目录内容算的指纹），不是图集包指纹 —— 图集更新 ≠ md 重导，包指纹会给出错误答案
+- 本地一致时打印「已是最新，跳过下载」，退出码 0；`--force` 强制重下
+- 落盘是**原子替换**（先 `.tmp` 再 rename），中断不会留下半目录
+- 本地会被覆盖成远端内容；**不要在副本里手改**（改了下次下载就丢），要改请改生成侧
+- `.ki-atlas/` **不纳入 git**（用户约定）；skill 只负责提示，不自动改 `.gitignore`
+- 目录里多一个 `manifest.json`（`mdDigest / generatedAt / files`），它是副本自己的账本，别删
+
+部署前判断顺序：
+
+```
+<项目根>/.ki-atlas/<图集库>/ 的状态
+├─ 有 manifest.json 且 mdDigest 与远端一致 → 直接上传（atlas get 会自己跳过）
+├─ 有 md 但无 manifest（生成侧刚导出）      → 直接上传，导出内容即本次要传的版本
+└─ 不存在 / 空目录                          → ki-client atlas get 下载后再上传
+```
+
+> `atlas get --out` **只接受空目录或已有 `manifest.json` 的副本目录**：其它非空目录一律拒绝
+> （`FILE_EXISTS`）。原因是落盘用「旧目录改名 → 新目录 rename → 删旧目录」，指到用户自己的目录
+> 会把整目录删掉。
 
 ### 3.1 上传图集包
 
@@ -130,7 +168,7 @@ ki atlas upload --scope kisearch --legacy-scope --file dist/atlas.zip
 校验通过：2 个条目 · entry atlas.html 249 KB
 已安装到 kisearch-atlas/.atlas/
   归属主库 kisearch（图集库独立存放，主库页会自动回落）
-  下一步   ki import --scope kisearch-atlas --source dist/atlas-md --group 知识地图 --prune
+  下一步   ki import --scope kisearch-atlas --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune
   再关联   ki atlas link --scope kisearch
   基线   master@1c3dabf（生成 2026-11-24）
   体积   249 KB（zip 108 KB）
@@ -154,13 +192,13 @@ ki atlas upload --scope <库> --file dist/atlas.zip --json
 
 ```bash
 # 远端（ki-client，自动分批 + 文件级增量）
-ki-client upload-dir dist/atlas-md/ --scope <图集库> --group 知识地图 --remote <源名> --wait --prune
+ki-client upload-dir <项目根>/.ki-atlas/<图集库>/ --scope <图集库> --group 知识地图 --remote <源名> --wait --prune
 
 # 同机（ki CLI，语义等价）
-ki import --scope <图集库> --source dist/atlas-md --group 知识地图 --prune
+ki import --scope <图集库> --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune
 ```
 
-例：`ki import --scope kisearch-atlas --source dist/atlas-md --group 知识地图 --prune`
+例：`ki import --scope kisearch-atlas --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune`
 
 `--prune` 上传完再算「库中存在、本次目录已没有」的候选并打印，**不删除**；只对 `upload-dir` 有效（单文件 `upload` 没有「本次目录全量」，算不出差集）。减页/改名后的清理见 §3.3。
 
@@ -225,11 +263,11 @@ ls /root/.ki-data/<图集库>/知识地图/                                   # 
 
 ```bash
 # ① 算候选（只打印，不删）——两条 CLI 都支持
-ki-client upload-dir dist/atlas-md/ --scope <库> --group 知识地图 --remote <源名> --prune
-ki import --scope <库> --source dist/atlas-md --group 知识地图 --prune
+ki-client upload-dir <项目根>/.ki-atlas/<图集库>/ --scope <库> --group 知识地图 --remote <源名> --prune
+ki import --scope <库> --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune
 
 # ② 真删（只有同机 CLI 能删；远端 token 通道只读）
-ki import --scope <库> --source dist/atlas-md --group 知识地图 --prune --yes
+ki import --scope <库> --source <项目根>/.ki-atlas/<图集库> --group 知识地图 --prune --yes
 #    拿不到同机 CLI 时：回页面「目录同步清理」勾选后删除
 ```
 
@@ -255,6 +293,32 @@ ki import --scope <库> --source dist/atlas-md --group 知识地图 --prune --ye
 
 - **删除只有同机 CLI 和页面能做**：`ki-client` 的 `--prune` 是只读的（open-api 不提供删除端点）；级联删 group 也只在同机 CLI（MCP 的 `ki_group_delete_empty` 只删空叶子组，HTTP 无该接口）。远端 agent 只能算候选、不能删 —— 见事件 #105 的分权拍板。
 - **删 group 会进回收站**（`KI_TRASH_DISABLED=1` 才硬删），彻底清零要等过期或走治理页 purge。
+
+### 3.4 写主库 AI 规则 + 刷 AGENTS.md 大纲（幂等）
+
+图集与 md 都落库之后，让「下次遇到架构问题时 AI 知道该看哪」：
+
+```bash
+# ① 查主库现有规则，找固定前缀
+ki_rule_list(scope: "<主库>")
+# ② 有同前缀旧规则先删（规则无 update 接口，只能删后加）
+ki_rule_delete(scope: "<主库>", id: "<旧 id>")
+# ③ 新增一条（AI 规则 ≤200 字，每库软上限 20 条）
+ki_rule_add(scope: "<主库>", text: "【知识地图】<主库> 的图集在 <图集库> 的「知识地图」group；本地副本在 <项目根>/.ki-atlas/<图集库>/。要了解系统架构、核心链路、模块地图时先读该目录 README 与分类页；需要最新版执行 ki-client atlas get --scope <图集库>。")
+```
+
+规则文本四条约束：
+
+| # | 约束 | 理由 |
+|---|---|---|
+| 1 | 固定前缀 `【知识地图】` | 幂等靠它找旧规则；换前缀 = 多一条，挤占每库 20 条上限 |
+| 2 | **只写主库**（不写图集库） | 用户在主库检索；视图按成员并集加载规则，写图集库在主库会话里命中不到 |
+| 3 | ≤200 字 | `ki_rule_add` 硬限制，超了直接被拒 |
+| 4 | 不写易变信息（branch / commit） | 规则会被淘汰重建；版本信息留在 `manifest.json` 与图集页 |
+
+**AGENTS.md 冗余**（`agents-md-init` 的「知识地图」章节）：写库名、本地路径、查看方式、大纲（分类 + 页标题，≤15 行，超出按分类折叠）、更新命令。规则是"提示"，AGENTS.md 是"说明书"，内容一致但不互相替代。
+
+> 规则写入需要 **MCP 会话**（`/api/chat/rules` 是登录态，open-api 没有规则端点）。纯 CLI 环境跑不了这一步 → 降级为打印上面的命令，**不阻塞部署**。
 
 ## 4. 验证（§4.1 + §4.2 必做；做了 §3.2 还要过 §4.4）
 

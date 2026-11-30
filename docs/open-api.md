@@ -433,6 +433,37 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
 
 关闭上传通道后，`/open/v1/atlas/package` 与 `/open/v1/atlas/status` 一并返回 404（与 `/open/v1/import/*` 同一个开关 `uploadApi`）；`ping` 里的 `capabilities.atlas.upload` 会变成 `false`，程序据此判断即可。
 
+### 取回知识地图 md（`GET /open/v1/atlas/md`）
+
+图集是给人看的单页 HTML；AI 读的是导入同一图集库「知识地图」group 的 md 副本。本端点把它取回，
+落到项目工作空间（`ki-client atlas get` 是同一条查询）：
+
+```bash
+# 元信息（含内容指纹，客户端据此判断是否跳过）
+curl -s -H "Authorization: Bearer $KI_TOKEN" \
+  "http://127.0.0.1:7423/open/v1/atlas/md?scope=prod-atlas&format=json"
+
+# 整包（tar.gz，内含 md 与图片，不含 atlas.html）
+curl -s -H "Authorization: Bearer $KI_TOKEN" \
+  "http://127.0.0.1:7423/open/v1/atlas/md?scope=prod-atlas" -o knowledge-map.tar.gz
+```
+
+```json
+{"ok": true, "scope": "prod-atlas",
+ "mdDigest": "9c1f…", "fileCount": 9, "totalBytes": 1468000,
+ "generatedAt": "2026-11-26T00:00:00.000Z",
+ "files": [{"path": "README.md", "size": 1024, "sha256": "…"}]}
+```
+
+口径：
+
+- 正文来自图集库 group 的 `index.json`（`{ relation名: markdown正文 }`，磁盘上没有 `.md` 文件）；图片来自各组 `assets/`，落包时去掉 `assets` 段（`<分类>/assets/images/x.svg` → `<分类>/images/x.svg`），对齐正文里的 `./images/...` 引用
+- 图片后缀白名单：`.svg/.png/.jpg/.jpeg/.webp/.gif`；**不含 atlas.html / package.zip / meta.json**
+- `mdDigest` 算法：把 `files[]` 按 `path` 字典序排序，逐条拼 `path\0sha256\n` 后取 sha256（客户端必须用同一算法重算）；**跳过下载只能用它**，不能用 `packageSha256`（图集更新 ≠ md 重导）
+- 目录未导 md → 404 `OPEN_API_ATLAS_MD_NOT_SYNCED`；库存在但没装图集 → 404 `OPEN_API_ATLAS_NOT_INSTALLED`；总量 > 64MB → 413 `OPEN_API_ATLAS_MD_TOO_LARGE`
+- 受 `downloadApi` 管（与 `/open/v1/asset`、`/open/v1/doc` 同侧）：关闭时 404，`ping` 的 `capabilities.atlas.download=false`
+- 只读 Token 可用（纯读）；只读库也可下载（不看只读标记）
+
 ### 常见错误码
 
 | HTTP | code | 含义与出路 |

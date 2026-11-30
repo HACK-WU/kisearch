@@ -72,3 +72,6 @@ review/
 
 # ---- 与 AGENTS.md 同类的本地说明 ----
 CLAUDE.md
+
+# ---- 知识地图本地副本（ki-client atlas get 落地，不进版本库） ----
+.ki-atlas/

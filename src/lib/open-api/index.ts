@@ -19,7 +19,7 @@ import type { KiConfig } from '../config.js';
 import type { TokenAuth } from '../mcp-token.js';
 import { assertDaemonIdentityCurrent } from '../scope-collection.js';
 import { resolveOpenApiPrincipal, type OpenApiPrincipal } from './auth.js';
-import { OPEN_API_ATLAS_PATH, OPEN_API_PREFIX, OPEN_API_READ_PATHS, OPEN_API_UPLOAD_PATH } from './constants.js';
+import { OPEN_API_ATLAS_MD_PATH, OPEN_API_ATLAS_PATH, OPEN_API_PREFIX, OPEN_API_READ_PATHS, OPEN_API_UPLOAD_PATH } from './constants.js';
 import { sendOpenApiError } from './respond.js';
 import { handleOpenApiPing } from './routes/ping.js';
 import { handleOpenApiImportStatus, handleOpenApiImportUpload } from './routes/import.js';
@@ -31,7 +31,7 @@ import { handleOpenApiImportStatus, handleOpenApiImportUpload } from './routes/i
  */
 import { handleOpenApiImportPrune } from './routes/prune.js';
 import { handleOpenApiEvents } from './routes/events.js';
-import { handleOpenApiAtlasPackage, handleOpenApiAtlasStatus } from './routes/atlas.js';
+import { handleOpenApiAtlasMd, handleOpenApiAtlasPackage, handleOpenApiAtlasStatus } from './routes/atlas.js';
 /**
  * 只读取件两端点（REQ-20261124-002 · S-02 / S-03）。
  *
@@ -110,13 +110,18 @@ const ROUTES: OpenApiRoute[] = [
    */
   { method: 'POST', path: `${OPEN_API_ATLAS_PATH}/package`, handler: handleOpenApiAtlasPackage },
   { method: 'GET', path: `${OPEN_API_ATLAS_PATH}/status`, handler: handleOpenApiAtlasStatus },
+  /**
+   * 知识地图 md 取回（2026-11-30）：`format=json` 回清单与指纹，默认回 tar.gz。
+   * 属于取件侧，开关由 `downloadApi` 管（见 `OPEN_API_READ_PATHS`），不受 `uploadApi` 影响。
+   */
+  { method: 'GET', path: OPEN_API_ATLAS_MD_PATH, handler: handleOpenApiAtlasMd },
 ];
 
 /**
  * 图集里受**上传开关**管的路径（写 + 上传流程内的状态查询）。
  *
  * 为什么 status 也归上传侧：它与 `GET /import/status` 同角色 —— 是上传流程的一部分
- * （传前比指纹、传后核结果）。而 `GET /atlas/download` 是取件，归 `downloadApi`。
+ * （传前比指纹、传后核结果）。而 `GET /atlas/md` 是取件，归 `downloadApi`。
  * 两侧各自语义单一，运维关掉「外部写入」时不会连带关掉取件。
  */
 export function isAtlasUploadPath(pathname: string): boolean {

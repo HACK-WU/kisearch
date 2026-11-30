@@ -194,21 +194,30 @@ ki-client upload-dir --scope kb ./docs --group wiki --prune
 
 ---
 
-## 部署知识地图：atlas upload / status
+## 知识地图：atlas upload / status / get
 
-图集是「单页 HTML 的 zip」（由 `project-atlas` 之类流程打包出来）。
+图集是「单页 HTML 的 zip」（由 `project-atlas` 之类流程打包出来）；`atlas get` 取回的是它的
+**md 副本**（md + 图片，不含 html），落到项目工作空间的统一目录。
 
 ```bash
 ki-client atlas upload --remote prod --scope prod --file dist/atlas.zip
 ki-client atlas status --remote prod --scope prod
+ki-client atlas get --remote prod --scope prod-atlas     # 落 <项目根>/.ki-atlas/prod-atlas/
 ```
 
-- **重复执行是安全的**：先比对服务端已装包的指纹，一致就跳过（输出「已是最新」、退出码 0）；`--force` 才无条件重传。这条不依赖本地状态，别人传过一版也不会误跳。
+- **重复执行是安全的**：upload 先比对服务端已装包的指纹，一致就跳过（输出「已是最新」、退出码 0）；`--force` 才无条件重传。这条不依赖本地状态，别人传过一版也不会误跳。
 - **一次一整包，不支持分片**。包上限读 `ping` 回显（当前 20MB），超了本地就报错，不会白传一遍。
 - **装完页面立刻可见**：Web 的「知识地图」页读的就是这份数据，不用重启。
 - **两个指纹别搞混**：`sha` 是图集 HTML 的指纹，`包指纹` 才是你传的那个 zip 的 sha256（可用 `sha256sum dist/atlas.zip` 核对）。
 - **回滚**：重新上传上一版包即可，服务端保留一版在 `archive/`。
 - 服务端太旧（不支持图集远程部署）会报 `CONTRACT_TOO_OLD` 并提示升级，不会甩一个 404 让你猜。
+
+`atlas get` 的额外口径：
+
+- 落点是 `<项目根>/.ki-atlas/<图集库>/`（项目根 = git root，无 git 用当前目录；`--out` 覆盖整个目录），与 `atlas-deploy` 导出的 md 是同一个目录
+- **跳过判据是 `mdDigest`**（服务端「知识地图」目录的内容指纹），不是 `packageSha256`：图集更新不等于 md 重导
+- 只下 md + 图片，不含 `atlas.html`；本地多一个 `manifest.json` 账本；`.ki-atlas/` 不进 git
+- 远端 `capabilities.atlas.download=false` 时报 `CONTRACT_TOO_OLD`（开 `mcp.http.downloadApi` 或升级服务端）
 
 ---
 

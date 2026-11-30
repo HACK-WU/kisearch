@@ -9,7 +9,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 
 **目的**：本仓 **MCP 工具面不提供取图工具**（2026-11-25 移除了 `ki_get_image`）——`ki_get_module_info` 只回答「这篇文档有哪些图、`ref` 是什么」，**字节要靠 HTTP 取**。`ki-client` 就是这条通道的命令行封装：一次命令把字节落到本地，打印**绝对路径 + sha256**，再交给读图能力或编辑器。
 
-**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`atlas upload` / `atlas status`（图集远程部署）。
+**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`atlas upload` / `atlas status`（图集远程部署）、`atlas get`（知识地图 md 下载到本地副本）。
 
 **使用场景**：
 - 要看知识库里某张图的**像素内容**（MCP 只给清单，看不到图）
@@ -30,6 +30,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 | 传单/多篇 markdown | `ki-client upload --scope <库> <文件...>` |
 | 传整个目录 | `ki-client upload-dir --scope <库> <目录>` |
 | 部署知识地图图集 | `ki-client atlas upload --scope <库> --file <zip>` |
+| 下载知识地图 md 到本地 | `ki-client atlas get --scope <图集库>` |
 | 不知道远端支持什么 | `ki-client ping --remote <源>` |
 
 ## 与 `ki-upload` 的分工（同一件事两条路，别随机选）
@@ -91,17 +92,29 @@ ki-client upload-dir --scope kb ./docs --batch-bytes 33554432
 - **缺图默认算失败**：正文引用了但包里没有的图，服务端不会报错（md 成功、图变死链）→ 客户端逐条列出并按退出码 1 返回；确认不需要这些图时加 `--allow-missing-assets` 降级为警告。看到退出码 1 先看是不是这一类，别当成网络失败
 - **同步清理候选（`--prune`）**：传完把「远端库里有、这次目录里已经没有」的文档列出来，**只列不删**——Token 通道没有删除权。删除只能走 Web「目录同步清理」勾选，或服务端本机 `ki import --source <同一目录> --group <组> --prune --yes`（不带 `--yes` 只预览）。目录里什么都没变（全部文件跳过）时照样会算；服务端太旧报 `CONTRACT_TOO_OLD`（不是 404）。**别自己删 group 重导**——那会全量重算向量，中途失败库是空的
 
-## 图集部署：atlas upload / status
+## 图集：upload / status / get
 
 ```bash
 ki-client atlas upload --remote prod --scope kb --file dist/atlas.zip
 ki-client atlas status --remote prod --scope kb
+ki-client atlas get --remote prod --scope kb-atlas        # 默认落 <项目根>/.ki-atlas/<库>/
 ```
+
+`upload` / `status` 口径：
 
 - **重复执行安全**：先比服务端 `packageSha256`，一致就跳过（退出码 0），加 `--force` 才无条件重传
 - 一次一整包、不分片；超 `capabilities.atlas.maxPackageSize` 时**本地就报错**
 - 装完 Web「知识地图」页立刻可见；回滚 = 重传上一版包（服务端保留一版在 `archive/`）
 - 回显里 `sha` 是图集 HTML 指纹，`包指纹` 才是 zip 的 sha256，别搞混
+
+`atlas get` 口径（知识地图 md 本地副本）：
+
+- **落点固定**：`<项目根>/.ki-atlas/<图集库>/`（项目根 = git root，无 git 用 CWD；`--out` 覆盖整个目录）
+- **跳过判据是 `mdDigest`**（服务端对「知识地图」目录内容算的指纹），不是 `packageSha256` —— 图集更新 ≠ md 重导，包指纹会给出错误答案
+- 一致时打印「已是最新，跳过下载」（退出码 0）；`--force` 强制重下
+- 只下 md + 图片，**不含 atlas.html**；目录结构与 `export_markdown.py` 产物同构（`README.md` + `<分类>/<页>.md` + `<分类>/images/*.svg`，KB 的 `assets` 段已去掉，正文图片引用可直接打开）；原子替换（`.tmp` → rename），中断不留半目录
+- 目录内 `manifest.json` 是副本账本（`mdDigest / generatedAt / files`），勿删；`.ki-atlas/` 不进 git
+- 远端 `capabilities.atlas.download=false` → 报 `CONTRACT_TOO_OLD`（升级服务端或开 `downloadApi`），不是 404
 
 ## 常见错误码 → 出路
 

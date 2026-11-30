@@ -80,11 +80,10 @@ export async function handleOpenApiPing(input: {
       atlas: {
         upload: ctx.uploadApi,
         /**
-         * ⚠️ 取回端点尚未上线（P1 批），此处刻意回 `false` —— 能力位是「现在能不能用」的
-         * 事实声明，提前报 true 会让客户端去打一个必然 404 的路径。
-         * P1 落地 `GET /open/v1/atlas/download` 后改为 `ctx.downloadApi`。
+         * `GET /open/v1/atlas/md` 是否可用（2026-11-30 上线）：客户端据此决定
+         * 「能不能取回知识地图 md」，而不是先打一次 404 去猜（404 与「路径写错」同形）。
          */
-        download: false,
+        download: ctx.downloadApi,
         maxPackageSize: MAX_ZIP_BYTES,
       },
     } satisfies OpenApiCapabilities,

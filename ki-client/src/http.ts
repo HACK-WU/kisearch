@@ -169,15 +169,15 @@ export async function getJson<T = Record<string, unknown>>(
   return (await res.json()) as T;
 }
 
-/** 取二进制 + 声明的 Content-Type */
+/** 取二进制 + 声明的 Content-Type（附带响应头：下载类命令要核对 X-Md-Digest 之类） */
 export async function getBinary(
   remote: ResolvedRemote,
   pathname: string,
   query?: Record<string, string | undefined>,
-): Promise<{ bytes: Buffer; contentType: string }> {
+): Promise<{ bytes: Buffer; contentType: string; headers: Headers }> {
   const res = await request(remote, pathname, { query });
   const ab = await res.arrayBuffer();
-  return { bytes: Buffer.from(ab), contentType: res.headers.get('content-type') ?? '' };
+  return { bytes: Buffer.from(ab), contentType: res.headers.get('content-type') ?? '', headers: res.headers };
 }
 
 /** POST JSON */

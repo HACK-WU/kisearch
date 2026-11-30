@@ -26,7 +26,7 @@ import { validateScope } from '../../scope.js';
 import { scopeDirExists } from '../../store.js';
 import { withScopeWriteLock } from '../../scope-write-lock.js';
 import { readBody, type BodyTooLargeError } from '../../http-body.js';
-import { sendJson, sendOpenApiError } from '../respond.js';
+import { sendBinary, sendJson, sendOpenApiError } from '../respond.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
 
@@ -212,6 +212,120 @@ export async function handleOpenApiAtlasStatus(input: RouteInput): Promise<void>
   } catch (err) {
     sendAtlasFailure(res, err, atlas);
   }
+}
+
+/**
+ * `GET /open/v1/atlas/md?scope=[&format=json]` —— 图集「知识地图」group 的 md + 图片取回。
+ *
+ * 两种产出共用同一份打包实现（`md-package.ts`），保证「回显的 mdDigest」与「发出去的字节」
+ * 同源：
+ *   - `format=json`：`{ mdDigest, files[], totalBytes, generatedAt }`，客户端据此判断是否跳过；
+ *   - 默认：`application/gzip`（tar.gz），内含 md 与图片，**不含 atlas.html**。
+ *
+ * 只读语义：不写盘、不加写锁、不看只读标记（只读库也能下载）。
+ */
+export async function handleOpenApiAtlasMd(input: RouteInput): Promise<void> {
+  const { res, url, ctx, principal } = input;
+
+  const scope = resolveTargetScope({ res, ctx, raw: url.searchParams.get('scope') ?? '', action: 'read' });
+  if (scope === null) return;
+
+  if (!isScopeAuthorized(principal.scopes, scope)) {
+    process.stderr.write(`[open-api] atlas md 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
+    sendOpenApiError(
+      res,
+      403,
+      'OPEN_API_SCOPE_FORBIDDEN',
+      '该 Token 未被授权读取所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
+      { hint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的 Token' },
+    );
+    return;
+  }
+
+  if (!scopeDirExists(scope)) {
+    sendOpenApiError(
+      res,
+      404,
+      'OPEN_API_ATLAS_SCOPE_NOT_FOUND',
+      `库 ${scope} 不存在（尚未初始化）`,
+      { hint: 'ki scope list 可查真实库名；库要先建好才能装图集' },
+    );
+    return;
+  }
+
+  const atlas = await import('../../atlas/index.js');
+  let status: ReturnType<typeof atlas.readStatus>;
+  try {
+    status = atlas.readStatus(scope);
+  } catch (err) {
+    sendAtlasFailure(res, err, atlas);
+    return;
+  }
+  if (!status.exists) {
+    sendOpenApiError(
+      res,
+      404,
+      'OPEN_API_ATLAS_NOT_INSTALLED',
+      `库 ${scope} 还没有安装图集`,
+      { hint: `先部署图集：ki-client atlas upload --scope ${scope} --file dist/atlas.zip` },
+    );
+    return;
+  }
+
+  const md = await import('../../atlas/md-package.js');
+  let bundle: ReturnType<typeof md.packKnowledgeMap>;
+  try {
+    bundle = md.packKnowledgeMap(scope);
+  } catch (err) {
+    process.stderr.write(`[open-api] atlas md 打包失败：${(err as Error).message}\n`);
+    sendOpenApiError(res, 500, 'OPEN_API_INTERNAL', '知识地图打包失败，请查看服务端日志');
+    return;
+  }
+
+  if (bundle.files.length === 0) {
+    sendOpenApiError(
+      res,
+      404,
+      'OPEN_API_ATLAS_MD_NOT_SYNCED',
+      `库 ${scope} 已安装图集，但「知识地图」group 里没有 md 副本`,
+      {
+        hint: `按 atlas-deploy §3.2 导入：ki-client upload-dir <md目录> --scope ${scope} --group 知识地图 --remote <源名>`,
+      },
+    );
+    return;
+  }
+
+  if (bundle.totalBytes > md.MAX_MD_BYTES) {
+    sendOpenApiError(
+      res,
+      413,
+      'OPEN_API_ATLAS_MD_TOO_LARGE',
+      `知识地图 md 总量 ${(bundle.totalBytes / 1024 / 1024).toFixed(1)} MB 超过上限 ${(md.MAX_MD_BYTES / 1024 / 1024).toFixed(0)} MB`,
+      { limit: md.MAX_MD_BYTES, actual: bundle.totalBytes, hint: '减少页面数量或压缩图片后重新导出' },
+    );
+    return;
+  }
+
+  const format = (url.searchParams.get('format') ?? '').toLowerCase();
+  if (format === 'json') {
+    sendJson(res, 200, {
+      ok: true,
+      scope,
+      mdDigest: bundle.digest,
+      files: bundle.files,
+      fileCount: bundle.files.length,
+      totalBytes: bundle.totalBytes,
+      generatedAt: status.meta?.generatedAt ?? null,
+    });
+    return;
+  }
+
+  sendBinary(res, 200, bundle.bytes, 'application/gzip', {
+    'X-Md-Digest': bundle.digest,
+    'X-Md-Files': String(bundle.files.length),
+    'X-Md-Bytes': String(bundle.totalBytes),
+    'X-Atlas-Generated-At': status.meta?.generatedAt ?? '',
+  });
 }
 
 /**

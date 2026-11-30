@@ -49,6 +49,9 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            把打包好的图集装进远端库（同包重传默认跳过，--force 强制）
   atlas status --scope <库>
                            核对已部署图集的基线 / 体积 / 包指纹
+  atlas get --scope <库> [--out <目录>] [--force]
+                           把知识地图 md+图片拉到 <项目根>/.ki-atlas/<库>/
+                           （mdDigest 一致则跳过；--force 强制重下）
   status --task <id>       查看一次导入进度
 
 全局参数：
