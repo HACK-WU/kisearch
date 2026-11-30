@@ -4,10 +4,12 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useState,
   type ReactNode,
 } from 'react';
+import { canSwitchScope } from './scopeSwitchLock';
 
 const STORAGE_KEY = 'ki-web:scope';
 
@@ -30,14 +32,21 @@ export function ScopeProvider({ children }: { children: ReactNode }): JSX.Elemen
     }
   });
 
-  const setScope = (s: string): void => {
+  /**
+   * 唯一写入口：生成中禁止切换（REQ-20261130-001）。
+   * ★ 拦在这里而不是只锁选择器：搜索页 `?scope=`、浏览页 target、回收站跳转
+   *   也都经此入口，漏一个就能绕道把在途回答 abort 掉。
+   * ★ 只拦写；`useScopeValue()` 的读取语义与签名未变。
+   */
+  const setScope = useCallback((s: string): void => {
+    if (!canSwitchScope()) return;
     setScopeState(s);
     try {
       localStorage.setItem(STORAGE_KEY, s);
     } catch {
       /* 忽略 */
     }
-  };
+  }, []);
 
   return (
     <ScopeContext.Provider value={{ scope, setScope }}>

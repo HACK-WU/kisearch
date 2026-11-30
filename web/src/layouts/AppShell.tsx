@@ -18,6 +18,9 @@ import { DocumentEditorProvider, type DocumentEditorRequest } from '@/lib/docume
 import { ImportPage } from '@/pages/ImportPage';
 import { WritePage } from '@/pages/WritePage';
 import { useScopeValue } from '@/lib/scopeContext';
+import {
+  SCOPE_SWITCH_LOCKED_REASON, setScopeSwitchLock, subscribeScopeSwitchBlocked,
+} from '@/lib/scopeSwitchLock';
 import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 import { govFailedMembers } from '@/lib/governanceView';
 import { listRunningAnalyses } from '@/api/governanceApi';
@@ -492,6 +495,25 @@ export function AppShell(): JSX.Element {
    *   AppShell 不会随 chunk 重渲染（与上面 `open` 同款写法）。
    */
   const chatStreaming = useSyncExternalStore(chatStore.subscribe, () => chatStore.getState().streaming.active);
+  /**
+   * 生成中禁止切换 scope（REQ-20261130-001）：把锁注册到全局写入口。
+   *
+   * ★ 注册方选 AppShell 而非 ChatPanel：面板关闭时生成照旧（D15），锁必须跟随
+   *   **全局流**；dock 与 /chat 两个 ChatPanel 共用同一个 store，只有一个真源。
+   * ★ 锁只拦写，任何 `useScopeValue()` 的读取均不受影响。
+   */
+  useEffect(() => {
+    setScopeSwitchLock(chatStreaming ? SCOPE_SWITCH_LOCKED_REASON : null);
+    return () => setScopeSwitchLock(null);
+  }, [chatStreaming]);
+  /** 切换被守卫拦截时的一次性提示（深链入口多发生在别的页面，选择器内的 title 看不到） */
+  const [scopeLockNotice, setScopeLockNotice] = useState<string | null>(null);
+  useEffect(() => subscribeScopeSwitchBlocked(setScopeLockNotice), []);
+  useEffect(() => {
+    if (!scopeLockNotice) return;
+    const timer = window.setTimeout(() => setScopeLockNotice(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [scopeLockNotice]);
   /**
    * 设置面板开合（顶栏开关 / 全屏阅读器内的开关 / 面板关闭按钮 / 路由派生，全走这里）。
    *
@@ -992,7 +1014,7 @@ export function AppShell(): JSX.Element {
                     ×
                   </button>
                 )}
-                <ScopeSelect />
+                <ScopeSelect locked={chatStreaming} />
                 <ServiceBadge />
                 <div className="ki-user-menu" ref={userMenuRef}>
                   <button
@@ -1137,6 +1159,10 @@ export function AppShell(): JSX.Element {
     )}
     </>
     </DocumentEditorProvider>
+    {/* scope 切换拦截提示（REQ-20261130-001）：全局固定 toast，跨路由不卸载 */}
+    {scopeLockNotice ? (
+      <div className="ki-toast ki-toast--show" role="status" aria-live="polite">{scopeLockNotice}</div>
+    ) : null}
     </ChatStoreContext.Provider>
   );
 }

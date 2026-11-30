@@ -2,11 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useScope } from '@/lib/scopeContext';
+import { SCOPE_SWITCH_LOCKED_REASON } from '@/lib/scopeSwitchLock';
 import { useScopeList, useIsViewName, type ScopeEntry } from '@/lib/hooks';
 import { getLastView } from '@/lib/lastView';
 import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 
-export function ScopeSelect(): JSX.Element {
+export interface ScopeSelectProps {
+  /** AI 对话生成中：禁止切换 scope（REQ-20261130-001），只影响交互，不改变当前值 */
+  locked?: boolean;
+}
+
+export function ScopeSelect({ locked = false }: ScopeSelectProps): JSX.Element {
   const { scope, setScope } = useScope();
   const { data, isLoading } = useScopeList();
   const [open, setOpen] = useState(false);
@@ -43,24 +49,37 @@ export function ScopeSelect(): JSX.Element {
   }, [open]);
 
   /**
+   * 生成开始的那一刻若面板正展开，立即收起 —— 否则用户面对「展开着但点不动」
+   * 的僵死态，也与「生成中不可切」的提示自相矛盾。
+   */
+  useEffect(() => {
+    if (!locked) return;
+    setOpen(false);
+    setFilter('');
+  }, [locked]);
+
+  /**
    * 点击外部收起（含 `/atlas` 图集 iframe 内部的点击 —— 那条只有 window blur 能观测到）。
    * mousedown / 捕获阶段 / isConnected 兜底的原因见 `lib/useDismissOnOutside.ts` 文件头。
    */
   useDismissOnOutside(rootRef, open, () => setOpen(false));
 
   const pick = (nextScope: string): void => {
+    // 锁定的双保险：面板理论上已收起，但异步态残留时也不能写入
+    if (locked) return;
     setScope(nextScope);
     setFilter('');
     setOpen(false);
   };
 
   const openPicker = (): void => {
-    if (isLoading) return;
+    if (isLoading || locked) return;
     setFilter('');
     setOpen(true);
   };
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (locked) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       setFilter('');
@@ -76,7 +95,7 @@ export function ScopeSelect(): JSX.Element {
      * 宽度固定，不随库名长短变化 —— 否则切 scope 时顶栏右侧（服务健康 / 本机管理员）
      * 会跟着左右跳动，比留白更难接受。收起/展开同宽，也避免打开时抖一下。
      */
-    <div className={`ki-scope-picker${open ? ' ki-scope-picker--open' : ''}`} ref={rootRef}>
+    <div className={`ki-scope-picker${open ? ' ki-scope-picker--open' : ''}${locked ? ' ki-scope-picker--locked' : ''}`} ref={rootRef}>
       <div className="ki-scope-picker__input-wrap">
         {/*
           收起态不再用 <input>：名字后面的「· 视图」要**紧贴名字**，
@@ -93,7 +112,7 @@ export function ScopeSelect(): JSX.Element {
             onChange={(event) => setFilter(event.target.value)}
             onKeyDown={handleSearchKeyDown}
             placeholder="搜索 Scope…"
-            disabled={isLoading}
+            disabled={isLoading || locked}
             autoComplete="off"
             aria-label="搜索 Scope"
             aria-expanded
@@ -102,19 +121,25 @@ export function ScopeSelect(): JSX.Element {
           <div
             className="ki-scope-picker__input ki-form-input ki-scope-picker__display"
             role="button"
-            tabIndex={0}
-            aria-label={`当前${currentIsView ? '视图' : '知识库'}：${scope}`}
+            tabIndex={locked ? -1 : 0}
+            aria-label={locked
+              ? `当前${currentIsView ? '视图' : '知识库'}：${scope}（${SCOPE_SWITCH_LOCKED_REASON}）`
+              : `当前${currentIsView ? '视图' : '知识库'}：${scope}`}
+            aria-disabled={locked || undefined}
             aria-expanded={false}
-            onClick={openPicker}
+            onClick={locked ? undefined : openPicker}
             onKeyDown={(event) => {
+              if (locked) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 openPicker();
               }
             }}
-            title={degraded
-              ? `向量层暂不可用，仅显示 KB 层 scope${data?.vectorReason ? `：${data.vectorReason}` : ''}`
-              : `当前${currentIsView ? '视图（只读聚合）' : '知识库'}`}
+            title={locked
+              ? SCOPE_SWITCH_LOCKED_REASON
+              : degraded
+                ? `向量层暂不可用，仅显示 KB 层 scope${data?.vectorReason ? `：${data.vectorReason}` : ''}`
+                : `当前${currentIsView ? '视图（只读聚合）' : '知识库'}`}
           >
             <span className="ki-scope-picker__name">{scope}</span>
             {currentIsView && <span className="ki-scope-picker__kind">· 视图</span>}
@@ -124,8 +149,8 @@ export function ScopeSelect(): JSX.Element {
           type="button"
           className={`ki-scope-picker__toggle${open ? ' ki-scope-picker__toggle--open' : ''}`}
           onClick={() => (open ? setOpen(false) : openPicker())}
-          disabled={isLoading}
-          aria-label="展开 Scope 列表"
+          disabled={isLoading || locked}
+          aria-label={locked ? SCOPE_SWITCH_LOCKED_REASON : '展开 Scope 列表'}
         >
           {open ? '▴' : '▾'}
         </button>

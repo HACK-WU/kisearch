@@ -478,6 +478,11 @@ a:hover { text-decoration: underline; }
 .ki-scope-picker__toggle { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); padding: 4px 6px; border: 0; border-radius: 4px; background: none; color: var(--ki-color-text-subtle); cursor: pointer; line-height: 1; }
 .ki-scope-picker__toggle:hover, .ki-scope-picker__toggle--open { background: var(--ki-color-hover); color: var(--ki-color-primary); }
 .ki-scope-picker__toggle:disabled { cursor: wait; opacity: 0.7; }
+/* 生成中锁定（REQ-20261130-001）：与 loading 的 `wait` 区分，禁用原因由 title / aria 给出 */
+.ki-scope-picker--locked .ki-scope-picker__input,
+.ki-scope-picker--locked .ki-scope-picker__toggle:disabled { cursor: not-allowed; opacity: 0.6; }
+.ki-scope-picker--locked .ki-scope-picker__input:hover { border-color: var(--ki-color-border); }
+.ki-scope-picker--locked .ki-scope-picker__toggle:hover { background: none; color: var(--ki-color-text-subtle); }
 .ki-scope-picker__panel {
   position: absolute; top: calc(100% + 4px); left: 0; right: auto; z-index: 120; width: 100%;
   background: var(--ki-color-surface); border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-sm);
