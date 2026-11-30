@@ -197,6 +197,16 @@ function forgetFinishedAsk(key: string): void {
   finishedAsks.delete(key);
 }
 
+/**
+ * 删事件时清掉「已结束追问」登记（2026-11-30）。
+ *
+ * 与 `forgetFinishedAnalysis` 同因：事件删掉后列表行消失，而侧栏红点读的正是这份缓存 ——
+ * 不清它，那条会一直算「有一份没看过的追问」，且点不进任何地方，红点再也灭不掉。
+ */
+export function forgetFinishedAskForEvent(scope: string, eventId: string): void {
+  forgetFinishedAsk(askKey(scope, eventId));
+}
+
 /** 供治理层传进来的最小事件形状 */
 export interface AskTargetEvent {
   id: string;

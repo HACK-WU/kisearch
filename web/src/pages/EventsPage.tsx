@@ -34,7 +34,12 @@ import { EventDocsCard } from '@/components/governance/event-detail/EventDocsCar
 import type { VisTone } from '@/components/governance/event-detail/types';
 import { getDocContent } from '@/api/httpApi';
 import { pickInitialEventId, readLastEventId, rememberLastEventId } from '@/lib/eventsSelection';
-import { persistSeenAnalysis, readSeenAnalysis, writeEventsSeenAt } from '@/lib/eventsNotice';
+import {
+  ensureEventsFloor, finishedAskSeenKey, hasEventUnread, isContentUnread, isStorageAvailable,
+  notifyEventsReadChanged, persistSeenAnalysis, persistSeenAsk, persistSeenUpdated,
+  readEventsFloor, readEventsSeenAt, readSeenAnalysis, readSeenAsk, readSeenUpdated,
+  writeEventsSeenAt, writeEventsUnreadCount,
+} from '@/lib/eventsNotice';
 import {
   addMembers, addRefs, createEvent, deleteEvent, getEventDetail, getGovernanceCounts,
   getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
@@ -60,20 +65,13 @@ const SORT_LABEL: Record<SortKey, string> = {
   'created-asc': '最早创建',
 };
 
-/** 已置顶 = `pinnedAt` 有正数（后端缺省为 undefined，详情 DTO 为 null） */
 /*
- * 「分析结果已看过」的本地键已上移到 `lib/eventsNotice.ts`（2026-11-25）：
- * 侧栏「事件」红点也要判「有没有未看的分析」，两处必须共用同一个键，否则会出现
- * 「列表徽标已消、侧栏还亮」这类自相矛盾的提示。
+ * 三类「已读」键都上移到 `lib/eventsNotice.ts`（2026-11-30）：
+ * 侧栏红点与列表徽标必须共用同一份记录，各写一份必然出现
+ * 「列表徽标已消、侧栏还亮」。分析与追问的键不同（runId vs turnId），分开存。
  */
-/**
- * 「这条事件的追问结果我看过了」（eventId → turnId）；失败态用 `failed:<at>` 当键。
- *
- * 与分析已读分开存：两者的「已读键」不同（runId vs turnId），混在一个 Map 里
- * 会互相覆盖（同一个 eventId 只能存一个值）。
- */
-const SEEN_ASK_KEY = 'ki-web:events:seen-ask';
 
+/** 已置顶 = `pinnedAt` 有正数（后端缺省为 undefined，详情 DTO 为 null） */
 function isPinnedEvent(e: Pick<EventView, 'pinnedAt'>): boolean {
   return typeof e.pinnedAt === 'number' && e.pinnedAt > 0;
 }
@@ -130,6 +128,13 @@ export function EventsPage(): JSX.Element {
   const [sort, setSort] = useState<SortKey>('updated-desc');
   const [keyword, setKeyword] = useState('');
   const [events, setEvents] = useState<EventView[]>([]);
+  /**
+   * 当前 scope 的列表是否至少成功加载过一次（2026-11-30）。
+   *
+   * 未加载前 `events` 为空，此时算出的「内容未读 0」不能写回缓存 ——
+   * 否则刚进页面就把上一次访问留下的未读数清零，列表一旦加载慢 / 失败，侧栏会误灭。
+   */
+  const [listLoaded, setListLoaded] = useState(false);
   const [types, setTypes] = useState<EventTypeView[]>([]);
   /** 列表请求在途（2026-11-19）：驱动刷新按钮的转圈与防连点 */
   const [listLoading, setListLoading] = useState(false);
@@ -290,15 +295,30 @@ export function EventsPage(): JSX.Element {
    * 只有 `runId` 相同才算看过 —— 重新分析会产生新 runId，提示自动回来。
    */
   const [seenAnalysis, setSeenAnalysis] = useState<Record<string, string>>(() => readSeenAnalysis());
-  /** 用户已经「看过」的追问结果：`eventId → turnId`（见 SEEN_ASK_KEY 注释） */
-  const [seenAsk, setSeenAsk] = useState<Record<string, string>>(() => {
-    try {
-      const raw = localStorage.getItem(SEEN_ASK_KEY);
-      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    } catch {
-      return {};
-    }
-  });
+  /** 用户已经「看过」的追问结果：`eventId → turnId` / `failed:<at>`（键在 lib） */
+  const [seenAsk, setSeenAsk] = useState<Record<string, string>>(() => readSeenAsk());
+  /**
+   * 用户已经「看过」的事件内容版本：`eventId → updatedAt`（2026-11-30）。
+   *
+   * 与「上次进页面时间」分开：进页面只代表拉到了最新状态，**内容是否已读按条记**。
+   * 这样离开再回来不会把没点开的事件伪造成已读（逐条熄灭的前提）。
+   */
+  const [seenUpdated, setSeenUpdated] = useState<Record<string, number>>(() => readSeenUpdated());
+  /**
+   * 首次访问基线：`updatedAt` 早于它的历史事件一律算已读，避免升级后一屏全红。
+   * 只在「全部标记已读」时前进。
+   */
+  const [floor, setFloor] = useState<number>(() => readEventsFloor(scope));
+  /** 存储不可用（隐私模式）时行标记与红点整体关闭，否则会变成永远清不掉的点 */
+  const storageOk = useMemo(() => isStorageAvailable(), []);
+  /** 切 scope 时从存储重读三类已读 + 基线，避免拿上一个库的状态判未读 */
+  useEffect(() => {
+    setFloor(readEventsFloor(scope));
+    setSeenUpdated(readSeenUpdated());
+    setSeenAnalysis(readSeenAnalysis());
+    setSeenAsk(readSeenAsk());
+    setListLoaded(false);
+  }, [scope]);
   useEffect(() => {
     let alive = true;
     const tick = async (): Promise<void> => {
@@ -547,17 +567,27 @@ export function EventsPage(): JSX.Element {
       // 晚到的响应直接丢弃：更新的请求已经在路上（或已经回来）
       if (seq !== listSeq.current) return;
       setEvents(list.events);
+      setListLoaded(true);
       setTypes(typeList.types);
       if (govCounts) {
         setCounts({ open: govCounts.eventsOpen, closed: govCounts.eventsClosed });
         /*
-         * 事件页「看过了」即推进侧栏红点的已读水位（2026-11-25）。
+         * 进事件页 = 拉到了最新状态（2026-11-30 改）。
          *
-         * 放在 loadList 而不是侧栏，一次覆盖三件事：首次进入清掉进入前的积压、
-         * 自己的写操作（统一走 `run(fn)` → 成功后必 loadList）、手动刷新。
-         * **停留期间**别人 / AI 的改动不触发 loadList，水位不动 —— 红点不会被静默吞掉。
+         * 这里只推进「上次进页面时间」，**不再把内容当成已读**：
+         * 内容已读按条记在 `seenUpdated`，否则进页面就把所有未读伪清掉，
+         * 离开后红点再也亮不起来（或反之，取决于当初写哪一路）。
+         *
+         * 基线的 `fallback` 取**推进前**的上次访问时间：升级后第一次进来，
+         * 能看到“上次访问以来”的变更；全新浏览器没有该值则退化为当前最新改动。
          */
-        writeEventsSeenAt(scope, govCounts.eventsMaxUpdatedAt ?? 0);
+        const max = govCounts.eventsMaxUpdatedAt ?? 0;
+        if (max > 0) {
+          const priorVisit = readEventsSeenAt(scope);
+          const nextFloor = ensureEventsFloor(scope, priorVisit > 0 ? priorVisit : max);
+          if (nextFloor > 0) setFloor(nextFloor);
+          writeEventsSeenAt(scope, max);
+        }
       }
       // 视图判定优先看列表响应（本页自己的请求），counts 仅作兜底
       const viewNow = Boolean(list.view ?? govCounts?.view);
@@ -855,18 +885,19 @@ export function EventsPage(): JSX.Element {
   /**
    * 点开事件 = 看过这次结果（2026-11-20）：把当前 draft 的 runId 记进 localStorage，
    * 列表行上的「分析完成」随即消失。只认 runId —— 重新分析后徽标会再次出现。
+   *
+   * 2026-11-30：写完广播一次，侧栏红点即时重算（事件页内也显示红点）。
    */
   const activeAnalysisRunId = activeAnalysis?.draft?.runId ?? null;
   useEffect(() => {
     const eventId = active?.id;
     if (!eventId || !activeAnalysisRunId) return;
-    setSeenAnalysis((prev) => {
-      if (prev[eventId] === activeAnalysisRunId) return prev;
-      const next = { ...prev, [eventId]: activeAnalysisRunId };
-      persistSeenAnalysis(next);
-      return next;
-    });
-  }, [active?.id, activeAnalysisRunId]);
+    if (seenAnalysis[eventId] === activeAnalysisRunId) return;
+    const next = { ...seenAnalysis, [eventId]: activeAnalysisRunId };
+    persistSeenAnalysis(next);
+    setSeenAnalysis(next);
+    notifyEventsReadChanged(scope);
+  }, [active?.id, activeAnalysisRunId, seenAnalysis, scope]);
 
   /**
    * 追问结果已读（2026-11-23）：点开事件即记为看过，行上「追问完成」随即消失。
@@ -874,21 +905,101 @@ export function EventsPage(): JSX.Element {
    * 用 `failed:<at>` 当键 —— 否则失败徽标永远消不掉。
    */
   const activeAskDone = active?.id ? finishedAsks[active.id] : undefined;
-  const activeAskSeenKey = activeAskDone ? (activeAskDone.turnId ?? `failed:${activeAskDone.at}`) : null;
+  const activeAskSeenKey = activeAskDone ? finishedAskSeenKey(activeAskDone) : null;
   useEffect(() => {
     const eventId = active?.id;
     if (!eventId || !activeAskSeenKey) return;
-    setSeenAsk((prev) => {
-      if (prev[eventId] === activeAskSeenKey) return prev;
-      const next = { ...prev, [eventId]: activeAskSeenKey };
-      try {
-        localStorage.setItem(SEEN_ASK_KEY, JSON.stringify(next));
-      } catch {
-        /* 记不住已读不影响其他行为 */
-      }
-      return next;
-    });
-  }, [active?.id, activeAskSeenKey]);
+    if (seenAsk[eventId] === activeAskSeenKey) return;
+    const next = { ...seenAsk, [eventId]: activeAskSeenKey };
+    persistSeenAsk(next);
+    setSeenAsk(next);
+    notifyEventsReadChanged(scope);
+  }, [active?.id, activeAskSeenKey, seenAsk, scope]);
+
+  /**
+   * 内容变更已读（2026-11-30）：**详情真正呈现的那一条**才算看到（含自动选中 / 深链）。
+   *
+   * 与「上次进页面时间」严格分开：进页面本身不写这里，只有这条被打开才前进 ——
+   * 这是「进页面红点假消失、切走又亮」的修复点。
+   */
+  const activeUpdatedAt = active?.updatedAt ?? 0;
+  useEffect(() => {
+    const eventId = active?.id;
+    if (!eventId || activeUpdatedAt <= 0) return;
+    if ((seenUpdated[eventId] ?? 0) >= activeUpdatedAt) return;
+    const next = { ...seenUpdated, [eventId]: activeUpdatedAt };
+    persistSeenUpdated(next);
+    setSeenUpdated(next);
+    notifyEventsReadChanged(scope);
+  }, [active?.id, activeUpdatedAt, seenUpdated, scope]);
+
+  /**
+   * 行级未读与内容未读计数（2026-11-30）。
+   *
+   * 三路任一成立即该行未读：内容版本（`updatedAt`）、分析结论、追问结果。
+   * 侧栏只拿得到 counts / running，拿不到事件列表，所以「内容未读」单独计数缓存给它；
+   * 分析/追问侧栏自己按 `finished` / `finishedAsks` 判，不在这里重复算。
+   */
+  const unread = useMemo(() => {
+    const ids = new Set<string>();
+    let content = 0;
+    if (!storageOk) return { ids, content };
+    for (const e of events) {
+      const done = finishedRuns[e.id] ?? null;
+      const ask = finishedAsks[e.id] ?? null;
+      if (isContentUnread(e.updatedAt, floor, seenUpdated[e.id])) content += 1;
+      if (hasEventUnread({
+        updatedAt: e.updatedAt,
+        floor,
+        seenUpdatedAt: seenUpdated[e.id],
+        analysis: done,
+        seenAnalysisRunId: seenAnalysis[e.id],
+        ask,
+        seenAskKey: seenAsk[e.id],
+      })) ids.add(e.id);
+    }
+    return { ids, content };
+  }, [events, floor, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, storageOk]);
+  useEffect(() => {
+    if (!storageOk || !listLoaded) return;
+    writeEventsUnreadCount(scope, unread.content);
+    notifyEventsReadChanged(scope);
+  }, [scope, storageOk, listLoaded, unread.content]);
+
+  /**
+   * 全部标记已读：只作用于**当前已加载列表**（>100 截断与筛选之外的不动），
+   * 分析/追问标记当前已知的全部结果。
+   *
+   * **不前进首访基线**（2026-11-30 质疑修正）：基线是“历史一律已读”的兜底，
+   * 若把它推到当前列表的最新时间，会把被筛选/截断挡住的、更早的未读静默吞掉。
+   * 只写按条已读，隐藏的未读下次取消筛选仍会如实出现。
+   */
+  const markAllRead = (): void => {
+    if (!storageOk) return;
+    const nextUpdated = { ...seenUpdated };
+    for (const e of events) {
+      const at = e.updatedAt ?? 0;
+      if (at <= 0) continue;
+      nextUpdated[e.id] = Math.max(nextUpdated[e.id] ?? 0, at);
+    }
+    const nextAnalysis = { ...seenAnalysis };
+    for (const [id, run] of Object.entries(finishedRuns)) nextAnalysis[id] = run.runId;
+    const nextAsk = { ...seenAsk };
+    for (const [id, ask] of Object.entries(finishedAsks)) nextAsk[id] = finishedAskSeenKey(ask);
+    persistSeenUpdated(nextUpdated);
+    persistSeenAnalysis(nextAnalysis);
+    persistSeenAsk(nextAsk);
+    setSeenUpdated(nextUpdated);
+    setSeenAnalysis(nextAnalysis);
+    setSeenAsk(nextAsk);
+    /*
+     * 先写 0 再广播：state 更新后的计数 effect 还会再写一次，但侧栏可能在这一帧
+     * 就被广播唤醒，读到旧计数会短暂保持亮着。
+     */
+    writeEventsUnreadCount(scope, 0);
+    notifyEventsReadChanged(scope);
+    setMessage({ tone: 'ok', text: '已把当前列表标记为已读' });
+  };
   const type = useMemo(
     () => types.find((t) => t.id === (active?.typeId ?? '')) ?? null,
     [types, active],
@@ -1017,6 +1128,38 @@ export function EventsPage(): JSX.Element {
   );
 
   /**
+   * 第一条未读事件（按**当前显示顺序**：置顶区在上、普通区按排序键）。
+   *
+   * 提示带的「N 条有更新」点击后跳到这里；点开一条即记为已读、计数减一，
+   * 再点就自动跳到下一条 —— 等于“逐条处理”，不用自己翻。
+   */
+  const nextUnreadId = useMemo(() => {
+    if (unread.ids.size === 0) return null;
+    for (const e of pinnedEvents) if (unread.ids.has(e.id)) return e.id;
+    for (const e of sortedEvents) if (unread.ids.has(e.id)) return e.id;
+    return null;
+  }, [unread, pinnedEvents, sortedEvents]);
+
+  /** 跳到第一条未读并滚到可视区；重复点击逐条前进 */
+  const goToNextUnread = (): void => {
+    const id = nextUnreadId;
+    if (!id) return;
+    selectEvent(id);
+    /*
+     * 等选中态提交后再滚：selectEvent 会写 URL + setState，同一帧查 DOM 可能还是旧列表。
+     * `nearest` 只滚动列表容器，不把页面拽动。
+     *
+     * 先确认它真的被选中：AI 分析有未保存的人工修改时 `selectEvent` 会拒绝切换
+     * （只弹一条提示），此时若照滚，用户看到的是「页面动了一下、什么都没变」。
+     */
+    window.requestAnimationFrame(() => {
+      if (activeIdRef.current !== id) return;
+      const row = document.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(id)}"]`);
+      row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  };
+
+  /**
    * 第二行时间标签跟着排序键走：按创建时间排却显示「更新于」会让人以为排序坏了。
    * 按更新时间排时保留原样（只一个相对时间），不额外加前缀词。
    */
@@ -1062,7 +1205,19 @@ export function EventsPage(): JSX.Element {
             {/* 列表只留编号 / 时间 / 类型 / 当前阶段：文档数与可见性点开详情可见，行内不再重复 */}
             <div className="gov-ev__meta">
               {/*
-                * 置顶标识放在最前（2026-11-19）：分区标题说明「这一组是什么」，
+                * 未读圆点放最前（2026-11-30）：内容变更 / 分析完成 / 追问完成任一未读即显示。
+                * 点开该条即消失；具体是哪一类看行右侧徽标（分析完成 / 追问完成）。
+                */}
+              {unread.ids.has(event.id) ? (
+                <span
+                  className="gov-ev__unread"
+                  role="img"
+                  title="未读：上次查看后有更新"
+                  aria-label="有未读动态"
+                />
+              ) : null}
+              {/*
+                * 置顶标识紧随未读点（2026-11-19）：分区标题说明「这一组是什么」，
                 * 行内标识说明「为什么它在筛选结果里」。只靠分组还不够 ——
                 * 一行滚到视口外时，标题已经看不见了。
                 */}
@@ -1614,6 +1769,36 @@ export function EventsPage(): JSX.Element {
                 </svg>
               </button>
             </div>
+            {/*
+              * 未读提示带（2026-11-30）：左栏固定 300px，工具条一行放不下
+              * 「标题 + 计数 + 操作」，故单独一行；无未读时整条不渲染（零视觉变化）。
+              */}
+            {unread.ids.size > 0 ? (
+              <div className="gov-pane__unread">
+                <span className="gov-pane__unread-dot" aria-hidden="true" />
+                {/* 点击跳到第一条未读（按当前显示顺序），重复点击逐条前进 */}
+                <button
+                  type="button"
+                  className="gov-pane__unread-jump"
+                  disabled={!nextUnreadId}
+                  title={`跳到第一条有更新的事件（还有 ${unread.ids.size} 条）`}
+                  aria-label={`跳到第一条有更新的事件（共 ${unread.ids.size} 条未读）`}
+                  onClick={goToNextUnread}
+                >
+                  {unread.ids.size} 条有更新
+                  <span className="gov-pane__unread-jump-arrow" aria-hidden="true">→</span>
+                </button>
+                <button
+                  type="button"
+                  className="gov-pane__unread-action"
+                  disabled={busy}
+                  title="把当前列表里的未读一次标为已读（不影响之后的新动态）"
+                  onClick={markAllRead}
+                >
+                  全部标记已读
+                </button>
+              </div>
+            ) : null}
             <div className="gov-pane__list">
               {/*
                 * 置顶分区（2026-11-19）：只有真的存在置顶项时才画分隔与标题 ——

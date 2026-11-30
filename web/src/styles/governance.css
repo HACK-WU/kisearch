@@ -916,6 +916,54 @@
 }
 .gov-pane__bar-title { font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
 .gov-pane__bar .gov-pane__refresh { margin-left: auto; }
+/*
+ * 未读提示带（2026-11-30）：左栏固定 300px，工具条一行放不下「标题 + 计数 + 操作」，
+ * 故单独一行；无未读时整条不渲染，不进布局（正常态零视觉差）。
+ */
+.gov-pane__unread {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--ki-color-border);
+  font-size: var(--ki-font-size-xs);
+  color: var(--ki-color-text-muted);
+}
+.gov-pane__unread-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ki-color-danger);
+}
+/* 计数本身是“跳到第一条未读”的按钮：文字按钮 + 箭头，别做成主操作外观 */
+.gov-pane__unread-jump {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ki-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gov-pane__unread-jump:hover { text-decoration: underline; }
+.gov-pane__unread-jump:disabled { color: var(--ki-color-text-subtle); cursor: default; text-decoration: none; }
+.gov-pane__unread-jump-arrow { margin-left: 2px; color: var(--ki-color-primary); }
+/* 文字按钮：不描边、不填充，避免在窄栏里看起来像主操作 */
+.gov-pane__unread-action {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ki-color-primary);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gov-pane__unread-action:hover { text-decoration: underline; }
+.gov-pane__unread-action:disabled { color: var(--ki-color-text-subtle); cursor: default; text-decoration: none; }
 
 /* 列表本体吃满 pane 余下高度、自己滚。
    顶部不留内距：sticky 分区标题吸附在 padding box 上沿，留 6px 就会在标题上方
@@ -996,6 +1044,15 @@
   color: var(--ki-color-text-subtle);
 }
 .gov-ev__sep { margin: 0 5px; color: var(--ki-color-text-subtle); opacity: 0.55; }
+/* 行首未读圆点（2026-11-30）：内容变更 / 分析完成 / 追问完成任一未读即显示，点开即消 */
+.gov-ev__unread {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--ki-color-danger);
+}
 
 .gov-detail { padding: var(--ki-space-5); display: flex; flex-direction: column; gap: var(--ki-space-4); }
 .gov-detail__head { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--ki-space-2) var(--ki-space-3); }

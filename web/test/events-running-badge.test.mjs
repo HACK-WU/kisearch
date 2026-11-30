@@ -20,6 +20,7 @@ const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const page = fs.readFileSync(path.join(webRoot, 'src/pages/EventsPage.tsx'), 'utf8');
 const api = fs.readFileSync(path.join(webRoot, 'src/api/governanceApi.ts'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'src/styles/governance.css'), 'utf8');
+const notices = fs.readFileSync(path.join(webRoot, 'src/lib/eventsNotice.ts'), 'utf8');
 
 describe('事件列表「分析中」标记', () => {
   it('端点路径与调用方对齐', () => {
@@ -72,8 +73,9 @@ describe('事件列表「追问中 / 追问完成」标记（2026-11-23）', () 
   });
 
   it('已读按 turnId 记，且与分析已读分开存（同 eventId 不互相覆盖）', () => {
-    assert.ok(page.includes("const SEEN_ASK_KEY = 'ki-web:events:seen-ask';"));
+    // 2026-11-30：键上移到 lib —— 侧栏红点也要按 turnId 判未读，两处各定义一份会分叉
+    assert.ok(notices.includes("SEEN_ASK_KEY = 'ki-web:events:seen-ask'"), '追问已读键必须与侧栏共用（lib）');
     assert.ok(page.includes('activeAskSeenKey'), '点开事件即记为已读');
-    assert.ok(page.includes("`failed:${activeAskDone.at}`"), '失败没有 turnId，用结束时间当已读键');
+    assert.ok(page.includes('finishedAskSeenKey(activeAskDone)'), '失败没有 turnId，用结束时间当已读键（统一走 lib）');
   });
 });

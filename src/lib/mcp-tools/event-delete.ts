@@ -16,6 +16,8 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { deleteEvent } from '../events/event-service.js';
+import { forgetFinishedAskForEvent } from '../events/analysis-ask-runner.js';
+import { forgetFinishedAnalysis } from '../events/analysis-runner.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
 import { toolError } from './event-create.js';
 
@@ -43,6 +45,12 @@ export function registerEventDeleteTool(server: McpServer): void {
           TOOL_TIMEOUT.WRITE,
           'ki_event_delete',
         );
+        /*
+         * 与 HTTP DELETE 同口径（2026-11-30 补齐）：清掉进程内「已结束分析 / 追问」登记。
+         * 事件删掉后没有列表行可点，而侧栏红点读的正是这份缓存 —— 不清就永远灭不掉。
+         */
+        forgetFinishedAnalysis(args.scope, outcome.event.id);
+        forgetFinishedAskForEvent(args.scope, outcome.event.id);
 
         const payload = {
           ok: true,

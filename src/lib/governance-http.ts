@@ -89,6 +89,7 @@ import {
 import {
   askEventAnalysis,
   cancelEventAsk,
+  forgetFinishedAskForEvent,
   listActiveAskIds,
   listFinishedAsks,
   type AskTargetEvent,
@@ -1479,12 +1480,13 @@ export async function handleGovernanceRoutes(
         const scope = scopeFromBody(b);
         const outcome = await deleteEvent(scope, { event: id, docAction: str(b.docAction) as 'wiki' | 'trash' | undefined });
         /*
-         * 清掉进程内「已结束分析」登记（2026-11-25）：事件删掉后列表行随之消失，但侧栏
-         * 「事件」红点读的正是这份缓存 —— 不清它，那条会一直算「有一份没看过的结论」，
-         * 而事件已不存在、点不进任何地方，红点就再也灭不掉。
+         * 清掉进程内「已结束分析 / 追问」登记（2026-11-25 / 2026-11-30）：事件删掉后
+         * 列表行随之消失，但侧栏「事件」红点读的正是这份缓存 —— 不清它，那条会一直算
+         * 「有一份没看过的结论」，而事件已不存在、点不进任何地方，红点就再也灭不掉。
          * 与「重置分析」（`DELETE .../analysis`）分支同口径。
          */
         forgetFinishedAnalysis(scope, id);
+        forgetFinishedAskForEvent(scope, id);
         return sendJson(res, 200, { ...outcome, ok: true, scope });
       }
 

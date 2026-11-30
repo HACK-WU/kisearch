@@ -25,7 +25,8 @@ import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 import { govFailedMembers } from '@/lib/governanceView';
 import { listRunningAnalyses } from '@/api/governanceApi';
 import {
-  EVENT_NOTICE_POLL_MS, hasEventNotice, isStorageAvailable, readEventsSeenAt, readSeenAnalysis,
+  EVENTS_UNREAD_CHANGED_EVENT, EVENT_NOTICE_POLL_MS, hasEventNotice, isStorageAvailable,
+  readEventsSeenAt, readEventsUnreadCount, readSeenAnalysis, readSeenAsk,
 } from '@/lib/eventsNotice';
 import { MERGED_WRITE_LABEL, navItemActive, writeTabFromPath } from '@/lib/writeTabs';
 import { getTasks, refreshVectorDimensionStatus } from '@/api/tasksApi';
@@ -260,8 +261,7 @@ export function AppShell(): JSX.Element {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   /*
-   * `location` 必须早于下面两个计数 / 红点 effect：它们要按「当前是否在事件页」决定
-   * 要不要请求与渲染（在事件页时列表行内徽标才是提示，侧栏不重复）。
+   * 当前路径：导航高亮与页面分支（合并页 / 聊天 / 图集 / 设置）都按它判断。
    */
   const location = useLocation();
   // 顶栏 scope 必须在计数 effect 之前声明（deps 里要引用它）
@@ -276,8 +276,9 @@ export function AppShell(): JSX.Element {
    */
   const [govCountsFailed, setGovCountsFailed] = useState<string[]>([]);
   /**
-   * 侧栏「事件」红点（2026-11-25 用户需求）：事件有任何动态时亮一个无文字的点。
-   * 判据见 `lib/eventsNotice.ts`（未看的终态分析 + 已读水位），这里只管轮询与呈现。
+   * 侧栏「事件」红点：**仍有未读动态**时亮，逐条点开清零后才灭（2026-11-30 改）。
+   * 判据见 `lib/eventsNotice.ts`（内容未读数 + 分析/追问按条未读 + 离开期间的新变化），
+   * 这里只管轮询、广播重算与呈现。
    */
   const [eventNotice, setEventNotice] = useState(false);
   /**
@@ -348,17 +349,12 @@ export function AppShell(): JSX.Element {
     };
   }, [scope]);
   /**
-   * 「事件」红点的判定循环（2026-11-25）。
+   * 「事件」红点的判定循环。
    *
-   * **在事件页时不显示**：那里列表行内本身就是更精确的按条提示（分析完成 / 失败），
-   * 侧栏再亮一个点，用户点了没反应（已在当前页），是个死角。
+   * **事件页内也显示**（2026-11-30）：红点语义是“还有未读”，进页面不应该假消失；
+   * 点开一条 → 事件页广播 → 这里立即重算，红点逐条熄灭，全部点完才灭。
    */
-  const onEventsPage = location.pathname.startsWith('/governance/events');
   useEffect(() => {
-    if (onEventsPage) {
-      setEventNotice(false);
-      return undefined;
-    }
     let alive = true;
     const tick = async (): Promise<void> => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -371,32 +367,44 @@ export function AppShell(): JSX.Element {
         return;
       }
       /*
-       * 分析完成**不写事件的 `updatedAt`**，所以光看 counts 永远发现不了
-       * 「后台跑完了但没看」—— 必须另取 `/events/running` 的 finished（进程内缓存，零磁盘 IO）。
-       * 该请求失败只丢这一路，水位比较照常进行（宁可少提示，不误报）。
+       * 分析/追问完成**不写事件的 `updatedAt`**，所以光看 counts 永远发现不了
+       * 「后台跑完了但没看」—— 必须另取 `/events/running`（进程内缓存，零磁盘 IO）。
+       * 该请求失败只丢这两路，内容未读与离开期间的新变化照常判（宁可少提示，不误报）。
        */
-      const finished = await listRunningAnalyses(scope)
-        .then((res) => res.finished ?? [])
-        .catch(() => null);
+      const running = await listRunningAnalyses(scope).catch(() => null);
       if (!alive) return;
       setEventNotice(hasEventNotice({
         maxUpdatedAt: govCounts?.eventsMaxUpdatedAt ?? 0,
         seenAt: readEventsSeenAt(scope) || bootAtRef.current,
-        finished,
-        // 现读而不是用 state：事件页写已读后本组件收不到通知，存储才是最新事实
+        finished: running?.finished ?? [],
+        finishedAsks: running?.finishedAsks ?? [],
+        /*
+         * 现读而不是用 state：事件页写完已读后靠广播通知，但广播可能丢 / 多标签不同步，
+         * 存储才是最新事实。
+         */
         seenAnalysis: readSeenAnalysis(),
+        seenAsk: readSeenAsk(),
+        unreadCount: readEventsUnreadCount(scope),
       }));
     };
     void tick();
     const timer = window.setInterval(() => { void tick(); }, EVENT_NOTICE_POLL_MS);
     const onVisible = (): void => { if (!document.hidden) void tick(); };
+    /** 事件页点开一条 / 全部标记已读后立即重算，不等 30s 轮询（否则逐条熄灭看起来像卡住） */
+    const onReadChanged = (event: Event): void => {
+      const detail = (event as CustomEvent<{ scope?: string }>).detail;
+      if (detail?.scope && detail.scope !== scope) return;
+      void tick();
+    };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(EVENTS_UNREAD_CHANGED_EVENT, onReadChanged);
     return () => {
       alive = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(EVENTS_UNREAD_CHANGED_EVENT, onReadChanged);
     };
-  }, [scope, onEventsPage, govCounts?.eventsMaxUpdatedAt]);
+  }, [scope, govCounts?.eventsMaxUpdatedAt]);
   const displayName = user?.username ?? (source === 'token' ? 'Token' : '未登录');
   const roleLabel = formatRole(user?.role);
   const initial = displayName.trim().slice(0, 1).toUpperCase() || 'U';
