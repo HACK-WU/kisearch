@@ -41,6 +41,8 @@ export interface ScopeMultiPickerProps {
   value: string[];
   onChange: (next: string[]) => void;
   placeholder?: string;
+  /** 搜索框的无障碍名称（调用方没有可见 label 时用） */
+  ariaLabel?: string;
   /** 已选为空时的占位文案 */
   emptyHint?: string;
   /** 已选 chip 文案（默认就是 scope 名） */
@@ -68,6 +70,7 @@ export function ScopeMultiPicker({
   value,
   onChange,
   placeholder = '搜索并添加知识库…',
+  ariaLabel,
   emptyHint = '还没有选择知识库',
   chipLabel,
   chipClassName,
@@ -275,6 +278,7 @@ export function ScopeMultiPicker({
           className="sp-picker__input"
           value={inputValue}
           placeholder={single && selectedName ? '' : placeholder}
+          aria-label={ariaLabel}
           role="combobox"
           aria-expanded={open}
           aria-controls={listboxId}

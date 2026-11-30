@@ -8,7 +8,7 @@
  * 前端预校验仅用于即时反馈。导入导出按钮保留位置，S-05 上线后接线。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   ChatApiError,
@@ -27,10 +27,30 @@ import type {
   RulesListView,
   RulesMetaView,
 } from '@/api/chatContract';
+import type { ScopeInfo } from '@/api/mcpClient';
+import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
 
 import '@/styles/ai-rules.css';
 
 type ExpiryChoice = 'permanent' | '1' | '7' | '30' | 'custom';
+
+type ScopeKind = 'kb' | 'view' | 'orphan';
+
+/**
+ * 规则页的候选有三种来源：物理库、视图、已删除库（只剩孤儿规则）。
+ * ScopeMultiPicker 只消费 `scope` 与调用方注入的徽标；其余字段是共享 ScopeInfo
+ * 的类型要求，不参与规则页判断（可写性由服务端门禁与 canWrite 决定）。
+ */
+function ruleScopeEntry(scope: string, kind: ScopeKind): ScopeInfo {
+  return {
+    scope,
+    kb: kind === 'kb',
+    vector: false,
+    registered: kind !== 'orphan',
+    wikiCount: 0,
+    ftsOnlyDocCount: 0,
+  };
+}
 
 interface FormState {
   id?: string;
@@ -122,6 +142,24 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     includeAi: false,
   });
   const [ioBusy, setIoBusy] = useState(false);
+
+  /** scope 候选：物理库 → 视图 → 孤儿规则所属库；同名以先出现者为准 */
+  const ruleScopeKinds = useMemo(() => {
+    const kinds = new Map<string, ScopeKind>();
+    for (const s of meta?.scopes ?? []) kinds.set(s, 'kb');
+    for (const v of Object.keys(meta?.views ?? {})) {
+      if (!kinds.has(v)) kinds.set(v, 'view');
+    }
+    for (const o of meta?.orphans ?? []) {
+      if (!kinds.has(o.scope)) kinds.set(o.scope, 'orphan');
+    }
+    return kinds;
+  }, [meta]);
+
+  const ruleScopeOptions = useMemo<ScopeInfo[]>(
+    () => [...ruleScopeKinds].map(([name, kind]) => ruleScopeEntry(name, kind)),
+    [ruleScopeKinds],
+  );
 
   const flash = useCallback((msg: string): void => {
     setNotice(msg);
@@ -352,27 +390,41 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
   };
 
 
-  const scopeSelect = (
-    <select
-      className="ai-rules__select"
-      aria-label="规则所属知识库"
-      value={scope}
-      onChange={(e) => setScope(e.target.value)}
-    >
-      <optgroup label="知识库">
-        {(meta?.scopes ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
-      </optgroup>
-      {meta && Object.keys(meta.views).length > 0 && (
-        <optgroup label="视图">
-          {Object.keys(meta.views).map((s) => <option key={s} value={s}>{s}（视图）</option>)}
-        </optgroup>
-      )}
-      {meta && meta.orphans.length > 0 && (
-        <optgroup label="已不存在的库">
-          {meta.orphans.map((o) => <option key={o.scope} value={o.scope}>{o.scope}（库不存在）</option>)}
-        </optgroup>
-      )}
-    </select>
+  /**
+   * 作用域选择器与「AI 分析 → 按 scope 映射」共用 ScopeMultiPicker 单选模式：
+   * 原生 select 的宽度由最长 option 撑开、容器窄时不收缩（长库名会溢出/截断），
+   * 也没有搜索与视图 / 孤儿库状态。这里用徽标补回原先 optgroup 表达的状态。
+   */
+  const scopeOptionMeta = (info: ScopeInfo): JSX.Element | null => {
+    const kind = ruleScopeKinds.get(info.scope);
+    if (kind === 'view') return <span className="sp-tag">视图</span>;
+    if (kind === 'orphan') return <span className="sp-tag sp-tag--dim-mismatch">库不存在</span>;
+    return null;
+  };
+
+  const scopeOptionTitle = (info: ScopeInfo): string | undefined => {
+    const kind = ruleScopeKinds.get(info.scope);
+    if (kind === 'view') {
+      const members = meta?.views[info.scope] ?? [];
+      return `视图（只读聚合）：${members.join(' + ') || '无成员'}；规则取成员并集，不能直接写入`;
+    }
+    if (kind === 'orphan') return '知识库已删除：规则保留但不再生效，可删除';
+    return undefined;
+  };
+
+  const scopePicker = (
+    <ScopeMultiPicker
+      single
+      scopes={ruleScopeOptions}
+      value={scope ? [scope] : []}
+      onChange={(next) => setScope(next[0] ?? '')}
+      ariaLabel="规则所属知识库"
+      placeholder="搜索并选择知识库或视图…"
+      emptyHint="未选择作用域"
+      maxWidth="min(320px, 100%)"
+      optionMeta={scopeOptionMeta}
+      optionTitle={scopeOptionTitle}
+    />
   );
 
   const counter = isView
@@ -439,8 +491,8 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
 
       <div className="ai-rules__card">
         <div className="ai-rules__scope-row">
-          <label className="ai-rules__scope-label" htmlFor="ai-rules-scope">作用域</label>
-          {scopeSelect}
+          <span className="ai-rules__scope-label">作用域</span>
+          {scopePicker}
           <span className="ai-rules__counter">{counter}</span>
         </div>
       </div>

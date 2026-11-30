@@ -32,6 +32,11 @@
 .ai-rules__banner.is-danger { background: var(--ki-color-danger-soft); color: var(--ki-color-danger-ink); }
 
 .ai-rules__scope-row { display: flex; align-items: center; gap: var(--ki-space-2, 8px); flex-wrap: wrap; }
+/*
+ * 作用域选择器复用 ScopeMultiPicker（AI 分析同款）：窄屏收缩、宽屏封顶。
+ * 原生 select 的宽度会被最长库名撑开且不收缩，长库名会把整行顶出卡片。
+ */
+.ai-rules__scope-row .sp-picker { flex: 1 1 220px; min-width: 0; }
 .ai-rules__scope-label { font-size: var(--ki-font-size-sm, 12px); font-weight: 600; color: var(--ki-color-text-muted); }
 .ai-rules__select {
   height: 32px;
