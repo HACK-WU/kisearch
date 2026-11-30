@@ -18,6 +18,7 @@ import { streamChat } from '../chat/llm-client.js';
 import { GROUNDED_OUTPUT_SPEC, runGroundedRecall } from '../recall/run-recall.js';
 import { buildScopeNote, toolCallBudgetNote } from '../recall/recall-prompt.js';
 import { buildRulesBlock, loadRulesForScopes, maybeGcRules } from '../rules/index.js';
+import { expandViewScopes } from '../scope-view.js';
 import { makeRecallToolRunner, makeScopeResolver } from '../recall/tool-runner.js';
 import { readAllGroupCaches } from '../group-cache.js';
 import { loadConfig, type KiConfig } from '../config.js';
@@ -151,11 +152,14 @@ export async function runDeepFindCore(args: DeepFindCoreArgs): Promise<DeepFindR
   /*
    * S-02：页面「AI 查找」与 ki_recall 同一份规则段。
    * 页面调用没有只读 Token 语义，读后可直接触发异步 GC。
+   * 2026-11-30：规则按物理库存放，`args.targets` 可能含视图名 —— 先展开成成员库，
+   * 否则配了视图时整段规则都取不到。
    */
   let rulesBlock = '';
   try {
-    rulesBlock = buildRulesBlock(loadRulesForScopes(config, args.targets));
-    maybeGcRules(config, args.targets);
+    const ruleScopes = expandViewScopes(config, args.targets);
+    rulesBlock = buildRulesBlock(loadRulesForScopes(config, ruleScopes));
+    maybeGcRules(config, ruleScopes);
   } catch {
     rulesBlock = '';
   }

@@ -5,16 +5,23 @@
  * 运行：node scripts/run-tests.mjs test/search-rules.test.ts
  */
 
-import { after, describe, it } from 'node:test';
+import { after, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import type { KiConfig } from '../src/lib/config.js';
-import { buildSearchRulesPayload } from '../src/lib/mcp-tools/search.js';
+import { buildRulesPayload, scopesFromSearchResult } from '../src/lib/mcp-tools/rules-payload.js';
 import { buildRecallSystemPrompt, type RecallRuntimeCfg } from '../src/lib/recall/recall-prompt.js';
 import { createHumanRule } from '../src/lib/rules/lifecycle.js';
+import {
+  RULES_RETURN_STALE_MS,
+  markToolsCalled,
+  resetRulesReturnPolicy,
+  shouldReturnRules,
+} from '../src/lib/rules/return-policy.js';
+import { expandViewMembers } from '../src/lib/scope-view.js';
 import { buildRulesBlock } from '../src/lib/rules/index.js';
 
 const dirs: string[] = [];
@@ -30,7 +37,7 @@ after(() => {
 });
 
 describe('S-02 读取面', () => {
-  it('ki_search rules：有规则时返回文本/计数；关闭或无 scope 时 undefined', () => {
+  it('ki_search rules：有规则时返回文本/计数；空 scope 时 undefined', () => {
     const config = makeConfig();
     createHumanRule(config, {
       scope: 'deployment',
@@ -39,15 +46,14 @@ describe('S-02 读取面', () => {
       createdBy: 'user:1',
     });
 
-    const on = buildSearchRulesPayload(config, ['deployment'], true);
+    const on = buildRulesPayload(config, ['deployment']);
     assert.ok(on);
     assert.equal(on!.count, 1);
     assert.equal(on!.truncated, 0);
     assert.match(on!.text, /查部署问题优先/);
     assert.match(on!.text, /供你调整检索行为/);
 
-    assert.equal(buildSearchRulesPayload(config, ['deployment'], false), undefined);
-    assert.equal(buildSearchRulesPayload(config, [], true), undefined);
+    assert.equal(buildRulesPayload(config, []), undefined);
   });
 
   it('external 与 internal 的 framing 不同', () => {
@@ -108,5 +114,71 @@ describe('S-02 读取面', () => {
     };
     const prompt = buildRecallSystemPrompt(cfg);
     assert.doesNotMatch(prompt, /## 项目规则/);
+  });
+});
+
+describe('规则随响应返回的 10 分钟兜底（return-policy）', () => {
+  beforeEach(() => resetRulesReturnPolicy());
+
+  it('无记录 → 视为已过期，显式 false 也返回', () => {
+    assert.equal(shouldReturnRules(['a'], false, 1_000), true);
+    assert.equal(shouldReturnRules(['a'], true, 1_000), true);
+  });
+
+  it('恰好 10 分钟不算「超过」；10 分钟内按开关', () => {
+    markToolsCalled(['a'], 1_000);
+    assert.equal(shouldReturnRules(['a'], false, 1_000 + RULES_RETURN_STALE_MS), false);
+    assert.equal(shouldReturnRules(['a'], true, 1_000 + 1), true);
+  });
+
+  it('超过 10 分钟 → 忽略开关自动返回', () => {
+    markToolsCalled(['a'], 1_000);
+    assert.equal(shouldReturnRules(['a'], false, 1_000 + RULES_RETURN_STALE_MS + 1), true);
+  });
+
+  it('多 scope：任一过期即返回全部', () => {
+    markToolsCalled(['a', 'b'], 1_000);
+    markToolsCalled(['b'], 1_000 + RULES_RETURN_STALE_MS);
+    assert.equal(shouldReturnRules(['a', 'b'], false, 1_000 + RULES_RETURN_STALE_MS + 1), true);
+  });
+
+  it('成功调用即刷新（即使本次没返回规则）', () => {
+    markToolsCalled(['a'], 1_000);
+    assert.equal(shouldReturnRules(['a'], false, 1_000 + RULES_RETURN_STALE_MS + 1), true);
+    markToolsCalled(['a'], 1_000 + RULES_RETURN_STALE_MS + 1);
+    assert.equal(shouldReturnRules(['a'], false, 1_000 + RULES_RETURN_STALE_MS + 2), false);
+  });
+
+  it('空 scope → 永不返回（显式 true 也不行）', () => {
+    assert.equal(shouldReturnRules([], true, 1_000), false);
+  });
+});
+
+describe('expandViewMembers（规则按物理库加载）', () => {
+  it('视图展开为成员库并去重；非视图原样保留', () => {
+    const views = { v: { members: ['a', 'b'] } } as unknown as Parameters<typeof expandViewMembers>[0];
+    assert.deepEqual(expandViewMembers(views, ['v', 'c', 'a']), ['a', 'b', 'c']);
+  });
+
+  it('空成员视图按原名保留（不静默丢弃）', () => {
+    const views = { empty: { members: [] } } as unknown as Parameters<typeof expandViewMembers>[0];
+    assert.deepEqual(expandViewMembers(views, ['empty']), ['empty']);
+  });
+});
+
+describe('scopesFromSearchResult（单库响应没有 scopes 字段）', () => {
+  it('单库：回退到 scope', () => {
+    assert.deepEqual(scopesFromSearchResult({ ok: true, scope: 'kb-a' }), ['kb-a']);
+  });
+
+  it('多库 / 视图：优先用 scopes', () => {
+    assert.deepEqual(
+      scopesFromSearchResult({ ok: true, scope: 'kb-a,kb-b', scopes: ['kb-a', 'kb-b'] }),
+      ['kb-a', 'kb-b'],
+    );
+  });
+
+  it('都没有 → 空数组（不返回规则）', () => {
+    assert.deepEqual(scopesFromSearchResult({ ok: true }), []);
   });
 });

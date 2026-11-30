@@ -12,7 +12,7 @@
  * 运行：npx jiti test/recall-tool.test.ts
  */
 
-import { describe, it } from 'node:test';
+import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +24,8 @@ import { RECALL_TOOL_CODES } from '../src/lib/recall/codes.js';
 import { makeRecallToolRunner } from '../src/lib/recall/tool-runner.js';
 import { executeRecall, resolveRecallSection, type RecallArgs, type RecallToolDeps } from '../src/lib/mcp-tools/recall.js';
 import type { KiConfig } from '../src/lib/config.js';
+import { createHumanRule } from '../src/lib/rules/lifecycle.js';
+import { resetRulesReturnPolicy } from '../src/lib/rules/return-policy.js';
 import type { RecallRuntimeCfg, RecallToolOutcome } from '../src/lib/recall/run-recall.js';
 
 const RECALL_CFG: RecallRuntimeCfg = {
@@ -437,5 +439,49 @@ describe('⑦ scope 自选：默认范围 + 逐次校验 + 视图展开', () => 
     const payload = JSON.parse(r.text) as { scopes: string[]; views: Array<{ name: string; members: string[] }> };
     assert.deepEqual(payload.scopes, ['kb-a', 'kb-b', 'kb-c']);
     assert.equal(payload.views[0]?.name, 'team-view');
+  });
+});
+
+/**
+ * ⑦ 规则随响应返回（2026-11-30 拍板）
+ *
+ * 口径：`include_rules` 默认 false；同一 scope 距上次任一工具成功调用 >10 分钟
+ * （或从无记录）时自动返回一次。首次调用因此会带规则，随后 10 分钟内默认不带。
+ */
+describe('⑦ 规则随响应返回（默认关 + 10 分钟兜底）', () => {
+  beforeEach(() => resetRulesReturnPolicy());
+
+  function rulesConfig(): KiConfig {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-recall-rules-'));
+    const cfg = {
+      dataDir: dir,
+      chatDir: dir,
+      llm: { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'k', model: 'm', kbDisclosureAck: true, supportsTools: true },
+    } as KiConfig;
+    createHumanRule(cfg, {
+      scope: 'kb-a',
+      text: '查部署问题优先「部署运维」组',
+      expiresAt: null,
+      createdBy: 'user:1',
+    });
+    return cfg;
+  }
+
+  const emptyResult = { summary: '没有相关文档。', candidates: [], uncertainties: [], needMore: [] };
+
+  it('首次自动返回 → 10 分钟内默认不带 → 显式开启再带', async () => {
+    const deps = baseDeps({ kiConfig: rulesConfig(), stream: finalOnlyStream(emptyResult) });
+
+    const first = parse(await executeRecall(ARGS, deps));
+    assert.equal(first.ok, true);
+    assert.match(String((first.rules as Record<string, unknown> | undefined)?.text), /查部署问题优先/);
+
+    const second = parse(await executeRecall(ARGS, deps));
+    assert.equal(second.ok, true);
+    assert.equal(second.rules, undefined, '10 分钟内默认不带规则');
+
+    const third = parse(await executeRecall({ ...ARGS, include_rules: true }, deps));
+    assert.equal(third.ok, true);
+    assert.match(String((third.rules as Record<string, unknown> | undefined)?.text), /查部署问题优先/);
   });
 });

@@ -546,6 +546,8 @@ async function runRecallPrefetch(args: {
             kiConfig: args.cfg,
             principalKey: 'analysis',
             signal: args.signal,
+            // 程序化预取不是 MCP 工具调用：不占用「10 分钟规则窗口」，也不附带规则文本
+            markRulesWindow: false,
             // 2026-11-25：授权集必须透传 —— 预取的「模型自选 scope」按它鉴权，
             // 不传会被当成"不限权"，模型可跨出调用方授权范围
             ...(Object.prototype.hasOwnProperty.call(args, 'authScopes')

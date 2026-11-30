@@ -23,6 +23,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { loadConfig } from '../config.js';
 import { buildRulesBlock, loadRulesForScopes, maybeGcRules } from '../rules/index.js';
+import { markToolsCalled, shouldReturnRules } from '../rules/return-policy.js';
+import { buildRulesPayload, type RulesPayload } from './rules-payload.js';
 import { executeScopeList } from '../../scope.js';
 import { readViews } from '../scope-view.js';
 import { listTokens, tokenLabel } from '../mcp-token.js';
@@ -79,7 +81,11 @@ function failResult(
 }
 
 /** 成功形状：与其它工具一致（`content[0].text` 是 JSON 字符串） */
-function okResult(result: AskResult, scope: string): { content: Array<{ type: 'text'; text: string }> } {
+function okResult(
+  result: AskResult,
+  scope: string,
+  rules?: RulesPayload,
+): { content: Array<{ type: 'text'; text: string }> } {
   const payload = {
     ok: true,
     scope,
@@ -95,6 +101,7 @@ function okResult(result: AskResult, scope: string): { content: Array<{ type: 't
     elapsedMs: result.elapsedMs,
     truncated: result.truncated,
     ...(result.truncatedReason ? { truncatedReason: result.truncatedReason } : {}),
+    ...(rules ? { rules } : {}),
     ...(result.degraded ? { degraded: result.degraded } : {}),
   };
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
@@ -113,7 +120,9 @@ const TOOL_DESCRIPTION = '用 ki 的知识库回答问题：多轮检索后合�
   + '**用户提问时优先调用**（为什么 / 怎么做 / 是什么 / 有没有做过 / 上次怎么定）：先拿库里的既有结论与背景，再结合代码回答。'
   + '分工：本工具面向「用户的问题」，`ki_recall` 面向「你要做的任务」（该读哪几篇文档）。'
   + '追问把上次返回的 `contextId` 作为 `context_id` 传回（10 分钟有效）；有前提用 `background` 传 2~3 句。'
-  + '要原始片段（含整段日志 / 代码）用 `ki_search`。单次 5~30 秒，超 45 秒返回部分答案（truncated=true）。';
+  + '要原始片段（含整段日志 / 代码）用 `ki_search`。单次 5~30 秒，超 45 秒返回部分答案（truncated=true）。'
+  + '默认不在返回里附带项目规则：若本会话还没拿到过该库规则，首次调用请把 `include_rules` 设为 true'
+  + '（同一知识库静默超过 10 分钟后会自动返回一次）。';
 
 /**
  * 注册 `ki_ask`。
@@ -140,6 +149,10 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
         '续接上一次问答：传回它返回的 contextId。缺省（推荐）＝每次全新问答。'
         + '有效期 10 分钟（滑动：每次交互顺延）；过期/不存在/非本人会明确报错，不会静默新开。'
         + '⚠️ 只在真正追问时传 —— 无关问题传了会把两件事串成一轮对话。',
+      ),
+      include_rules: z.boolean().optional().default(false).describe(
+        '是否在答案旁附带该库的项目规则文本（默认 false）。本会话首次调用 / 从未获取过规则时请设为 true；'
+        + '同一知识库距上次调用超过 10 分钟时服务端会自动返回一次，无需手动开启',
       ),
     },
     async (args) => {
@@ -280,7 +293,14 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
           const err = result.error ?? { code: 'ASK_INTERNAL', message: '问答失败（无错误详情）', retryable: true };
           return failResult(err.code, err.message, err.retryable);
         }
-        return okResult(result, scope);
+        /*
+         * S-02 / 2026-11-30：规则默认不返回；显式 include_rules 或静默 >10 分钟时补一次。
+         * 判定先于计时刷新；只有成功问答才刷新（失败不压补发窗口）。
+         */
+        const include = shouldReturnRules([scope], args.include_rules === true);
+        markToolsCalled([scope]);
+        const rules = include ? buildRulesPayload(config, [scope]) : undefined;
+        return okResult(result, scope, rules);
       } catch (err) {
         const timedOut = err instanceof ToolTimeoutError;
         const code = timedOut ? 'ASK_TIMEOUT' : 'ASK_INTERNAL';

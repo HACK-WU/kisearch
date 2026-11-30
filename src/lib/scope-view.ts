@@ -289,6 +289,37 @@ export function readViews(config: KiConfig): Record<string, ViewConfig> {
   return readViewsDetailed(config).views;
 }
 
+/**
+ * 把「库名 / 视图名」展开成物理库名（去重，保持首次出现顺序）。
+ *
+ * 视图 → 成员库；非视图原样保留。纯函数：视图表由调用方传入。
+ * 用途：规则按物理库存放，加载前必须先把视图展开，否则视图名下取不到规则。
+ */
+export function expandViewMembers(
+  views: Record<string, ViewConfig>,
+  names: readonly string[],
+): string[] {
+  const out = new Set<string>();
+  for (const name of names) {
+    const members = views[name]?.members;
+    if (members && members.length > 0) for (const m of members) out.add(m);
+    else out.add(name);
+  }
+  return [...out];
+}
+
+/**
+ * 便捷版：读当前配置的视图表后展开；视图表损坏时退化为「全部按物理库」。
+ * 只读场景（如加载规则）用，不做存在性/权限校验。
+ */
+export function expandViewScopes(config: KiConfig, names: readonly string[]): string[] {
+  try {
+    return expandViewMembers(readViews(config), names);
+  } catch {
+    return [...new Set(names)];
+  }
+}
+
 // ─── 写 ──────────────────────────────────────────────────
 
 function sleepSync(ms: number): void {

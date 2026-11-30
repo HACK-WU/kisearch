@@ -124,7 +124,7 @@ import {
   type PromptConfig,
 } from './prompt-config.js';
 import { listRegisteredDataSourceRecords } from '../datasource.js';
-import { readViews } from '../scope-view.js';
+import { readViews, expandViewScopes } from '../scope-view.js';
 import {
   AI_SOFT_CAP,
   MAX_INJECT_CHARS,
@@ -132,8 +132,10 @@ import {
   RulesError,
   applyImport,
   buildExportPackage,
+  buildRulesBlock,
   createHumanRule,
   deleteRule,
+  loadRulesForScopes,
   planImport,
   promoteAiRule,
   readRules,
@@ -1930,6 +1932,7 @@ export async function handleConversationMessages(req: IncomingMessage, res: Serv
 
   await runGeneration(req, res, {
     scope: hit.scope,
+    config: snapshotConfig(ctx),
     convId: id,
     userText: text,
     mode: 'append-user',
@@ -1962,6 +1965,7 @@ export async function handleConversationRegenerate(req: IncomingMessage, res: Se
 
   await runGeneration(req, res, {
     scope: hit.scope,
+    config: snapshotConfig(ctx),
     convId: id,
     userText: lastUser.content,
     mode: 'regenerate',
@@ -2002,6 +2006,7 @@ export async function handleMessageEdit(req: IncomingMessage, res: ServerRespons
 
   await runGeneration(req, res, {
     scope: hit.scope,
+    config: snapshotConfig(ctx),
     convId: id,
     userText: text,
     mode: 'edit',
@@ -2015,6 +2020,8 @@ export async function handleMessageEdit(req: IncomingMessage, res: ServerRespons
 /** 生成参数（三个生成类接口共用） */
 interface GenerationSpec {
   scope: string;
+  /** 当前配置快照（规则注入按它读视图表 / 数据目录；缺省回退 loadConfig） */
+  config?: KiConfig;
   /** 当前 principal 能力；缺省 = 不过滤（兼容旧调用方/测试） */
   capabilities?: ReadonlySet<Capability>;
   convId: string;
@@ -2219,11 +2226,31 @@ async function runGeneration(
     // （否则「重新生成」会静默丢掉用户此前指定过的上下文）
     const effectiveRefs =
       spec.refs && spec.refs.length > 0 ? spec.refs : convAfterPrep.messages.at(-1)?.refs;
+    /*
+     * S-02 / 2026-11-30：页面「AI 对话」每轮注入项目规则。
+     * 为什么不能套 MCP 的「默认关 + 10 分钟」：服务端每轮重建 system prompt，
+     * 历史只重放 user / assistant（`tool-loop::buildUpstreamMessages`），
+     * 跳过的轮次模型就真的看不到规则。
+     * 规则按物理库存放：视图先展开成成员库；读规则不触发 GC（读路径不写配置）。
+     */
+    let chatRulesBlock = '';
+    try {
+      const rulesConfig = spec.config ?? loadConfig();
+      chatRulesBlock = buildRulesBlock(
+        loadRulesForScopes(rulesConfig, expandViewScopes(rulesConfig, [scope])),
+      );
+    } catch {
+      chatRulesBlock = '';
+    }
+    const convSystemPrompt = [chatRulesBlock, convAfterPrep.systemPrompt]
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+      .join('\n\n');
+
     const events = runToolLoop({
       scope,
       conv: convAfterPrep,
       userText,
-      convSystemPrompt: convAfterPrep.systemPrompt,
+      convSystemPrompt,
       refs: effectiveRefs,
       // `/` 点名（2026-11-12）：只影响本轮 system 组，不落 loadedSkillIds
       ...(forcedSkillIds.length > 0 ? { forcedSkillIds } : {}),

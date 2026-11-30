@@ -43,6 +43,8 @@ import {
 } from '../recall/recall-prompt.js';
 import { resolveRecallTargets } from '../recall/targets.js';
 import { buildRulesBlock, loadRulesForScopes, maybeGcRules } from '../rules/index.js';
+import { markToolsCalled, shouldReturnRules } from '../rules/return-policy.js';
+import { buildRulesPayload, type RulesPayload } from './rules-payload.js';
 import {
   DEFAULT_LIMIT,
   EXCLUDE_MAX,
@@ -61,7 +63,9 @@ import { ToolTimeoutError, withTimeout } from './util.js';
 const TOOL_DESCRIPTION = '拿到新任务 / 需求 / bug、还不知道该读哪些文档时调用：给一段任务描述 + '
   + '必填的 `scope`（库名或知识视图，可多个），由 ki 自己的模型读正文判断后返回'
   + '「该先读哪几篇 + 为什么 + 整体结论 + 判断不了的点」。'
-  + '调用时会自动加载该库的项目规则（人工规则 + AI 规则）；'
+  + '内部会加载该库的项目规则（人工规则 + AI 规则），但默认不把规则文本放进返回：'
+  + '若本会话还没拿到过该库规则，首次调用请把 `include_rules` 设为 true'
+  + '（同一知识库静默超过 10 分钟后会自动返回一次）；'
   + '工具不会替你挑库：不知道有哪些库就先调 `ki_scope_list` / `ki_view_list`，漏传会直接报错并回可用清单。'
   + '`scope` 只是**默认检索范围**：内部模型可按问题需要换库 / 换视图（每次调用都可不同，受授权范围限制），'
   + '实际用过的范围见返回的 `scopesUsed`。'
@@ -78,6 +82,8 @@ export interface RecallArgs {
   hints?: unknown;
   exclude?: unknown;
   limit?: unknown;
+  /** 是否随响应返回规则文本（默认 false；静默 >10 分钟时服务端自动返回） */
+  include_rules?: unknown;
 }
 
 export interface RecallToolDeps {
@@ -94,6 +100,12 @@ export interface RecallToolDeps {
   principalKey?: string;
   /** 只读 Token：只做规则过滤，不触发异步 GC（S-02） */
   readOnly?: boolean;
+  /**
+   * 是否把本次调用计入「10 分钟规则窗口」（默认 true）。
+   * 程序化预取（事件 AI 分析）传 `false`：它不是 MCP 工具调用，不该压制
+   * 真实客户端的自动补发；同时也不在响应里附带规则。
+   */
+  markRulesWindow?: boolean;
   /**
    * 取消信号（2026-11-19）：事件 AI 分析在开场预取时传入，用户点「停止」即中断，
    * 不让一次没人要的预取继续烧模型调用。
@@ -128,6 +140,8 @@ export interface RecallToolOk {
    * 与 `targets`（调用方传入的默认范围）分开：模型可自选，两者不一致时以这里为准。
    */
   scopesUsed: string[];
+  /** 随响应返回的规则文本（默认缺省；显式开启或静默 >10 分钟时出现） */
+  rules?: RulesPayload;
   partial?: boolean;
   durationMs: number;
 }
@@ -222,6 +236,7 @@ export async function executeRecall(
   const limit = typeof args.limit === 'number' && Number.isInteger(args.limit)
     ? Math.min(MAX_LIMIT, Math.max(1, args.limit))
     : DEFAULT_LIMIT;
+  const includeRules = args.include_rules === true;
 
   // ── ② scope 必填（漏传回可用清单，一次自愈）──
   const scope = normalizeScopeInput(args.scope);
@@ -447,6 +462,16 @@ export async function executeRecall(
   }
 
   // ── ⑦ 装配 + 审计 ──
+  /*
+   * S-02 / 2026-11-30：规则默认不返回；显式 include_rules 或静默 >10 分钟时补一次。
+   * 判定必须先于 `markToolsCalled`（否则本次会被自己刷成「新鲜」）。
+   * 计时只记**已鉴权的物理目标**：模型中途换库产生的规则，靠它自己的 ki_search 拿。
+   */
+  const trackWindow = deps.markRulesWindow !== false;
+  const includeRulesNow = trackWindow && shouldReturnRules(pre.physicalTargets, includeRules, nowFn());
+  if (trackWindow) markToolsCalled(pre.physicalTargets, nowFn());
+  const rules = includeRulesNow ? buildRulesPayload(config, pre.physicalTargets) : undefined;
+
   const payload: RecallToolOk = {
     ok: true,
     targets: pre.targets,
@@ -460,6 +485,7 @@ export async function executeRecall(
     rounds: result.rounds,
     // 模型可能自己换过库：如实回显「实际查了哪些」，与入参 targets 分开
     scopesUsed: result.scopesUsed,
+    ...(rules ? { rules } : {}),
     ...(result.partial ? { partial: true } : {}),
     durationMs: nowFn() - started,
   };
@@ -565,6 +591,9 @@ export function registerRecallTool(
       exclude: z.array(z.string().max(300)).max(EXCLUDE_MAX).optional()
         .describe('已读清单："scope::group::name" 或 "group::name"；再次调用时传入，避免重复推荐'),
       limit: z.number().int().min(1).max(MAX_LIMIT).optional().describe('候选条数上限，默认 8'),
+      include_rules: z.boolean().optional().default(false)
+        .describe('是否随响应返回该库的项目规则文本（默认 false）。本会话首次调用 / 从未获取过规则时请设为 true；'
+          + '同一知识库距上次调用超过 10 分钟时服务端会自动返回一次，无需手动开启'),
     },
     async (args) => executeRecall(args as RecallArgs, {
       principalKey,
