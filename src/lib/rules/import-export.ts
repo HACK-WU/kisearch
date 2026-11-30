@@ -63,7 +63,11 @@ interface HumanImport {
   createdAt: string;
 }
 
-const MAX_IMPORT_RULES = 500;
+/** 单包规则条数上限：导出/导入共用，保证“能导出就能导入” */
+export const MAX_PACKAGE_RULES = 5000;
+
+/** 单包 JSON 字节上限：导出/导入共用；导入 body 另留 64KB 余量 */
+export const MAX_PACKAGE_BYTES = 1024 * 1024;
 
 function newRuleId(): string {
   return `r_${crypto.randomBytes(4).toString('hex')}`;
@@ -116,12 +120,26 @@ export function buildExportPackage(
       createdAt: r.createdAt,
     }));
 
-  return {
+  if (rules.length > MAX_PACKAGE_RULES) {
+    throw new RulesError(
+      'RULES_EXPORT_TOO_LARGE',
+      `导出 ${rules.length} 条规则，超过单包 ${MAX_PACKAGE_RULES} 条上限；请按库导出`,
+    );
+  }
+
+  const pkg: ExportPackage = {
     version: RULES_FILE_VERSION,
     exportedAt: (opts.now ?? new Date()).toISOString(),
     generator: 'kisearch/ai-rules',
     rules,
   };
+  if (Buffer.byteLength(JSON.stringify(pkg, null, 2), 'utf8') > MAX_PACKAGE_BYTES) {
+    throw new RulesError(
+      'RULES_EXPORT_TOO_LARGE',
+      `导出文件超过 ${MAX_PACKAGE_BYTES} 字节上限；请减少范围或按库导出`,
+    );
+  }
+  return pkg;
 }
 
 /**
@@ -141,10 +159,10 @@ export function planImport(
     throw new RulesError('RULES_IMPORT_INVALID', `不支持的导入包版本：${String(raw.version)}`);
   }
   if (!Array.isArray(raw.rules)) throw new RulesError('RULES_IMPORT_INVALID', '导入包缺少 rules 数组');
-  if (raw.rules.length > MAX_IMPORT_RULES) {
+  if (raw.rules.length > MAX_PACKAGE_RULES) {
     throw new RulesError(
       'RULES_IMPORT_TOO_LARGE',
-      `导入包最多 ${MAX_IMPORT_RULES} 条规则，实际 ${raw.rules.length} 条`,
+      `导入包最多 ${MAX_PACKAGE_RULES} 条规则，实际 ${raw.rules.length} 条`,
     );
   }
   if (raw.rules.length === 0) throw new RulesError('RULES_IMPORT_EMPTY', '导入包没有规则');

@@ -92,7 +92,8 @@ export type RulesErrorCode =
   | 'RULES_IMPORT_INVALID'
   | 'RULES_IMPORT_TOO_LARGE'
   | 'RULES_IMPORT_QUOTA'
-  | 'RULES_IMPORT_EMPTY';
+  | 'RULES_IMPORT_EMPTY'
+  | 'RULES_EXPORT_TOO_LARGE';
 
 /**
  * 规则内核统一错误。

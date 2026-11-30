@@ -312,8 +312,12 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     try {
       const res = await importRules(importState.pkg, importState.mode, false);
       setModal(null);
-      const m = await getRulesMeta();
-      setMeta(m);
+      try {
+        const m = await getRulesMeta();
+        setMeta(m);
+      } catch {
+        /* meta 刷新是尽力而为：失败不能让「导入已成功」变成一条不可见错误 */
+      }
       await loadRules(scope);
       flash(`已导入 ${res.imported} 条规则`);
     } catch (err) {
@@ -563,7 +567,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
                   onChange={(e) => void onImportFile(e.target.files?.[0] ?? null)}
                 />
                 <div className="ai-rules__hint">
-                  {importState.fileName || '未选择文件'} · 文件 ≤1MB、≤500 条、单条 ≤200 字、每库 ≤2000 字
+                  {importState.fileName || '未选择文件'} · 文件 ≤1MB、≤5000 条、单条 ≤200 字、每库 ≤2000 字
                 </div>
               </div>
 
@@ -662,6 +666,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
                 {exportState.target === 'current'
                   ? `预计 ${(list?.rules ?? []).filter((r) => exportState.includeAi || r.source === 'human').length} 条`
                   : '全部库'}
+                {' · '}单包 ≤5000 条 / 1MB，超出请按库导出
               </div>
               {error && <div className="ai-rules__err">{error}</div>}
             </div>

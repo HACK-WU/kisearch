@@ -128,6 +128,7 @@ import { readViews } from '../scope-view.js';
 import {
   AI_SOFT_CAP,
   MAX_INJECT_CHARS,
+  MAX_PACKAGE_BYTES,
   RulesError,
   applyImport,
   buildExportPackage,
@@ -985,7 +986,7 @@ function mapRuleError(err: unknown): never {
   if (err instanceof RulesError) {
     const status = err.code === 'RULE_NOT_FOUND' ? 404
       : err.code === 'RULES_BUSY' ? 409
-        : err.code === 'RULES_IMPORT_TOO_LARGE' ? 413
+        : err.code === 'RULES_IMPORT_TOO_LARGE' || err.code === 'RULES_EXPORT_TOO_LARGE' ? 413
           : err.code === 'RULES_CORRUPT' || err.code === 'RULES_WRITE_FAILED' ? 500
             : 400;
     throw new ChatApiError(status, err.code, err.message);
@@ -1143,7 +1144,13 @@ async function handleRulesExport(res: ServerResponse, url: URL, ctx: ChatRouteCo
     throw new ChatApiError(403, 'FORBIDDEN', 'Forbidden: 只有全库权限可以导出全部规则');
   }
 
-  const pkg = buildExportPackage(config, { scopes, includeAi });
+  let pkg: ReturnType<typeof buildExportPackage>;
+  try {
+    pkg = buildExportPackage(config, { scopes, includeAi });
+  } catch (err) {
+    mapRuleError(err);
+    return;
+  }
   const safe = label.replace(/[^a-zA-Z0-9_-]/g, '_') || 'all';
   const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   res.writeHead(200, {
@@ -1162,7 +1169,7 @@ async function handleRulesImport(
 
   let body: Record<string, unknown>;
   try {
-    const raw = await readJsonBody(req, 1024 * 1024 + 64 * 1024);
+    const raw = await readJsonBody(req, MAX_PACKAGE_BYTES + 64 * 1024);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('body 必须是 JSON 对象');
     body = raw as Record<string, unknown>;
   } catch (err) {

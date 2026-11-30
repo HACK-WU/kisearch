@@ -42,7 +42,13 @@ export {
 
 export { buildRulesBlock } from './block.js';
 
-export { applyImport, buildExportPackage, planImport } from './import-export.js';
+export {
+  applyImport,
+  buildExportPackage,
+  planImport,
+  MAX_PACKAGE_BYTES,
+  MAX_PACKAGE_RULES,
+} from './import-export.js';
 export type {
   ExportPackage,
   ExportRule,

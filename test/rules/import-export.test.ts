@@ -15,11 +15,12 @@ import type { KiConfig } from '../../src/lib/config.js';
 import {
   applyImport,
   buildExportPackage,
+  MAX_PACKAGE_RULES,
   planImport,
 } from '../../src/lib/rules/import-export.js';
 import { addAiRule, createHumanRule } from '../../src/lib/rules/lifecycle.js';
-import { readRules } from '../../src/lib/rules/store.js';
-import { RulesError } from '../../src/lib/rules/types.js';
+import { readRules, withRulesLock, writeRules } from '../../src/lib/rules/store.js';
+import { RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
 
 let root = '';
 let config: KiConfig;
@@ -45,6 +46,10 @@ after(() => {
   delete process.env.KI_CONFIG_PATH;
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+function makeConfigWithChat(chat: string): KiConfig {
+  return { ...config, chatDir: path.join(root, chat) } as KiConfig;
+}
 
 function pkg(rules: unknown[]): unknown {
   return { version: 1, exportedAt: new Date().toISOString(), rules };
@@ -114,6 +119,43 @@ describe('S-05 导入导出', () => {
     assert.ok(rules.some((r) => r.id === alphaAi.rule.id), 'AI 规则不应被覆盖清掉');
   });
 
+  it('超过 500 条人工规则可导出并 round-trip 到新库', () => {
+    const source = makeConfigWithChat('chat-large-a');
+    const target = makeConfigWithChat('chat-large-b');
+    const rules = Array.from({ length: 600 }, (_, i) => item(
+      i % 2 === 0 ? 'alpha' : 'beta',
+      `r${i}`,
+    ));
+
+    assert.equal(applyImport(source, pkg(rules), 'merge').imported, 600);
+
+    const exported = buildExportPackage(source, { scopes: null, includeAi: false });
+    assert.equal(exported.rules.length, 600);
+
+    assert.equal(applyImport(target, exported, 'merge').imported, 600);
+    assert.equal(readRules(target).rules.length, 600);
+  });
+
+  it('导出超过单包条数上限时拒绝', () => {
+    const config = makeConfigWithChat('chat-export-large');
+    const rules: RuleRecord[] = Array.from({ length: MAX_PACKAGE_RULES + 1 }, (_, i) => ({
+      id: `r_export_${i}`,
+      scope: 'alpha',
+      text: `x${i}`,
+      source: 'human',
+      expiresAt: null,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      createdBy: 'user:test',
+    }));
+    withRulesLock(config, () => writeRules(config, { version: 1, rules }));
+
+    assert.throws(
+      () => buildExportPackage(config, { scopes: null, includeAi: false }),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULES_EXPORT_TOO_LARGE',
+    );
+  });
+
   it('配额 / 版本 / 条数 / 空包 / 超长文本', () => {
     const many = Array.from({ length: 11 }, (_, i) => item('beta', `${'规'.repeat(196)}${String(i).padStart(4, '0')}`));
     assert.throws(
@@ -130,7 +172,11 @@ describe('S-05 导入导出', () => {
       (err: unknown) => err instanceof RulesError && err.code === 'RULES_IMPORT_EMPTY',
     );
     assert.throws(
-      () => planImport(config, pkg(Array.from({ length: 501 }, () => item('beta', 'x'))), 'merge'),
+      () => planImport(
+        config,
+        pkg(Array.from({ length: MAX_PACKAGE_RULES + 1 }, () => item('beta', 'x'))),
+        'merge',
+      ),
       (err: unknown) => err instanceof RulesError && err.code === 'RULES_IMPORT_TOO_LARGE',
     );
     assert.throws(
