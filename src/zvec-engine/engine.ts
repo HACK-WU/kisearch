@@ -42,6 +42,7 @@ import type {
   HybridSearchReq,
   PersistedSchema,
   ProbeResult,
+  ScalarFieldDef,
   ScalarValue,
   SemanticSearchReq,
   VectorSearchReq,
@@ -76,6 +77,7 @@ export class ZvecEngine {
   private schema: PersistedSchema;
   private routerCtx: RouterContext;
   private allowedFields: ReadonlySet<string>;
+  private scalarFields: ScalarFieldDef[];
   private destroyed = false;
 
   private constructor(
@@ -94,6 +96,7 @@ export class ZvecEngine {
       dimension: schema.dimension,
     };
     this.allowedFields = buildAllowedFields(schema.scalarFields, schema.fts?.field);
+    this.scalarFields = schema.scalarFields;
   }
 
   // ─── 静态工厂 ───
@@ -299,8 +302,15 @@ export class ZvecEngine {
     }));
   }
 
+  /**
+   * 按 filter 枚举文档 ID。
+   *
+   * ⚠️ **静默截断**：结果最多 `limit` 条，且返回值**不含"是否被截断"信号**——
+   * 调用方无法分辨"总共就这么多"与"被截断了"。用于删除/清扫等**要求穷举**的场景时，
+   * 必须把 `limit` 设成高于预期命中数，或分批扫描直到结果数 < limit（当前无游标，只能靠调大 limit）。
+   */
   async listIds(filter?: Filter, limit: number = DEFAULT_LIST_IDS_LIMIT): Promise<string[]> {
-    const filterSql = filter ? compileFilter(filter, this.allowedFields) : undefined;
+    const filterSql = filter ? compileFilter(filter, this.allowedFields, this.scalarFields) : undefined;
     return this.proxy.send<string[]>('listIds', { filterSql, limit });
   }
 
@@ -783,7 +793,7 @@ export class ZvecEngine {
     this.assertReadable();
 
     // filter 编译（若带 filter，先编译好；router 输出 payload 后再注入 filterSql）
-    const filterSql = req.filter ? compileFilter(req.filter, this.allowedFields) : undefined;
+    const filterSql = req.filter ? compileFilter(req.filter, this.allowedFields, this.scalarFields) : undefined;
 
     const routed = routeSearch(req, this.routerCtx);
 

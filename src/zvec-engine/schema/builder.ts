@@ -33,6 +33,7 @@ const SCALAR_DATA_TYPE_MAP: Record<ScalarFieldDef['dataType'], ZVecDataType> = {
   DOUBLE: ZVecDataType.DOUBLE,
   UINT32: ZVecDataType.UINT32,
   UINT64: ZVecDataType.UINT64,
+  ARRAY_STRING: ZVecDataType.ARRAY_STRING,
 } as const;
 
 export function buildCollectionSchema(config: ZvecEngineConfig): ZVecCollectionSchema {

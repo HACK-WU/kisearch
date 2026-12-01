@@ -32,10 +32,18 @@ test('TC-REQ-01-19: 字符串值单引号转义（防注入）', () => {
   assert.ok(sql.includes("\\'"), `单引号应转义为 \'，got: ${sql}`);
 });
 
-test('TC-REQ-01-20: 反斜杠转义', () => {
+test('TC-REQ-01-20: 反斜杠不双写（引擎里反斜杠不是转义字符）', () => {
   const sql = compileFilter({ field: 'tag', op: '==', value: 'a\\b' }, allowed);
-  // a\b → a\\b（反斜杠翻倍）
-  assert.equal(sql, String.raw`tag = 'a\\b'`);
+  // a\b → a\b（原样，不做 \\ 双写——双写会让含反斜杠的值查不到）
+  assert.equal(sql, String.raw`tag = 'a\b'`);
+  assert.ok(!sql.includes('\\\\'), `反斜杠不应双写，got: ${sql}`);
+});
+
+test('TC-REQ-01-20b: 以反斜杠结尾的值无法表达 → InvalidFilterError', () => {
+  assert.throws(
+    () => compileFilter({ field: 'tag', op: '==', value: 'x\\' }, allowed),
+    InvalidFilterError,
+  );
 });
 
 test('TC-REQ-01-21: and/or 嵌套编译', () => {
@@ -53,8 +61,9 @@ test('TC-REQ-01-21: and/or 嵌套编译', () => {
 });
 
 test('TC-REQ-01-22: 嵌套过深 → InvalidFilterError', () => {
-  let deep = { not: { field: 'tag', op: '==', value: 'A' } };
-  for (let i = 0; i < 33; i++) deep = { not: deep };
+  // 通用 { not } 已删除（引擎不支持前缀式否定），改由 and 嵌套构造等价的深度层级
+  let deep = { field: 'tag', op: '==', value: 'A' };
+  for (let i = 0; i < 33; i++) deep = { and: [deep] };
   assert.throws(() => compileFilter(deep, allowed), InvalidFilterError);
 });
 
@@ -84,9 +93,10 @@ test('TC-REQ-01-60: boolean 值渲染为 true/false', () => {
   assert.equal(compileFilter({ field: 'flag', op: '!=', value: false }, allowed), 'flag != false');
 });
 
-test('TC-REQ-01-60: not 子句正常路径', () => {
-  const sql = compileFilter({ not: { field: 'tag', op: '==', value: 'A' } }, allowed);
-  assert.equal(sql, "NOT (tag = 'A')");
+test('TC-REQ-01-60: not 已从类型删除，运行期不再产出前缀式 NOT', () => {
+  // 引擎只认后缀式否定（x NOT CONTAIN_ANY (...)），前缀式 NOT (...) 对任何字段都是解析错误。
+  // 该分支已删除，传入 { not } 不再被识别为否定节点（落到叶子分支后因缺 field/op 而失败）。
+  assert.throws(() => compileFilter({ not: { field: 'tag', op: '==', value: 'A' } }, allowed));
 });
 
 test('TC-REQ-01-60: 数字值原样输出（整数/浮点/负数）', () => {

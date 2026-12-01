@@ -16,13 +16,20 @@ import type { VectorizationStopReason } from './errors.js';
 
 // ─── 基础标量 ───
 
-export type ScalarValue = string | number | boolean;
+/**
+ * 字段值：单值标量，或字符串数组（仅 `ARRAY_STRING` 字段使用）。
+ *
+ * 数组只承载多值标签（`tags: ['api','decision']`），不参与 `==` / `>` 等标量比较——
+ * 数组的匹配走 `contain_any` / `contain_all` / `not_contain_any`（见 `Filter`）。
+ */
+export type ScalarValue = string | number | boolean | string[];
 
 // ─── Schema（S-01 §4b） ───
 
 export interface ScalarFieldDef {
   name: string;
-  dataType: 'STRING' | 'BOOL' | 'INT32' | 'INT64' | 'FLOAT' | 'DOUBLE' | 'UINT32' | 'UINT64';
+  dataType: 'STRING' | 'BOOL' | 'INT32' | 'INT64' | 'FLOAT' | 'DOUBLE' | 'UINT32' | 'UINT64'
+    | 'ARRAY_STRING';
   indexed?: boolean;
 }
 
@@ -92,11 +99,22 @@ export interface Doc {
 
 // ─── Filter（S-02 §4b） ───
 
+/**
+ * 结构化过滤条件。
+ *
+ * 标量字段用 `==` `!=` `>` `<` `>=` `<=`；`ARRAY_STRING` 字段用包含式操作符：
+ *   - `contain_any`      含其中任一值
+ *   - `contain_all`      同时含全部值
+ *   - `not_contain_any`  一个都不含
+ *
+ * 不提供通用 `{ not }` —— zvec 只认后缀式否定（`x NOT CONTAIN_ANY (...)`），
+ * 前缀式 `NOT (...)` 对任何字段类型都是解析错误。标量取反用 `!=`。
+ */
 export type Filter =
   | { field: string; op: '==' | '!=' | '>' | '<' | '>=' | '<='; value: ScalarValue }
+  | { field: string; op: 'contain_any' | 'contain_all' | 'not_contain_any'; values: string[] }
   | { and: Filter[] }
-  | { or: Filter[] }
-  | { not: Filter };
+  | { or: Filter[] };
 
 // ─── 检索（S-05 §4b） ───
 

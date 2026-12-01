@@ -56,6 +56,7 @@ import {
   semanticSimilarityScore,
   type SemanticFtsMode,
 } from './scoring.js';
+import type { ScalarFieldDef, ScalarValue } from './types.js';
 
 if (!parentPort) {
   throw new Error('worker.ts must be run as a worker_threads worker');
@@ -302,7 +303,7 @@ function buildInfoResult(): InfoResultPayload {
   };
 }
 
-function reverseDataType(dt: number): 'STRING' | 'BOOL' | 'INT32' | 'INT64' | 'FLOAT' | 'DOUBLE' | 'UINT32' | 'UINT64' {
+function reverseDataType(dt: number): ScalarFieldDef['dataType'] {
   switch (dt) {
     case ZVecDataType.STRING: return 'STRING';
     case ZVecDataType.BOOL: return 'BOOL';
@@ -312,6 +313,7 @@ function reverseDataType(dt: number): 'STRING' | 'BOOL' | 'INT32' | 'INT64' | 'F
     case ZVecDataType.DOUBLE: return 'DOUBLE';
     case ZVecDataType.UINT32: return 'UINT32';
     case ZVecDataType.UINT64: return 'UINT64';
+    case ZVecDataType.ARRAY_STRING: return 'ARRAY_STRING';
     default: return 'STRING';
   }
 }
@@ -669,7 +671,7 @@ function toRawHit(
   const fields: Record<string, ScalarValue> = {};
   let text: string | undefined;
   for (const [k, v] of Object.entries(doc.fields ?? {})) {
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+    if (isScalarValue(v)) {
       fields[k] = v;
       if (k === ftsFieldName) text = v as string;
     }
@@ -699,7 +701,7 @@ function toDocPayload(doc: ZVecDoc, includeVector: boolean): DocPayload {
   const fields: Record<string, ScalarValue> = {};
   let text: string | undefined;
   for (const [k, v] of Object.entries(doc.fields ?? {})) {
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+    if (isScalarValue(v)) {
       fields[k] = v;
       if (k === ftsFieldName) text = v as string;
     }
@@ -723,4 +725,13 @@ function ensureCollection(): ZVecCollection {
   return collection;
 }
 
-type ScalarValue = string | number | boolean;
+/**
+ * 字段值是否可原样回传给主线程。
+ *
+ * `ARRAY_STRING` 字段读回来是 `string[]`，旧实现在此按 typeof 判断，数组不满足条件被**静默丢弃**——
+ * 建表成功、写入成功，但 `fetch` / 检索结果里字段凭空消失且无任何报错。数组必须显式放行。
+ */
+function isScalarValue(v: unknown): v is ScalarValue {
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return true;
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
