@@ -142,17 +142,54 @@ git push origin "$TAG" --force
 PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "首个版本")
 RELEASE_NOTES="## 📦 ${PKG_NAME} ${TAG}
 
-\`ki mcp\` 启动 MCP Server，暴露全部 MCP 工具（检索 / 读取 / 写入 / 组织与删除 / Scope·Tag·事件管理），
+\`ki mcp\` 启动 MCP Server，暴露全部 MCP 工具（检索 / 读取 / 写入 / 组织与删除 / Scope·Tag·事件·规则管理），
 清单见 docs/mcp-tools.md。
 
 ### 本次更新（${PREV_TAG} → ${TAG}）
 
-- **数据源**：新增数据源登记与同步（CLI 登记/同步、Git URL 托管 clone、页面只读查看与详情抽屉）
-- **命令**：\`ki group\` 命令族上线，下线 \`manage-index\` / \`query-group\`（不兼容变更，见 docs/cli.md）
-- **导入**：目录同步清理库中已删除文档、跳过重复文档、导入进度常驻可见，同名策略默认改为增量导入
-- **检索**：混合检索支持文档内高亮（可关闭）、浏览页支持按路径匹配，\`limit\` 改为总返回条数上限
-- **前端**：新增「资源」页；代码块语法高亮与 mermaid 主题跟随；多语言代码块切换；文档内 Ctrl+F 查找；AI 对话页可折叠侧栏、可选思考级别与历史证据回放
-- **修复**：单文件导入的 source 块被误当 wiki 目录（ENOTDIR）、写入页必填项不可发现、侧栏 MCP 端口写死、删组残留辅助向量、MCP/CLI 建组未自动初始化 scope
+**知识治理（新增）**
+- 文档分类 / 事件 / 回收站 / 参考文档四件套：分类决定何时消失、阶段决定何时可检索
+- 事件贯穿 AI 分析（源码只读分析、按类型分视角、断点续跑）、追问补丁、人工校正与阶段流转
+- 删组与删文档统一落回收站，支持整组恢复、正文快照查看与附件保留
+
+**AI 规则（新增）**
+- Scope 级 AI 规则内核：规则接入检索 / 问答 / 查找，管理页可增删改与导入导出
+- MCP 新增 \`ki_rule_list\` / \`ki_rule_add\` / \`ki_rule_delete\`：规则默认不回传，10 分钟兜底注入一次
+
+**知识地图与取件（新增）**
+- 图集整包上传 / 卸载 / 浏览，主库与图集库一一对应（\`<主库>-atlas\`）
+- 新增同仓子包 \`ki-client\`（v${CLIENT_VERSION}）：远端取件 / 上传 / 目录同步候选 / 图集上传与 \`atlas get\`
+- 对外 MCP 面移除 \`ki_get_image\`，取件统一走 \`ki-client\`（MCP 客户端不渲染 image content）
+
+**MCP 工具（13 → 23）**
+- 读：\`ki_view_list\` / \`ki_lifecycle_list\` / \`ki_event_list\` / \`ki_event_type_list\` / \`ki_event_get\` / \`ki_ask\` / \`ki_recall\` / \`ki_rule_list\`
+- 写：\`ki_event_create\` / \`ki_event_edit\` / \`ki_event_delete\` / \`ki_rule_add\` / \`ki_rule_delete\`
+- \`ki_recall\` 开工前预取、\`ki_ask\` 无状态问答（可 \`context_id\` 追问）；两者默认不回传规则
+
+**CLI（新增命令）**
+- \`ki view\`（知识视图）、\`ki user\`（登录账号）、\`ki assets\`（附件 gc）、\`ki log\`（任务诊断）、\`ki atlas\`（图集）
+
+**Web**
+- 知识治理三页（分类 / 事件 / 回收站）、AI 设置页、用户管理页与个人中心
+- 对话支持上传图片、引用整篇文档、只读查看源码；生图中禁止切换 scope
+- 事件列表未读红点、按条已读与可跳转提示带
+
+**检索（不兼容变更）**
+- 重做打分：多库改「语义相似度 + 字面分 ÷ 100」绝对量，单库改字面加权 RRF；\`threshold\` 上限 0.2 → 1
+- 库名不存在不再静默返回空结果（单库 fail-loud、多库进 skipped）
+
+**导入（不兼容变更）**
+- 根散文件改落保留键 \`__root__\`，与同名目录解耦（原先会静默丢文档）
+- 目录同步清理补齐 CLI 与远端通道（\`ki-client upload-dir --prune\` 只列不删）
+
+**账号与权限（不兼容变更）**
+- 用户管理页 v2：账号有效期、按账号 MCP Token（owner / label / 上限）、只读 Token 不再能写 \`/api\`
+
+**其他修复**
+- 视图 / 多库：\`group_list\` 与 \`tag_list\` 只查首个成员库、对话只读工具在视图下不可用、视图写路径写错库
+- 检索与向量：删文档遗留可召回向量、FTS-only→dense 残留旧全文索引、引擎空闲不退出占锁
+- 数据源同步覆盖不再抹掉分类 / 事件绑定 / 自定义 tag；复用托管 clone 前先 fetch
+- Windows：daemon 命名管道启动、子进程弹控制台窗口、测试与 tar 备份
 
 ### 安装
 

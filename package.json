@@ -1,6 +1,6 @@
 {
   "name": "kisearch",
-  "version": "1.2.0-beta",
+  "version": "1.3.0-beta",
   "description": "AI 知识索引整理工具 - 对外部知识进行结构化索引和导航",
   "type": "module",
   "bin": {
@@ -64,7 +64,8 @@
     "web/dist/**/*",
     "src/zvec-engine/**/*",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "!src/.zvec-grep/**"
   ],
   "engines": {
     "node": ">=18.0.0"

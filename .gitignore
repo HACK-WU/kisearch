@@ -23,6 +23,8 @@ npm-debug.log*
 .env
 .env.local
 .env.e2e
+# 本地 e2e 配置（路径指向 temp/ 下的隔离沙箱，模板见 .env.e2e.example）
+e2e-config.yaml
 knowledge-indexer-*.tgz
 # 发布脚本产物（scripts/release.sh）：主包 tarball + 取件客户端附件
 kisearch-*.tgz
@@ -51,6 +53,12 @@ web/dist/
 
 # ---- 本地临时产物（构建残留 / 截图 / 调试输出，不进版本控制）----
 temp/
+
+# ---- 本地检索加速索引（zvec-grep 生成 77MB，含二进制片；进 npm 包会让 tarball 从 2MB 涨到 34MB）----
+src/.zvec-grep/
+
+# ---- 知识地图软链（指向 CodeWikiHub/，后者已忽略；软链本身不是发布物）----
+.atlas
 
 AGENTS.md
 __pycache__/

@@ -26,7 +26,7 @@ MCP 只能告诉模型「这篇文档有哪些图、各自的 ref 是什么」�
 # 最新正式版
 npm install -g https://github.com/HACK-WU/kisearch/releases/latest/download/ki-client.tgz
 
-# 指定版本（只有预发布版时 latest 不指向它，把 <主包tag> 换成具体值，例如 v1.2.0-beta）
+# 指定版本（只有预发布版时 latest 不指向它，把 <主包tag> 换成具体值，例如 v1.3.0-beta）
 npm install -g https://github.com/HACK-WU/kisearch/releases/download/<主包tag>/ki-client.tgz
 ```
 
@@ -54,7 +54,7 @@ node /path/to/kisearch/ki-client/dist/cli.js --help
 ### 装完确认
 
 ```bash
-ki-client --version    # 输出形如 0.1.0
+ki-client --version    # 输出形如 0.2.0
 ki-client --help       # 命令总览
 ```
 

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.0--beta-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.3.0--beta-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D18-339933">
   <img alt="typescript" src="https://img.shields.io/badge/TypeScript-jiti-3178c6">
@@ -130,7 +130,7 @@ npm run build:zvec-engine   # 必需：运行时从 dist/zvec-engine 加载向�
 # 方式一：从 Release 附件装（不需要仓库源码）
 # 最新正式版（只有预发布版时这条会 404，用下一条）
 npm install -g https://github.com/HACK-WU/kisearch/releases/latest/download/ki-client.tgz
-# 指定版本（把 <主包tag> 换成具体值，如 v1.2.0-beta）
+# 指定版本（把 <主包tag> 换成具体值，如 v1.3.0-beta）
 npm install -g https://github.com/HACK-WU/kisearch/releases/download/<主包tag>/ki-client.tgz
 
 # 方式二：源码安装（在仓库的 ki-client 子目录里构建后再全局安装）
