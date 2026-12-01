@@ -115,7 +115,7 @@ ki - AI 知识索引整理工具 (knowledge-indexer)
   export            导出 KB 为 Wiki Markdown
   wiki-backfill     KB 历史关系全量写回 Wiki（幂等补齐）
   migrate-relation-cache  显式迁移 relations 元数据到 per-Group 分片布局（幂等；写路径已带惰性迁移）
-  atlas             知识地图图集：upload / status / get（本机 md 闭环落 <项目根>/.ki-atlas/）
+  atlas             知识地图图集：upload / status / remove / link（本机取回用 ki-client atlas get）
   mcp               启动 MCP Server（stdio 默认 / --http 共享单例）
 
 全局参数：
