@@ -112,7 +112,11 @@ if [ ! -f "${CLIENT_TARBALL}" ]; then
   exit 1
 fi
 # 包内必须有可执行入口，否则装出来是个空壳
-if ! tar -tzf "${CLIENT_TARBALL}" | grep -q 'package/dist/cli.js'; then
+# ⚠️ 不要写成 `tar -tzf ... | grep -q`：grep -q 命中即退出会让 tar 收到 SIGPIPE（exit 141），
+#    在 `set -o pipefail` 下整条管道变失败、`!` 取反后反而报「缺少 cli.js」。
+#    先把清单落到变量，再在 shell 里做匹配，避免 SIGPIPE 污染退出码。
+CLIENT_FILES=$(tar -tzf "${CLIENT_TARBALL}")
+if [[ "${CLIENT_FILES}" != *"package/dist/cli.js"* ]]; then
   echo "错误: ${CLIENT_TARBALL} 内缺少 dist/cli.js"
   exit 1
 fi
