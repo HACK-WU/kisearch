@@ -1181,10 +1181,14 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     // 图片还在上传时不能发：此时 pendingImages 里还没有这些图，一旦发出就是"图没带上"，
     // 而图随后又出现在待发区（用户以为已发送）—— REQ-20261123-006 的静默丢输入
     if (imageUploading) return '图片上传中…';
+    // 整篇正文还在读时同理（2026-12-01）：`+ 整篇` 的 `kiGetModuleInfo` 未回来就发出去，
+    // 正文到位后 `handleAddRef` 会把引用补进**已发送并清空**的待发区 —— 用户看到
+    // "发完凭空冒出一条引用"，下一问还会莫名带上它。判据与 imageUploading 完全同构。
+    if (docRefBusy) return '引用整篇读取中…';
     if (state.messages.some((m) => m.id.startsWith('local-user-'))) return '提问保存状态待确认，请重新打开会话';
     if (!draft.trim()) return '请输入内容';
     return null;
-  }, [config, configError, draft, readyScope, scope, openingConv, imageUploading, state.streaming.active, state.messages]);
+  }, [config, configError, draft, readyScope, scope, openingConv, imageUploading, docRefBusy, state.streaming.active, state.messages]);
 
   // 走查 #5：空草稿的「请输入内容」已由 placeholder 承担；提示行若重复显示，
   // 视觉上就成了"两个输入框"错觉（用户截图）。提示行只在**真阻塞**时让位给原因。
@@ -1614,15 +1618,32 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       return;
     }
     setDocRefBusy(true);
+    // ★ 异步回填必须带令牌（2026-12-01 引用清空改造的配套）：等待期间用户可能已经
+    //   把这一问发出去（`blocked` 只是渲染期快照，挡不住同一事件循环内的竞态）。
+    //   不守令牌的话，正文回来后 `handleAddRef` 会把引用写进**已清空的待发区** ——
+    //   用户看到"发完凭空冒出一条引用"，下一问还会莫名带上它。
+    //   两个令牌各管一类失效，缺一不可：
+    //   · `operationSeqRef`：被 handleSend / regenerate / editResend 递增 → 覆盖「这一问已发出」
+    //   · `selectionSeqRef`：被 openConversation / 切 scope 递增 → 覆盖「已切走」（切会话
+    //     会清空 pendingRefs，此时再 handleAddRef 等于把旧会话的引用塞进新会话）
+    //   ⚠️ 别只守 operationSeqRef：切会话不递增它（只递增 selectionSeqRef），会漏。
+    const operation = operationSeqRef.current;
+    const selection = selectionSeqRef.current;
+    const stale = (): boolean => operationSeqRef.current !== operation || selectionSeqRef.current !== selection;
     void kiGetModuleInfo(scope, group, doc)
       .then((result) => {
+        if (stale()) return;
         if (!result.content) throw new Error(result.error || result.hint || '无法读取文档正文');
         // 按剩余预算截断（与选择器里的「引用整篇」同一函数）：只看单条 2000 会在已有引用时撞后端合计上限
         const text = result.content.slice(0, budget);
         if (!text) throw new Error('文档正文为空');
         handleAddRef({ group, doc, text, kind: 'doc', totalChars: result.content.length });
       })
-      .catch((error: Error) => setRefToast(`读取文档失败：${error.message}`))
+      .catch((error: Error) => {
+        // 已失效的请求不再报错：它会以一条"读取失败"提示挂在已经翻篇的界面上
+        if (stale()) return;
+        setRefToast(`读取文档失败：${error.message}`);
+      })
       .finally(() => setDocRefBusy(false));
   };
 
@@ -1697,7 +1718,33 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     setSendError(null);
     setDraft(''); // 清空输入框（失败时可按错误块重试，见 N4）
     if (reqImages.length > 0) setPendingImages([]);
+    // ★ 引用**发送即清空**（2026-12-01 用户拍板，推翻 2026-10-09 需求 B 的 Q3「会话级持续携带」）：
+    //   理由 = 这些片段已随本轮 user 消息进上下文，再携带一遍就是重复注入。
+    //   与 `draft` / `pendingImages` 同一时序（都在快照之后、请求之前），三样东西行为一致。
+    //   回填只在「消息没落盘」时发生（见下方本函数的失败分支）：落盘后上游失败 / 中止
+    //   都不回填 —— 消息已带 refs 落盘，重试走「重新生成」即可由后端从落盘消息读回
+    //   （`chat-routes` 的 regenerate 分支），回填反而会造出重复携带。
+    if (reqRefs.length > 0) store.dispatch({ type: 'setRefs', refs: [] });
+    // 划选态一并退出：否则清空后鼠标在正文里划一下（`mouseup` 监听常驻）又会加回一条，
+    // 用户看到的就是"引用清不干净"。轻提示同样清掉，免得挂在空引用区上方。
+    setRefArmed(false);
+    setRefToast('');
+    // 选择器若开着也收起：它头部显示「已引用 N/5 段」（`currentRefs={state.pendingRefs}`），
+    // 清空后数字突变而用户刚加的 chip 却没了，容易被当成"加失败"。与 refArmed 同源处理。
+    setRefPickerOpen(false);
     setAtBottom(true); // 新提问必须把视图带回底部（用户此前往上翻过历史时也要跟随）
+    /**
+     * 回填引用：**只给"消息未落盘"的两条失败分支用**（被拒 / 抛错）。
+     *
+     * 口径与图片一致（`setPendingImages((cur) => (cur.length > 0 ? cur : reqImages))`）：
+     * 用户在等待期间又加了引用就优先保留用户的，不整包覆盖 —— 否则会吞掉刚加的那条。
+     * 用 `cur.length > 0` 早退而不是 dispatch 后再判断，顺带省掉一次无谓的重渲染。
+     */
+    const restoreRefs = (): void => {
+      if (reqRefs.length === 0) return;
+      if (store.getState().pendingRefs.length > 0) return;
+      store.dispatch({ type: 'setRefs', refs: reqRefs });
+    };
     void (async () => {
       try {
         // ★ 惰性建会话：当前无会话时先建一条。
@@ -1708,8 +1755,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
         //   首次使用且草稿含 token 时会补一次 prompt-config 请求（约几十毫秒）。
         const skillIds = await resolveSkillIds(text);
         if (scopeRef.current !== reqScope || operationSeqRef.current !== operation) return;
-        // ★ 引用**发送后不清空**：Q3 拍板「当前对话框内有效」= 同一会话的多轮提问持续携带，
-        //   直到用户主动删除，或切换会话 / 切换 scope（清空点见 chatStore.setActiveConv 与本文件 scope effect）
+        // ★ 引用**已在上方随草稿一起清空**（2026-12-01 拍板，见该处注释）：本轮用 `reqRefs`
+        //   快照发送，待发区不再保留 —— 携带是逐轮的，不是会话级的。
         const persisted = await stream.send(
           convId,
           text,
@@ -1721,7 +1768,13 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
         //   error / aborted / 中断路径下服务端可能没有新内容 → 重取会把刚渲染的回答**覆盖成旧的**
         //   （用户看到回答凭空消失且无提示）。失败路径改由错误槽 + 重试入口承担。
         if (persisted) await reloadActive(convId);
-        else if (getStreamError(convId)?.accepted === false && scopeRef.current === reqScope && operationSeqRef.current === operation) setDraft((cur) => cur || text);
+        else if (getStreamError(convId)?.accepted === false && scopeRef.current === reqScope && operationSeqRef.current === operation) {
+          setDraft((cur) => cur || text);
+          // ★ 引用只在**消息没落盘**时回填（`accepted === false` = 请求被拒 / 服务端未接受）：
+          //   此时待发区是唯一的载体，不回填就真丢了。落盘后被中止 / 上游失败**不回填** ——
+          //   消息已带 refs 落盘，重试走「重新生成」由后端读回，回填会重复携带。
+          restoreRefs();
+        }
         void refreshConversations();
       } catch (err) {
         if (scopeRef.current === reqScope && operationSeqRef.current === operation) {
@@ -1729,6 +1782,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           setDraft((cur) => cur || text);
           // 图已上传到服务端（元数据仍有效），失败时还给用户，不必重传
           if (reqImages.length > 0) setPendingImages((cur) => (cur.length > 0 ? cur : reqImages));
+          // 引用同口径：抛错 = 消息**未落盘**（fetch 未成 / 连接失败），必须还给用户
+          restoreRefs();
         }
       } finally {
         if (operationSeqRef.current === operation) sendLockRef.current = false;
