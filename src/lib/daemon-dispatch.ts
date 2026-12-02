@@ -1,3 +1,4 @@
+import { loadConfig, resolveScope } from './config.js';
 import { executeStore } from '../store.js';
 import { executeBulkStore } from '../bulk-store.js';
 import { executeSearch } from '../search.js';
@@ -15,7 +16,7 @@ import { executeGetModuleInfo, executeGetModuleInfoBatch } from '../get-module-i
 import { executeTagList } from '../tag.js';
 import { executeDocList, executeDocDelete } from '../doc.js';
 import { rebuildScopeVectors } from './rebuild-vector.js';
-import { vectorCountScope } from './vector-client.js';
+import { vectorCountScope, optimizeVectorIndex } from './vector-client.js';
 import { restoreSnapshotLocal } from './restore-snapshot.js';
 import { withScopeWriteLock } from './scope-write-lock.js';
 import { executeBackup, executeBackupList } from './backup.js';
@@ -115,6 +116,26 @@ const HANDLERS: Record<string, Handler> = {
     { countScope: vectorCountScope },
     { ...(params.options ?? {}), abortSignal: params.abortSignal ?? params.options?.abortSignal, onProgress: params.onProgress ?? params.options?.onProgress },
   ),
+  /**
+   * 索引整理（optimize）。
+   *
+   * 存在的意义：collection 是**跨进程 flock**，daemon 常驻时长期持有该 scope 的锁，
+   * `ki index-optimize` 在本进程执行必然拿到 `degraded:'unavailable'`。
+   * 而 `ki restore --rebuild-vector` 的收尾整理正是在 daemon 内异步跑的——
+   * 提示语让用户"重跑 ki index-optimize"却必然撞锁（P0：重试入口自己不可用）。
+   * 走这条 RPC 即可在持锁进程内执行，与 `POST /api/vector/optimize` 同一实现。
+   *
+   * ⚠️ 必须在此 `resolveScope`：`optimizeVectorIndex` 内部不解析别名，直接用 scope
+   * 拼 collection 路径——拿到未解析值会整理到错误的 scope（或静默 no-op）。
+   * HTTP 路径同样先 resolve 再调（见 mcp-http-api.ts::handleVectorOptimize）。
+   */
+  'vector-optimize': (params) => {
+    const scope = resolveScope(loadConfig(), String(params?.scope ?? ''));
+    return optimizeVectorIndex(scope, {
+      ...(typeof params?.concurrency === 'number' ? { concurrency: params.concurrency } : {}),
+      ...(typeof params?.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
+    });
+  },
   'restore-snapshot': async (params) => {
     if (params?.yes !== true) {
       throw Object.assign(new Error('daemon 还原操作必须显式确认 --yes'), { code: 'CONFIRMATION_REQUIRED' });

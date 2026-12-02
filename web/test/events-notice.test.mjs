@@ -288,12 +288,22 @@ describe('样式与后端字段', () => {
     assert.match(rule, /border-radius: 50%/, '必须是圆点');
   });
 
-  it('窄轨（≤959px）有覆盖：负 margin 在 gap:0 下会把点压到计数上', () => {
+  it('窄轨（≤959px）有覆盖：点必须脱离 flex 流，不能挤偏图标', () => {
     const mediaAt = cssSrc.indexOf('@media (max-width: 959px)');
     assert.ok(mediaAt > 0);
+    const narrow = cssSrc.slice(mediaAt);
+    assert.match(
+      narrow,
+      /\.ki-nav-item__notice,\s*\.ki-nav-item__running \{[^}]*position: absolute/,
+      '窄轨 gap:0 + justify-content:center 下，行内点会把图标推偏（实测 26.5 → 23），必须绝对定位',
+    );
     assert.ok(
-      cssSrc.slice(mediaAt).includes('.ki-nav-item__notice { margin-left: 0; margin-right: 0; }'),
-      '窄轨里必须还原间距',
+      narrow.includes('.ki-nav-item { position: relative; }'),
+      '绝对定位需要 .ki-nav-item 作为定位上下文',
+    );
+    assert.ok(
+      !/\.ki-nav-item__notice \{ margin-left: 0; margin-right: 0; \}/.test(narrow),
+      '旧的 margin 归零方案会让点仍占 flex 流位（图标错位），不得回退',
     );
   });
 

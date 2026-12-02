@@ -449,10 +449,22 @@ export function AppShell(): JSX.Element {
   ];
   /** 末组「帮助与接入」的可见项（资源目前无能力门禁，过滤后恒为 1 项；留着以防将来加门禁） */
   const helpItems = NAV_HELP.filter(canSeeNavItem);
-  /** 单个侧栏项：两个分组共用同一渲染（图标 + 名称 + AI 对话进行中标记） */
+  /** 单个侧栏项：两个分组共用同一渲染（图标 + 名称 + AI 对话进行中标记 + 后台任务运行中标记） */
   const renderNavItem = (item: NavItem): JSX.Element => {
     /** 「AI 对话」进行中标记（用户需求 2026-10-14）：挂在图标上，侧栏收起态同样可见 */
     const busy = item.to === '/chat' && chatStreaming;
+    /**
+     * 「后台任务」运行中标记（REQ-20261202-003，用户 2026-12-02 反馈）：
+     * 顶栏「N 个任务运行中」只在页头右侧，用户在主内容区阅读时看不到 —— 同一份
+     * `activeTasks`（3s/15s 自适应轮询，与顶栏共用 `['tasks']` 缓存）在入口再表达一次，
+     * 不新增任何请求。口径与顶栏严格一致：只认 `queued` / `running`。
+     *
+     * ★ 刻意不含 `phase === 'indexing'`：那时文档已可用，点亮会被读成"还没导完"
+     *   （与顶栏 `indexingTasks` 单列的理由同源）。
+     * ★ 刻意不含 failed / partial / cancelled / unknown：那是"要人处理"，归顶栏徽标与
+     *   任务页；侧栏 danger 色已被「事件」红点占用，混用会让两类状态读不出区别。
+     */
+    const taskRunning = item.to === '/tasks' && activeTasks.length > 0;
     /**
      * 高亮改用 `navItemActive`（含 `also`）而不是 NavLink 自带的 isActive：
      * 合并项只声明 `to: '/import'`，NavLink 在 `/write` 上会判为未激活 —— 侧栏不亮、
@@ -465,13 +477,23 @@ export function AppShell(): JSX.Element {
         to={item.to}
         className={`ki-nav-item${active ? ' ki-nav-item--active' : ''}`}
         aria-current={active ? 'page' : undefined}
-        title={busy ? 'AI 正在生成回答' : undefined}
+        title={busy ? 'AI 正在生成回答' : taskRunning ? '有后台任务正在运行（点击查看）' : undefined}
       >
         <span className="ki-nav-item__icon">
           <Icon name={item.icon} />
           {busy ? <span className="ki-nav-item__busy" aria-hidden="true" /> : null}
         </span>
         <span className="ki-nav-item__name">{item.label}</span>
+        {/* 运行中标记：无文字无数字 —— 数字在顶栏徽标已有，这里只回答"要不要去看一眼"。
+            提示只留在点的 aria-label 上：链接已有 title（鼠标悬停整行时给出的完整说明），
+            点若再挂 title 会在同一像素位置弹两个 tooltip，读屏也会把同一句读两遍。 */}
+        {taskRunning ? (
+          <span
+            className="ki-nav-item__running"
+            role="img"
+            aria-label="有后台任务在运行"
+          />
+        ) : null}
       </Link>
     );
   };

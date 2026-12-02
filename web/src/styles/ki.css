@@ -324,7 +324,7 @@ a:hover { text-decoration: underline; }
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.4; transform: scale(0.72); }
 }
-@media (prefers-reduced-motion: reduce) { .ki-nav-item__busy { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ki-nav-item__busy, .ki-nav-item__running { animation: none; } }
 .ki-nav-item__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ki-nav-item__ext { font-size: 10px; font-weight: 600; color: var(--ki-color-text-subtle); background: var(--ki-color-surface-muted); padding: 1px 5px; border-radius: var(--ki-radius-tag); flex-shrink: 0; }
 /* 导航项右侧计数（知识治理三项）：与页面数字同源，弱化展示 */
@@ -339,6 +339,19 @@ a:hover { text-decoration: underline; }
   background: var(--ki-color-danger);
   flex-shrink: 0;
   margin-left: auto; margin-right: -5px;
+}
+/* 「后台任务」运行中标记（REQ-20261202-003，用户 2026-12-02）：与顶栏「N 个任务运行中」同源，
+   挂在**行尾**而不是图标上 —— 图标点已被「AI 对话生成中」占用，两者虽都是 primary 语义，
+   但一个是"回答在生成"、一个是"库在跑任务"，同位置同色会互相顶替。
+   颜色取 primary 而非 danger：danger 在侧栏已被「事件」红点占用（= 需要人处理），
+   "正在跑"不是异常，混用会让两类状态读不出区别。脉冲节奏与 busy 点共用同一组 keyframes。 */
+.ki-nav-item__running {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--ki-color-primary);
+  flex-shrink: 0;
+  /* 与 notice 同款贴边：抵消 nav 的 12px gap，使点与文字视觉上成一组 */
+  margin-left: auto; margin-right: -5px;
+  animation: ki-nav-busy 1.6s ease-in-out infinite;
 }
 
 /* 图标：对齐 demo .icon（24 视框、1.8px 描边、currentColor） */
@@ -382,8 +395,17 @@ a:hover { text-decoration: underline; }
   .ki-sidebar__brand, .ki-sidebar__subtitle, .ki-sidebar__section-head,
   .ki-sidebar__footer-title, .ki-sidebar__footer-meta, .ki-nav-item__name { display: none; }
   .ki-nav-item { justify-content: center; gap: 0; padding: 0; }
-  /* 窄轨 gap 为 0：上面那条 `margin-right: -5px` 会把红点压到计数上，这里还原成正常间距 */
-  .ki-nav-item__notice { margin-left: 0; margin-right: 0; }
+  /* 窄轨里行内标记必须**脱离 flex 流**：此时 gap=0 + justify-content:center，
+     任何行内兄弟节点（7px 点）都会把图标推偏半个点宽 —— 实测「后台任务」图标
+     left 26.5 → 23，与其余 12 项错位 3.5px，'后台任务'一行看着比别的行多缩进。
+     改为绝对定位到图标右上角（left:50% 是行中心，恰好与图标中心重合，+8px 落在图标右缘）。
+     ⚠️ notice（事件红点）同一结构、同一缺陷，只是一直没同时点亮才没暴露，一并修。 */
+  .ki-nav-item { position: relative; }
+  .ki-nav-item__notice,
+  .ki-nav-item__running {
+    position: absolute; top: 5px; left: 50%;
+    margin: 0 0 0 8px;
+  }
   /* 计数在 72px 内侧栏会被挤到图标上（2026-11-25 实测：图标 18 + 数字 11 + padding 0，
      「426」这种三位数直接压在图标右缘）。窄轨只留图标，数字回到展开态看。 */
   .ki-nav-item__count { display: none; }

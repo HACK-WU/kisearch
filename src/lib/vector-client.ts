@@ -162,6 +162,8 @@ export function lockedHint(dbPath: string): string {
     `向量库被其他进程占用或存在崩溃残留（${dbPath}）。\n` +
     (holder ? `${formatLockHolder(holder)}\n` : '') +
     `  处置方式：\n` +
+    `  0) 若持有者是 **ki mcp --http --daemon**（正常常驻服务），不要停它——\n` +
+    `     该类操作应改由 daemon 执行（如 ki index-optimize 默认走 daemon）；\n` +
     `  1) 若有 ki mcp/server 常驻进程在运行，请先停止它；\n` +
     `  2) 确认无其他 ki 命令正在写入（并发写会互斥）；\n` +
     `  3) 若进程已异常退出，锁会在片刻后自动释放，可稍后重试；\n` +
