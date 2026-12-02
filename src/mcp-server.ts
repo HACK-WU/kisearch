@@ -1012,8 +1012,53 @@ async function runRestartCommand(args: string[]): Promise<void> {
     );
   }
 
+  // 前置判定（在任何破坏性动作之前）：healthz 报出健康实例，但 stop 语义下我们无法
+  // 确定能停掉它时，直接拒绝。判据用「本机不可见」而不是「unreachable 列表」——
+  // 后者要等 stop 跑完才有，而这时本地实例可能已经被杀掉了（原来就踩了这个顺序坑：
+  // 用户落得「本地服务没了、远端还在跑」，报错却说「未启动新实例」，掩盖了已发生的停止）。
+  const liveBeforeStop = await fetchHealthz(probeHost(host), port);
+  const prePid =
+    liveBeforeStop?.ok === true && liveBeforeStop.name === SERVICE_NAME ? liveBeforeStop.pid : null;
+  if (prePid !== null && !isPidAlive(prePid)) {
+    failJson(
+      `检测到健康实例（pid ${prePid}）不在当前 PID 命名空间内，本地信号无法停止它，` +
+        `故未停止任何实例、也未启动新实例。` +
+        `这是容器 / 沙箱 / 远端主机接入同一 daemon 的正常现象：请在启动它的宿主侧执行 ki mcp restart。`,
+      'MCP_RESTART_TARGET_UNREACHABLE',
+    );
+  }
+
   // 关闭现有实例（复用 stop 的身份校验 + SIGTERM 优雅退出 + SIGKILL 兜底 + lock 清理）
   const report = await stopMcpInstances({ host: probeHost(host), port });
+
+  // 后置校验：pre 判定之后仍有漏网情况——pid 被复用（stop 报 skipped）、SIGKILL 后 1s
+  // 未确认退出（D 状态），以及 pre 探活与 stop 之间的竞态。判据用「停完后端口还能探到
+  // 健康实例」这个客观事实，不用 stopped 的结果列表：漏掉任何一种，新 spawn 的进程都会
+  // 在启动守卫里探活命中旧实例、复用退出，而本函数随后打印 restarted:true，形成
+  // 「重启成功但什么都没换」的假成功（与本文件 token 缺失那段同一类陷阱）。
+  // 只认「停之前那个 pid 仍在」：pid 变了说明旧实例确实走了、是别的进程顶上来的
+  // （command 型接入的 IDE 会立刻拉起新的），不能据此判定本次重启失败。
+  const liveAfterStop = await fetchHealthz(probeHost(host), port);
+  const stillTheSameInstance =
+    liveAfterStop?.ok === true &&
+    liveAfterStop.name === SERVICE_NAME &&
+    prePid !== null &&
+    liveAfterStop.pid === prePid;
+  if (stillTheSameInstance) {
+    const unreachable = report.stopped.filter((s) => s.result === 'unreachable');
+    const skipped = report.stopped.filter((s) => s.result === 'skipped');
+    const detail =
+      unreachable.length > 0
+        ? `该实例不在当前 PID 命名空间内，本地信号无法停止它；` +
+          `请在启动它的宿主侧执行 ki mcp restart。`
+        : skipped.length > 0
+          ? `目标 pid（${skipped.map((s) => s.pid).join(', ')}）疑似被其他进程复用，未发送信号。`
+          : `旧实例未在超时内退出（可能处于不可中断的 IO 等待）。`;
+    failJson(
+      `旧实例（pid ${liveAfterStop!.pid}）在 ${probeHost(host)}:${port} 仍可访问，未启动新实例。${detail}`,
+      'MCP_RESTART_STOP_FAILED',
+    );
+  }
 
   // 后台重启：强制 --http --daemon；host/port/web 未显式传入时补齐（web 沿用上次运行值），
   // 再透传其余参数（--allowed-hosts/--token 等）。
@@ -1055,6 +1100,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
         uploadApiSource: uploadResolution.source,
         stopped: report.stopped,
         cleanedLocks: report.cleanedLocks,
+        ...(report.preservedLocks.length > 0 ? { preservedLocks: report.preservedLocks } : {}),
         hint: !ready
           ? `已后台重启，但 ${RESTART_READY_TIMEOUT_MS / 1000}s 内未就绪（可能仍在启动），请稍后执行 ki mcp status 确认。`
           : nothing
@@ -1162,25 +1208,69 @@ export async function startMcpServer(): Promise<void> {
     const httpCfg = config.mcp?.http ?? {};
     const host = getFlagValue(argv, '--host') ?? httpCfg.host ?? DEFAULT_MCP_HTTP_HOST;
     const port = resolveHttpPort(argv, httpCfg);
+    // 停之前的实例身份：停完后用它判断「旧的是否真走了」，而不是「端口上有没有实例」。
+    const preStop = await fetchHealthz(host, port);
+    const preStopPid =
+      preStop?.ok === true && preStop.name === SERVICE_NAME ? preStop.pid : null;
     const report = await stopMcpInstances({ host, port });
-    const nothing = report.stopped.length === 0 && report.cleanedLocks.length === 0;
+    const unreachable = report.stopped.filter((s) => s.result === 'unreachable');
+    const skipped = report.stopped.filter((s) => s.result === 'skipped');
+    // 端口上还能探到健康实例 = 真身没停掉。与 restart 的后置校验同一判据，避免两个
+    // 命令对同一状态给出相反的结论（stop 说明「已关闭」、restart 说明「仍可访问」）。
+    // 只认「停之前那个 pid 仍在」：若换成了新 pid，说明旧实例确实停了、是 IDE 又拉起了
+    // 一个（command 型接入的已知行为），不能算本次停止失败。
+    const liveAfterStop = await fetchHealthz(host, port);
+    const stillRunningRaw =
+      liveAfterStop?.ok === true && liveAfterStop.name === SERVICE_NAME ? liveAfterStop.pid : null;
+    const stillRunning = stillRunningRaw !== null && stillRunningRaw === preStopPid ? stillRunningRaw : null;
+    const nothing =
+      report.stopped.length === 0 && report.cleanedLocks.length === 0 && report.preservedLocks.length === 0;
+    // 存在未能停止的目标时 ok 必须为 false：JSON 里的 ok 和退出码是同一事实的两种表达，
+    // 不一致会让脚本/CI 采信 ok 而忽略退出码，又退回「看起来成功、实际没停」的老问题。
+    const stopFailed = stillRunning !== null || unreachable.length > 0 || skipped.length > 0;
     console.log(
       JSON.stringify(
         {
-          ok: true,
+          ok: !stopFailed,
           stopped: report.stopped,
           cleanedLocks: report.cleanedLocks,
-          hint: nothing
-            ? '未发现运行中的 ki mcp 实例，也没有残留 lock。' +
-              '注意：升级前启动的旧 stdio 进程不写 lock，本命令无法定位；' +
-              '如怀疑仍有残留，可用 ps -ef | grep mcp-server 人工确认后 kill。'
-            : '已关闭的实例若由 IDE 以 command 型配置拉起，IDE 可能自动重启它；' +
-              '如需长期使用 HTTP 单例，请将 IDE 配置迁移为 URL 型接入后再 ki mcp --http。',
+          ...(report.preservedLocks.length > 0 ? { preservedLocks: report.preservedLocks } : {}),
+          hint:
+            unreachable.length > 0
+              ? `检测到 ${unreachable.length} 个健康实例（pid ${unreachable.map((s) => s.pid).join(', ')}）不在当前 PID ` +
+                `命名空间内，本地信号无法送达，实例仍在运行；` +
+                `请在启动它的宿主侧执行 kill 或 ki mcp stop。${
+                  report.preservedLocks.length > 0
+                    ? `对应 lock 已保留（不是陈旧锁），避免 ki mcp status 失去 host/port 回退依据。`
+                    : ''
+                }`
+              : stillRunning !== null
+                ? `实例（pid ${stillRunning}）在 ${host}:${port} 仍可访问，未被停止。${
+                    skipped.length > 0
+                      ? `目标 pid（${skipped.map((s) => s.pid).join(', ')}）疑似被其他进程复用，未发送信号；` +
+                        `请核对 lock 内容后手动处理。`
+                      : `旧实例未在超时内退出（可能处于不可中断的 IO 等待）。`
+                  }`
+                : nothing
+                  ? '未发现运行中的 ki mcp 实例，也没有残留 lock。' +
+                    '注意：升级前启动的旧 stdio 进程不写 lock，本命令无法定位；' +
+                    '如怀疑仍有残留，可用 ps -ef | grep mcp-server 人工确认后 kill。'
+                  : report.preservedLocks.length > 0 && report.stopped.length === 0
+                    ? `未停止任何实例（探测目标 ${host}:${port} 上没有可停止的进程）；` +
+                      `已保留 ${report.preservedLocks.length} 个仍健康的实例 lock（不在本次探测目标上）。` +
+                      `如需停止它们，请对其记录的 host/port 执行 ki mcp stop --host <h> --port <p>。`
+                    : '已关闭的实例若由 IDE 以 command 型配置拉起，IDE 可能自动重启它；' +
+                      '如需长期使用 HTTP 单例，请将 IDE 配置迁移为 URL 型接入后再 ki mcp --http。',
         },
         null,
         2,
       ),
     );
+    // 退出码承载「有没有真的停掉」：代码库里多处错误提示写着
+    // `ki mcp stop && ki mcp --http --daemon`，若 stop 在停不掉时仍 exit 0，
+    // 这条链会继续启动第二个 daemon（端口/锁冲突），而用户只看到前半段「成功」。
+    // 只有存在未能停止的目标时才非零；纯清理陈旧锁、无实例可停仍算成功。
+    if (stopFailed) process.exitCode = 1;
     return;
   }
 

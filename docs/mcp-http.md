@@ -265,12 +265,14 @@ ki mcp status --host 127.0.0.1 --port 7423
   "target": { "host": "127.0.0.1", "port": 7423 },
   "healthz": { "ok": true, "name": "kisearch", "pid": 12345, "version": "...", "host": "0.0.0.0", "port": 7423 },
   "lock": { "pid": 12345, "host": "0.0.0.0", "port": 7423, "startedAt": "..." },
+  "pidVisibility": "local",
   "managedTokens": { "count": 2 },
   "hint": "..."
 }
 ```
 
 - `managedTokens.count`：多 Token 存储（`~/.ki/mcp-tokens.json`）中的 Token 数量，仅报告数量、不回显明文。
+- `pidVisibility`：健康实例的 pid 是否落在**当前进程的 PID 命名空间**内。`local` = 本机可见，能用 `kill` / `ki mcp stop` 停止；`remote` = 实例健康但属于另一个 PID 命名空间（容器 / 沙箱 / 远端主机接入同一 daemon 的正常现象），本地信号对它无效（`kill` 返回 `ESRCH`），需到启动它的宿主侧停止；`unknown` = 未探测到运行实例。
 
 - `running=false` 且 `lock` 非空：可能是残留 lock（进程已退出）——直接重启即可，启动时会真实探活覆盖。
 - `healthz.host/port` 即该实例对外声明的绑定地址，可据此核对所有 IDE 的 URL 是否一致。
@@ -355,7 +357,28 @@ ki mcp stop
 3. **关闭**：SIGTERM 优雅退出（走退出钩子自动释放 lock 与向量库锁），超时 SIGKILL 兜底；
 4. **清理**：移除残留/陈旧/损坏的 lock 文件，输出 JSON 报告（每个目标的处置结果 + 被清理的 lock 列表）。
 
+输出契约：
+
+```json
+{
+  "ok": false,
+  "stopped": [
+    { "pid": 4247, "kind": "http", "result": "unreachable", "reason": "..." }
+  ],
+  "cleanedLocks": ["/root/.ki/mcp-http-<其他身份>.lock"],
+  "preservedLocks": ["/root/.ki/mcp-http-<当前身份>.lock"],
+  "hint": "..."
+}
+```
+
+- `stopped[].result` 四值：`terminated`（SIGTERM 优雅退出）、`killed`（SIGKILL 兜底）、`skipped`（pid 疑似被复用，未发信号）、`unreachable`（实例健康但不在当前 PID 命名空间内，本地信号无法送达）。
+- `preservedLocks`：因**仍是健康实例**而刻意保留的 lock。跨 PID 命名空间时本机 `pidAlive` 为 false，旧实现会把它当陈旧锁删掉，导致 `status` 失去 `host`/`port` 回退依据；现在保留。
+- **`ok` 与退出码同义**：只要存在未能真正停止的目标（`unreachable` / `skipped` / 停完旧 pid 仍在），`ok=false` 且退出码为 1。因此 `ki mcp stop && ki mcp --http --daemon` 这类命令链**不会**在停止失败时继续启动第二个 daemon。纯清理陈旧锁、无实例可停时仍为成功（`ok=true`，退出码 0）。
+- 若停完之后端口上的 pid 变成了**新的** pid，视为旧实例已停止、是 IDE（command 型接入）重新拉起的，不计为本次失败。
+
 相比手动 `kill <pid>`，它直接对真正的服务进程（即持锁者本体）发信号——`ki mcp` 实际是多层进程链（ki 壳 → npm exec → sh → node mcp-server），手动 kill 顶层壳会留下持锁的孤儿进程，造成「关了还提示冲突、lock 不释放」的假象。
+
+> **跨 PID 命名空间（容器 / 沙箱 / 远端主机）**：`healthz` 走网络、拿得到对方自报的 pid，但本地 `kill` 对该 pid 返回 `ESRCH`。此时 `stop` 会报 `unreachable` 并以非零退出码失败，**不会**假装成功。真正的停止动作需在启动该实例的宿主侧执行。`ki mcp status` 的 `pidVisibility` 字段可提前确认这一点。
 
 > 若被关闭的 stdio 实例由 IDE 以 command 型配置拉起，IDE 可能自动重启它；迁移 HTTP 单例的正确顺序是：先改 IDE 配置为 URL 型 → `ki mcp stop` → `ki mcp --http`。
 
@@ -390,7 +413,13 @@ ki mcp restart --no-web         # 重启但关闭前端页面（覆盖上次 --w
 - **幂等**：无运行实例时 `restart` 等价于直接启动（`ok:true` 且提示「已直接后台启动」）。
 - **配置保留**：`host`/`port` 解析优先级为 CLI 参数 > lock 文件（上次运行值）> 配置文件 > 默认值；`--token`/`--allowed-hosts` 等其余参数透传给重启后的进程（Token 走既有三级优先级）。
 - **`--web` 自动延续**：上次以 `--web` 启动（lock 记录 `web:true`）且本次未显式指定时，重启自动补回 `--web`；用 `--no-web` 可显式关闭，用 `--web` 可显式开启（`--no-web` 优先级高于 `--web`）。
-- 输出 JSON 报告：`target`（重启后的 host/port）、`stopped`（被关闭的旧实例）、`cleanedLocks`（清理的 lock）。
+- 输出 JSON 报告：`target`（重启后的 host/port）、`stopped`（被关闭的旧实例）、`cleanedLocks`（清理的 lock）、`preservedLocks`（因仍是健康实例而保留的 lock，同 `stop`）。
+
+**停不掉时 fail-loud（`MCP_RESTART_STOP_FAILED` / `MCP_RESTART_TARGET_UNREACHABLE`）**：新进程起来后会在启动守卫里探活命中旧实例而「复用退出」，若不拦截，`restart` 会先打印 `restarted:true` 造成「重启成功但什么都没换」的假象。因此：
+
+- **停之前**：若该端口上的健康实例不在当前 PID 命名空间内（容器 / 沙箱 / 远端主机接入同一 daemon），直接失败，**不停任何实例、也不启动新实例**——避免「本地服务被杀了、远端那个还在跑」。
+- **停之后**：若停之前那个 pid 仍能被 `/healthz` 探到（pid 复用导致未发信号、SIGKILL 后 1s 未退出等），同样失败并报 `MCP_RESTART_STOP_FAILED`。
+- 若端口上的 pid 换了新的，视为旧实例已停止、是 IDE 重新拉起的，不算失败。
 
 > ⚠️ 重启后服务仍需数秒完成预检，`restart` 返回的 `ok:true` 表示已发起后台启动；请用 `ki mcp status` 确认就绪后再让 IDE 接入。
 

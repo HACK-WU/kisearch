@@ -35,7 +35,7 @@ import {
   modelConsumingRejectMessage,
 } from './mcp-tools/tool-access.js';
 import { startAskGc } from './chat/ask/ask-gc.js';
-import { listLiveStdioLocks } from './mcp-stdio-lock.js';
+import { listLiveStdioLocks, pidAlive as localPidVisible } from './mcp-stdio-lock.js';
 import { embedQueryOnce, findMissingScopeCollections, getVectorResourceMetrics, getVectorizationMetrics, isQueryEmbedDegradable, runWithVectorSource } from './vector-client.js';
 import { SERVICE_NAME } from './constants.js';
 import { getSharedOperationCoordinator, kindForMcpToolNames, GLOBAL_SCOPE } from './operation-coordinator.js';
@@ -1314,6 +1314,21 @@ export async function printHttpStatus(host: string, port: number): Promise<void>
   });
   // stdio 多实例：遍历 lock 目录，报告所有存活实例（排除当前进程）
   const stdioInstances = listLiveStdioLocks().map((l) => ({ pid: l.pid, startedAt: l.startedAt }));
+  /**
+   * 本机能否对这个健康实例发信号。
+   *
+   * healthz 走网络、拿的是对方自报的 pid；容器 / 沙箱 / 远端主机里该 pid 属于另一个
+   * PID 命名空间，`kill` 会 ESRCH。旧输出只报 running:true，运维拿着它去 kill 却毫无
+   * 反应，看不出是命名空间隔断。remote 时下游（stop 的 unreachable 分支、本处 hint）
+   * 都据此给出「去宿主侧操作」的指引。
+   */
+  const pidVisibility: 'local' | 'remote' | 'unknown' = !running
+    ? 'unknown'
+    : typeof info?.pid === 'number' && localPidVisible(info.pid)
+      ? 'local'
+      : typeof info?.pid === 'number'
+        ? 'remote'
+        : 'unknown';
   console.log(
     JSON.stringify(
       {
@@ -1321,6 +1336,8 @@ export async function printHttpStatus(host: string, port: number): Promise<void>
         running,
         target: { host: probeHost(host), port },
         healthz: running ? info : null,
+        /** 健康实例的 pid 是否落在当前 PID 命名空间内：remote = 本地信号停不掉它 */
+        pidVisibility,
         lock: lock ?? null,
         // 第三方上传 API 开关（设计 S-03 §3.2 的 status 回显）：`uploadApiSource` 标注可信度——
         // 只有 lock 来自运行中的实例，config/default 表示「没读到运行值，按配置推断」。
@@ -1334,10 +1351,13 @@ export async function printHttpStatus(host: string, port: number): Promise<void>
         // 多 Token 存储：仅报告数量，绝不回显明文
         managedTokens: { count: tokenTotal },
         hint: running
-          ? (info?.authFailures ?? 0) > 0
-            ? `实例健康，但启动以来已有 ${info!.authFailures} 次鉴权失败：很可能有客户端 Token 配置错误，` +
-              `请核对各 IDE 的 Authorization: Bearer 与 ki mcp token list 输出完全一致（服务端 stderr 日志有失败原因）。`
-            : '已有健康的 kisearch HTTP 实例在运行；请让所有 IDE 使用同一 URL 连接以共享单例，避免锁冲突。'
+          ? pidVisibility === 'remote'
+            ? `实例健康（pid ${info?.pid ?? '未知'}），但该进程不在当前 PID 命名空间内（容器/沙箱/远端主机的正常现象）：` +
+              `本地 kill / ki mcp stop 对它无效（信号会 ESRCH）。请在启动它的宿主侧停止，或改用 URL 型接入。`
+            : (info?.authFailures ?? 0) > 0
+              ? `实例健康，但启动以来已有 ${info!.authFailures} 次鉴权失败：很可能有客户端 Token 配置错误，` +
+                `请核对各 IDE 的 Authorization: Bearer 与 ki mcp token list 输出完全一致（服务端 stderr 日志有失败原因）。`
+              : '已有健康的 kisearch HTTP 实例在运行；请让所有 IDE 使用同一 URL 连接以共享单例，避免锁冲突。'
           : stdioInstances.length > 0
             ? `未探测到 HTTP 实例，但有 ${stdioInstances.length} 个 stdio 实例在运行（pid ${stdioInstances.map((s) => s.pid).join(', ')}）；用 ki mcp stop 可全部关闭。`
             : '未探测到运行中的 kisearch 实例（可能未启动，或 --host/--port 与实例不一致）。',
