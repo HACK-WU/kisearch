@@ -13,9 +13,9 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import { getKiDir } from './config.js';
 import {
   findUserById,
   getUsersPath,
@@ -24,9 +24,9 @@ import {
   type UserRecord,
 } from './user-store.js';
 
-/** 多 Token 存储文件路径：~/.ki/mcp-tokens.json（与 HTTP lock 同目录） */
+/** 多 Token 存储文件路径：<用户数据根>/mcp-tokens.json（与 HTTP lock 同目录） */
 export function getTokensPath(): string {
-  return path.join(os.homedir(), '.ki', 'mcp-tokens.json');
+  return path.join(getKiDir(), 'mcp-tokens.json');
 }
 
 /** 本机免登录管理员的虚拟 owner id（没有 users.json 记录时使用） */

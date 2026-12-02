@@ -99,8 +99,24 @@ function buildTestConfig(): Record<string, unknown> {
 }
 fs.writeFileSync(TEST_CONFIG_PATH, JSON.stringify(buildTestConfig()), 'utf-8');
 
+/**
+ * 用户数据根也隔离到临时目录（`KI_HOME`）。
+ *
+ * ★ 为什么必须一起隔离（2026-12-02 实测踩坑）：
+ *   `KI_CONFIG_PATH` 只改**配置文件**位置，运行时状态仍写真实 `~/.ki/` ——
+ *   daemon lock（`mcp-http-*.lock`）、import-uploads、users.json、vector、datasources
+ *   克隆目录全部落在用户真实目录里。后果是测试子进程读到**用户已在运行的 daemon lock**，
+ *   连上那个实例而不是自己该启动的，integration / mcp-daemon / scope-isolation /
+ *   vector-*-limit 等用例直接卡到超时（串行车道 4 个文件各耗满 120s）。
+ *
+ *   隔离后每个测试进程有自己的 `.ki` 根，machine 级的 lock/端口发现不再串台。
+ */
+const TEST_KI_HOME = path.join(TEST_CONFIG_DIR, 'ki-home');
+fs.mkdirSync(TEST_KI_HOME, { recursive: true });
+
 // 设置主进程环境变量，确保直接导入的模块（initScope、readJson 等）与子进程使用相同配置
 process.env.KI_CONFIG_PATH = TEST_CONFIG_PATH;
+process.env.KI_HOME = TEST_KI_HOME;
 
 /**
  * 注册 scope 到测试配置文件（同步追加）
@@ -316,6 +332,8 @@ export function getTestEnv(): Record<string, string | undefined> {
   }
   env.NODE_NO_WARNINGS = '1';
   env.KI_CONFIG_PATH = TEST_CONFIG_PATH;
+  // 运行时状态根也必须指向临时目录，否则子进程会发现用户真实的 daemon lock（见 TEST_KI_HOME 注释）
+  env.KI_HOME = TEST_KI_HOME;
   return env;
 }
 

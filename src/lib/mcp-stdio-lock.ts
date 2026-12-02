@@ -14,12 +14,12 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { getKiDir } from './config.js';
 
-/** stdio lock 目录：~/.ki */
+/** stdio lock 目录：<用户数据根> */
 export function getStdioLockDir(): string {
-  return path.join(os.homedir(), '.ki');
+  return getKiDir();
 }
 
 /** 构造某目录下某 pid 的 lock 文件路径（内部统一，避免多处散落字符串拼接） */

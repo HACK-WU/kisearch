@@ -11,9 +11,9 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import { getKiDir } from './config.js';
 
 export type Role = 'admin' | 'editor' | 'viewer';
 export const ROLES: readonly Role[] = ['admin', 'editor', 'viewer'];
@@ -99,9 +99,9 @@ const LOCK_TIMEOUT_MS = 5_000;
 const LOCK_STALE_MS = 30_000;
 const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-/** 默认账号文件：~/.ki/users.json（与 MCP Token 同目录，但独立文件） */
+/** 默认账号文件：<用户数据根>/users.json（与 MCP Token 同目录，但独立文件） */
 export function getUsersPath(): string {
-  return path.join(os.homedir(), '.ki', 'users.json');
+  return path.join(getKiDir(), 'users.json');
 }
 
 function sleepSync(ms: number): void {

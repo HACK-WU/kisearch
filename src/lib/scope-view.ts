@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { loadConfig, resolveScope, getScopeMode, type KiConfig } from './config.js';
+import { getKiDir, loadConfig, resolveScope, getScopeMode, type KiConfig } from './config.js';
 import { ScopeError, validateScope, listAllScopes } from './scope.js';
 // 方向是 scope-view → mcp-token（mcp-token 不反向依赖本模块，无环）：
 // 改名后要把 Token 里按**旧名字**记录的授权换成 ID，否则旧数据改名即断授权。
@@ -158,7 +158,7 @@ const VIEWS_LOCK_STALE_MS = 30_000;
 export function getViewsPath(config: KiConfig): string {
   const configPath = config._configPath;
   if (configPath) return path.join(path.dirname(configPath), 'views.json');
-  return path.join(os.homedir(), '.ki', 'views.json');
+  return path.join(getKiDir(), 'views.json');
 }
 
 // ─── 读 ──────────────────────────────────────────────────

@@ -16,7 +16,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -41,7 +40,7 @@ import { SERVICE_NAME } from './constants.js';
 import { getSharedOperationCoordinator, kindForMcpToolNames, GLOBAL_SCOPE } from './operation-coordinator.js';
 import { getDataSourceSchedulerState } from './datasource-scheduler.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { loadConfig, getConfigLoadIssue, resolveScope, runWithConfigSnapshot, type KiConfig } from './config.js';
+import { loadConfig, getConfigLoadIssue, resolveScope, runWithConfigSnapshot, getKiDir, type KiConfig } from './config.js';
 import { makeViewNameResolver, readViews } from './scope-view.js';
 import { isScopeAccessAllowed } from './scope-access.js';
 import { mapWithConcurrency, queryVectorCacheKey, runWithPrecomputedQueryVectors, type PrecomputedQueryVector } from './query-vector-precompute.js';
@@ -100,14 +99,20 @@ const SESSION_SWEEP_INTERVAL_MS = 60 * 1000;
 /** 优雅退出兜底超时（毫秒）：超过则强制 exit，避免残留进程仍持锁 */
 const SHUTDOWN_TIMEOUT_MS = 5000;
 
-/** HTTP lock 按 daemon 身份隔离，避免多份配置并存时 bridge 连错实例。 */
+/**
+ * HTTP lock 按 daemon 身份隔离，避免多份配置并存时 bridge 连错实例。
+ *
+ * ★ 落点走 `getKiDir()` 而非 `os.homedir()`：lock 是**机器级运行时状态**，
+ *   测试只隔离配置文件（`KI_CONFIG_PATH`）时它仍会读到用户真实 daemon 的 lock，
+ *   于是测试子进程连上已在运行的实例、卡到超时（见 `config.ts::getKiDir` 注释）。
+ */
 export function getHttpLockPath(config: KiConfig = loadConfig()): string {
-  return path.join(os.homedir(), '.ki', `mcp-http-${daemonIdentityFingerprint(config)}.lock`);
+  return path.join(getKiDir(), `mcp-http-${daemonIdentityFingerprint(config)}.lock`);
 }
 
 /** 供 stop 清理多配置实例；只返回受控命名格式的 lock。 */
 export function listHttpLockPaths(): string[] {
-  const dir = path.join(os.homedir(), '.ki');
+  const dir = getKiDir();
   try {
     const derived = fs.readdirSync(dir)
       .filter((name) => /^mcp-http-[a-f0-9]{16,128}\.lock$/.test(name))

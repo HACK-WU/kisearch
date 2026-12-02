@@ -36,9 +36,24 @@ import { DEFAULT_QUERY_EMBED_TIMEOUT_MS } from './query-timeout.js';
 
 // ─── 默认路径（方案 A：统一 ~/.ki/ 用户数据根，运行时数据不落源码仓库） ───
 
-/** 用户数据根目录（config.yaml / vector / mcp-tokens / lock 均落此） */
-function getKiDir(): string {
-  return path.join(os.homedir(), '.ki');
+/**
+ * 用户数据根目录（config.yaml / vector / mcp-tokens / lock / import-uploads 均落此）。
+ *
+ * ★ 唯一入口：所有需要 `~/.ki` 的模块都必须调本函数，**不要再各自 `path.join(os.homedir(), '.ki')`**。
+ *   原先 13 处硬编码导致「数据根」没有单一开关：
+ *   - 测试只隔离了 `KI_CONFIG_PATH`（配置），运行时状态（daemon lock / uploads / users.json /
+ *     vector / datasource 克隆目录）仍读写真实 `~/.ki` —— 于是测试子进程发现**用户真实 daemon
+ *     lock**、连到已在运行的实例上，表现为 integration / mcp-daemon / scope-isolation 等用例
+ *     卡到超时（2026-12-02 实测：串行车道 15 个文件里 4 个各耗满 120s 超时）。
+ *   - 用户也无法在同一台机器上跑两份独立实例（第二份会读到第一份的 lock）。
+ *
+ * `KI_HOME` 覆盖整个用户数据根（默认 `~/.ki` 保持原行为，零迁移）。
+ * 与 `KI_CONFIG_PATH` 同族：后者只改配置文件位置，本变量改**全部**运行时状态位置。
+ * 优先级高于默认，低于显式传参。
+ */
+export function getKiDir(): string {
+  const override = process.env.KI_HOME?.trim();
+  return override ? path.resolve(override) : path.join(os.homedir(), '.ki');
 }
 
 export interface ResolvedDefaultPaths {
@@ -673,10 +688,10 @@ function parseAndExpand(configFile: string): KiConfig {
     ? expandPath(String(raw.backupDir), configDir)
     : defaultBackupDir;
 
-  // 【新增】vectorDir：默认 ~/.ki/vector（zvec collection 目录）
+  // 【新增】vectorDir：默认 <用户数据根>/vector（zvec collection 目录）
   const vectorDir = raw.vectorDir
     ? expandPath(String(raw.vectorDir), configDir)
-    : path.join(os.homedir(), '.ki', 'vector');
+    : path.join(getKiDir(), 'vector');
 
   // 【新增】chatDir：会话存储根目录（REQ-20260924-001 · S02 §3.1）。
   // 独立于 kb/ 与 vectorDir：快照恢复/删除 Group 只操作 kb/，会话因此天然免疫（D4）。
@@ -929,7 +944,7 @@ function buildDefaults(): KiConfig {
   return {
     dataDir,
     backupDir,
-    vectorDir: path.join(os.homedir(), '.ki', 'vector'),
+    vectorDir: path.join(getKiDir(), 'vector'),
     embedding: { ...DEFAULT_EMBEDDING, scheduler: { ...DEFAULT_EMBEDDING_SCHEDULER } },
     vector: { ...DEFAULT_VECTOR_RESOURCES },
     scopeMode: 'default',

@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { loadConfig } from './config.js';
+import { getKiDir, loadConfig } from './config.js';
 import { daemonIdentityFingerprint } from './scope-collection.js';
 
 export const DAEMON_PROTOCOL_VERSION = 1;
@@ -18,5 +18,5 @@ export function getDaemonSocketPath(): string {
       .slice(0, 12);
     return `\\\\.\\pipe\\kisearch-${userIdentity}-${daemonIdentity}`;
   }
-  return path.join(os.homedir(), '.ki', 'run', `daemon-${daemonIdentity}.sock`);
+  return path.join(getKiDir(), 'run', `daemon-${daemonIdentity}.sock`);
 }

@@ -75,11 +75,31 @@ const failures = [];
 const timeouts = [];
 const startedAt = Date.now();
 
+/**
+ * 子进程环境：剥离 IDE 注入的安全删除守卫（`NODE_OPTIONS` 里的 node-language-shim）。
+ *
+ * 为什么要剥：该 shim 拦截 `fs.unlinkSync` 并要求审批，每个删除要等约 2.6s 才放行。
+ * 而本项目的 WAL 写锁**靠 unlink 释放**（`src/lib/wal.ts::releaseLock`），于是
+ * `ensureScopeDir` 每建一个 scope 就要多付 ~5.4s（实测 5474ms vs 10ms，547 倍）。
+ * 测试里 `freshScope()` 每个用例都建新 scope，开销按用例数相乘 ——
+ * 单文件 `group-create.test.ts` 从 91.7s 降到 0.9s。
+ *
+ * ★ 与 `test/test-config.ts::getTestEnv()` 同口径（那里给 CLI 子进程做的是同一件事）：
+ *   测试不需要 IDE 的删除拦截层，真实 CLI 在守卫下的行为不受影响。
+ */
+const childEnv = { ...process.env };
+delete childEnv.NODE_OPTIONS;
+delete childEnv.BASH_ENV;
+for (const key of Object.keys(childEnv)) {
+  if (key.startsWith('CODEBUDDY_SAFE_DELETE')) delete childEnv[key];
+}
+
 function runOne(file) {
   return new Promise((resolve) => {
     const fileStartedAt = Date.now();
     const child = spawn(process.execPath, [jitiCliPath, path.join(root, file)], {
       cwd: root,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });

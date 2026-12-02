@@ -16,15 +16,48 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { daemonIdentityFingerprint } from '../src/lib/scope-collection.js';
-import { execCli } from './test-config.js';
+import { execCli, getTestEnv } from './test-config.js';
 
 const CLI = path.resolve(import.meta.dirname, '..', 'bin', 'ki.mjs');
 
 function runCli(args: string[], envExtra: Record<string, string | undefined> = {}): { stdout: string; stderr: string; status: number } {
-  const env: Record<string, string> = { ...process.env, NODE_NO_WARNINGS: '1' } as Record<string, string>;
+  /**
+   * ★ 用 `getTestEnv()` 而不是自己 `{ ...process.env }`：
+   *   后者只删了 NODE_NO_WARNINGS，`KI_HOME` / `KI_CONFIG_PATH` 与 `NODE_OPTIONS`
+   *   的隔离全部丢失 —— 子进程会读到用户真实的 `~/.ki` daemon lock 并连上那个实例，
+   *   而非测试自己该处的环境（2026-12-02 实测：本文件卡满 120s 超时）。
+   */
+  const env = getTestEnv() as Record<string, string>;
+  env.NODE_NO_WARNINGS = '1';
   for (const [k, v] of Object.entries(envExtra)) {
     if (v === undefined) delete env[k];
     else env[k] = v;
+  }
+  /**
+   * ★ 用例显式隔离 `HOME` 时，`KI_HOME` / `KI_CONFIG_PATH` 必须一起收到该 home 下。
+   *
+   *   为什么必须三条一起改（2026-12-02 实测）：
+   *   - `KI_HOME` 决定运行时状态根（daemon lock 落 `<KI_HOME>/mcp-http-<identity>.lock`）；
+   *   - `KI_CONFIG_PATH` 决定 `dataDir` / `vectorDir`，而 **lock 文件名里的 identity
+   *     正是用这两个值算的**（`daemonIdentityFingerprint`）。
+   *
+   *   只改 `HOME` 而让 `KI_CONFIG_PATH` 沿用外层测试的临时配置时，子进程会用外层的
+   *   dataDir/vectorDir 算出**另一个** identity，于是读不到用例刚写在
+   *   `<home>/.ki/mcp-http-<home 的 identity>.lock` 的那份 lock，status 回退默认
+   *   127.0.0.1:7423 —— 表现为「lock 写对了但探测目标错」。
+   *
+   *   这里统一指向 `<home>/.ki/config.json`：用例写了配置就读它，没写就由 CLI
+   *   按 `KI_HOME` 走默认路径，两种情况的 identity 都与用例 `writeLock()` 一致。
+   *   用例自己显式传了这两个变量时（envExtra 里已有）以用例为准。
+   */
+  if (envExtra.HOME !== undefined) {
+    const isolatedKiDir = path.join(envExtra.HOME, '.ki');
+    if (envExtra.KI_HOME === undefined) env.KI_HOME = isolatedKiDir;
+    if (envExtra.KI_CONFIG_PATH === undefined) {
+      const homeConfig = path.join(isolatedKiDir, 'config.json');
+      // 只有用例确实在那个位置放了配置才改指向；否则保持继承值（有些用例只测 lock 行为）
+      if (fs.existsSync(homeConfig)) env.KI_CONFIG_PATH = homeConfig;
+    }
   }
   // Node resolves os.homedir() from USERPROFILE on Windows, not HOME. Mirror
   // isolated HOME fixtures so tests never read or write the real user's .ki data.
@@ -320,14 +353,34 @@ describe('daemon 启动期存活探测（假成功修复）', () => {
 });
 
 describe('status 探测目标 lock 回退（同机 daemon 地址不一致修复）', () => {
-  /** 在隔离 HOME 写 lock 文件 */
+  /**
+   * 在隔离 HOME 写 lock 文件。
+   *
+   * ★ 必须同时写一份 config.json：lock 文件名里的 identity 是
+   *   `daemonIdentityFingerprint({ dataDir, vectorDir })`，而子进程的 dataDir/vectorDir
+   *   来自它实际读到的配置。只在 home 下写 lock、不给配置时，子进程会按外层测试的
+   *   临时配置算出**另一个** identity，永远读不到这份 lock（2026-12-02 实测：
+   *   status 回退到默认 127.0.0.1:7423，断言失败）。
+   *   把配置一起写进 home，两边算 identity 的输入才一致。
+   */
   function writeLock(home: string, lock: Record<string, unknown>): void {
-    fs.mkdirSync(path.join(home, '.ki'), { recursive: true });
-    const identity = daemonIdentityFingerprint({
-      dataDir: path.join(home, '.ki', 'kb'),
-      vectorDir: path.join(home, '.ki', 'vector'),
-    } as unknown as Parameters<typeof daemonIdentityFingerprint>[0]);
-    fs.writeFileSync(path.join(home, '.ki', `mcp-http-${identity}.lock`), JSON.stringify(lock));
+    const kiDir = path.join(home, '.ki');
+    fs.mkdirSync(kiDir, { recursive: true });
+    const dataDir = path.join(kiDir, 'kb');
+    const vectorDir = path.join(kiDir, 'vector');
+    const configPath = path.join(kiDir, 'config.json');
+    if (!fs.existsSync(configPath)) {
+      fs.writeFileSync(configPath, JSON.stringify({
+        dataDir,
+        vectorDir,
+        backupDir: path.join(kiDir, 'backup'),
+        scopes: { default: {} },
+      }));
+    }
+    const identity = daemonIdentityFingerprint(
+      { dataDir, vectorDir } as unknown as Parameters<typeof daemonIdentityFingerprint>[0],
+    );
+    fs.writeFileSync(path.join(kiDir, `mcp-http-${identity}.lock`), JSON.stringify(lock));
   }
 
   it('裸 status → target 回退到存活 lock 的 host/port（而非默认 127.0.0.1:7423）', () => {

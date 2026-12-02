@@ -25,7 +25,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
+import { getKiDir, getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
 import {
   ALL_SCOPES,
   LOCAL_ADMIN_OWNER_ID,
@@ -224,9 +224,9 @@ const TAG_LIST_TIMEOUT_MS = 5_000;
  */
 const VIEW_TAGS_BUDGET_MS = 5_000;
 
-/** 上传根目录：~/.ki/import-uploads/（第三方通道复用同根，见 design S-02 D-05） */
+/** 上传根目录：<用户数据根>/import-uploads/（第三方通道复用同根，见 design S-02 D-05） */
 export function getUploadsRoot(): string {
-  return path.join(os.homedir(), '.ki', 'import-uploads');
+  return path.join(getKiDir(), 'import-uploads');
 }
 
 const UPLOAD_SCOPE_FILE = '.scope';

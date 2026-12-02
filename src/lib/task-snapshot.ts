@@ -10,8 +10,8 @@
  * 依赖边界：本模块可以 import `import-retry.ts`（业务层），但 `task-registry.ts` 不行
  * （落盘层必须零业务依赖，见 D1-3）。
  */
-import os from 'node:os';
 import path from 'node:path';
+import { getKiDir } from './config.js';
 import type { TaskParamSnapshot, TaskResultSnapshot } from './task-registry.js';
 import { uploadIdFromSourceDir } from './import-retry.js';
 // ★ 必须复用导入侧同一解析：小写化、去重。
@@ -33,7 +33,15 @@ export const MAX_SNAPSHOT_CREATED = 400;
  */
 export const MAX_SNAPSHOT_MODIFIED = 200;
 
-const DEFAULT_UPLOADS_ROOT = path.join(os.homedir(), '.ki', 'import-uploads');
+/**
+ * 默认上传根：<用户数据根>/import-uploads。
+ *
+ * ★ 惰性求值（函数而非模块级常量）：`KI_HOME` 是运行时环境变量，
+ *   模块级 `const` 会在 import 时定格，之后改环境变量不再生效。
+ */
+function defaultUploadsRoot(): string {
+  return path.join(getKiDir(), 'import-uploads');
+}
 
 /** `handleDirectImport` 入参中与本快照相关的子集 */
 export interface ImportArgsLike {
@@ -58,7 +66,7 @@ export interface ImportArgsLike {
 export function toParamSnapshot(
   operation: string,
   args: ImportArgsLike | undefined,
-  uploadsRoot: string = DEFAULT_UPLOADS_ROOT,
+  uploadsRoot: string = defaultUploadsRoot(),
 ): TaskParamSnapshot | undefined {
   // 数据源同步复用导入参数形态（sourceDir/group/conflict/vector/chunk）；
   // 结果快照不写入台账——完整结果在 datasource.json.lastSync（SSOT，不受台账 TTL 影响）。

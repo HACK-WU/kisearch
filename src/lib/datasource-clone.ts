@@ -12,14 +12,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { resolveImportExtensions, type KiConfig } from './config.js';
+import { getKiDir, resolveImportExtensions, type KiConfig } from './config.js';
 import { collectMarkdownFiles } from './import.js';
 import { validateScope } from './scope.js';
 import { probeGit, sanitizeGitError, sanitizeRemoteUrl } from './datasource-git.js';
 import { isSafeRelativeSubdir } from './datasource-mappings.js';
 import type { DataSourceRecord } from './datasource-types.js';
 
-export const DATASOURCE_CLONE_ROOT = path.join(os.homedir(), '.ki', 'datasources');
+export const DATASOURCE_CLONE_ROOT = path.join(getKiDir(), 'datasources');
 const CLONE_TIMEOUT_MS = 10 * 60 * 1000;
 const STALE_TMP_MS = 60 * 60 * 1000;
 
