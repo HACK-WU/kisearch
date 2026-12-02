@@ -30,6 +30,7 @@ import type { KiConfig } from './config.js';
 import { getVectorDir, getEmbeddingConfig, runWithConfigSnapshot } from './config.js';
 import { getCollectionsRoot } from './scope-collection.js';
 import { getVectorDimensionStatus, runWithVectorFastFail } from './vector-client.js';
+import { checkDistFreshness } from './dist-freshness.js';
 import { DEFAULT_EMBEDDING_SCHEDULER, parseProviderBatchLimit } from '../zvec-engine/embedding/batch-scheduler.js';
 
 export type HealthStatus = 'pass' | 'warn' | 'fail';
@@ -393,6 +394,26 @@ export async function runHealthCheck(config: KiConfig, options: HealthCheckOptio
         + (byMessage.size > MAX_MSG ? `（另有 ${byMessage.size - MAX_MSG} 类）` : ''),
     });
   }
+
+  // 1c. 引擎产物的新鲜度（dist/zvec-engine 是否落后于 src/zvec-engine）。
+  // 必要性（2026-12-02 实测踩坑）：dist 在 .gitignore 内、不随 git pull 更新，而三处
+  // 运行时都从 dist 导入引擎。产物**缺失**会当场抛 Cannot find module，**陈旧**却一切
+  // 正常运行，于是"commit 已更新、行为仍是旧逻辑"可以长期存在且无任何提示。
+  // 这里显式暴露，把静默不一致变成 doctor 可见项。
+  //
+  // 状态口径：**一律 warn，不记 fail**。两个理由：
+  //   1. `ki mcp restart` 的预检闸门是 `preflight.fail > 0` 即拒绝重启 —— 而"产物陈旧"
+  //      恰恰是最该重启的场景，记 fail 会把该做的事挡在外面（自锁）。
+  //   2. 前端 `healthSummary.ts` 用 fail 数判定 `level: 'fail'`（徽标「服务异常」）。
+  //      产物缺失时 daemon 根本起不来（三处 import 直接抛 Cannot find module），
+  //      页面此时连健康接口都拿不到，"服务异常"没有信息量，只会误导用户去重启。
+  // 真正该 fail 的时机由进程自己承担（import 失败直接崩），不靠健康项兜底。
+  const distFreshness = checkDistFreshness();
+  items.push({
+    name: '引擎产物',
+    status: distFreshness.state === 'fresh' ? 'pass' : 'warn',
+    detail: distFreshness.detail,
+  });
 
   // 2~4. 目录存在且可写
   items.push(checkDir('dataDir', config.dataDir, { freeSpace: true }));

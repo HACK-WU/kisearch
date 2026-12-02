@@ -72,7 +72,28 @@ for f in dist/zvec-engine/index.js web/dist/index.html "${CLIENT_DIR}/dist/cli.j
     exit 1
   fi
 done
-echo "  ✅ 构建产物检查通过"
+
+# 「存在」不等于「同步」：tsc 只按当前 src 重写产物，但若构建被跳过（手工 npm pack、
+# 复用上次的 dist），tarball 里就会带上一份与 src 不符的引擎 —— 安装端运行时从
+# dist/zvec-engine 加载，表现为「代码是新的、行为是旧的」，且不报任何错（用户实测踩过）。
+# 发布是最后一道闸门，这里把「存在性校验」升级为「不旧于源码」。
+#
+# 基准取产物目录内**最新**的 mtime，而不是单看 index.js：tsc 逐文件写入，
+# 同一轮构建内 index.js 可能比 worker.js 早十几毫秒，用入口作基准会假报陈旧。
+NEWEST_DIST=$(find dist/zvec-engine -name '*.js' -type f -printf '%T@\n' | sort -rn | head -1)
+if [ -z "$NEWEST_DIST" ]; then
+  echo "错误: dist/zvec-engine 下没有任何 .js 产物"
+  exit 1
+fi
+STALE_SRC=$(find src/zvec-engine -name '*.ts' -type f -newermt "@${NEWEST_DIST}" -print)
+if [ -n "$STALE_SRC" ]; then
+  echo "错误: dist/zvec-engine 陈旧于 src/zvec-engine，拒绝发布"
+  echo "      以下源码比最新产物新（产物可能是上次构建的残留）："
+  echo "${STALE_SRC}" | sed 's/^/        /'
+  echo "      请先执行: npm run build:zvec-engine"
+  exit 1
+fi
+echo "  ✅ 构建产物检查通过（存在且不旧于源码）"
 
 # 5. 运行测试
 echo "==> 运行测试..."
