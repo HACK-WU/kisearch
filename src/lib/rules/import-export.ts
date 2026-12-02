@@ -16,8 +16,9 @@ import { listAllScopes } from '../scope.js';
 import { readViews } from '../scope-view.js';
 import { readRules, withRulesLock, writeRules } from './store.js';
 import {
-  MAX_INJECT_CHARS,
+  GLOBAL_RULE_SCOPE,
   MAX_RULE_CHARS,
+  MAX_SCOPE_HUMAN_CHARS,
   RULES_FILE_VERSION,
   RulesError,
   type RuleRecord,
@@ -267,10 +268,11 @@ export function planImport(
 
   const chars = humanCharsByScope(nextFile);
   for (const [scope, total] of chars) {
-    if (total > MAX_INJECT_CHARS) {
+    if (total > MAX_SCOPE_HUMAN_CHARS) {
+      const name = scope === GLOBAL_RULE_SCOPE ? '全局规则' : `「${scope}」`;
       throw new RulesError(
         'RULES_IMPORT_QUOTA',
-        `导入后「${scope}」人工规则合计 ${total} 字，超过 ${MAX_INJECT_CHARS} 字上限，整单未导入`,
+        `导入后${name}人工规则合计 ${total} 字，超过 ${MAX_SCOPE_HUMAN_CHARS} 字上限，整单未导入`,
       );
     }
   }
@@ -307,9 +309,14 @@ export function applyImport(
   });
 }
 
-/** 物理 scope（KB 层）；视图不是规则落点，导入时已拒绝 */
+/**
+ * 物理 scope（KB 层）+ 全局哨兵；视图不是规则落点，导入时已拒绝。
+ *
+ * `__global__` 必须并入：它是合法的规则落点（全局规则），不在 `listAllScopes()`
+ * 里，漏掉会让全库导出→导入的往返把全局规则误报成「库不存在」。
+ */
 function knownScopesWithConfig(): Set<string> {
-  const known = new Set<string>();
+  const known = new Set<string>([GLOBAL_RULE_SCOPE]);
   try {
     for (const s of listAllScopes()) known.add(s);
   } catch {

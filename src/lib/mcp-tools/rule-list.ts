@@ -51,6 +51,7 @@ export function registerRuleListTool(server: McpServer): void {
         return rulesOk({
           scope: target.scope,
           isView: target.isView,
+          isGlobal: target.isGlobal,
           members: target.isView ? target.members : [],
           usage: target.isView ? null : ruleUsage(config, target.scope),
           rules,

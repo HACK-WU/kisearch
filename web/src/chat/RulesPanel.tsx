@@ -133,6 +133,8 @@ function metaText(rule: RuleView): string {
 export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: boolean }): JSX.Element {
   const [meta, setMeta] = useState<RulesMetaView | null>(null);
   const [scope, setScope] = useState('');
+  /** 全局规则哨兵值：由 meta 下发，未就绪时为 ''（此时不渲染全局卡） */
+  const globalScope = meta?.globalScope ?? '';
   /** 顶栏当前 scope/视图：进入时优先对齐；之后顶栏切换也跟随 */
   const topScope = useScopeValue();
   /** 供异步 meta 回调读取最新值；在 effect 中同步，不在渲染期写 ref */
@@ -140,6 +142,22 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
   const lastTopScope = useRef(topScope);
   useEffect(() => { topScopeRef.current = topScope; }, [topScope]);
   const [list, setList] = useState<RulesListView | null>(null);
+  /**
+   * 全局规则的独立列表状态。
+   *
+   * 为什么不复用 `list`：全局卡与按库卡同屏并存，两者是两份独立数据；
+   * 共用一个状态会让其中一张卡在另一张加载时闪空。
+   */
+  const [globalList, setGlobalList] = useState<RulesListView | null>(null);
+  /**
+   * 全局卡的加载态与错误态必须与 `globalList` 分开。
+   *
+   * `globalList === null` 单独不能区分「没开始 / 加载中 / 失败」：
+   * 若只按 null 渲染「读取全局规则…」，一旦拉取失败（403、网络断、后端 500）
+   * 这张卡会**永久**停在加载中——用户看不到错，也没有重试入口。
+   */
+  const [globalLoading, setGlobalLoading] = useState(false);
+  const [globalError, setGlobalError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -194,6 +212,28 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     }
   }, []);
 
+  /**
+   * 全局规则的加载与库规则分开：它不随顶栏 scope 变化，
+   * 且失败不能把库规则的错误横幅顶掉（反之亦然）。
+   */
+  const loadGlobalRules = useCallback(async (target: string): Promise<void> => {
+    if (!target) return;
+    setGlobalLoading(true);
+    setGlobalError('');
+    try {
+      setGlobalList(await getRules(target));
+    } catch (err) {
+      /*
+       * 不清空已有数据：`null` 在渲染层表示「没有可用数据」，
+       * 首次失败时它配合 globalError 出错误卡 + 重试入口（而不是把 null 当加载中永久转圈）；
+       * 刷新失败时保留旧列表——屏幕上那几条规则确实仍然存在，只是这次没取到最新值。
+       */
+      setGlobalError(errText(err));
+    } finally {
+      setGlobalLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let alive = true;
     void (async () => {
@@ -208,6 +248,8 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
           : (m.scopes[0] ?? Object.keys(m.views)[0] ?? m.orphans[0]?.scope ?? '');
         setScope(initial);
         if (!initial) setLoading(false);
+        // 全局规则与库规则并行拉取：任一失败都不阻塞另一张卡
+        if (m.globalScope) void loadGlobalRules(m.globalScope);
       } catch (err) {
         if (!alive) return;
         setError(errText(err));
@@ -215,7 +257,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [loadGlobalRules]);
 
   /**
    * 顶栏切换时跟随。用 ref 判断「顶栏真的变了」：导入规则后 `setMeta` 会重建
@@ -242,14 +284,36 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
   const over = ai.length > aiLimit;
   const canWrite = !locked && !isView && !isOrphan;
 
+  /* 全局卡：只有人工规则，无 AI 段（Q1 拍板：全局规则只由人维护） */
+  const globalRules = globalList?.rules ?? [];
+  const globalHuman = globalRules.filter((r) => r.source === 'human');
+  const globalUsage = globalList?.usage ?? null;
+  const globalLimit = globalUsage?.humanLimit ?? 2000;
+  const globalChars = globalUsage?.humanChars
+    ?? globalHuman.reduce((n, r) => n + r.text.length, 0);
+  const canWriteGlobal = !locked && !!globalScope;
+
+  /**
+   * 全局规则文本集合：用于给同文本的库规则打「已被全局覆盖」徽标。
+   * 归一化后比对，与后端去重（`text.trim()`）同口径；换行已由写入侧归一，这里只 trim。
+   */
+  const globalTexts = useMemo(
+    () => new Set(globalHuman.map((r) => r.text.trim())),
+    [globalHuman],
+  );
+
   const updateForm = (patch: Partial<FormState>): void => {
     setModal((prev) => (prev && prev.kind === 'form'
       ? { ...prev, form: { ...prev.form, ...patch } }
       : prev));
   };
 
-  const openForm = (rule?: RuleView): void => {
-    if (!canWrite) return;
+  /**
+   * 打开表单。
+   * `global=true` 表示从全局卡发起：落点固定为全局哨兵，与当前顶栏 scope 无关。
+   */
+  const openForm = (rule?: RuleView, global = false): void => {
+    if (global ? !canWriteGlobal : !canWrite) return;
     const future = new Date(Date.now() + 7 * DAY_MS).toISOString().slice(0, 10);
     const exp = rule?.expiresAt ? new Date(rule.expiresAt) : null;
     const form: FormState = rule
@@ -260,9 +324,20 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
         expiry: rule.expiresAt ? 'custom' : 'permanent',
         date: exp && exp.getTime() > Date.now() ? fmtDate(rule.expiresAt!) : future,
       }
-      : { scope, text: '', expiry: 'permanent', date: future };
+      : { scope: global ? globalScope : scope, text: '', expiry: 'permanent', date: future };
     setError('');
     setModal({ kind: 'form', form });
+  };
+
+  /**
+   * 一次写入后按落点刷新对应卡片：全局卡与按库卡各自独立。
+   *
+   * 落点只可能是两者之一（表单里的 scope 由 `openForm` 决定：全局卡固定传哨兵，
+   * 按库卡固定传当前 scope），所以这里不需要第三个分支。
+   */
+  const refreshAfterWrite = async (targetScope: string): Promise<void> => {
+    if (targetScope === globalScope) await loadGlobalRules(globalScope);
+    else await loadRules(scope);
   };
 
   const save = async (): Promise<void> => {
@@ -274,7 +349,8 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
 
     let expiresAt: string | null;
     try {
-      expiresAt = toExpiresAt(form);
+      // 全局规则固定永久（表单里没有有效期项）：不给它算出到期时间，避免到期后所有库一起失效
+      expiresAt = form.scope === globalScope ? null : toExpiresAt(form);
     } catch (err) {
       setError(errText(err));
       return;
@@ -285,8 +361,9 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     try {
       if (form.id) await updateRule(form.id, { text, expiresAt });
       else await createRule({ scope: form.scope, text, expiresAt });
+      const targetScope = form.scope || scope;
       setModal(null);
-      await loadRules(scope);
+      await refreshAfterWrite(targetScope);
       flash(form.id ? '规则已更新' : '规则已新增');
     } catch (err) {
       setError(errText(err));
@@ -301,7 +378,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     try {
       await deleteRule(rule.id);
       setModal(null);
-      await loadRules(scope);
+      await refreshAfterWrite(rule.scope === globalScope ? globalScope : scope);
       flash('已删除规则');
     } catch (err) {
       setError(errText(err));
@@ -460,32 +537,43 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
     ? `人工 ${human.length} 条 · AI ${ai.length} 条 · 只读`
     : `人工 ${humanChars} / ${usage?.humanLimit ?? 2000} 字 · AI ${ai.length} / ${aiLimit} 条`;
 
-  const row = (rule: RuleView): JSX.Element => (
-    <div key={rule.id} className={`ai-rules__rule${rule.expired ? ' is-expired' : ''}`}>
-      <div className="ai-rules__rule-main">
-        <div className="ai-rules__text">{rule.text}</div>
-        <div className="ai-rules__meta">
-          <span>{metaText(rule)}</span>
-          {rule.source === 'ai' && <span className="ai-rules__tag is-ai">AI</span>}
-          {isOrphan && <span className="ai-rules__tag is-danger">库不存在</span>}
-          {rule.expired && <span className="ai-rules__tag is-warn">已过期</span>}
+  /**
+   * 规则行。
+   * `ctx.global` 表示这一行属于全局卡：写入门禁走 `canWriteGlobal`，编辑/删除落点固定在全局哨兵。
+   */
+  const row = (rule: RuleView, ctx: { global?: boolean } = {}): JSX.Element => {
+    const isGlobalRow = ctx.global === true;
+    const writable = isGlobalRow ? canWriteGlobal : canWrite;
+    // 只有库规则会被全局同文本规则覆盖；全局行自身不可能被覆盖
+    const shadowed = !isGlobalRow && globalTexts.has(rule.text.trim());
+    return (
+      <div key={rule.id} className={`ai-rules__rule${rule.expired ? ' is-expired' : ''}`}>
+        <div className="ai-rules__rule-main">
+          <div className="ai-rules__text">{rule.text}</div>
+          <div className="ai-rules__meta">
+            <span>{metaText(rule)}</span>
+            {rule.source === 'ai' && <span className="ai-rules__tag is-ai">AI</span>}
+            {isOrphan && !isGlobalRow && <span className="ai-rules__tag is-danger">库不存在</span>}
+            {rule.expired && <span className="ai-rules__tag is-warn">已过期</span>}
+            {shadowed && <span className="ai-rules__tag is-muted">已被全局覆盖</span>}
+          </div>
+        </div>
+        <div className="ai-rules__rule-acts">
+          {rule.source === 'ai' ? (
+            <>
+              <button type="button" className="ai-rules__btn is-sm" disabled={!writable || busy} onClick={() => void promote(rule)}>转永久</button>
+              <button type="button" className="ai-rules__btn is-sm is-danger" disabled={!writable || busy} onClick={() => { setError(''); setModal({ kind: 'delete', rule }); }}>删除</button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="ai-rules__btn is-sm" disabled={!writable || busy} onClick={() => openForm(rule, isGlobalRow)}>{rule.expired ? '编辑并续期' : '编辑'}</button>
+              <button type="button" className="ai-rules__btn is-sm is-danger" disabled={!writable || busy} onClick={() => { setError(''); setModal({ kind: 'delete', rule }); }}>删除</button>
+            </>
+          )}
         </div>
       </div>
-      <div className="ai-rules__rule-acts">
-        {rule.source === 'ai' ? (
-          <>
-            <button type="button" className="ai-rules__btn is-sm" disabled={!canWrite || busy} onClick={() => void promote(rule)}>转永久</button>
-            <button type="button" className="ai-rules__btn is-sm is-danger" disabled={!canWrite || busy} onClick={() => { setError(''); setModal({ kind: 'delete', rule }); }}>删除</button>
-          </>
-        ) : (
-          <>
-            <button type="button" className="ai-rules__btn is-sm" disabled={!canWrite || busy} onClick={() => openForm(rule)}>{rule.expired ? '编辑并续期' : '编辑'}</button>
-            <button type="button" className="ai-rules__btn is-sm is-danger" disabled={!canWrite || busy} onClick={() => { setError(''); setModal({ kind: 'delete', rule }); }}>删除</button>
-          </>
-        )}
-      </div>
-    </div>
-  );
+    );
+  };
 
   const empty = (title: string, hint: string): JSX.Element => (
     <div className="ai-rules__empty">
@@ -518,6 +606,49 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
       )}
       {error && !modal && <div className="ai-rules__banner is-danger">{error}</div>}
 
+      {/*
+        全局规则卡：置于按库卡之上，无作用域下拉、无 AI 段（Q1：只由人维护）。
+        meta 未就绪（globalScope 为空）时不渲染，避免出现一张写不进去的空卡。
+      */}
+      {globalScope && (
+        <div className="ai-rules__card">
+          <div className="ai-rules__head">
+            <div className="ai-rules__title">
+              全局规则 <span className="ai-rules__muted">({globalHuman.length})</span>
+              <span className="ai-rules__tag is-global">所有知识库</span>
+            </div>
+            <div className="ai-rules__acts">
+              <span className="ai-rules__counter">人工 {globalChars} / {globalLimit} 字</span>
+              <button type="button" className="ai-rules__btn is-sm is-primary" disabled={!canWriteGlobal} onClick={() => openForm(undefined, true)}>+ 新增全局规则</button>
+            </div>
+          </div>
+          <div className="ai-rules__subtle">
+            对所有知识库生效；与库内规则同文本时以全局为准。Agent 不能写入，只能在此维护。
+          </div>
+          {globalLoading
+            ? empty('读取全局规则…', '正在加载全局规则。')
+            : globalError
+              ? (
+                <div className="ai-rules__empty">
+                  <div className="ai-rules__empty-title">读取全局规则失败</div>
+                  <div className="ai-rules__empty-hint">{globalError}</div>
+                  <div className="ai-rules__empty-hint">
+                    <button
+                      type="button"
+                      className="ai-rules__btn is-sm"
+                      onClick={() => void loadGlobalRules(globalScope)}
+                    >
+                      重试
+                    </button>
+                  </div>
+                </div>
+              )
+              : globalHuman.length === 0
+                ? empty('还没有全局规则', '写一条所有知识库都该遵守的约定，例如「交付前先跑测试」。')
+                : <div className="ai-rules__list">{globalHuman.map((r) => row(r, { global: true }))}</div>}
+        </div>
+      )}
+
       <div className="ai-rules__card">
         <div className="ai-rules__scope-row">
           <span className="ai-rules__scope-label">作用域</span>
@@ -546,7 +677,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
             </div>
             {human.length === 0
               ? empty('还没有人工规则', '人工规则默认永久，可设置有效期。')
-              : <div className="ai-rules__list">{human.map(row)}</div>}
+              : <div className="ai-rules__list">{human.map((r) => row(r))}</div>}
           </div>
 
           <div className="ai-rules__card">
@@ -558,17 +689,26 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
             </div>
             {ai.length === 0
               ? empty('还没有 AI 规则', 'agent 通过 MCP 写工具沉淀；默认临时，每库上限 20 条。')
-              : <div className="ai-rules__list">{ai.map(row)}</div>}
+              : <div className="ai-rules__list">{ai.map((r) => row(r))}</div>}
           </div>
         </>
       )}
 
-      {modal?.kind === 'form' && (
+      {modal?.kind === 'form' && (() => {
+        /*
+         * 全局规则固定永久：它是跨库约定，给单库那样的 1/7/30 天有效期没有语义
+         * （到期后所有库一起失效，没人会预期）。因此这里不渲染有效期控件，
+         * 保存时也强制 expiresAt=null。
+         */
+        const isGlobalForm = modal.form.scope === globalScope;
+        return (
         <div className="ai-rules__mask" onClick={() => setModal(null)}>
           <div className="ai-rules__modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
             <div className="ai-rules__modal-head">
               <b>{modal.form.id ? '编辑规则' : '新增规则'}</b>
-              <span className="ai-rules__muted">{modal.form.scope}</span>
+              <span className="ai-rules__muted">
+                {isGlobalForm ? '全局规则（所有知识库）' : modal.form.scope}
+              </span>
             </div>
             <div className="ai-rules__modal-body">
               <label className="ai-rules__field">
@@ -576,35 +716,37 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
                 <textarea
                   className="ai-rules__textarea"
                   maxLength={RULE_MAX}
-                  placeholder="例如：查部署问题优先「部署运维」组。"
+                  placeholder={isGlobalForm
+                    ? '例如：交付前先跑测试，不要只跑改动文件。'
+                    : '例如：查部署问题优先「部署运维」组。'}
                   value={modal.form.text}
                   onChange={(e) => updateForm({ text: e.target.value })}
                 />
                 <small className="ai-rules__hint">{modal.form.text.trim().length}/{RULE_MAX} 字 · 中文按 1 字计</small>
               </label>
-              <label className="ai-rules__field">
-                <span>有效期</span>
-                <select
-                  className="ai-rules__select is-full"
-                  value={modal.form.expiry}
-                  onChange={(e) => updateForm({ expiry: e.target.value as ExpiryChoice })}
-                >
-                  <option value="permanent">永久</option>
-                  <option value="1">1 天</option>
-                  <option value="7">7 天</option>
-                  <option value="30">30 天</option>
-                  <option value="custom">自定义日期</option>
-                </select>
-                {modal.form.expiry === 'custom' && (
-                  <input
-                    type="date"
-                    className="ai-rules__input"
-                    value={modal.form.date}
-                    onChange={(e) => updateForm({ date: e.target.value })}
-                  />
-                )}
-                <small className="ai-rules__hint">到期后规则不再参与注入，但保留在列表里，可续期或删除。</small>
-              </label>
+              {isGlobalForm ? (
+                <div className="ai-rules__field">
+                  <span>生效范围</span>
+                  <div className="ai-rules__subtle">对所有知识库生效，永久有效，只由人维护。</div>
+                </div>
+              ) : (
+                <>
+                  <label className="ai-rules__field">
+                    <span>有效期</span>
+                    <select
+                      className="ai-rules__select is-full"
+                      value={modal.form.expiry}
+                      onChange={(e) => updateForm({ expiry: e.target.value as ExpiryChoice })}
+                    >
+                      <option value="permanent">永久</option>
+                      <option value="1">1 天</option>
+                      <option value="7">7 天</option>
+                      <option value="30">30 天</option>
+                      <option value="custom">自定义日期</option>
+                    </select>
+                  </label>
+                </>
+              )}
               {error && <div className="ai-rules__err">{error}</div>}
             </div>
             <div className="ai-rules__modal-foot">
@@ -613,7 +755,8 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {modal?.kind === 'delete' && (
         <div className="ai-rules__mask" onClick={() => setModal(null)}>

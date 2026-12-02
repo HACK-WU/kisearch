@@ -777,6 +777,8 @@ export interface RulesMetaView {
   scopes: string[];
   views: Record<string, string[]>;
   orphans: Array<{ scope: string; count: number }>;
+  /** 全局规则的作用域哨兵值（后端下发，前端不要硬编码） */
+  globalScope: string;
 }
 
 export interface RuleMutateOk {

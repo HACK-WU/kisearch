@@ -19,8 +19,10 @@ import {
   AI_RULES_HARD_CAP,
   AI_SOFT_CAP,
   GC_THROTTLE_MS,
+  GLOBAL_RULE_SCOPE,
   MAX_INJECT_CHARS,
   MAX_RULE_CHARS,
+  MAX_SCOPE_HUMAN_CHARS,
   RulesError,
   type LoadedRules,
   type RuleRecord,
@@ -93,9 +95,10 @@ function oldestFirst(a: RuleRecord, b: RuleRecord): number {
 }
 
 function quotaError(scope: string, next: number): RulesError {
+  const name = scope === GLOBAL_RULE_SCOPE ? '全局规则' : `知识库「${scope}」`;
   return new RulesError(
     'RULE_SCOPE_QUOTA',
-    `知识库「${scope}」的人工规则总字数将达 ${next}，超过上限 ${MAX_INJECT_CHARS}`,
+    `${name}的人工规则总字数将达 ${next}，超过上限 ${MAX_SCOPE_HUMAN_CHARS}`,
   );
 }
 
@@ -110,10 +113,11 @@ function quotaError(scope: string, next: number): RulesError {
  * 返回：`LoadedRules` — byScope / total / truncated / chars
  * 异常：不抛；文件损坏时按空规则处理
  * 预期行为：
- *   1. 逐个 scope 取规则：human 过滤 `expiresAt < now`；ai 不过滤时间
- *   2. 每个 scope 内排序：human 在前，其次 `createdAt` 倒序
- *   3. 跨 scope 按 `text.trim()` 去重（保留先出现的）
- *   4. 按 `maxChars` 截断，记录 `truncated` 与 `chars`
+ *   1. `GLOBAL_RULE_SCOPE` 固定置于最前（全局规则对所有库生效；调用方无需感知）
+ *   2. 逐个 scope 取规则：human 过滤 `expiresAt < now`；ai 不过滤时间
+ *   3. 每个 scope 内排序：human 在前，其次 `createdAt` 倒序
+ *   4. 跨 scope 按 `text.trim()` 去重（保留先出现的 ⇒ 全局优先于同名库规则）
+ *   5. 按 `maxChars` 截断，记录 `truncated` 与 `chars`
  * 设计文档：§ S-01 §5.1 / §6 / §7
  */
 export function loadRulesForScopes(
@@ -131,7 +135,10 @@ export function loadRulesForScopes(
   const flat: Array<{ scope: string; rule: RuleRecord }> = [];
   const seen = new Set<string>();
 
-  for (const scope of scopes) {
+  // 全局规则先进：既是「全局优先」的去重次序，也让违规数据（人工把 __global__ 误传进 scopes）不重复计入
+  const ordered = [GLOBAL_RULE_SCOPE, ...scopes.filter((s) => s !== GLOBAL_RULE_SCOPE)];
+
+  for (const scope of ordered) {
     const scoped = file.rules
       .filter((r) => r.scope === scope && !isExpired(r, nowMs))
       .sort((a, b) => {
@@ -272,7 +279,7 @@ export function createHumanRule(
     const expiresAt = validateExpiresAt(input.expiresAt, nowMs);
     const file = readRules(config);
     const current = humanChars(file, input.scope);
-    if (current + text.length > MAX_INJECT_CHARS) {
+    if (current + text.length > MAX_SCOPE_HUMAN_CHARS) {
       throw quotaError(input.scope, current + text.length);
     }
 
@@ -339,7 +346,7 @@ export function updateHumanRule(
       ? rule.expiresAt
       : validateExpiresAt(patch.expiresAt, nowMs);
     const current = humanChars(file, rule.scope) - rule.text.length;
-    if (current + nextText.length > MAX_INJECT_CHARS) {
+    if (current + nextText.length > MAX_SCOPE_HUMAN_CHARS) {
       throw quotaError(rule.scope, current + nextText.length);
     }
 
@@ -384,7 +391,7 @@ export function promoteAiRule(
     }
 
     const current = humanChars(file, rule.scope);
-    if (current + rule.text.length > MAX_INJECT_CHARS) {
+    if (current + rule.text.length > MAX_SCOPE_HUMAN_CHARS) {
       throw quotaError(rule.scope, current + rule.text.length);
     }
 
@@ -456,7 +463,7 @@ export function addPermanentRule(
 
     const ai = aiRulesOf(file, input.scope).find((r) => sameText(r.text));
     const nextChars = humanChars(file, input.scope) + (ai ? ai.text.length : text.length);
-    if (nextChars > MAX_INJECT_CHARS) {
+    if (nextChars > MAX_SCOPE_HUMAN_CHARS) {
       throw quotaError(input.scope, nextChars);
     }
 

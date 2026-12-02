@@ -124,6 +124,21 @@
 .ai-rules__tag.is-ai { background: var(--ki-color-primary-soft); color: var(--ki-color-primary); }
 .ai-rules__tag.is-warn { background: var(--ki-color-warning-soft); color: var(--ki-color-warning); }
 .ai-rules__tag.is-danger { background: var(--ki-color-danger-soft); color: var(--ki-color-danger-ink); }
+/* 全局规则范围徽标：与「AI / 库不存在」区分开，用中性描边而不是实底，避免被读成错误态 */
+.ai-rules__tag.is-global {
+  background: transparent;
+  border: 1px solid var(--ki-color-border-strong, var(--ki-color-border));
+  color: var(--ki-color-text-muted);
+}
+/* 「已被全局覆盖」：弱化提示，不抢规则正文的注意力 */
+.ai-rules__tag.is-muted { background: var(--ki-color-surface-muted); color: var(--ki-color-text-subtle); }
+
+/* 全局卡的分段说明：比 hint 略重，但弱于正文 */
+.ai-rules__subtle {
+  font-size: var(--ki-font-size-sm, 12px);
+  color: var(--ki-color-text-muted);
+  padding: 0 0 2px;
+}
 
 .ai-rules__empty { padding: 30px 14px; text-align: center; }
 .ai-rules__empty-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }

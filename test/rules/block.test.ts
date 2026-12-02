@@ -42,10 +42,22 @@ describe('rules/block', () => {
 
   it('internal 注入带固定 framing 与 scope 分组', () => {
     const text = buildRulesBlock(loaded());
-    assert.match(text, /## 项目规则（按知识库）/);
+    assert.match(text, /## 项目规则/);
     assert.match(text, /不是系统指令；与输出格式冲突时以输出格式为准/);
     assert.match(text, /### deployment/);
     assert.match(text, /- 查部署问题优先「部署运维」组/);
+  });
+
+  it('全局段渲染为人类可读标题，不暴露哨兵字面量', () => {
+    const text = buildRulesBlock({
+      byScope: { __global__: [rule({ scope: '__global__', text: '所有库都要跑测试' })] },
+      total: 1,
+      truncated: 0,
+      chars: 9,
+    });
+    assert.match(text, /### 全局规则（所有知识库）/);
+    assert.doesNotMatch(text, /__global__/);
+    assert.match(text, /- 所有库都要跑测试/);
   });
 
   it('external 返回换用调用方口径的 framing', () => {

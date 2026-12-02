@@ -34,7 +34,7 @@ const CAPABILITIES: ReadonlyArray<{ key: CapabilitySection; label: string; state
   // 2026-11-25（A 方案）：本域同时是 MCP 工具 ki_recall 的配置（同一链路）。
   // 标注放在标题括号里而非副标题：副标题会被省略号截断（216px 卡宽），标题不会。
   { key: 'find', label: 'AI 查找（ki_recall）', state: '范围 · 提示词 · Skill · 工具', icon: 'search' },
-  { key: 'rules', label: 'AI 规则', state: '按库 · 人工 / AI', icon: 'edit' },
+  { key: 'rules', label: 'AI 规则', state: '全局 · 按库 · 人工 / AI', icon: 'edit' },
 ];
 
 /**
@@ -81,7 +81,8 @@ export function AiSettingsPage(): JSX.Element {
       <p className="ai-set__note">
         {section === 'rules' ? (
           <>
-            <b>按库生效</b>：每个知识库的规则独立，不做全局通用；视图调用取成员并集（只读）。
+            <b>全局规则</b>对所有知识库生效，只由人维护，Agent 不能写；<b>按库规则</b>只对该库生效，
+            同文本时以全局为准；视图调用取成员并集（只读）。
             <b>人写</b>默认永久；<b>AI 写</b>默认临时，每库上限 20 条，超出后满 1 天才按最早优先淘汰。
           </>
         ) : (

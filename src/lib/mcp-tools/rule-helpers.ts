@@ -12,7 +12,8 @@ import { readViews } from '../scope-view.js';
 import { listAllScopes } from '../scope.js';
 import {
   AI_SOFT_CAP,
-  MAX_INJECT_CHARS,
+  GLOBAL_RULE_SCOPE,
+  MAX_SCOPE_HUMAN_CHARS,
   RulesError,
   readRules,
   type RuleRecord,
@@ -22,6 +23,8 @@ export interface RuleTarget {
   scope: string;
   isView: boolean;
   members: string[];
+  /** 目标是全局规则哨兵（只有读工具会为 true；写工具已在该分支抛错） */
+  isGlobal: boolean;
 }
 
 export interface ToolRule {
@@ -61,8 +64,9 @@ function safeViews(config: KiConfig): ReturnType<typeof readViews> {
 /**
  * 解析规则工具的目标 scope。
  *
- * - 写工具：视图直接拒绝（`RULE_SCOPE_VIEW`），未知库 `RULE_SCOPE_UNKNOWN`
- * - 读工具：视图展开为成员列表
+ * - 写工具：视图直接拒绝（`RULE_SCOPE_VIEW`），未知库 `RULE_SCOPE_UNKNOWN`，
+ *   全局哨兵 `RULE_SCOPE_GLOBAL_FORBIDDEN`（全局规则影响所有库，只允许人在设置页写）
+ * - 读工具：视图展开为成员列表；全局哨兵允许直读（`isGlobal`），成员即其自身
  */
 export function resolveRuleTarget(
   config: KiConfig,
@@ -72,12 +76,23 @@ export function resolveRuleTarget(
   const scope = rawScope.trim();
   if (!scope) throw new RulesError('RULE_SCOPE_UNKNOWN', 'scope 不能为空');
 
+  if (scope === GLOBAL_RULE_SCOPE) {
+    if (!opts.allowView) {
+      throw new RulesError(
+        'RULE_SCOPE_GLOBAL_FORBIDDEN',
+        '全局规则对所有知识库生效，只能由人在「AI 设置 → AI 规则」页修改；'
+        + 'Agent 请把规则写到具体知识库',
+      );
+    }
+    return { scope, isView: false, members: [scope], isGlobal: true };
+  }
+
   const views = safeViews(config);
   if (Object.prototype.hasOwnProperty.call(views, scope)) {
     if (!opts.allowView) {
       throw new RulesError('RULE_SCOPE_VIEW', '视图不能直接写规则，请改传成员库名');
     }
-    return { scope, isView: true, members: views[scope]!.members.slice() };
+    return { scope, isView: true, members: views[scope]!.members.slice(), isGlobal: false };
   }
 
   let known: string[] = [];
@@ -89,7 +104,7 @@ export function resolveRuleTarget(
   if (!known.includes(scope)) {
     throw new RulesError('RULE_SCOPE_UNKNOWN', `知识库「${scope}」不存在`);
   }
-  return { scope, isView: false, members: [scope] };
+  return { scope, isView: false, members: [scope], isGlobal: false };
 }
 
 export interface RuleUsage {
@@ -108,7 +123,7 @@ export function ruleUsage(config: KiConfig, scope: string): RuleUsage {
     if (rule.source === 'ai') aiCount += 1;
     else humanChars += rule.text.length;
   }
-  return { aiCount, aiLimit: AI_SOFT_CAP, humanChars, humanLimit: MAX_INJECT_CHARS };
+  return { aiCount, aiLimit: AI_SOFT_CAP, humanChars, humanLimit: MAX_SCOPE_HUMAN_CHARS };
 }
 
 export function rulesOk(payload: Record<string, unknown>): {

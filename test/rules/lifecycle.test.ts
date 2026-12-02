@@ -25,7 +25,7 @@ import {
   updateHumanRule,
 } from '../../src/lib/rules/lifecycle.js';
 import { readRules, withRulesLock, writeRules } from '../../src/lib/rules/store.js';
-import { RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
+import { GLOBAL_RULE_SCOPE, MAX_SCOPE_HUMAN_CHARS, RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const dirs: string[] = [];
@@ -118,6 +118,71 @@ describe('rules/lifecycle', () => {
     assert.equal(loaded.chars, 2000);
     assert.equal(loaded.truncated, 1);
     assert.equal(loaded.byScope.s?.length, 10);
+  });
+
+  it('全局规则对所有 scope 生效，且排在库规则之前', () => {
+    const config = makeConfig();
+    createHumanRule(config, {
+      scope: GLOBAL_RULE_SCOPE, text: '全局约定：交付前先跑测试', expiresAt: null, createdBy: 'user:1',
+    });
+    createHumanRule(config, { scope: 'a', text: 'A 库约定', expiresAt: null, createdBy: 'user:1' });
+
+    // 调用方只传库名，全局由内核兜底
+    const loaded = loadRulesForScopes(config, ['a']);
+    assert.equal(loaded.total, 2);
+    assert.deepEqual(Object.keys(loaded.byScope), [GLOBAL_RULE_SCOPE, 'a']);
+    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.[0]?.text, '全局约定：交付前先跑测试');
+  });
+
+  it('全局规则同文本时覆盖库规则（只出现一次，且来自全局）', () => {
+    const config = makeConfig();
+    const shared = '交付前先跑测试';
+    createHumanRule(config, { scope: GLOBAL_RULE_SCOPE, text: shared, expiresAt: null, createdBy: 'user:1' });
+    createHumanRule(config, { scope: 'a', text: shared, expiresAt: null, createdBy: 'user:1' });
+
+    const loaded = loadRulesForScopes(config, ['a']);
+    assert.equal(loaded.total, 1);
+    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.length, 1);
+    assert.equal(loaded.byScope.a, undefined);
+  });
+
+  it('全局规则独立配额：占满 2000 字不影响库规则写入', () => {
+    const config = makeConfig();
+    // 单条上限 200 字，占满配额需多条
+    for (let i = 0; i < MAX_SCOPE_HUMAN_CHARS / 200; i += 1) {
+      createHumanRule(config, {
+        scope: GLOBAL_RULE_SCOPE, text: `全${String(i).padStart(3, '0')}${'x'.repeat(196)}`, expiresAt: null, createdBy: 'user:1',
+      });
+    }
+
+    // 全局已满，库仍可写自己的额度
+    const rule = createHumanRule(config, {
+      scope: 'a', text: '库规则', expiresAt: null, createdBy: 'user:1',
+    });
+    assert.equal(rule.scope, 'a');
+
+    // 全局再加一条应被拒
+    assert.throws(
+      () => createHumanRule(config, { scope: GLOBAL_RULE_SCOPE, text: '多一条', expiresAt: null, createdBy: 'user:1' }),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_QUOTA',
+    );
+  });
+
+  it('注入总预算 4000：全局占满后库规则仍有空间', () => {
+    const config = makeConfig();
+    for (let i = 0; i < MAX_SCOPE_HUMAN_CHARS / 200; i += 1) {
+      createHumanRule(config, {
+        scope: GLOBAL_RULE_SCOPE, text: `全${String(i).padStart(3, '0')}${'x'.repeat(196)}`, expiresAt: null, createdBy: 'user:1',
+      });
+      createHumanRule(config, {
+        scope: 'a', text: `库${String(i).padStart(3, '0')}${'y'.repeat(196)}`, expiresAt: null, createdBy: 'user:1',
+      });
+    }
+
+    const loaded = loadRulesForScopes(config, ['a']);
+    assert.equal(loaded.truncated, 0, '总预算 4000 应容下全局 2000 + 库 2000');
+    assert.equal(loaded.chars, 4000);
+    assert.equal(loaded.byScope.a?.length, 10, '库规则不应被全局规则挤出');
   });
 
   it('AI 规则同文本去重', () => {

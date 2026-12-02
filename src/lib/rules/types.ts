@@ -57,11 +57,35 @@ export interface LoadedRules {
 /** 当前规则文件版本；不识别时读降级为空、写拒绝覆盖 */
 export const RULES_FILE_VERSION = 1 as const;
 
+/**
+ * 全局规则的作用域哨兵值。
+ *
+ * 为什么复用 `__global__`：它已被两处保留——`scope.ts::validateScope` 的
+ * `RESERVED_SCOPES` 拒绝把它当物理库名，`scope-view.ts::RESERVED_VIEW_NAMES`
+ * 拒绝把它当视图名。因此物理库 / 视图都不会与之重名，取规则时不会串库。
+ */
+export const GLOBAL_RULE_SCOPE = '__global__' as const;
+
+/** 规则段里 `__global__` 的显示名（不向模型暴露哨兵字面量） */
+export const GLOBAL_RULE_SCOPE_LABEL = '全局规则（所有知识库）' as const;
+
 /** 单条规则正文字数上限 */
 export const MAX_RULE_CHARS = 200;
 
-/** 单次调用注入的规则正文字数上限 */
-export const MAX_INJECT_CHARS = 2000;
+/**
+ * 单个 scope 的人工规则正文字数上限（配额，写入时校验）。
+ *
+ * 与 `MAX_INJECT_CHARS` 分开：前者是「一个库最多能存多少」，后者是
+ * 「一次注入最多带多少」。二者共用过一个常量时，调高注入预算会连带放宽写入配额。
+ */
+export const MAX_SCOPE_HUMAN_CHARS = 2000;
+
+/**
+ * 单次调用注入的规则正文字数上限（跨 scope 总预算）。
+ *
+ * 4000 = 全局 2000 + 单库 2000：全局规则前插会先占预算，必须给库规则留出原额度。
+ */
+export const MAX_INJECT_CHARS = 4000;
 
 /** AI 规则每 scope 软上限（淘汰目标） */
 export const AI_SOFT_CAP = 20;
@@ -78,6 +102,7 @@ export type RulesErrorCode =
   | 'RULE_EXPIRY_INVALID'
   | 'RULE_SCOPE_VIEW'
   | 'RULE_SCOPE_UNKNOWN'
+  | 'RULE_SCOPE_GLOBAL_FORBIDDEN'
   | 'RULE_NOT_FOUND'
   | 'RULE_NOT_AI'
   | 'RULE_NOT_HUMAN'

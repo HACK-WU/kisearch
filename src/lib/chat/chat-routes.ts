@@ -127,8 +127,9 @@ import { listRegisteredDataSourceRecords } from '../datasource.js';
 import { readViews, expandViewScopes } from '../scope-view.js';
 import {
   AI_SOFT_CAP,
-  MAX_INJECT_CHARS,
+  GLOBAL_RULE_SCOPE,
   MAX_PACKAGE_BYTES,
+  MAX_SCOPE_HUMAN_CHARS,
   RulesError,
   applyImport,
   buildExportPackage,
@@ -944,7 +945,7 @@ function ruleScopeUsage(file: RulesFile, scope: string): RuleScopeUsage {
     if (rule.source === 'human') humanChars += rule.text.length;
     else aiCount += 1;
   }
-  return { humanChars, humanLimit: MAX_INJECT_CHARS, aiCount, aiLimit: AI_SOFT_CAP };
+  return { humanChars, humanLimit: MAX_SCOPE_HUMAN_CHARS, aiCount, aiLimit: AI_SOFT_CAP };
 }
 
 function safeRuleViews(config: KiConfig): ReturnType<typeof readViews> {
@@ -963,9 +964,10 @@ function knownRuleScopes(): string[] {
   }
 }
 
-/** 写规则只接受物理 scope：视图语义模糊，未知库会产出孤儿 */
+/** 写规则只接受物理 scope 或全局哨兵：视图语义模糊，未知库会产出孤儿 */
 function assertWritableRuleScope(config: KiConfig, scope: string): void {
   if (!scope) throw new ChatApiError(400, 'RULE_SCOPE_REQUIRED', 'scope 必填');
+  if (scope === GLOBAL_RULE_SCOPE) return;
   if (Object.prototype.hasOwnProperty.call(safeRuleViews(config), scope)) {
     throw new ChatApiError(400, 'RULE_SCOPE_VIEW', '视图不能直接写规则，请改传成员库名');
   }
@@ -1008,6 +1010,11 @@ async function handleRulesList(res: ServerResponse, url: URL, ctx: ChatRouteCont
   if (isView) {
     members = views[scope]!.members;
     for (const m of members) if (!requireScope(ctx, m, '/rules', res)) return;
+  } else if (scope === GLOBAL_RULE_SCOPE) {
+    /*
+     * 全局规则对所有知识库生效，没有对应的物理库可鉴权；按 Q2 拍板（受限 token 也注入），
+     * 因此读不设 scope 门禁——能进规则页就能看到全局规则；写入仍由 requireGlobalConfigWrite 兜底。
+     */
   } else {
     const known = knownRuleScopes().includes(scope);
     if (!known) {
@@ -1033,7 +1040,8 @@ async function handleRulesList(res: ServerResponse, url: URL, ctx: ChatRouteCont
 
 function ruleOrphanEntries(config: KiConfig): Array<{ scope: string; count: number }> {
   const file = readRules(config);
-  const known = new Set([...knownRuleScopes(), ...Object.keys(safeRuleViews(config))]);
+  // 全局规则不是孤儿：它不对应任何知识库，但永远有效
+  const known = new Set([...knownRuleScopes(), ...Object.keys(safeRuleViews(config)), GLOBAL_RULE_SCOPE]);
   const counts = new Map<string, number>();
   for (const rule of file.rules) {
     if (known.has(rule.scope)) continue;
@@ -1055,6 +1063,11 @@ function handleRulesMeta(res: ServerResponse, ctx: ChatRouteContext): void {
     scopes,
     views: visibleViews,
     orphans: canSeeOrphans ? ruleOrphanEntries(config) : [],
+    /*
+     * 全局规则对所有知识库生效（Q2 拍板：受限 token 也注入），因此这里不看 scope 授权——
+     * 任何人打开规则页都该看到它，否则会出现「受限账号看不到自己正在被哪条约定约束」。
+     */
+    globalScope: GLOBAL_RULE_SCOPE,
   });
 }
 
@@ -1133,7 +1146,11 @@ async function handleRulesExport(res: ServerResponse, url: URL, ctx: ChatRouteCo
   let scopes: string[] | null = null;
   let label = 'all';
   if (rawScope && rawScope !== 'all') {
-    if (Object.prototype.hasOwnProperty.call(views, rawScope)) {
+    if (rawScope === GLOBAL_RULE_SCOPE) {
+      // 全局规则没有物理库可鉴权（与列表口径一致）；导出本身只读，不额外设门禁
+      scopes = [GLOBAL_RULE_SCOPE];
+      label = rawScope;
+    } else if (Object.prototype.hasOwnProperty.call(views, rawScope)) {
       scopes = views[rawScope]!.members;
       for (const m of scopes) if (!requireScope(ctx, m, '/rules/export', res)) return;
       label = rawScope;

@@ -82,6 +82,27 @@ describe('S-02 读取面', () => {
     assert.doesNotMatch(block, /\n第二行/);
   });
 
+  it('全局规则随任一 scope 的 payload 返回，且排在库规则之前', () => {
+    const config = makeConfig();
+    createHumanRule(config, {
+      scope: '__global__', text: '全局交付约定', expiresAt: null, createdBy: 'user:1',
+    });
+    createHumanRule(config, {
+      scope: 'deployment', text: '库内约定', expiresAt: null, createdBy: 'user:1',
+    });
+
+    const payload = buildRulesPayload(config, ['deployment']);
+    assert.ok(payload);
+    assert.equal(payload!.count, 2);
+    assert.match(payload!.text, /全局交付约定/);
+    assert.match(payload!.text, /库内约定/);
+    // 全局段在前
+    assert.ok(
+      payload!.text.indexOf('全局规则（所有知识库）') < payload!.text.indexOf('### deployment'),
+      '全局段应排在库段之前',
+    );
+  });
+
   it('recall 系统提示词顺序：prompt → skill → rules → scopeNote → 预算', () => {
     const cfg: RecallRuntimeCfg = {
       prompt: 'BASE_PROMPT',

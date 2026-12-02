@@ -23,7 +23,7 @@ import {
 import { registerRuleAddTool } from '../../src/lib/mcp-tools/rule-add.js';
 import { addAiRule, createHumanRule } from '../../src/lib/rules/lifecycle.js';
 import { readRules } from '../../src/lib/rules/index.js';
-import { RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
+import { GLOBAL_RULE_SCOPE, RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
 
 let root = '';
 let config: KiConfig;
@@ -64,9 +64,9 @@ function rule(over: Partial<RuleRecord>): RuleRecord {
 }
 
 describe('S-04 规则工具公共逻辑', () => {
-  it('scope 解析：物理库 / 视图拒绝 / 视图允许 / 未知库', () => {
+  it('scope 解析：物理库 / 视图拒绝 / 视图允许 / 未知库 / 全局', () => {
     assert.deepEqual(resolveRuleTarget(config, 'alpha', { allowView: false }), {
-      scope: 'alpha', isView: false, members: ['alpha'],
+      scope: 'alpha', isView: false, members: ['alpha'], isGlobal: false,
     });
 
     assert.throws(
@@ -75,13 +75,22 @@ describe('S-04 规则工具公共逻辑', () => {
     );
 
     assert.deepEqual(resolveRuleTarget(config, 'alphaView', { allowView: true }), {
-      scope: 'alphaView', isView: true, members: ['alpha'],
+      scope: 'alphaView', isView: true, members: ['alpha'], isGlobal: false,
     });
 
     assert.throws(
       () => resolveRuleTarget(config, 'missing', { allowView: false }),
       (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_UNKNOWN',
     );
+
+    // 全局哨兵：写工具拒绝（Q1 只允许人在设置页写），读工具允许
+    assert.throws(
+      () => resolveRuleTarget(config, GLOBAL_RULE_SCOPE, { allowView: false }),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_GLOBAL_FORBIDDEN',
+    );
+    assert.deepEqual(resolveRuleTarget(config, GLOBAL_RULE_SCOPE, { allowView: true }), {
+      scope: GLOBAL_RULE_SCOPE, isView: false, members: [GLOBAL_RULE_SCOPE], isGlobal: true,
+    });
   });
 
   it('用量统计：AI 条数 + 人工字数分开算', () => {

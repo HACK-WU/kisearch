@@ -247,6 +247,42 @@ describe('AI 规则路由', () => {
     assert.ok((r.json?.scopes as string[]).includes('alpha'));
     assert.deepEqual((r.json?.views as Record<string, string[]>).authView, ['alpha', 'beta']);
     assert.deepEqual(r.json?.orphans, [{ scope: 'legacy', count: 1 }]);
+    // 全局哨兵由后端下发，前端不硬编码
+    assert.equal(r.json?.globalScope, '__global__');
+  });
+
+  it('全局规则：可读写、不计入孤儿', async () => {
+    const created = await api('POST', '/api/chat/rules', {
+      scope: '__global__', text: '所有库交付前都要跑测试', expiresAt: null,
+    });
+    assert.equal(created.status, 201);
+
+    const listed = await api('GET', '/api/chat/rules?scope=__global__');
+    assert.equal(listed.status, 200);
+    assert.equal(listed.json?.isView, false);
+    assert.equal((listed.json?.rules as unknown[]).length, 1);
+    assert.deepEqual(listed.json?.usage, {
+      humanChars: 11, humanLimit: 2000, aiCount: 0, aiLimit: 20,
+    });
+
+    // 全局不是孤儿：meta 的 orphans 不得含它
+    const meta = await api('GET', '/api/chat/rules/meta');
+    assert.equal(meta.status, 200);
+    assert.ok(!(meta.json?.orphans as Array<{ scope: string }>).some((o) => o.scope === '__global__'));
+  });
+
+  it('全局规则导出后再导入：不误报孤儿、条数一致', async () => {
+    await api('POST', '/api/chat/rules', { scope: '__global__', text: '全局导出用例', expiresAt: null });
+
+    const exported = await api('GET', '/api/chat/rules/export?scope=__global__');
+    assert.equal(exported.status, 200);
+    const pkg = JSON.parse(exported.text) as { rules: Array<{ scope: string; text: string }> };
+    assert.ok(pkg.rules.some((r) => r.scope === '__global__' && r.text === '全局导出用例'));
+
+    const dry = await api('POST', '/api/chat/rules/import', { package: pkg, mode: 'merge', dryRun: true });
+    assert.equal(dry.status, 200);
+    assert.equal(dry.json?.skippedDuplicate, pkg.rules.length, '同包重导应全部去重');
+    assert.deepEqual(dry.json?.orphanScopes, []);
   });
 
   it('只读能力：GET 可用，写 403', async () => {

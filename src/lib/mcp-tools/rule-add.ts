@@ -26,6 +26,7 @@ const DESCRIPTION = '把一条项目规则沉淀到指定知识库：后续 ki_r
   + '默认临时：每库软上限 20 条，超出时最早且满 1 天的规则会被淘汰（允许短暂超额，硬上限 100）。'
   + '传 permanent=true 则写入「我的规则」（人工永久规则）：不占 20 条临时额度，'
   + '但受每库 2000 字人工规则上限，且只能由人在设置页修改 / 删除。'
+  + '全局规则（对所有库生效）不接受 MCP 写入，请在设置页人工维护。'
   + '修改临时规则 = 先 ki_rule_delete 再 ki_rule_add。';
 
 export function registerRuleAddTool(server: McpServer, principalKey: string): void {
