@@ -1003,7 +1003,7 @@ export interface DataSourceResultView {
   modifiedTruncated?: boolean;
   /**
    * 本次同步的失败错误码（仅 failed 态写入；旧快照/旧 daemon 缺省）。
-   * 缺省时页面回退扫描 `warnings[]` 里形如错误码的条目。
+   * 缺省时页面**不显示**「错误码」行，不从 warnings 里猜（那里混着过程性提示码）。
    */
   errorCode?: string;
 }

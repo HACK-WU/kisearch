@@ -690,10 +690,10 @@ export function buildDataSourceDetail(
  *
  * 字段映射与差异：
  *  - `taskId` → 命令 `ki log <id>`（`cliCommandFor` 对 datasource 两类操作的既有口径）；
- *  - `result.errorCode` → 元信息「错误码」行（旧快照没有该字段 → 扫 warnings 兜底）；
+ *  - `result.errorCode` → 元信息「错误码」行（旧快照没有该字段则不显示该行，
+ *    不从 warnings 里猜 —— 理由见函数内注释）；
  *  - 无 `phase` 概念 → 该行不渲染（不编造阶段）；
- *  - 只有 `at` + `durationMs` → 耗时直接用它；`startedAt` 由二者反推（仅用于定错误码时无意义，
- *    这里不需要绝对起点，故不做反推）。
+ *  - 只有 `at` + `durationMs` → 耗时直接用它，失败与成功同口径。
  *
  * ★ 显示条件：`failed` / `partial` 显示，`ok` / `cancelled` / 无快照不显示。
  *   cancelled 不显示是因为它没有「失败原因」可查（用户主动取消，日志没有价值）。
@@ -779,11 +779,3 @@ export function buildDataSourceLogSection(
     copyText,
   };
 }
-
-/**
- * 旧快照没有 `result.errorCode` 时，从 warnings 里挑错误码兜底。
- *
- * @deprecated 已不再使用 —— 见 `buildDataSourceLogSection` 里的说明：
- *   warnings 的失败码与过程性提示形状一致，靠启发式挑必然误报，
- *   宁可让旧快照不显示「错误码」行。保留此注释是为了避免有人重新引入同一做法。
- */

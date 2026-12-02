@@ -1535,7 +1535,7 @@ function checkGitReachable(dir: string): { ok: true } | { ok: false; code: 'SOUR
 /**
  * 同步失败的统一出口。
  *
- * ★ `taskId` / `errorCode` 由本函数自己从入参推导，**不改 15 处调用点**：
+ * ★ `taskId` / `errorCode` 由本函数自己从入参推导，**不需要逐个改调用点**：
  *   - `input.taskId` 就是本次任务的 id（页面 / CLI / 定时同步都会传）；
  *   - `code` 就是错误码，落进 `result.errorCode` 供页面「错误码」行直接读，
  *     不再让消费方去 `warnings[]` 里正则猜。
@@ -2376,6 +2376,13 @@ async function syncGitMappings(
       ...(merged.modified ? { modified: merged.modified } : {}),
       ...(merged.modifiedTotal !== undefined ? { modifiedTotal: merged.modifiedTotal } : {}),
       ...(merged.modifiedTruncated ? { modifiedTruncated: true } : {}),
+      /**
+       * ★ 这条路径**不经过 `failSync`**（它是「逐映射跑、失败映射记 null、整体合并写一次」），
+       *   所以 `errorCode` 必须在这里自己补：否则多映射下「任一条映射失败」时
+       *   快照 state=failed 却没有错误码，页面的「错误码」行又是空的
+       *   —— 那正是本次要修的问题换了个入口复发。
+       */
+      ...(firstFailure ? { errorCode: firstFailure.code } : {}),
     },
     seenRels: merged.seenRels,
     pendingDelete: merged.pendingDelete,
