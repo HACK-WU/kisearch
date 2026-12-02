@@ -445,4 +445,4 @@ mcp:
 
 - [给外部程序的上传接口（`/open/v1`）](./open-api.md) — `curl` / `tar` 推送文档、进度查询、开关
 - [CLI 参考 · `mcp` 命令](./cli.md) — 完整命令与工具清单
-- [架构与协作关系](./architecture.md) — 分层关系、向量层与三层标签
+- [架构与协作关系](./architecture.md) — 分层关系、向量层与标签

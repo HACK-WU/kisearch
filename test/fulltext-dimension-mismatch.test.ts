@@ -49,7 +49,8 @@ test('全文检索可读取维度不匹配的 hybrid Collection，dense 检索�
       dimension: 4,
       metric: 'COSINE',
       scalarFields: [
-        { name: 'tag', dataType: 'STRING', indexed: true },
+        // FIX-4：当前 schema 为 ARRAY_STRING（本用例只关心维度不匹配，与 tag 类型无关）
+        { name: 'tag', dataType: 'ARRAY_STRING', indexed: true },
         { name: 'scope', dataType: 'STRING', indexed: true },
         { name: 'group', dataType: 'STRING', indexed: true },
         { name: 'content', dataType: 'STRING' },
@@ -63,7 +64,7 @@ test('全文检索可读取维度不匹配的 hybrid Collection，dense 检索�
       id: 'dense-doc',
       text: 'Kafka consumer rebalance offset handling',
       vector: [0.1, 0.2, 0.3, 0.4],
-      fields: { tag: 'ki-search', scope, group: 'docs/kafka' },
+      fields: { tag: ['kafka'], scope, group: 'docs/kafka' },
     }]);
     assert.equal(stored.ok, 1);
   } finally {
@@ -74,13 +75,14 @@ test('全文检索可读取维度不匹配的 hybrid Collection，dense 检索�
     scope,
     group: 'docs/kafka',
     relation: 'fulltext recovery',
-    tag: 'ki-search',
+    tag: ['kafka'],
   }]);
 
   config.embedding.dimension = 8;
   fs.writeFileSync(configPath, JSON.stringify(config));
   try {
-    const hits = await fullTextSearch({ scope, query: 'Kafka rebalance', limit: 5, tags: 'ki-search' });
+    // FIX-4：不按标签过滤（内建 ki-search 已取消；本包写入的标签是 kafka）
+    const hits = await fullTextSearch({ scope, query: 'Kafka rebalance', limit: 5 });
     assert.ok(hits.some((hit) => hit.memoryId === 'dense-doc' && hit.indexType === 'dense'));
     assert.ok(
       hits.some((hit) => hit.indexType === 'fts' && hit.content.includes('independent full-text index')),

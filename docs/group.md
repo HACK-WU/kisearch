@@ -79,16 +79,12 @@ ki group delete <path> [--yes] [--scope <s>]
     "emptyParents": []
   },
   "willKeep": { "wikiDir": "/Users/u/docs/我的项目/API" },
-  "hint": "确认无误后追加 --yes 执行（执行时另会按 group 清扫 ki-relation / ki-path 辅助向量）"
+  "hint": "确认无误后追加 --yes 执行（执行前会先把整组移入回收站，可在 Web 回收站恢复；跨组共享的同内容向量会保留，实际删除数可能少于预览）"
 }
 ```
 
-> `willDelete.vectors` 是**可确定的部分**：内容向量（来自 relations 的 memoryIds）+ 组路径向量。
-> `ki-relation` / `ki-path` 辅助向量的 docId 不含 group，只有执行时按 group 元数据枚举才知道条数，故不计入预览；
-> 且跨组共享的 docId 会被保留，**实际删除数可能少于预览值**（结果里的 `sharedKept` / `sharedContentKept` 会说明保留了哪些）。
->
-> ⚠️ 早期版本写入的旧数据：只有早期版本写入过关系向量的库，才会有不带 `group` 字段的辅助向量，
-> 按 group 枚举不到它们，需要用 `ki restore <scope> --rebuild-vector` 重建清理；此后版本写入的向量都带 `group`。
+> `willDelete.vectors` 只统计**内容向量**（来自 relations 的 memoryIds），一条内容一条向量。
+> 跨组共享的同一 docId 会被保留，**实际删除数可能少于预览值**（结果里的 `sharedContentKept` 会说明保留了几条）。
 
 带 `--yes` 执行后：
 
@@ -98,9 +94,9 @@ ki group delete <path> [--yes] [--scope <s>]
   应急回滚：设 `KI_TRASH_DISABLED=1` 走旧的物理删除行为（不可恢复）。
 - 删除 relations 分片（含子组）、`kb/<scope>/<group>/`（含 assets）、group-index 树节点。
 - 删除 dense 向量与 FTS；失败不阻断元数据删除，结果以 `degraded` + `orphanIds` 表示。
-- **辅助向量清扫**：按写入时落在向量文档上的 `group` 标量字段枚举 `ki-relation` / `ki-path` 并删除，
-  解决「删组后 `ki search` 仍命中关系名」。跨组共享的确定性 docId 会被保护：
-  同名 relation 或同内容仍被存活组引用时保留（`sharedKept` / `sharedContentKept` 计数）。
+- **内容向量按 docId 精确删除**：一条内容一条向量，docId 由 `text + scope` 派生。
+  跨组共享的同一 docId 会被保护：同内容仍被存活组引用时保留（`sharedContentKept` 计数）。
+- **不移动、不删除**任何 `source.dir` / wiki 文件 —— 它们**不进回收站**，回收站只保留知识库副本。
 - **不移动、不删除**任何 `source.dir` / wiki 文件 —— 它们**不进回收站**，回收站只保留知识库副本。
 
 ```json

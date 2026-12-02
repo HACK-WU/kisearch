@@ -140,24 +140,22 @@ flowchart LR
 - **隔离**：每个 scope 一个独立 Collection，向量同时带 `scope` metadata，双重隔离
 - **混合检索**：dense 向量与全文索引（`jieba` 分词）同时召回后用 RRF 融合，也可单独走语义或全文
 - **自动向量化**：写入时由引擎按 `text` 调用 embedding，模型与维度见 [configuration.md · embedding](./configuration.md#embedding)
-- **硬过滤**：按 metadata（`tag` / `scope` / `group`）在引擎内过滤，不做客户端 post-filter
+- **硬过滤**：按 metadata（`tags` / `scope` / `group`）在引擎内过滤，不做客户端 post-filter
 
 选择嵌入式引擎而不是外部 CLI，是因为延迟与召回：外部 CLI 每次调用都要冷启动（秒级），进程内常驻后单次查询在毫秒级，同一批数据的召回率也更高。
 
-## 三层标签
+## 标签（tags）
 
-向量库用 metadata 字段 `tag` 把三类内容物理隔离，召回时互不污染：
+向量库用 metadata 字段 `tags`（`ARRAY_STRING`）承载**用户自定义标签**。它只有一个定位：给文档打业务标签，供检索时过滤。
 
-| 标签 | 定位 | 写入方 | 消费方 |
-|------|------|--------|--------|
-| `ki-path` | Group 路径层级索引，每个 Group 一条 | `ki import` | 路径模糊匹配（`ki group list`、语义兜底） |
-| `ki-relation` | Relation 名称索引，每个 Relation 一条 | `ki import`、`ki sync-relation` | Relation 名称模糊匹配 |
-| `ki-search` | 通用语义检索 | `ki import`、`ki store`、`ki bulk-store`、`ki sync-relation`、`ki edit-relation`（含文档编辑）、MCP 写入 | `ki search` / MCP 检索（默认） |
-
-- `ki-path` / `ki-relation` 是**内部基础设施**，只为路径与关系名的模糊匹配服务；`ki-search` 才是用户与 Agent 日常检索的数据源。
-- 写入时用 `tag` 字段（批量接口参数名为 `tags`）指定归属，缺省落 `ki-search`——辅助标签必须显式传，否则内容会混进通用检索空间。
-- 额外业务标签（`--tags`）以「同内容多 doc」实现——每个标签一条记录，id 由 `text + scope + tag` 派生；检索时按 OR 召回，内部保留标签会被过滤。
-- 标签只影响**新写入**：改了查询侧标签，历史数据不会跟着改，召回范围随之变化；需要重建时用 `ki restore <scope> --rebuild-vector`（三类标签向量按同一规则重算）。
+- **一份内容一条向量**：docId 由 `text + scope` 派生（`sha256`），标签是该向量的一个数组字段，不影响 docId。
+- **没有内建标签**：`ki-search` / `ki-relation` / `ki-path` 曾经是内置 tag，现已取消——
+  它们不再是保留名，用户可以自由地把它们当普通标签使用，行为与 `api`、`decision` 等无差别。
+- **路径与关系名不再走向量**：Group 路径匹配与 Relation 名称匹配改为本地二元组匹配（`src/lib/path-match.ts`），
+  不发 embedding 请求、不写辅助向量。
+- **不传标签 = 不打标**：`ki store` / `ki bulk-store` / `ki import --tags` 不传即 `tags` 为空数组；
+  检索不传 `--tags` 表示**不过滤**（返回全部文档）。
+- 标签只影响**新写入**：改了标签后历史数据不会跟着改；需要按当前标签重算时用 `ki restore <scope> --rebuild-vector`。
 
 ## 知识库与 Agent 记忆的关系
 

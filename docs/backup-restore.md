@@ -185,7 +185,7 @@ ki restore scope-name --rebuild-vector --group wiki/部署运维
 ki restore scope-name --rebuild-vector --tags api,auth
 ```
 
-> 局部重建（带 `--group`/`--tags`）成功后不清除导入中断标记，仅全量重建清除；参数值缺失/全为保留标签时拒绝执行，避免误降级为全量清空重建。局部重建亦**不可与 `--from-snapshot` 组合**（快照还原后向量层需与快照 KB 全量对齐）。详见 [cli.md](./cli.md) 的 `restore` 章节。
+> 局部重建（带 `--group`/`--tags`）成功后不清除导入中断标记，仅全量重建清除；参数值缺失或解析后为空时拒绝执行，避免误降级为全量清空重建。局部重建亦**不可与 `--from-snapshot` 组合**（快照还原后向量层需与快照 KB 全量对齐）。详见 [cli.md](./cli.md) 的 `restore` 章节。
 
 ### 2. 从模板重新初始化
 

@@ -227,7 +227,8 @@ describe('delete-relation 清理内容向量（三层兜底）', () => {
     assert.match(String(outcome.result.reason ?? ''), /正文与候选内容不一致/);
   });
 
-  it('组内最后一篇被删 → 清掉组级路径向量（ki-path 孤儿）', async () => {
+  // FIX-4：组级路径向量（ki-path）已随辅助向量取消，该用例跳过保留标题以备追溯。
+  it.skip('组内最后一篇被删 → 清掉组级路径向量（ki-path 孤儿）[FIX-4 已取消]', async () => {
     resetMocks();
     const scope = freshScope();
     seedScope(scope, { g1: [{ text: '末篇文档', memoryIds: ['live-id'], body: 'g1' }] });
@@ -243,7 +244,7 @@ describe('delete-relation 清理内容向量（三层兜底）', () => {
     assert.equal(outcome.result.groupPathVectorRemoved, true);
   });
 
-  it('组内还有其他文档 → 绝不碰组级路径向量（path 属于整组）', async () => {
+  it.skip('组内还有其他文档 → 绝不碰组级路径向量（path 属于整组）[FIX-4 已取消]', async () => {
     resetMocks();
     const scope = freshScope();
     seedScope(scope, {

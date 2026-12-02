@@ -506,5 +506,5 @@ vi ~/.ki/config.yaml
 ## 相关文档
 
 - [`docs/cli.md`](./cli.md) — CLI 命令完整参考
-- [`docs/architecture.md`](./architecture.md) — 数据布局、向量层与三层标签
+- [`docs/architecture.md`](./architecture.md) — 数据布局、向量层与标签
 - [`docs/import.md`](./import.md) — 导入流程详解

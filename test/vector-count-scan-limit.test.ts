@@ -60,7 +60,8 @@ before(async () => {
   for (let i = 0; i < TOTAL; i += BATCH) {
     const docs = Array.from({ length: Math.min(BATCH, TOTAL - i) }, (_, j) => {
       const idx = i + j;
-      const tag = idx < BULK_TAG_COUNT ? 'bulk-tag' : 'ki-search';
+      // FIX-4：字段名仍是 `tag`（TAG_FIELD），但类型为 ARRAY_STRING（一份内容一条向量）
+      const tag = [idx < BULK_TAG_COUNT ? 'bulk-tag' : 'other-tag'];
       return {
         id: `s01-${idx}`,
         vector: tinyVector(idx),
@@ -99,7 +100,7 @@ describe('S0-1：向量计数与标签扫描不受 10,000 上限低报', () => {
     assert.equal(truncated, false);
     const byName = new Map(tags.map((t) => [t.tag, t.count]));
     assert.equal(byName.get('bulk-tag'), BULK_TAG_COUNT);
-    assert.equal(byName.get('ki-search'), DEFAULT_TAG_COUNT);
+    assert.equal(byName.get('other-tag'), DEFAULT_TAG_COUNT);
   });
 
   it('vectorListTags 显式 scanLimit=5000：仍是硬上限（scanned=5000, truncated:true）', async () => {

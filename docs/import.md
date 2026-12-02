@@ -102,10 +102,8 @@ ki import \
 
 清单是 **scope 级单文件**：同一 scope 先后导入不同源目录时，覆盖/清除前会先把上一份备份为 `<scope>/.ki-import-incomplete.prev.json` 并打印告警（不静默丢弃上一批的未完成项）；`--retry-incomplete` 在「没有主清单但存在备份」时会提示备份的来源与条数，便于人工改名回收。清单写入失败（磁盘/权限）会**显式告警**——此时重试入口实际不可用，不能假设还有清单可读。
 
-**辅助向量失败 = 降级，不进未完成清单**（标签向量、关系/路径导航向量）：这类向量可由 `ki restore <scope> --rebuild-vector` 重建，且不影响文档正文的浏览与检索，因此它们失败**不会**把文件标为未完成，也不会回滚已写入的正文向量：
+**自定义标签写入失败 = 降级，不进未完成清单**：标签随内容向量一并写入（`tags` 数组字段），失败不影响文档正文的浏览与检索，也不会回滚已写入的正文向量。`errors[]` 记一条汇总，可用 `ki restore <scope> --rebuild-vector` 补建。
 
-- 标签（`--tags`）向量阶段系统性停止 → 文件照常提交，`errors[]` 记录「标签向量写入失败」（不影响正文），可用 `ki restore <scope> --rebuild-vector` 重建标签向量；`stopReason` 仍带回停止原因，`partial`/`files.incomplete` 不受影响；
-- 关系/路径辅助向量停止 → 未写入的关系沿用**旧索引**（已存在文档的导航不出现空洞；本次新增的文档此时没有旧索引可沿用，语义兜底会缺失，可 `ki restore <scope> --rebuild-vector` 补建），`errors[]` 记一条 `<ki-path/ki-relation>` 汇总；
 - 只有**正文 chunk** 的成功与否决定文件级完成。
 
 **FTS-only（`--no-vector`）的口径**：文件级完成度只覆盖 dense 向量阶段。全文索引写入失败只体现在 `stats.errors` 与 `errors[]` 明细（关系标记 `ftsIndexComplete:false`），**不**产生 `partial` / `files.incomplete`，也**不**写未完成清单——修复后重新导入（幂等追加）即可。

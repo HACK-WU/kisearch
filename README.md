@@ -105,7 +105,7 @@ Agent 从当前对话或代码中提取稳定事实
 | `Group` | 知识分组路径，如 `项目/告警系统设计/告警处理服务` |
 | `Relation` | 某个 Group 下可被检索和命中的知识条目（含 memoryId / sourcePath） |
 | `module-info` | Relation 对应的 Markdown 原文 |
-| 标签（Tag） | `ki-search`（内容）/ `ki-path`（路径）/ `ki-relation`（关系）三层标签 |
+| 标签（Tag） | 文档级自定义标签（数组字段），用于检索过滤；无内建标签 |
 | 记忆（Memory） | Agent 可跨会话持续积累、更新和删除的知识，带评分衰减与冷热治理 |
 
 ## <a id="quickstart"></a>🚀 快速开始
@@ -290,7 +290,7 @@ ki mcp token delete <id>
 | 入门 | [首次构建](./docs/build-kb.md)、[配置](./docs/configuration.md)、[导入](./docs/import.md)、[验证](./docs/verify-index.md) |
 | 操作 | [查询](./docs/query-kb.md)、[Group 管理](./docs/group.md)、[备份恢复](./docs/backup-restore.md)、[典型工作流](./docs/workflows.md) |
 | 参考 | [CLI](./docs/cli.md)、[MCP HTTP](./docs/mcp-http.md)、[MCP 工具](./docs/mcp-tools.md)、[错误处理](./docs/error-handling.md) |
-| 机制 | [架构（含向量层与三层标签）](./docs/architecture.md) |
+| 机制 | [架构（含向量层与标签）](./docs/architecture.md) |
 | Agent | [Skill / Rule 集成](./docs/agent-integration.md)、[命令速查](./docs/ki-command-guide.md)、[行为规则](./docs/codekb-agent-guide.md) |
 
 ## <a id="constraints"></a>🔒 设计约束
