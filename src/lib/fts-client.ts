@@ -10,6 +10,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
   ZvecEngine,
+  type Doc,
   type Filter,
   type Hit,
   type ZvecEngineConfig,
@@ -122,6 +123,114 @@ export function getFtsDocId(entry: FtsStoreEntry): string {
   return ftsId(entry);
 }
 
+/**
+ * 旧 FTS 集合（`tag` 为 STRING）的就地迁移。
+ *
+ * **为什么需要**（P0）：zvec **没有**改列 API（`alterColumnSync` / `addColumnSync` /
+ * `dropColumnSync` 全部不存在，只在 `create` 时固定 schema），所以旧库无法原地升级；
+ * 而加了 `schemaAssert` 后又是"打开即失败"，连删旧文档都做不到——
+ * 用户看到的就是 `fts-cleanup` 报 `expected ARRAY_STRING, got STRING`，重建也救不回来。
+ *
+ * **做法**：读出全部文档 → 删集合 → 按新 schema 重建 → 逐条写回。
+ *   - `tag` 是标量 STRING，统一转成单元素数组（`'ki-search'` → `['ki-search']`），
+ *     与读侧的 `readFtsTags` 兼容逻辑一致；
+ *   - 不重算 ftsId（它已不含 tag 段），所以文档 ID 保持不变，`relations-cache.ftsIds`
+ *     仍然对得上，无需回写元数据。
+ *
+ * **前提**：FTS 集合无 dense 字段（纯文本索引），迁移不涉及 embedding，代价只有读写一遍。
+ *
+ * ⚠️ `listIds` 无游标且上限 10000。若文档数达到上限，宁可**放弃迁移并回退**旧库，
+ * 也不做"迁移一半"——半迁移的库既不是旧 schema 也不是新 schema，比现状更难收拾。
+ */
+async function migrateLegacyFtsCollection(scope: string): Promise<void> {
+  const config = loadConfig();
+  const dbPath = getScopeFtsCollectionPath(config, scope);
+  const newCfg = buildConfig(scope);
+
+  const legacy = await ZvecEngine.open({ dbPath, collectionName: COLLECTION_NAME });
+  let docs: Doc[] = [];
+  let truncated = false;
+  try {
+    const info = await legacy.info();
+    const DOC_CAP = 10_000;
+    truncated = info.docCount > DOC_CAP;
+    if (!truncated && info.docCount > 0) {
+      const ids = await legacy.listIds(undefined, DOC_CAP);
+      truncated = ids.length >= DOC_CAP;
+      if (!truncated) {
+        docs = await legacy.fetch(ids, false);
+      }
+    }
+  } finally {
+    await legacy.close().catch(() => { /* 关闭失败不影响后续重建 */ });
+  }
+
+  if (truncated) {
+    throw new Error(
+      `旧全文索引集合文档数超过 ${10000} 条上限，无法安全迁移（listIds 无游标分页）。`
+      + `请先执行 ki restore <scope> --rebuild-vector 重建全文索引，或减少数据量后重试`,
+    );
+  }
+
+  // 写临时目录 → 原子切换（**不能**先删旧库再重建）。
+  //
+  // ⚠️ 顺序很关键：早期实现是「删旧目录 → create → 写回」，一旦进程在删库之后、
+  // 写回之前中断（Ctrl+C / OOM / kill），FTS 集合就空了——只能靠
+  // `ki restore --rebuild-vector` 从 local KB 重新切分恢复，期间该 scope 的
+  // 全文检索完全不可用。改为「先写 staging，成功后再 rename 换位」：
+  // 任一步失败，旧库仍完好，只是迁移没发生（下次调用会再试）。
+  //
+  // ⚠️ 也不能用 `deleteFtsCollection` 收尾：它内部 `closeFtsEngine` →
+  // `await engines.get(scope)`，而本函数正在 `getEngine` 的 `serializeFtsOp` 里，
+  // engines 里的 promise 就是自己 ⇒ 自等待挂死。这里直接操作目录。
+  const target = getScopeFtsCollectionPath(config, scope);
+  const staging = `${target}.migrating-${process.pid}`;
+  const backup = `${target}.legacy-${process.pid}`;
+
+  // 清掉同 PID 的历史残留（上一次异常中断留下的）
+  for (const stale of [staging, backup]) {
+    if (fs.existsSync(stale)) fs.rmSync(stale, { recursive: true, force: true });
+  }
+
+  fs.mkdirSync(path.dirname(staging), { recursive: true, mode: 0o700 });
+  const fresh = await ZvecEngine.create({ ...newCfg, dbPath: staging });
+  try {
+    if (docs.length > 0) {
+      await fresh.upsert(docs.map((doc) => {
+        // tag: STRING → 单元素数组（与读侧 readFtsTags 的兼容口径一致）
+        const fields = doc.fields ?? {};
+        const tags = readFtsTags(fields[TAG_FIELD]) ?? [];
+        return {
+          id: doc.id,
+          text: doc.text ?? '',
+          fields: { ...fields, [TAG_FIELD]: tags },
+        };
+      }));
+    }
+  } catch (err) {
+    await fresh.close().catch(() => { /* best effort */ });
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+  await fresh.close().catch(() => { /* best effort */ });
+
+  // 原子换位：旧库先挪开 → staging 就位 → 删备份。
+  // 任一步失败都尝试把旧库挪回去，保证「要么旧、要么新」，不留半个库。
+  try {
+    if (fs.existsSync(target)) fs.renameSync(target, backup);
+    fs.renameSync(staging, target);
+    fs.rmSync(backup, { recursive: true, force: true });
+  } catch (err) {
+    // 回滚：target 若已被挪走且 staging 未就位，把旧库还原
+    if (!fs.existsSync(target) && fs.existsSync(backup)) {
+      try { fs.renameSync(backup, target); } catch { /* 还原也失败：保留 backup 供人工恢复 */ }
+    }
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+  console.log(`[fts] 旧索引集合已就地迁移（tag: STRING → ARRAY_STRING，${docs.length} 条文档）`);
+}
+
 async function getEngine(scope: string): Promise<ZvecEngine> {
   const existing = engines.get(scope);
   if (existing) return existing;
@@ -133,9 +242,20 @@ async function getEngine(scope: string): Promise<ZvecEngine> {
     if (current && current !== promise) return current;
     const cfg = buildConfig(scope);
     fs.mkdirSync(path.dirname(cfg.dbPath), { recursive: true, mode: 0o700 });
-    const engine = collectionExists(scope)
-      ? await ZvecEngine.open({ dbPath: cfg.dbPath, collectionName: COLLECTION_NAME, schemaAssert: FTS_SCHEMA_ASSERT })
-      : await ZvecEngine.create(cfg);
+    let engine: ZvecEngine;
+    if (!collectionExists(scope)) {
+      engine = await ZvecEngine.create(cfg);
+    } else {
+      try {
+        engine = await ZvecEngine.open({ dbPath: cfg.dbPath, collectionName: COLLECTION_NAME, schemaAssert: FTS_SCHEMA_ASSERT });
+      } catch (err) {
+        // 旧 schema（tag=STRING）：先就地迁移，再用新 schema 打开。
+        // 迁移失败则原样抛出，绝不在半迁移状态上继续写。
+        if (!/(schemaAssert|dataType|ARRAY_STRING)/i.test(String((err as Error).message))) throw err;
+        await migrateLegacyFtsCollection(scope);
+        engine = await ZvecEngine.open({ dbPath: cfg.dbPath, collectionName: COLLECTION_NAME, schemaAssert: FTS_SCHEMA_ASSERT });
+      }
+    }
     engines.set(scope, Promise.resolve(engine));
     return engine;
   });

@@ -547,7 +547,7 @@ async function rebuildAndReport(scopeName: string, opts: RebuildVectorOptions = 
     if (useDaemon) {
       process.stderr.write(
         `⏳ 索引整理已在服务端触发（重建进程持有引擎，本端不等待）；`
-        + `如需确认或重跑：ki index-optimize -s ${scopeName}\n`,
+        + `如需确认或重跑：ki index-optimize -s ${scopeName}（会在 daemon 内执行，不受 collection 锁影响）\n`,
       );
       indexMaintenancePhase = 'indexing';
     } else {
