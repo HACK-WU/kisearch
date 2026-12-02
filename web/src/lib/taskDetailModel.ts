@@ -287,15 +287,30 @@ function progressOf(task: TaskRecord): { show: boolean; text: string; percent: n
   if (TERMINAL_STATES.has(task.state)) {
     // 有结果摘要 ⇒ 由结果段承载，不再显示阶段进度（终态进度条无意义）
     if (task.result) return { show: false, text: '', percent: null };
-    // 旧记录：保留阶段信息，但绝不显示 `persist 1/1` 这类误导值。
-    // 无 phase 时按是否已结束给文案——终态任务说「等待开始」是错的（code-review P0 复核时发现）。
-    const phase = task.phase ? phaseLabel(task.phase) : (task.finishedAt ? '已结束' : '等待开始');
-    const percent = percentOf();
-    return {
-      show: percent !== null && percent < 100,
-      text: percent === null ? phase : `${phase} · ${percent}%`,
-      percent,
+    /**
+     * 旧记录 / 无结果摘要的终态任务：**只给一句如实的收尾文案**。
+     *
+     * 为什么不复用 `percentOf()`：终态任务最后一次写入的 `progress` 快照**不是完成度**，
+     * 它只是"切到下一阶段/被打断的那一刻"的瞬时值；而 `total` 在多轮扫描（数据源多映射
+     * 逐个子目录扫描，计数会累加）下口径错位，和 `done` 不同源。
+     * 实测：monitor-memory 一次成功同步的记录为 `{done:587,total:3290}`，
+     * 相除得 18% —— 任务其实已完成，页面却显示 18%，把成功渲染成了"没跑完"。
+     * 数据缺失时**宁可不显示**，也不要给一个与事实相反的百分比。
+     */
+    /**
+     * 同时不再用阶段名当收尾文案：`persist` → 「写入」对已结束的任务是误导
+     * （用户会以为还在写）。按 state 给终态语义，与状态 pill 一致。
+     */
+    const textOf = (): string => {
+      switch (task.state) {
+        case 'succeeded': return '已完成（无结果明细）';
+        case 'partial': return '部分完成（无结果明细）';
+        case 'failed': return task.phase ? `失败于${phaseLabel(task.phase)}` : '失败';
+        case 'cancelled': return '已取消';
+        default: return task.finishedAt ? '已结束' : '等待开始';
+      }
     };
+    return { show: false, text: textOf(), percent: null };
   }
   const phase = progress?.phase ?? task.phase;
   const percent = percentOf();

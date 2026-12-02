@@ -586,7 +586,9 @@ export function BrowsePage(): JSX.Element {
     queryKey: ['fullTextSearch', scope, searchQ, selectedTag],
     queryFn: () => kiSearch(searchQ, {
       scope,
-      tags: selectedTag ? [selectedTag] : ['ki-search'],
+      // FIX-4：内置 `ki-search` tag 已取消，"全部"时不传 tags（不过滤）；
+      // 传 `['ki-search']` 会命中 0 条（内容向量不再带该 tag）。
+      ...(selectedTag ? { tags: [selectedTag] } : {}),
       limit: 20,
       mode: 'fulltext',
     }),

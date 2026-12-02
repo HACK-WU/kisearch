@@ -402,10 +402,16 @@ export function SearchPage(): JSX.Element {
     setSearchedScopes([]);
     setMatchedByScope([]);
     try {
-      // Tag 过滤语义：选中具体 tag 时精确过滤（不含 ki-search），"全部"才用默认 ki-search
+      /**
+       * Tag 过滤语义：选中具体 tag 时精确过滤，"全部"时**不传 tags**（= 不过滤）。
+       *
+       * ★ 不要再回填 `['ki-search']`（FIX-4 / REQ-20261130-001 已取消内置 tag）：
+       *   内容向量不再写 `ki-search`，按它过滤必然 0 条——表现为"查什么都搜不到"，
+       *   而服务端仍返回 ok:true，页面看不出异常（曾经的真实故障）。
+       */
       const searchTags = historyTags.length > 0
-        ? historyTags           // 仅用户选中的 tag（精确过滤）
-        : ['ki-search'];        // 默认全部（ki-search）
+        ? historyTags
+        : [];
       const res = await kiSearch(searchQuery, {
         scope: searchScope,
         tags: searchTags,

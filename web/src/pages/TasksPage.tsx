@@ -257,7 +257,9 @@ function TaskDetailDrawer({ id, tasks, retainedForMs, onClose }: {
               title="执行结果"
               hint={detail.summary
                 ? `扫描 ${detail.summary.scanned} 篇`
-                : detail.progressPercent !== null ? `完成 ${detail.progressPercent}%` : undefined}
+                : detail.showProgress && detail.progressPercent !== null
+                  ? `完成 ${detail.progressPercent}%`
+                  : undefined}
             >
               {detail.summary ? (
                 <>
