@@ -101,8 +101,9 @@ describe('待发引用 · 发送即清空', () => {
     // 若在此处回填，下一问就会重复携带已进上下文的内容（正是本次要消除的问题）
     const start = panel.indexOf('const handleStop = (): void => {');
     assert.ok(start > 0, '找不到 handleStop');
-    const seg = panel.slice(start, panel.indexOf('}', panel.indexOf('stream.abort()', start)));
-    assert.match(seg, /stream\.abort\(\)/, 'handleStop 应只调用 stream.abort()');
+    const seg = panel.slice(start, panel.indexOf('}', panel.indexOf('stream.abort(', start)));
+    // REQ-20261202-004 起带上 convId（只停当前会话，后台会话不受影响）
+    assert.match(seg, /stream\.abort\(/, 'handleStop 应只调用 stream.abort(...)');
     assert.doesNotMatch(seg, /setRefs/, '中止路径不得回填引用（消息已落盘）');
   });
 

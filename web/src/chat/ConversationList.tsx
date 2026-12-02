@@ -36,6 +36,14 @@ export interface ConversationListProps {
    * inline 时 `open` 视为恒 true（调用方不再控制开合），Esc/点击外部关闭逻辑不生效。
    */
   variant?: 'popover' | 'inline';
+  /**
+   * 正在生成的会话 id 集合（REQ-20261202-004）—— 命中的行首显示呼吸点。
+   *
+   * 为什么由上层传入而不是本组件自己订阅 store：本组件是**纯视图**（文件头契约），
+   * 列表数据与选中态都由 `ChatPanel` 持有；自己订阅会让它同时依赖 store 形状，
+   * 也让"呼吸点是否显示"这件事出现两个判定源。
+   */
+  streamingIds?: ReadonlySet<string>;
   /** 切换会话（上层负责「先 abort 进行中的流，再切」） */
   onSelect: (id: string) => void;
   /** 新建会话并切换过去 */
@@ -114,7 +122,7 @@ const IconRefresh = () => (
 );
 
 export function ConversationList(props: ConversationListProps): JSX.Element | null {
-  const { open, items, activeId, loading, error, variant = 'popover', bodyExtra, hasExtra = false } = props;
+  const { open, items, activeId, loading, error, variant = 'popover', bodyExtra, hasExtra = false, streamingIds } = props;
   const inline = variant === 'inline';
   const [keyword, setKeyword] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -140,6 +148,8 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
   const rowsOf = (list: ConversationSummary[]) => list.map((c) => {
     const active = c.id === activeId;
     const title = itemTitle(c);
+    /** 该会话是否正在生成（呼吸点开关，REQ-20261202-004） */
+    const streaming = streamingIds?.has(c.id) === true;
     return (
       <div
         key={c.id}
@@ -148,8 +158,8 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
         tabIndex={0}
         aria-current={active ? 'true' : undefined}
         aria-disabled={c.corrupted ? 'true' : undefined}
-        aria-label={`${title}，${c.messageCount} 条${c.archived ? '，已归档' : ''}`}
-        title={c.corrupted ? '该会话文件已损坏，无法打开' : title}
+        aria-label={`${title}，${c.messageCount} 条${c.archived ? '，已归档' : ''}${streaming ? '，正在生成' : ''}`}
+        title={c.corrupted ? '该会话文件已损坏，无法打开' : streaming ? `${title}（正在生成回答）` : title}
         onClick={() => {
           if (c.corrupted || renamingId === c.id || confirmingId === c.id) return;
           props.onSelect(c.id);
@@ -159,6 +169,10 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onSelect(c.id); }
         }}
       >
+        {/* 生成中呼吸点（REQ-20261202-004）：**行首**、7px、复用 ki-nav-busy 节奏。
+            放在行内容之前而不是 name 内部 —— name 是 ellipsis 容器（overflow:hidden），
+            内联点会被裁掉。重命名态也保留：它表达的是"这条会话的流在跑"，与编辑态无关。 */}
+        {streaming ? <span className="ki-chat-conv__busy" aria-hidden="true" /> : null}
         {renamingId === c.id ? (
           <input
             className="ki-chat-conv__input"

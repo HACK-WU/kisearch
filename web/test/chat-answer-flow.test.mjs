@@ -58,14 +58,16 @@ describe('complete Markdown parse with trace layout at legal block boundaries', 
     assert.equal(buildTimeline([start])[0].key, buildTimeline([start, end])[0].key);
   });
   it('preserves reasoning → tool → reasoning when all share one text anchor', () => {
-    let state = chatReducer(INITIAL_CHAT_STATE, { type: 'streamStart', messageId: 'm2' });
+    // REQ-20261202-004：流式动作带 convId，累积态按会话分桶
+    let state = chatReducer(INITIAL_CHAT_STATE, { type: 'streamStart', convId: 'A', messageId: 'm2' });
     for (const action of [
-      { type: 'streamReasoning', text: 'before' },
-      { type: 'streamProgress', step: { kind: 'tool', phase: 'start', label: 'search' } },
-      { type: 'streamProgress', step: { kind: 'tool', phase: 'end', label: 'hits', hits: 2 } },
-      { type: 'streamReasoning', text: 'after' },
+      { type: 'streamReasoning', convId: 'A', text: 'before' },
+      { type: 'streamProgress', convId: 'A', step: { kind: 'tool', phase: 'start', label: 'search' } },
+      { type: 'streamProgress', convId: 'A', step: { kind: 'tool', phase: 'end', label: 'hits', hits: 2 } },
+      { type: 'streamReasoning', convId: 'A', text: 'after' },
     ]) state = chatReducer(state, action);
-    const items = mergeInterleaveItems(buildTimeline(state.streaming.progress), state.streaming.reasoningSegs);
+    const bucket = state.streamingByConv['A'];
+    const items = mergeInterleaveItems(buildTimeline(bucket.progress), bucket.reasoningSegs);
     assert.deepEqual(items.map((i) => i.kind === 'reason' ? i.text : i.kind), ['before', 'tool', 'after']);
   });
 });

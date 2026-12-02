@@ -4799,6 +4799,18 @@ body.ki-resizing * { cursor: col-resize !important; user-select: none !important
 .ki-chat-conv[aria-current="true"] .ki-chat-conv__name { color: var(--ki-color-primary); }
 .ki-chat-conv[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .ki-chat-conv[aria-disabled="true"] .ki-chat-conv__name { text-decoration: line-through; }
+/* 生成中呼吸点（REQ-20261202-004，用户 2026-12-02 拍板落点=行首小圆点）：
+   节奏与侧栏「AI 对话」的 .ki-nav-item__busy 同源（ki-nav-busy 1.6s），
+   让"某个会话在生成"与"AI 对话整体在生成"读起来是同一个信号。
+   flex:none + 固定尺寸：行内是 flex 容器，圆点不能被标题的 ellipsis 挤压或裁切；
+   aria-hidden 由 JSX 给出（会话行的 aria-label 已追加「正在生成」）。 */
+.ki-chat-conv__busy {
+  flex: none;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--ki-color-primary);
+  animation: ki-nav-busy 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) { .ki-chat-conv__busy { animation: none; } }
 .ki-chat-conv--row { flex-wrap: wrap; }
 .ki-chat-conv__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .ki-chat-conv__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

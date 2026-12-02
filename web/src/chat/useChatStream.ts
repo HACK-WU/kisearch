@@ -41,10 +41,15 @@ export interface ChatStreamApi {
    * @param skills `undefined` = 保留原消息的 `/` 点名；数组（含空）= 覆盖（空 = 用户删掉了名称）
    */
   editAndResend(convId: string, msgId: string, text: string, skills?: readonly string[], images?: readonly ChatImageRef[]): Promise<boolean>;
-  /** 中止当前生成（N6：保留已生成部分并标记「已中止」） */
-  abort(): void;
-  /** 是否存在活跃流 */
-  isStreaming(): boolean;
+  /**
+   * 中止生成（N6：保留已生成部分并标记「已中止」）。
+   *
+   * @param convId 传 = 只停该会话（「停止」按钮 / 删除该会话）；不传 = 停全部
+   *               （切 scope：跨库不续流；库级重置兜底）
+   */
+  abort(convId?: string): void;
+  /** 是否存在活跃流。传 convId = 只看该会话；不传 = 任一活跃即 true */
+  isStreaming(convId?: string): boolean;
 }
 
 /** 本轮生成失败的错误态（N4）：挂在当轮 assistant 气泡尾部 */
@@ -66,16 +71,19 @@ export interface StreamError {
 const errorsByConv = new Map<string, StreamError>();
 
 /**
- * 当前活跃流的 AbortController（模块级单例，单写者：同一时刻至多一个）。
+ * 每个会话当前活跃流的 AbortController（模块级，**按会话分桶**）。
  *
- * ★ 为什么是模块级而非 hook 实例级：ChatPanel 宽体变体（REQ-20261008-001）后
- *   同一 store 会被 dock / page 两个组件实例同时挂载，二者的 `useChatStream`
- *   各持一个实例级 ctrlRef —— 后果是 page 实例的「停止」停不掉 dock 实例发起的流
- *   （反之亦然）。提升为模块级后，任意实例的 `abort()` 都能中止当前流；
- *   「谁有权收尾」仍由 store 的 `streaming.seq` 全局令牌把关（见 consume 的双层判定），
- *   实例级 `seqRef` 只负责本实例内"旧流不得收新流的尾"。
+ * ★ 为什么是模块级：ChatPanel 宽体变体（REQ-20261008-001）后同一 store 会被
+ *   dock / page 两个组件实例同时挂载，二者的 `useChatStream` 各持一个实例级 ctrlRef
+ *   —— 后果是 page 实例的「停止」停不掉 dock 实例发起的流（反之亦然）。
+ *   提升为模块级后，任意实例的 `abort(convId)` 都能中止该会话的流。
+ *
+ * ★ 为什么按会话分桶（REQ-20261202-004）：原先是**单例**——任何一次 abort 都掐断
+ *   "唯一那条流"，于是切会话必须 abort（否则流会被切走动作误杀）。用户要求多会话
+ *   并发生成后，A 与 B 各持一条流，abort 必须精确到会话，否则停 B 会连带停 A。
+ *   「谁有权收尾」由 store 的**该会话桶**的 `seq` 令牌把关（见 consume 的双层判定）。
  */
-const activeCtrlBox: { current: AbortController | null } = { current: null };
+const activeCtrls = new Map<string, AbortController>();
 /** 已被主动 abort 的流（模块级，理由同上）——区分"用户中止"与"网络中断"（N6 vs §5） */
 const abortedCtrls = new Set<AbortController>();
 
@@ -92,14 +100,19 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
   /** 本实例发起的流的 ctrl —— 卸载时只中止"自己的"流（见下方卸载 effect 注释） */
   const myCtrlRef = useRef<AbortController | null>(null);
   /**
-   * ★ 流序号令牌 —— **"谁有权收尾"的唯一依据**。
+   * ★ 流序号令牌 —— **"谁有权收尾"的依据之一**（另一个是 store 里该会话桶的 `seq`）。
    *
    * 为什么必须有：`abort()` 只让**旧流**的读取中断，而旧流 `consume` 的 `finally`
    * 是**后续微/宏任务**才执行的（`dispatch` 同步改变不了它的触发时机；若旧流正卡在
    * `runKbSearch` 这类不接收 signal 的等待里，还会被显著推迟）。旧流 finally 里的
-   * `streamEnd` 会把**新流**的 `streaming` 重置为初始态（`messageId=null`），
+   * `streamEnd` 会把**新流**的桶重置（`messageId=null`），
    * 于是新流后续的 `content` 在收尾时被 `finalizeStream` 整段丢弃（实测：`messages: []`）。
    * 场景：检索进行中切会话 / 点重新生成。
+   *
+   * ★ 多会话并发下改为**全局单调递增**（REQ-20261202-004）：不同会话的令牌不会互相
+   *   比较（比较只发生在同一桶内），用全局自增即可，无需 per-conv 计数器。
+   *   ⚠️ 本 ref 只用于**生成**令牌；"谁有权收尾"**不得**再拿它比较
+   *   （`seqRef.current === mySeq` 会让并发的另一条流把这条判成过期，见 `isCurrent`）。
    */
   const seqRef = useRef(0);
 
@@ -143,8 +156,20 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
        */
       let sawDone = false;
 
-      const isCurrent = () => seqRef.current === mySeq &&
-        store.getState().activeConvId === convId && store.getState().streaming.seq === mySeq;
+      /**
+       * 本条流是否仍是"该会话的当前流"。
+       *
+       * ★ 判定里去掉了两条旧条件（REQ-20261202-004）：
+       *   ① `activeConvId === convId` —— 原实现把"用户正在看这个会话"当成流存活的
+       *      必要条件，于是切走即断，正是"切到 B，A 就停了"的核心成因；
+       *   ② 实例级 `seqRef.current === mySeq` —— 那是**单流时代**的"本实例当前流"判定。
+       *      多会话并发时 A、B 的令牌不同但都合法，一旦 B 开始就会把 A 判成过期流，
+       *      导致 A 在 finally 里 `return false`、桶永远清不掉（单测实测：桶停在 active）。
+       *
+       * 只保留**该会话自己的桶令牌**：seq 全局单调递增，同一会话的新流必然拿到更大的
+       * seq，故"桶里的 seq 还是我"就等价于"我没被同会话的新流取代"。
+       */
+      const isCurrent = () => store.getState().streamingByConv[convId]?.seq === mySeq;
       let sawTerminal = false;
       let sawMeta = false;
       let requestRejected = false;
@@ -157,12 +182,23 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
             sawMeta = true;
             onMeta?.();
             if (optimisticUserId && ev.userMessageId) {
-              store.dispatch({ type: 'setMessages', messages: store.getState().messages.map((m) =>
-                m.id === optimisticUserId ? { ...m, id: ev.userMessageId! } : m) });
+              // ★ 只在"用户正在看这个会话"时改 messages（REQ-20261202-004）：
+              //   `messages` 只装当前会话；后台会话（A）的 meta 到达时若照改，
+              //   会把 B 里同名的乐观 id 错换成本轮真实 id —— 串台。
+              //   后台会话这一侧不改也没关系：切回时 `openConversation` 会重取到真实 id。
+              if (store.getState().activeConvId === convId) {
+                store.dispatch({ type: 'setMessages', messages: store.getState().messages.map((m) =>
+                  m.id === optimisticUserId ? { ...m, id: ev.userMessageId! } : m) });
+              }
             }
             // Coordinate only the accepted optimistic user, never overwrite assistant/stream buffers.
             if (optimisticUserId && !ev.userMessageId) void getConversation(convId).then(({ conv }) => {
-              if (seqRef.current !== mySeq || store.getState().activeConvId !== convId) return;
+              // ★ 判据与 `isCurrent()` 同口径（REQ-20261202-004）：只认"该会话的桶令牌"。
+              //   原先比 `seqRef.current !== mySeq`（单流时代的实例令牌）—— 并发时另一条流
+              //   一开始就会把这次协调判成过期，乐观 user 的 id 永远对不上服务端。
+              //   仍要求"用户正在看这个会话"：本协调要改 `messages`，改错会话就是串台。
+              if (store.getState().streamingByConv[convId]?.seq !== mySeq) return;
+              if (store.getState().activeConvId !== convId) return;
               const user = conv.messages.filter((m) => m.role === 'user').at(-1);
               if (!user) return;
               const messages = store.getState().messages;
@@ -170,7 +206,7 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
               if (idx >= 0) store.dispatch({ type: 'setMessages', messages: messages.map((m, i) => i === idx ? user : m) });
             }).catch(() => { /* Keep local content; a later reload can reconcile user ids. */ });
           }
-          applyEvent(store, ev, mySeq, replacingId);
+          applyEvent(store, ev, convId, mySeq, replacingId);
 
           if (ev.type === 'done') {
             finishReason = ev.finishReason;
@@ -211,36 +247,41 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
           });
         }
       } finally {
-        // 无论成功/失败/中止，都必须收尾（否则 streaming.active 永久为 true）
+        // 无论成功/失败/中止，都必须收尾（否则该会话的桶永久 active）
         const userAborted = abortedCtrls.has(ctrl);
         abortedCtrls.delete(ctrl);
-        if (activeCtrlBox.current === ctrl) activeCtrlBox.current = null;
+        // ★ 只摘掉"自己这条"：同一会话可能已有新流接管（重新生成），别把新流的 ctrl 也删了
+        if (activeCtrls.get(convId) === ctrl) activeCtrls.delete(convId);
         if (myCtrlRef.current === ctrl) myCtrlRef.current = null;
 
-        // ★ 只有"当前流"有权收尾（**双层判定**，缺一不可）：
+        // ★ 只有"该会话的当前流"有权收尾（**双层判定**，缺一不可）：
         //   ① hook 令牌：被新流取代的旧流在此返回，否则它的 streamEnd 会把**新流**的
-        //      streaming 重置为初始态（messageId=null），新流后续 content 收尾时被整段丢弃。
-        //   ② store 令牌：切会话会把 streaming 重置为 `seq: undefined`，
-        //      此时这条流的收尾动作（含下面的 aborted 标记）不得再落到新会话的状态上。
+        //      桶重置（messageId=null），新流后续 content 收尾时被整段丢弃。
+        //   ② store 令牌：桶已被 `streamDrop`（切 scope / 删除会话）清掉时，
+        //      这条流的收尾动作（含下面的 aborted 标记）不得再落到任何状态上。
+        //   ⚠️ 这里**不含** `activeConvId === convId`：切走会话不影响本流收尾。
         const stillCurrent = isCurrent();
         if (!stillCurrent) return false;
 
-        if (errorsByConv.has(convId)) store.dispatch({ type: 'streamFailed' });
+        if (errorsByConv.has(convId)) store.dispatch({ type: 'streamFailed', convId });
         if (!sawMeta && optimisticUserId) {
           const failure = errorsByConv.get(convId);
           errorsByConv.set(convId, requestRejected && failure
             ? { ...failure, retryable: false, accepted: false }
             : { code: 'REQUEST_UNCONFIRMED', message: '提问保存状态待确认，请重新打开会话核对', retryable: false, accepted: false });
           // A lost response is not proof that prep failed: do not silently remove an accepted user.
-          if (requestRejected) store.dispatch({ type: 'setMessages', messages: store.getState().messages.filter((m) => m.id !== optimisticUserId) });
+          // ★ 只动"当前正在看"的那个会话的 messages（后台会话的消息列表不在 `messages` 里）。
+          if (requestRejected && store.getState().activeConvId === convId) {
+            store.dispatch({ type: 'setMessages', messages: store.getState().messages.filter((m) => m.id !== optimisticUserId) });
+          }
         }
 
         // N6 兜底：用户主动中止但 `aborted` 事件未达（如中途网络中断）→ 在此补标记，
         //   保证「已中止」与「正常完成」在 UI 上可区分。
-        if (userAborted && !abortedEvent) store.dispatch({ type: 'streamAborted' });
+        if (userAborted && !abortedEvent) store.dispatch({ type: 'streamAborted', convId });
 
-        // 带令牌收尾：reducer 会校验它仍是"当前流"（双保险，见 chatStore 的 streamEnd 守门）
-        store.dispatch({ type: 'streamEnd', seq: mySeq });
+        // 带令牌收尾：reducer 会校验它仍是"该会话的当前流"（双保险，见 chatStore 的 streamEnd 守门）
+        store.dispatch({ type: 'streamEnd', convId, seq: mySeq });
         void finishReason;
       }
 
@@ -249,22 +290,27 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
     [store],
   );
 
-  /** 统一入口：先 abort 旧流（单写者），再起新流 */
+  /**
+   * 统一入口：先 abort **该会话**的旧流（每会话单写者），再起新流。
+   *
+   * ★ 只取代同一会话的旧流（REQ-20261202-004）：重新生成 / 编辑重发仍要"新流取代旧流"，
+   *   但**不能波及其它会话**——那是"停 B 连带停 A"的根源。
+   */
   const run = useCallback(
     (convId: string, messageId: string, makeStream: (signal: AbortSignal) => AsyncGenerator<ChatEvent>, onMeta?: () => void, replacingId?: string, optimisticUserId?: string) => {
       // ★ 先取令牌：流内所有动作（`streamStart` 与最终 `streamEnd`）都要带上它，
       //   `streamEnd` 会据此校验"只有当前流能收尾"（见 seqRef 注释）
       const mySeq = ++seqRef.current;
-      // 单写者：新流开始前必须中止旧流（切会话 / 重新生成 / 编辑重发均适用）
+      // 每会话单写者：新流开始前必须中止**该会话**的旧流（重新生成 / 编辑重发均适用）
       errorsByConv.delete(convId);
-      store.dispatch({ type: 'streamStart', messageId, seq: mySeq, replacingId, at: new Date().toISOString() });
-      const prev = activeCtrlBox.current;
+      store.dispatch({ type: 'streamStart', convId, messageId, seq: mySeq, replacingId, at: new Date().toISOString() });
+      const prev = activeCtrls.get(convId);
       if (prev) {
         abortedCtrls.add(prev);
         prev.abort();
       }
       const ctrl = new AbortController();
-      activeCtrlBox.current = ctrl;
+      activeCtrls.set(convId, ctrl);
       myCtrlRef.current = ctrl;
       return consume(convId, ctrl, makeStream, mySeq, onMeta, replacingId, optimisticUserId);
     },
@@ -338,18 +384,29 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
         });
       },
 
-      abort(): void {
-        // 模块级：任意实例可中止当前流（跨实例「停止」，见 activeCtrlBox 注释）
-        const ctrl = activeCtrlBox.current;
+      abort(convId?: string): void {
+        // 传 convId = 只停该会话（「停止」按钮）；不传 = 停全部（切 scope / 卸载兜底）。
+        // 模块级：任意实例都能停（跨 dock / page 实例「停止」，见 activeCtrls 注释）
+        const targets: AbortController[] = [];
+        if (convId !== undefined) {
+          const ctrl = activeCtrls.get(convId);
+          if (ctrl) targets.push(ctrl);
+        } else {
+          for (const ctrl of activeCtrls.values()) targets.push(ctrl);
+        }
         // 空值契约：无活跃流时静默无操作
-        if (!ctrl) return;
-        abortedCtrls.add(ctrl);
-        ctrl.abort();
-        activeCtrlBox.current = null;
+        for (const ctrl of targets) {
+          abortedCtrls.add(ctrl);
+          ctrl.abort();
+        }
+        // 从登记表摘除（真正的 map 清理在各自 consume 的 finally，此处先摘防重复 abort）
+        if (convId !== undefined) activeCtrls.delete(convId);
+        else activeCtrls.clear();
       },
 
-      isStreaming(): boolean {
-        return store.getState().streaming.active;
+      isStreaming(convId?: string): boolean {
+        if (convId !== undefined) return activeCtrls.has(convId);
+        return activeCtrls.size > 0;
       },
     };
   }, [run, store]);
@@ -362,18 +419,22 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
  *
  * 拆成独立纯函数：事件分派表是本 hook 的核心知识，独立后可被直接阅读与（未来）单测，
  * 不必经过 React 渲染或网络环境。
+ *
+ * ★ `convId` 必须逐动作透传（REQ-20261202-004）：多条流并存时，事件属于哪个会话
+ *   只能由调用方给出，store 侧无法推断（`activeConvId` 可能早就切走了）。
  */
-function applyEvent(store: ChatStore, ev: ChatEvent, mySeq: number, replacingId?: string): void {
+function applyEvent(store: ChatStore, ev: ChatEvent, convId: string, mySeq: number, replacingId?: string): void {
   switch (ev.type) {
     case 'meta':
       // `meta` 给出真实 messageId 与（API-12）被丢弃轮数；重置为后端 id
-      // ★ 必须带上令牌：否则 `streaming.seq` 会被清成 undefined，收尾守门随即失效
-      store.dispatch({ type: 'streamStart', messageId: ev.messageId, seq: mySeq, replacingId });
+      // ★ 必须带上令牌：否则该桶的 `seq` 会被清成 undefined，收尾守门随即失效
+      store.dispatch({ type: 'streamStart', convId, messageId: ev.messageId, seq: mySeq, replacingId });
       return;
 
     case 'tool_start':
       store.dispatch({
         type: 'streamProgress',
+        convId,
         step: toolStartStep(ev.mode, ev.name, ev.query, ev.args),
       });
       return;
@@ -381,58 +442,63 @@ function applyEvent(store: ChatStore, ev: ChatEvent, mySeq: number, replacingId?
     case 'tool_end':
       store.dispatch({
         type: 'streamProgress',
+        convId,
         step: toolEndStep(ev.hits, ev.error, { durationMs: ev.durationMs, response: ev.response }),
       });
       return;
 
     case 'skill':
       // skill 按需加载（2026-10-13）：单事件 → 单步（无配对），与工具步骤同走 streamProgress
-      store.dispatch({ type: 'streamProgress', step: skillStep(ev) });
+      store.dispatch({ type: 'streamProgress', convId, step: skillStep(ev) });
       return;
 
     case 'sources':
-      store.dispatch({ type: 'streamSources', sources: ev.sources });
+      store.dispatch({ type: 'streamSources', convId, sources: ev.sources });
       return;
 
     case 'degraded':
-      store.dispatch({ type: 'streamDegraded', mark: degradedMark(ev.reason, ev.message) });
+      store.dispatch({ type: 'streamDegraded', convId, mark: degradedMark(ev.reason, ev.message) });
       return;
 
     case 'reasoning':
       // D7：只进内存态
-      store.dispatch({ type: 'streamReasoning', text: ev.text });
+      store.dispatch({ type: 'streamReasoning', convId, text: ev.text });
       return;
 
     case 'content':
-      store.dispatch({ type: 'streamContent', text: ev.text });
+      store.dispatch({ type: 'streamContent', convId, text: ev.text });
       return;
 
     case 'done':
       // ★ 先用服务端落盘后的**真实 messageId** 校正本地 id：`meta` 给的是预估值
       //   （`conv.seq + messages.length + 1`），与落盘后的 `m{seq}` 可能不同。
       //   不校正会让本地消息 id 与磁盘不一致（重取/刷新后错位、来源引用挂不上去）。
-      if (ev.messageId) store.dispatch({ type: 'streamMessageId', messageId: ev.messageId });
+      if (ev.messageId) store.dispatch({ type: 'streamMessageId', convId, messageId: ev.messageId });
       // `done.sources` 是落盘来源的权威副本（`sources` 事件可能因故未达）
       if (ev.sources) {
-        store.dispatch({ type: 'streamSources', sources: ev.sources });
+        store.dispatch({ type: 'streamSources', convId, sources: ev.sources });
       }
       // `done.warning` 必须落地：它是"本轮回答可能不完整"的唯一通道（S03 §5）
-      store.dispatch({ type: 'notice', text: warningNotice(ev.warning) });
+      // ★ 只给"当前正在看"的会话落提示：后台会话收尾时把提示写到 B 的输入区上方
+      //   会让人莫名其妙（A 的警告属于 A，切回 A 才有意义）。
+      if (store.getState().activeConvId === convId) {
+        store.dispatch({ type: 'notice', text: warningNotice(ev.warning) });
+      }
       return;
 
     case 'aborted':
       // ★ N6：标记"本轮被中止" → 收尾时写进消息的 `aborted`，UI 显示「已中止」
       //   （原先该事件落进下面的无操作分支 → 标记永远不显示，中止与正常完成外观相同）
-      store.dispatch({ type: 'streamAborted' });
+      store.dispatch({ type: 'streamAborted', convId });
       // 中止路径同样给出**服务端落盘后的真实 id**（有内容落盘时）；空串表示未落盘 → 跳过
-      if (ev.messageId) store.dispatch({ type: 'streamMessageId', messageId: ev.messageId });
+      if (ev.messageId) store.dispatch({ type: 'streamMessageId', convId, messageId: ev.messageId });
       return;
 
     // REQ-20261013-001：上下文用量（**字符口径**）—— 每轮上游请求前发出，比 `usage`
     // （只在本轮流末尾）早一整个回答时长，故流首即可展示"本轮基数"。
-    // 消费方式：缓冲进 streaming，展示值 = 基数 + 正在生成的正文字符（逐字上涨）。
+    // 消费方式：缓冲进桶，展示值 = 基数 + 正在生成的正文字符（逐字上涨）。
     case 'context':
-      store.dispatch({ type: 'streamContext', chars: ev.chars, parts: ev.parts });
+      store.dispatch({ type: 'streamContext', convId, chars: ev.chars, parts: ev.parts });
       return;
 
     // usage / error 不改变累积态：

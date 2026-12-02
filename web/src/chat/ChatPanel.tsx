@@ -100,6 +100,7 @@ import { ChatToggleButton } from './ChatToggleButton';
 import { ReaderLinkComposer } from '@/components/ReaderLinkComposer';
 import { MarkdownPreview, renderMarkdownBlocks, type MarkdownBlock } from '@/components/MarkdownPreview';
 import type { ChatStore, DegradedMark, ProgressStep, ReasoningSegment } from './chatStore';
+import { INITIAL_STREAMING_STATE, messageSideKey, streamingConvIds, streamingOf } from './chatStore';
 import { buildTimeline, mergeInterleaveItems, layoutAnswerFlow, type TimelineNode } from './answerFlow';
 import { SourcesList } from './SourcesList';
 import { clearStreamError, getStreamError, skillStep, toolEndStep, toolStartStep, useChatStream } from './useChatStream';
@@ -451,12 +452,17 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   /**
    * 发送 / 建会话的并发闸门。
    *
-   * ★ 为什么需要 `sendLockRef`：`blocked` 是**渲染期快照**，而 `streaming.active` 要到
+   * ★ 为什么需要发送锁：`blocked` 是**渲染期快照**，而该会话的 `active` 要到
    *   `streamStart`（在 `await createNewConversation()` **之后**）才变 true ——
    *   中间这段"网络往返窗口"内连点两次发送，会各自建出一条会话（首屏无会话时尤其明显）。
    * ★ `creatingRef` 存**在途 promise**（而非布尔）：并发调用直接复用同一次创建，天然去重。
+   * ★ 2026-12-02（REQ-20261202-004）改为**按会话**记录：原先是全局布尔，A 的 send
+   *   在 await 期间会把 B 的发送一起挡掉（"生成中不可发"从全局收窄到会话级之后，
+   *   这把锁也必须跟着收窄，否则多会话并发形同虚设 —— 浏览器实测 C1 用例即此缺陷）。
    */
-  const sendLockRef = useRef(false);
+  const sendLocksRef = useRef<Set<string>>(new Set());
+  /** 会话 id 未定时（首屏惰性建会话）的临时锁键 */
+  const NO_CONV_LOCK = '__new__';
   const creatingRef = useRef<Promise<string> | null>(null);
   const creatingScopeRef = useRef<string | null>(null);
   const selectionSeqRef = useRef(0);
@@ -514,13 +520,16 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
    * ★ 为什么必须是「变化」而不能是「挂载」：本组件有两个挂载点 —— AppShell 的常驻
    *   dock（一次挂载后长期在树）与 `/chat` 独立页（`page` 变体，**每次从其它 tab
    *   进入该路由都会重新挂载**）。而下方的重置块含 `stream.abort()`，它掐断的是
-   *   **全局**进行中的流（`useChatStream` 的 ctrl 是模块级单例）—— 一旦"挂载"也执行，
+   *   **全局**进行中的流（`useChatStream` 的 ctrl 是模块级）—— 一旦"挂载"也执行，
    *   用户在别的页面点开「AI 对话」就会把正在生成的回答杀掉，与
    *   `useChatStream` 的「组件卸载不中止流」/ N2「切路由不断流」口径**直接相反**。
    *
    *   实测（2026-10-14，隔离实例 + mock 慢速上游）：在 /search 的 dock 生成中点
    *   「AI 对话」→ 1.5s 内流被 abort（mock 收到 client-abort），回答停在半截并标
    *   「已中止」；从 /chat 切到 /search 期间流则照常推进（切走不断、切回才被这段杀掉）。
+   *
+   * ★ 2026-12-02（REQ-20261202-004）起 `stream.abort()` 会停**全部会话**的流：
+   *   分桶后切 scope 仍必须停全部（跨库续流会把内容写进错误 scope 的会话文件）。
    */
   const scopeInitRef = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -529,17 +538,32 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     scopeInitRef.current = scope;
     selectionSeqRef.current += 1;
     operationSeqRef.current += 1;
-    sendLockRef.current = false;
+    sendLocksRef.current.clear();
     creatingRef.current = null;
     creatingScopeRef.current = null;
-    // ★ 只有「切 scope」才中止流并清空当前会话：`setActiveConv(null)` 会把 store 的
-    //   `streaming` 重置为初始态（seq 归零）→ 即使没 abort，进行中的流也会因
-    //   `isCurrent()` 的 store 令牌失配而停止消费（等价于打断），两者必须同进同退。
+    // ★ 只有「切 scope」才中止**全部**流并清空当前会话。
+    //   跨库不续流：切 scope 后检索/落盘都按新 scope 执行，旧 scope 的在途回答继续跑
+    //   只会把结果写进新 scope 的会话（数据错位），所以这里是唯一"必须一刀切"的时机。
     //   首次挂载保留全局态：用户从别的页面进入 /chat 要能接着看正在生成的回答。
     if (scopeChanged) {
       // 地址栏里的会话属于即将离开的 scope：不再是有效深链（见 staleUrlConvRef 注释）
       staleUrlConvRef.current = urlConvIdRef.current;
+      // abort() 不传参 = 停全部会话的流（分桶后语义），跨库不续流
       stream.abort();
+      // ★ 清掉所有会话的流式桶（REQ-20261202-004）：这些桶属于即将离开的 scope，
+      //   留着它们的唯一效果是让「生成中」的导航点/呼吸点在切库后仍然亮着，
+      //   而实际上早已 abort。`streamDrop` 纯丢弃、不产生消息。
+      //   旁挂 map（degraded / progress / reasoningSegs）同样按会话前缀清理 ——
+      //   否则切库后这些条目永久留存（`setActiveConv` 只重置"当前会话视角"的那几张表，
+      //   按 `${convId}:` 存的条目不在其中）。
+      const leavingConvIds = new Set<string>(Object.keys(store.getState().streamingByConv));
+      const st = store.getState();
+      for (const k of Object.keys(st.degradedByMessage)) leavingConvIds.add(k.slice(0, k.lastIndexOf(':')));
+      for (const k of Object.keys(st.progressByMessage)) leavingConvIds.add(k.slice(0, k.lastIndexOf(':')));
+      for (const k of Object.keys(st.reasoningSegsByMessage)) leavingConvIds.add(k.slice(0, k.lastIndexOf(':')));
+      for (const prevId of leavingConvIds) {
+        if (prevId) store.dispatch({ type: 'streamDrop', convId: prevId });
+      }
       store.dispatch({ type: 'setActiveConv', convId: null });
     }
     setReadyScope(null);
@@ -583,7 +607,11 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     : state.activeConvId ? '当前会话' : '未选择会话';
 
   /**
-   * 切换会话：**必须先 abort 进行中的流**（设计：abort 时机 = 切会话 / 删会话 / daemon 退出）。
+   * 切换会话：**不中止任何流**（REQ-20261202-004，2026-12-02 用户拍板）。
+   *
+   * ★ 原实现在这里 `stream.abort()` —— 那是"单流模型"下的必然：切走后新会话的
+   *   chunk 会写进当前 `messages`。分桶后不再需要：每条流写自己的桶，切走只是
+   *   换"正在看哪个桶"，后台流照常推进（用户诉求原文：「不然我切过去时为了啥」）。
    */
   const openConversation = useCallback(
     async (id: string): Promise<void> => {
@@ -591,7 +619,6 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       const selection = ++selectionSeqRef.current;
       const s = store.getState();
       if (s.activeConvId === id && s.messages.length > 0 && !s.messages.some((m) => m.id.startsWith('local-user-'))) return;
-      stream.abort();
       store.dispatch({ type: 'setActiveConv', convId: id });
       // 用户主动切会话 → 引用清空（需求 R10：引用属当前对话框）。
       // 与「首次发送惰性建会话」区分：后者不清（见 chatStore.setActiveConv 处的说明）
@@ -602,8 +629,13 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       try {
         const d = await getConversation(id);
         // A late history response cannot replace a new stream or a different selection.
-        if (scopeRef.current === reqScope && selectionSeqRef.current === selection && store.getState().activeConvId === id && !store.getState().streaming.active) {
-          store.dispatch({ type: 'setMessages', messages: d.conv.messages });
+        // ★ 不再要求「该会话没在生成」（REQ-20261202-004 的 R1 路线）：
+        //   切回一个**正在后台生成**的会话时，历史必须照常载入（否则用户只能看到
+        //   一个没有上文的回答）。在途内容不在 `messages` 里 —— 它由渲染层从
+        //   `streamingByConv[id]` 单独取（见 `bubbles` 的虚拟消息），两者不冲突；
+        //   若服务端已落盘同 id 消息，`bubbles` 的 filter 会让位给实时气泡。
+        if (scopeRef.current === reqScope && selectionSeqRef.current === selection && store.getState().activeConvId === id) {
+          store.dispatch({ type: 'setMessages', messages: withLocalPending(d.conv.messages, store.getState().messages) });
           // 压缩记录随会话详情一起同步（REQ-20261013-001 R8）
           store.dispatch({ type: 'setCompaction', compaction: d.conv.compaction ?? null });
           clearStreamError(id);
@@ -641,8 +673,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     const reqScope = scope;
     const selection = ++selectionSeqRef.current;
     creatingScopeRef.current = reqScope;
-    // A pending manual creation must not leave the previous conversation writable.
-    stream.abort();
+    // ★ 不中止任何流（REQ-20261202-004）：新建会话只是"再开一条"，其它会话的
+    //   在途回答应继续（用户可能在 A 生成时新开 B 提另一个问题）。
     store.dispatch({ type: 'setActiveConv', convId: null });
     setOpeningConv(true);
 
@@ -650,7 +682,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       const r = await createConversation(scope, {});
       const id = r.conv.id;
       if (scopeRef.current !== reqScope || selectionSeqRef.current !== selection) throw new Error('已切换会话，请重新发送');
-      stream.abort();
+      // ★ 不中止任何流（REQ-20261202-004），理由同上方第一处
       store.dispatch({ type: 'setActiveConv', convId: id });
       setReadyScope(reqScope);
       setConvs((prev) => [
@@ -736,8 +768,11 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       try {
         const snapshot = store.getState().messages;
         const d = await getConversation(convId);
-        if (store.getState().activeConvId !== convId || store.getState().streaming.active || store.getState().messages !== snapshot) return;
-        store.dispatch({ type: 'setMessages', messages: d.conv.messages });
+        // ★ 判据只看**该会话自己**是否在生成（REQ-20261202-004）：
+        //   原先看全局 `streaming.active`，多会话并发时"别的会话在生成"会让本会话
+        //   白白跳过重取（服务端已有新内容，界面却停在旧快照）。
+        if (store.getState().activeConvId !== convId || store.getState().streamingByConv[convId]?.active || store.getState().messages !== snapshot) return;
+        store.dispatch({ type: 'setMessages', messages: withLocalPending(d.conv.messages, store.getState().messages) });
         store.dispatch({ type: 'setCompaction', compaction: d.conv.compaction ?? null });
       } catch {
         /* 保留本地内容 */
@@ -762,11 +797,26 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     && (!persistedCtxMsg || state.compaction.at > persistedCtxMsg.at)
     ? state.compaction.contextChars
     : null;
-  const ctxChars = state.streaming.active
-    ? liveContextChars(state.streaming.context?.chars ?? null, state.streaming.content.length)
+  // ★ 一律取**当前会话**的桶（REQ-20261202-004）：后台会话的上下文用量不该显示在当前会话上
+  const activeStreaming = streamingOf(state, state.activeConvId);
+  const activeStreamingActive = activeStreaming?.active === true;
+  /**
+   * 正在生成的会话 id 集合（会话列表呼吸点，REQ-20261202-004）。
+   *
+   * ★ 用**以内容为键的签名**做 memo：`streamingConvIds()` 每次返回新数组，
+   *   直接进依赖会让 `ConversationList` 在每个 chunk 都重渲染（列表项多时肉眼可见卡顿）。
+   *   签名不变 → 复用同一个 Set 实例 → 子组件 `props` 恒等 → 不重渲染。
+   */
+  const streamingIdSig = streamingConvIds(state).sort().join(',');
+  const streamingIdSet = useMemo(
+    () => new Set(streamingIdSig ? streamingIdSig.split(',') : []),
+    [streamingIdSig],
+  );
+  const ctxChars = activeStreamingActive
+    ? liveContextChars(activeStreaming.context?.chars ?? null, activeStreaming.content.length)
     : (compactionCtxChars ?? persistedCtxMsg?.contextChars ?? null);
   const ctxParts: ContextCharsParts | null =
-    (state.streaming.active ? state.streaming.context?.parts : null)
+    (activeStreamingActive ? activeStreaming.context?.parts : null)
     ?? persistedCtxMsg?.contextParts
     ?? null;
   const ctxLevel = contextLevel(ctxChars, ctxLimit);
@@ -778,7 +828,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     && shouldShowContextWarn(state.activeConvId, ctxLevel);
   /** 能否压缩：有会话、未在生成中、消息数够（后端会二次判定并给出人话原因） */
   const ctxCanCompact = Boolean(state.activeConvId)
-    && !state.streaming.active
+    && !activeStreamingActive
     && canCompactMessages(state.messages.length);
   /** 环形进度（0..1；无数据 = 空环，不画成"已满"） */
   const ctxRingRatio = ringProgress(contextRatio(ctxChars, ctxLimit));
@@ -977,8 +1027,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
             store.dispatch({ type: 'setActiveConv', convId: null });
           }
         } else {
+          // ★ 不中止流（REQ-20261202-004）：这是"初始选中切换"，与用户手动切会话同理。
           if (store.getState().activeConvId !== pick?.id) {
-            stream.abort();
             store.dispatch({ type: 'setActiveConv', convId: pick?.id ?? null });
           }
           if (pick) {
@@ -992,6 +1042,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
         showConvError(err instanceof Error ? err.message : '会话列表读取失败');
         // ★ 拉取失败同样必须归零 activeConvId：否则它停留在**上一个 scope** 的会话上，
         //   下一次提问被写进旧 scope 的会话文件（落盘不可逆），检索也按旧 scope 执行。
+        // ★ 这里保留 abort：列表都读不出来说明 scope 状态异常，继续往旧会话写风险更高。
         stream.abort();
         store.dispatch({ type: 'setActiveConv', convId: null });
       } finally {
@@ -1177,7 +1228,9 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     if (config.ackRequired) return '需先确认内容外发';
     if (readyScope !== scope) return '正在切换知识库…';
     if (openingConv) return '正在准备会话…';
-    if (state.streaming.active) return '生成中…';
+    // ★ 只看**当前会话**是否在生成（REQ-20261202-004）：原先是全局判定，
+    //   多会话并发后会变成"A 在跑，B 就发不出去" —— 与用户诉求相反。
+    if (activeStreamingActive) return '生成中…';
     // 图片还在上传时不能发：此时 pendingImages 里还没有这些图，一旦发出就是"图没带上"，
     // 而图随后又出现在待发区（用户以为已发送）—— REQ-20261123-006 的静默丢输入
     if (imageUploading) return '图片上传中…';
@@ -1188,7 +1241,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     if (state.messages.some((m) => m.id.startsWith('local-user-'))) return '提问保存状态待确认，请重新打开会话';
     if (!draft.trim()) return '请输入内容';
     return null;
-  }, [config, configError, draft, readyScope, scope, openingConv, imageUploading, docRefBusy, state.streaming.active, state.messages]);
+  }, [config, configError, draft, readyScope, scope, openingConv, imageUploading, docRefBusy, activeStreamingActive, state.messages]);
 
   // 走查 #5：空草稿的「请输入内容」已由 placeholder 承担；提示行若重复显示，
   // 视觉上就成了"两个输入框"错觉（用户截图）。提示行只在**真阻塞**时让位给原因。
@@ -1706,9 +1759,13 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
 
   const handleSend = (): void => {
     const text = draft.trim();
-    // `sendLockRef` 覆盖"await 期间连点"的窗口（`blocked` 只是渲染期快照）
-    if (!text || blocked || sendLockRef.current) return;
-    sendLockRef.current = true;
+    // ★ 发送锁**按会话**：这里还不知道最终会话 id（首屏惰性建会话），
+    //   先用当前 activeConvId（没有则用 `__new__`）作为键，建出会话后再迁移。
+    //   全局布尔会导致"B 会话被 A 的 in-flight 挡住"（REQ-20261202-004 实测缺陷）。
+    const lockKey = store.getState().activeConvId ?? NO_CONV_LOCK;
+    // `sendLocksRef` 覆盖"await 期间连点"的窗口（`blocked` 只是渲染期快照）
+    if (!text || blocked || sendLocksRef.current.has(lockKey)) return;
+    sendLocksRef.current.add(lockKey);
     const operation = ++operationSeqRef.current;
     const reqScope = scope;
     // 引用快照：本轮用「点发送那一刻」的引用（异步等待期间用户可能仍在增删）
@@ -1751,6 +1808,12 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
         //   原先直接用 `state.activeConvId ?? ''` → 打到 /conversations//messages（必然失败）。
         const convId = store.getState().activeConvId ?? (await createNewConversation());
         if (scopeRef.current !== reqScope || operationSeqRef.current !== operation) return;
+        // ★ 会话 id 定了 → 把发送锁从临时键迁到真实会话键（REQ-20261202-004：
+        //   否则"首屏新建会话"这条路径的锁永远留在 `__new__` 上，后续发送被误挡）。
+        if (lockKey !== convId) {
+          sendLocksRef.current.delete(lockKey);
+          sendLocksRef.current.add(convId);
+        }
         // ★ `/` 点名（2026-11-12）：从草稿文本**现解析**（文本即凭证 —— 删掉 `/名称` 就不再点名）。
         //   首次使用且草稿含 token 时会补一次 prompt-config 请求（约几十毫秒）。
         const skillIds = await resolveSkillIds(text);
@@ -1786,14 +1849,20 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           restoreRefs();
         }
       } finally {
-        if (operationSeqRef.current === operation) sendLockRef.current = false;
+        if (operationSeqRef.current === operation) {
+          // 两个键都清：迁移后可能只剩真实会话键，迁移前只有临时键
+          sendLocksRef.current.delete(lockKey);
+          sendLocksRef.current.delete(store.getState().activeConvId ?? NO_CONV_LOCK);
+        }
       }
     })();
   };
 
-  /** 停止生成：本地保留已生成部分并标记「已中止」（服务端对齐由下次重取完成） */
+  /** 停止生成：只停**当前会话**（REQ-20261202-004：后台会话不受影响），本地保留已生成部分并标记「已中止」 */
   const handleStop = (): void => {
-    stream.abort();
+    const convId = store.getState().activeConvId;
+    if (!convId) return;
+    stream.abort(convId);
   };
 
   /**
@@ -1801,15 +1870,15 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
    *
    * 用 `regenerate` 而非重发文本：用户消息在**上游调用前**就已落盘（route 的锁内前置写），
    * 故重新生成 = 对最后一条 user 重新作答，不会重复插入 user 消息。
-   * ★ 必须过 `sendLockRef` 闸门：错误块在下一轮生成期间仍可能挂着，
+   * ★ 必须过 `sendLocksRef` 闸门（按会话）：错误块在下一轮生成期间仍可能挂着，
    *   不闸门就会 `streamStart` 清掉在跑的累积态并撞上后端 409。
    */
   const handleRegenerate = (): void => {
     const convId = store.getState().activeConvId;
-    if (!convId || state.streaming.active || sendLockRef.current) return;
+    if (!convId || streamingOf(store.getState(), convId)?.active || sendLocksRef.current.has(convId)) return;
     clearStreamError(convId);
     setSendError(null);
-    sendLockRef.current = true;
+    sendLocksRef.current.add(convId);
     const operation = ++operationSeqRef.current;
     void (async () => {
       try {
@@ -1818,7 +1887,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       } catch (err) {
         if (operationSeqRef.current === operation) setSendError(err instanceof Error ? err.message : '重新生成失败');
       } finally {
-        if (operationSeqRef.current === operation) sendLockRef.current = false;
+        if (operationSeqRef.current === operation) sendLocksRef.current.delete(convId);
       }
     })();
   };
@@ -1831,9 +1900,9 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   const handleEditResend = (msgId: string, text: string): void => {
     const convId = store.getState().activeConvId;
     const idx = state.messages.findIndex((m) => m.id === msgId);
-    if (!convId || idx < 0 || !text.trim() || sendLockRef.current) return;
+    if (!convId || idx < 0 || !text.trim() || sendLocksRef.current.has(convId)) return;
     setEditing(null);
-    sendLockRef.current = true;
+    sendLocksRef.current.add(convId);
     const operation = ++operationSeqRef.current;
     void (async () => {
       try {
@@ -1848,7 +1917,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       } catch (err) {
         if (operationSeqRef.current === operation) setSendError(err instanceof Error ? err.message : '编辑重发失败');
       } finally {
-        if (operationSeqRef.current === operation) sendLockRef.current = false;
+        if (operationSeqRef.current === operation) sendLocksRef.current.delete(convId);
       }
     })();
   };
@@ -1871,6 +1940,14 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       .catch((err: unknown) => showConvError(err instanceof Error ? err.message : '重命名失败'));
   };
   const handleArchive = (id: string, archived: boolean): void => {
+    // ★ 归档正在生成的会话：必须先停流（REQ-20261202-004 审查补）。
+    //   后端 archive 路由不判 generating（`handleConversationArchive` 只做归属校验），
+    //   与删除同款竞态：不停流就会在归档完成后继续往这条会话落 assistant 尾写。
+    //   分桶后这也不再限于当前会话 —— 后台会话被归档同样要停。
+    if (archived) {
+      stream.abort(id);
+      store.dispatch({ type: 'streamDrop', convId: id });
+    }
     void archiveConversation(id, archived)
       .then(async () => {
         // 归档**当前**会话 → 必须切走，否则下一次提问继续写进一条已归档的会话
@@ -1890,8 +1967,11 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       .catch((err: unknown) => showConvError(err instanceof Error ? err.message : '归档操作失败'));
   };
   const handleDelete = (id: string): void => {
-    // ★ 先 abort 再删：后端删除路由不判 generating，生成中删除会与"落 assistant 尾写"竞态
-    if (store.getState().activeConvId === id) stream.abort();
+    // ★ 先 abort 再删：后端删除路由不判 generating，生成中删除会与"落 assistant 尾写"竞态。
+    //   REQ-20261202-004 起这**不再限定当前会话**：在 A 生成时删掉后台的 B，
+    //   同样要停 B 的流，否则会往已删除的会话文件里写。
+    stream.abort(id);
+    store.dispatch({ type: 'streamDrop', convId: id });
     void deleteConversation(id)
       .then(async () => {
         // 删的是当前会话 → 必须切到下一条或归零，否则下一次提问打到已不存在的 id
@@ -1964,7 +2044,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
    * 落盘消息与内存留存（progress/reasoningSegs/degraded，内容逐字相同），
    * React 原地复用 DOM：零重挂载、零元素增减。
    */
-  const st = state.streaming;
+  const st = streamingOf(state, state.activeConvId) ?? INITIAL_STREAMING_STATE;
   const bubbles: Array<{ message: ChatMessage; live: boolean; idx: number }> = state.messages
     .map((m, idx) => ({ message: m, live: false, idx }))
     // 重新生成 / 编辑重发：同 id 旧消息让位给虚拟气泡（收尾时 finalizeStream 原位替换）
@@ -2013,6 +2093,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               open={convPopOpen}
               items={allConvs}
               activeId={state.activeConvId}
+              streamingIds={streamingIdSet}
               loading={convLoading}
               error={convError}
               onClose={() => setConvPopOpen(false)}
@@ -2102,11 +2183,11 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       {/* ── 上下文条：模型 / 状态（取代原先只读地挂在标题右侧的模型名）── */}
       <div className="ki-chat-ctx">
         <span className="ki-chat-ctx__model">{config?.model ?? '未配置模型'}</span>
-        <span className={`ki-chat-ctx__status${state.streaming.active ? ' ki-chat-ctx__status--live' : ''}${!config || !config.enabled ? ' ki-chat-ctx__status--off' : config.ackRequired ? ' ki-chat-ctx__status--warn' : ''}`}>
+        <span className={`ki-chat-ctx__status${activeStreamingActive ? ' ki-chat-ctx__status--live' : ''}${!config || !config.enabled ? ' ki-chat-ctx__status--off' : config.ackRequired ? ' ki-chat-ctx__status--warn' : ''}`}>
           <span className={`ki-chat-ctx__dot${!config || !config.enabled ? ' ki-chat-ctx__dot--off' : config.ackRequired ? ' ki-chat-ctx__dot--warn' : ''}`} />
           {config && config.enabled ? (
             <span className="ki-chat-ctx__statusText">
-              {state.streaming.active ? '生成中' : config.ackRequired ? '外发未确认' : config.supportsTools ? '工具检索就绪' : '预检索模式'}
+              {activeStreamingActive ? '生成中' : config.ackRequired ? '外发未确认' : config.supportsTools ? '工具检索就绪' : '预检索模式'}
             </span>
           ) : null}
         </span>
@@ -2227,7 +2308,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           }}
         >
           <div className="ki-chat-panel__content">
-          {state.messages.length === 0 && !state.streaming.active ? (
+          {state.messages.length === 0 && !activeStreamingActive ? (
             <div className="ki-chat-empty">
               <span className="ki-chat-empty__ic" aria-hidden="true">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M8 3.2c-1.2-.9-2.7-1.3-4.6-1.3-.4 0-.7.3-.7.7v8.2c0 .4.3.7.7.7 1.9 0 3.4.4 4.6 1.3 1.2-.9 2.7-1.3 4.6-1.3.4 0 .7-.3.7-.7V2.6c0-.4-.3-.7-.7-.7-1.9 0-3.4.4-4.6 1.3Z" /><path d="M8 3.2v9.6" /></svg>
@@ -2244,16 +2325,17 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               convId={state.activeConvId ?? ''}
               live={live}
               // 兜底：meta/done 校正真实 id 引发重挂载时不播入场动画（防"闪一下"）
-              instant={m.id === state.lastStreamedId}
+              instant={state.lastStreamedIds.includes(m.id)}
               // N17：降级标记随消息留存（不进冻结的 ChatMessage，见 chatStore.degradedByMessage）；
               // 生成中直读 streaming.degraded，收尾后同一数据经 degradedByMessage 留存 → 显示无缝
-              degraded={live ? st.degraded : state.degradedByMessage[m.id] ?? null}
+              // ★ 旁挂 map 的键带 convId（REQ-20261202-004）：m{seq} 跨会话重名，不带会让 A 的标记显示在 B
+              degraded={live ? st.degraded : state.degradedByMessage[messageSideKey(state.activeConvId, m.id)] ?? null}
               // 检索痕迹留存（2026-09-30 二次修正）：生成中直读 streaming，刚结束走内存态，
               // 刷新/切会话走落盘的 message.progress；渲染在正文原位（interleave），收尾不跳位、不消失
-              progress={live ? st.progress : state.progressByMessage[m.id] ?? chatProgressToSteps(m.progress)}
+              progress={live ? st.progress : state.progressByMessage[messageSideKey(state.activeConvId, m.id)] ?? chatProgressToSteps(m.progress)}
               // 思考分段（统一渲染路径）：生成中直读 streaming，收尾后走内存留存；
               // 思考不落盘（D7），刷新后历史消息无此数据 → 只剩工具行（口径不变）
-              reasoningSegs={live ? st.reasoningSegs : state.reasoningSegsByMessage[m.id]}
+              reasoningSegs={live ? st.reasoningSegs : state.reasoningSegsByMessage[messageSideKey(state.activeConvId, m.id)]}
               // R24：编辑重发会原子截断该消息之后的全部消息 → 明示条数
               discardCount={state.messages.length - idx - 1}
               onOpenSource={handleOpenSource}
@@ -2265,8 +2347,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                   : 'idle'
               }
               onRegenerate={handleRegenerate}
-              canRegenerate={!state.streaming.active && Boolean(state.activeConvId) && m.id === lastAssistantId}
-              canEdit={!state.streaming.active && Boolean(state.activeConvId)}
+              canRegenerate={!activeStreamingActive && Boolean(state.activeConvId) && m.id === lastAssistantId}
+              canEdit={!activeStreamingActive && Boolean(state.activeConvId)}
               editing={editing?.msgId === m.id ? editing.text : null}
               onEditStart={() => {
                 setEditing({ msgId: m.id, text: m.content });
@@ -2327,7 +2409,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                 {/* 「重试」只对**生成失败**成立：sendError 可能来自重命名/删除/编辑重发，
                     拿它去走 regenerate 做的不是用户以为的那件事 */}
                 {streamError && streamError.retryable !== false ? (
-                  <button type="button" className="ki-chat-btn" onClick={handleRegenerate} disabled={state.streaming.active}>
+                  <button type="button" className="ki-chat-btn" onClick={handleRegenerate} disabled={activeStreamingActive}>
                     重试
                   </button>
                 ) : null}
@@ -2694,7 +2776,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               <span className={`ki-chat-composer__count${draftChars > MAX_SEND_CHARS * 0.9 ? ' ki-chat-composer__count--over' : ''}`}>
                 {draftChars}/{MAX_SEND_CHARS}
               </span>
-              {state.streaming.active ? (
+              {activeStreamingActive ? (
                 <button
                   type="button"
                   className="ki-chat-btn ki-chat-btn--stop ki-chat-send ki-chat-send--stop"
@@ -2894,6 +2976,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       items={allConvs}
       /* 打开 agent 详情时人工会话不再高亮，避免"两处同时选中" */
       activeId={agentAskId ? null : state.activeConvId}
+      streamingIds={streamingIdSet}
       loading={convLoading}
       error={convError}
       onClose={() => undefined}
@@ -3657,6 +3740,45 @@ function JsonCode({ obj }: { obj: Record<string, string | number | boolean> }): 
  *   走查结论是"不像聊天应用"。这里用 button + 条件渲染，展开态由父层持有（`onToggle`），
  *   因此流式推进时**不会强制收起**用户已展开的块（S05 §3.1 语义不变）。
  */
+/**
+ * 把「本地还没落盘的乐观 user 消息」补回服务端历史里（R1 路线的关键一步）。
+ *
+ * 为什么必须有（REQ-20261202-004）：切回一个**正在后台生成**的会话时，服务端
+ * `getConversation` 返回的历史里可能还没有这一轮的 user 消息（它在上游调用**前**
+ * 才落盘，或落盘了但重取发生在 meta 之前）。若直接用返回结果覆盖 `messages`，
+ * 用户会看到"我刚问的那句话消失了"。
+ *
+ * 判据只看 `local-user-` 前缀：这是 `useChatStream.send` 里临时 id 的约定，
+ * 落盘后会被 `meta` 事件的真实 id 替换，届时自然不再命中。
+ *
+ * ⚠️ **不能按 `content` 去重**：用户完全可能连着问两遍同一句话（"再试一次"），
+ *   按文本比对会把这一轮新问的那句吞掉。判据只看"历史上是否已有同内容的 user 消息
+ *   且条数不少于本地待确认的条数"——用**计数**兜住"重复提问"与"已落盘"两种情况：
+ *   · 历史里已有 1 条 "X"，本地还有 1 条待确认的 "X" → 说明这条已落盘，不补
+ *   · 历史里已有 1 条 "X"，本地有 2 条待确认的 "X" → 补 1 条（第二轮还没落盘）
+ */
+function withLocalPending(history: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+  const pending = local.filter((m) => m.id.startsWith('local-user-'));
+  if (pending.length === 0) return history;
+  const historyCount = new Map<string, number>();
+  for (const m of history) {
+    if (m.role !== 'user') continue;
+    historyCount.set(m.content, (historyCount.get(m.content) ?? 0) + 1);
+  }
+  const out = [...history];
+  // 按出现顺序消耗历史里的同名条数，多出来的才是真正"还没落盘"的
+  const consumed = new Map<string, number>();
+  for (const m of pending) {
+    const already = (historyCount.get(m.content) ?? 0) > (consumed.get(m.content) ?? 0);
+    if (already) {
+      consumed.set(m.content, (consumed.get(m.content) ?? 0) + 1);
+      continue;
+    }
+    out.push(m);
+  }
+  return out;
+}
+
 function ReasoningBlock({
   text,
   streaming,

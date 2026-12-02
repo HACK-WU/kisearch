@@ -43,7 +43,7 @@ import { CodeLangSelect } from '@/components/CodeLangSelect';
 import { AtlasHeaderActions } from '@/components/AtlasHeaderActions';
 import { Icon } from '@/components/icons';
 import { ChatPanel } from '@/chat/ChatPanel';
-import { createChatStore } from '@/chat/chatStore';
+import { createChatStore, hasAnyStreaming } from '@/chat/chatStore';
 import { ChatStoreContext } from '@/chat/chatStoreContext';
 import { chatOpenFromSearch, withChatOpenParam } from '@/lib/chatOpenUrl';
 import { aiSettingsHref, isAiSettingsPath, resolveAiSettingsBack } from '@/lib/aiSettingsUrl';
@@ -524,7 +524,7 @@ export function AppShell(): JSX.Element {
    * ★ 只订阅布尔：流式推进（content 逐字累积）不改变 `active`，getSnapshot 恒等 ⇒
    *   AppShell 不会随 chunk 重渲染（与上面 `open` 同款写法）。
    */
-  const chatStreaming = useSyncExternalStore(chatStore.subscribe, () => chatStore.getState().streaming.active);
+  const chatStreaming = useSyncExternalStore(chatStore.subscribe, () => hasAnyStreaming(chatStore.getState()));
   /**
    * 生成中禁止切换 scope（REQ-20261130-001）：把锁注册到全局写入口。
    *

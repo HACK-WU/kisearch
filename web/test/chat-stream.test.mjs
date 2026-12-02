@@ -34,29 +34,116 @@ const history = () => [
   { id: 'm4', role: 'assistant', content: 'later answer' },
 ];
 describe('chat stream ownership and committed edit state', () => {
-  it('rejects stale content, sources and errors after switching to another conversation', async () => {
-    const oldGate = deferred(), newGate = deferred();
-    const { store, api, getError } = setup({ streamMessage: async function* (id) {
+  it('keeps the background stream alive after switching conversation (REQ-20261202-004)', async () => {
+    // ★ 语义反转：旧实现断言"切走后 A 的内容被拒绝"，新实现要求 A 继续推进。
+    const oldGate = deferred();
+    const { store, api } = setup({ streamMessage: async function* () {
       yield { type: 'meta', messageId: 'm2' };
+      await oldGate.promise;
+      yield { type: 'content', text: 'OLD_A' };
+      yield { type: 'done', messageId: 'm2', sources: [] };
+    } });
+    const a = api.send('A', 'A question'); await tick();
+    // 只切会话，**不 abort**（用户点会话 B 的路径）
+    store.dispatch({ type: 'setActiveConv', convId: 'B' });
+    oldGate.resolve();
+    assert.equal(await a, true, '后台流应正常收到 done');
+
+    // A 的桶走到结束 → 桶被清；且**不得**污染 B 的 messages（跨会话归属）
+    assert.equal(store.getState().streamingByConv['A'], undefined);
+    assert.deepEqual(store.getState().messages, [], 'A 的回答不得写进 B 的消息列表');
+  });
+
+  it('rejects stale content when the stream was explicitly aborted', async () => {
+    const oldGate = deferred();
+    const { store, api } = setup({ streamMessage: async function* (id) {
+      yield { type: 'meta', messageId: 'm2' };
+      await oldGate.promise;
+      yield { type: 'content', text: 'LATE' };
+      yield { type: 'done', messageId: 'm2', sources: [] };
+    } });
+    const a = api.send('A', 'A question'); await tick();
+    api.abort('A');
+    store.dispatch({ type: 'setActiveConv', convId: 'B' });
+    oldGate.resolve(); await a;
+    assert.deepEqual(store.getState().messages, [], '中止后的迟到帧不得落进任何会话');
+  });
+
+  it('keeps two conversations streaming at the same time without mixing content', async () => {
+    const gateA = deferred(), gateB = deferred();
+    const { store, api } = setup({ streamMessage: async function* (id) {
+      yield { type: 'meta', messageId: id === 'A' ? 'm2' : 'm2' };   // ★ 故意同 id：跨会话重名
       if (id === 'A') {
-        await oldGate.promise;
-        yield { type: 'content', text: 'OLD_A' };
-        yield { type: 'sources', sources: [{ doc: 'OLD_A' }] };
-        yield { type: 'error', code: 'OLD_ERROR', error: 'late A error' };
+        await gateA.promise;
+        yield { type: 'content', text: 'FROM_A' };
+        yield { type: 'done', messageId: 'm2', sources: [] };
       } else {
-        await newGate.promise;
-        yield { type: 'content', text: 'NEW_B' };
+        await gateB.promise;
+        yield { type: 'content', text: 'FROM_B' };
         yield { type: 'done', messageId: 'm2', sources: [] };
       }
     } });
     const a = api.send('A', 'A question'); await tick();
-    api.abort(); store.dispatch({ type: 'setActiveConv', convId: 'B' });
     const b = api.send('B', 'B question'); await tick();
-    oldGate.resolve(); await a;
-    assert.equal(store.getState().streaming.content, '');
-    assert.equal(getError('A'), null); assert.equal(getError('B'), null);
-    newGate.resolve(); assert.equal(await b, true);
-    assert.equal(store.getState().messages.at(-1).content, 'NEW_B');
+
+    // 两条流各自的桶互不干扰
+    assert.equal(store.getState().streamingByConv['A'].messageId, 'm2');
+    assert.equal(store.getState().streamingByConv['B'].messageId, 'm2');
+
+    // ★ 关键场景：用户在 A 生成中切到 B，然后 A 才收尾
+    store.dispatch({ type: 'setActiveConv', convId: 'B' });
+    gateA.resolve(); await a;
+    assert.equal(store.getState().streamingByConv['A'], undefined, 'A 收尾后桶被清');
+    assert.equal(store.getState().streamingByConv['B']?.active, true, 'B 仍在生成');
+    assert.deepEqual(store.getState().messages, [], 'A 收尾时用户在看 B，A 的内容不得并入 B');
+
+    gateB.resolve(); await b;
+    assert.equal(store.getState().messages.at(-1).content, 'FROM_B');
+    assert.equal(store.getState().streamingByConv['B'], undefined);
+  });
+
+  it('retains side maps for a background conversation that finishes while user watches another', async () => {
+    // 审查修复项：跨会话收尾时旁挂 map（降级标记 / 思考分段）必须照样留存，
+    // 否则切回 A 时生成过程中看到的两块内容会凭空消失（N17 要求标记"不得静默"）。
+    const gateA = deferred();
+    const { store, api } = setup({ streamMessage: async function* () {
+      yield { type: 'meta', messageId: 'm2' };
+      yield { type: 'reasoning', text: '先想一想' };
+      yield { type: 'degraded', reason: 'semantic-degraded', message: '语义降级' };
+      await gateA.promise;
+      yield { type: 'content', text: 'A 的回答' };
+      yield { type: 'done', messageId: 'm2', sources: [] };
+    } });
+    const a = api.send('A', 'A question'); await tick();
+    store.dispatch({ type: 'setActiveConv', convId: 'B' });
+    gateA.resolve(); await a;
+
+    // 桶已清、messages 未被污染
+    assert.equal(store.getState().streamingByConv['A'], undefined);
+    assert.deepEqual(store.getState().messages, []);
+    // 旁挂数据按 convId 留存（键含 A:）
+    assert.equal(store.getState().degradedByMessage['A:m2']?.reason, 'semantic-degraded');
+    assert.ok(store.getState().reasoningSegsByMessage['A:m2']?.length > 0);
+  });
+
+  it('accumulates instant ids when two streams finish without switching conversation', async () => {
+    // 审查修复项：lastStreamedIds 原为每次覆盖 → 后收尾的那条把先收尾的 id 冲掉，
+    // 已收尾消息会重播入场动画（"闪一下"）。
+    // 注意：`setActiveConv` 会主动清空该数组（不跨会话继承动画标记，属设计行为），
+    // 所以这里让两条流在**同一会话视角**下收尾，单测才能观察到累积。
+    const gateA = deferred(), gateB = deferred();
+    const { store, api } = setup({ streamMessage: async function* (id) {
+      yield { type: 'meta', messageId: id === 'A' ? 'm2' : 'm3' };
+      if (id === 'A') { await gateA.promise; yield { type: 'content', text: 'A' }; yield { type: 'done', messageId: 'm2', sources: [] }; }
+      else { await gateB.promise; yield { type: 'content', text: 'B' }; yield { type: 'done', messageId: 'm3', sources: [] }; }
+    } });
+    const a = api.send('A', 'qa'); await tick();
+    const b = api.send('B', 'qb'); await tick();
+    // 两条都对着同一个 activeConvId 收尾（A 先、B 后）。两条的 id 都应留存：
+    // 集合改为累积后，后收尾的那条不再冲掉前一条 → 已收尾消息不会重播入场动画。
+    gateA.resolve(); await a;
+    gateB.resolve(); await b;
+    assert.deepEqual(store.getState().lastStreamedIds, ['m2', 'm3']);
   });
   it('syncs edited user and truncation on meta even when generation fails', async () => {
     const { store, api, getError } = setup({ streamEditMessage: async function* () {
@@ -75,13 +162,44 @@ describe('chat stream ownership and committed edit state', () => {
     await api.editAndResend('A', 'm1', 'new question');
     assert.equal(store.getState().messages, messages);
   });
+
+  it('drops side-map entries of a conversation on streamDrop (no leak after delete)', async () => {
+    // 审查修复项：旁挂 map 键为 `${convId}:${messageId}`，删除/归档会话后必须一并清理，
+    // 否则条目永久残留（随会话数增长的内存泄漏）。**桶已收尾（无桶）时同样要清**。
+    const { store } = setup({});
+    store.dispatch({ type: 'streamStart', convId: 'A', messageId: 'm2', seq: 1 });
+    store.dispatch({ type: 'streamContent', convId: 'A', text: '答' });
+    store.dispatch({ type: 'streamDegraded', convId: 'A', mark: { reason: 'semantic-degraded', label: '降级' } });
+    store.dispatch({ type: 'streamEnd', convId: 'A', seq: 1 });
+    assert.ok(Object.keys(store.getState().degradedByMessage).some((k) => k.startsWith('A:')));
+    assert.equal(store.getState().streamingByConv['A'], undefined, '收尾后桶已清');
+
+    // 桶已不存在，但旁挂条目仍在 —— streamDrop 必须照样清掉
+    store.dispatch({ type: 'streamDrop', convId: 'A' });
+    assert.deepEqual(Object.keys(store.getState().degradedByMessage), []);
+  });
+
+  it('keeps other conversations side maps intact when dropping one', async () => {
+    const { store } = setup({});
+    for (const id of ['A', 'B']) {
+      store.dispatch({ type: 'streamStart', convId: id, messageId: 'm2', seq: id === 'A' ? 1 : 2 });
+      store.dispatch({ type: 'streamContent', convId: id, text: '答' });
+      store.dispatch({ type: 'streamDegraded', convId: id, mark: { reason: 'semantic-degraded', label: '降级' } });
+      store.dispatch({ type: 'streamEnd', convId: id, seq: id === 'A' ? 1 : 2 });
+    }
+    store.dispatch({ type: 'streamDrop', convId: 'A' });
+    const keys = Object.keys(store.getState().degradedByMessage);
+    assert.ok(!keys.some((k) => k.startsWith('A:')), 'A 的条目应被清');
+    assert.ok(keys.some((k) => k.startsWith('B:')), 'B 的条目不得被误删');
+  });
   it('keeps the old answer if regeneration stops without replacement content', async () => {
     const gate = deferred();
     const { store, api } = setup({ streamRegenerate: async function* () { yield { type: 'meta', messageId: 'm3' }; await gate.promise; } });
     const messages = history().slice(0, 2); store.dispatch({ type: 'setMessages', messages });
     const generation = api.regenerate('A'); await tick(); api.abort(); gate.resolve(); await generation;
     assert.equal(store.getState().messages, messages);
-    assert.equal(store.getState().streaming.active, false);
+    // REQ-20261202-004：流结束后该会话的桶被删除（分桶后没有"全局 streaming 初值"）
+    assert.equal(store.getState().streamingByConv['A'], undefined);
   });
   it('keeps the persisted old reply and labels failed regeneration content as local only', async () => {
     const { store, api } = setup({ streamRegenerate: async function* () {
@@ -125,7 +243,7 @@ describe('chat stream ownership and committed edit state', () => {
     read.resolve({ conv: { messages: [{ id: 'm1', role: 'user', content: 'accepted', at: 'server-time' }] } });
     await tick();
     assert.equal(store.getState().messages[0].id, 'm1');
-    assert.equal(store.getState().streaming.content, 'partial');
+    assert.equal(store.getState().streamingByConv['A'].content, 'partial');
     stream.resolve(); await generation;
     assert.equal(store.getState().messages[0].id, 'm1');
   });
@@ -211,5 +329,6 @@ it('preserves actual tool response text through SSE consumption and stream compl
     yield { type: 'done', messageId: 'm2', sources: [] };
   } });
   assert.equal(await api.send('A', 'question'), true);
-  assert.deepEqual(store.getState().progressByMessage.m2[1].response, response);
+  // REQ-20261202-004：旁挂 map 的键带 convId（m{seq} 跨会话重名）
+  assert.deepEqual(store.getState().progressByMessage['A:m2'][1].response, response);
 });

@@ -202,20 +202,21 @@ describe('chatStore：context 累积态', () => {
   const parts = { system: 10, user: 5, assistant: 0, tool: 0, refs: 0 };
 
   it('streamContext 写入基数；后到者覆盖（工具轮次后基数变大）', () => {
+    // REQ-20261202-004：累积态按会话分桶，动作带 convId
     let s = { ...INITIAL_CHAT_STATE };
-    s = chatReducer(s, { type: 'streamStart', messageId: 'm1', seq: 1, at: '2026-01-01T00:00:00Z' });
-    s = chatReducer(s, { type: 'streamContext', chars: 100, parts });
-    assert.equal(s.streaming.context.chars, 100);
-    s = chatReducer(s, { type: 'streamContext', chars: 350, parts: { ...parts, tool: 240 } });
-    assert.equal(s.streaming.context.chars, 350, '取最后一次（不是累加）');
-    assert.equal(s.streaming.context.parts.tool, 240);
+    s = chatReducer(s, { type: 'streamStart', convId: 'A', messageId: 'm1', seq: 1, at: '2026-01-01T00:00:00Z' });
+    s = chatReducer(s, { type: 'streamContext', convId: 'A', chars: 100, parts });
+    assert.equal(s.streamingByConv['A'].context.chars, 100);
+    s = chatReducer(s, { type: 'streamContext', convId: 'A', chars: 350, parts: { ...parts, tool: 240 } });
+    assert.equal(s.streamingByConv['A'].context.chars, 350, '取最后一次（不是累加）');
+    assert.equal(s.streamingByConv['A'].context.parts.tool, 240);
   });
 
   it('新一轮从零开始（streamStart 清空上一轮基数）', () => {
     let s = { ...INITIAL_CHAT_STATE };
-    s = chatReducer(s, { type: 'streamStart', messageId: 'm1', seq: 1 });
-    s = chatReducer(s, { type: 'streamContext', chars: 100, parts });
-    s = chatReducer(s, { type: 'streamStart', messageId: 'm2', seq: 2 });
-    assert.equal(s.streaming.context, null, '新流不得沿用上一轮基数');
+    s = chatReducer(s, { type: 'streamStart', convId: 'A', messageId: 'm1', seq: 1 });
+    s = chatReducer(s, { type: 'streamContext', convId: 'A', chars: 100, parts });
+    s = chatReducer(s, { type: 'streamStart', convId: 'A', messageId: 'm2', seq: 2 });
+    assert.equal(s.streamingByConv['A'].context, null, '新流不得沿用上一轮基数');
   });
 });

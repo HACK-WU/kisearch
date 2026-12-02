@@ -134,8 +134,21 @@ export interface ChatUiState {
    *   组件 state 不共享 —— 会出现"面板里加了、独立页看不见"
    */
   pendingRefs: ChatRef[];
-  /** 生成中累积态 */
-  streaming: StreamingState;
+  /**
+   * 生成中累积态 —— **按会话分桶**（REQ-20261202-004，2026-12-02 用户拍板）。
+   *
+   * ★ 为什么不再是一个槽位：原设计「同一时刻只有一条流」，切会话必须 abort 在途流
+   *   （否则新会话的 chunk 会写进当前 `messages`）。用户要求「切到 B 后 A 继续生成，
+   *   且可以在 B 里发新消息」，于是**多条流并存**成为常态 —— 单槽位无法表达"两个会话
+   *   同时在长"，令牌判定也会因 `activeConvId` 变化而误杀后台流。
+   *
+   * 不变量（改这块必守）：
+   * · 只有 `activeConvId` 对应的桶是"用户正在看的那条"；其它桶照样推进，只是不渲染正文列
+   * · `streamEnd` 时若桶不属于当前会话，**只清桶、不并入 `messages`** —— 否则 A 的回答
+   *   会写进 B 的消息列表（数据脏读）。切回时由 `openConversation` 重取 + 合并桶内容
+   * · 无活跃流的会话**不占桶**（`streamEnd` 即删键），故容量随会话数自然有界
+   */
+  streamingByConv: Record<string, StreamingState>;
   /**
    * **已完成消息的降级标记**（键 = `messageId`）。
    *
@@ -182,8 +195,11 @@ export interface ChatUiState {
    * 为什么要有：收尾瞬间 StreamingBubble 卸载、MessageItem 以**另一棵组件树**重挂载同一内容，
    * 而 `.ki-chat-msg` 的 `ki-msg-in` 入场动画会随挂载重播 → 用户看到回答完成后"闪一下"。
    * 该 id 命中的消息跳过入场动画（内容无缝接续）；历史回看新插入的消息不受影响、照常播放。
+   *
+   * ★ 多会话并发下改为**集合**（REQ-20261202-004）：A、B 可能先后收尾，单值会被后者覆盖，
+   *   导致前一条重播入场动画。保留集合即可，`streamEnd` 只增不删（内存可忽略）。
    */
-  lastStreamedId: string | null;
+  lastStreamedIds: string[];
   /**
    * 当前会话的手动压缩记录（REQ-20261013-001 R8）。
    *
@@ -201,29 +217,37 @@ export interface ChatUiState {
  * 现收敛到 store —— 全屏阅读器内的开关（`ChatToggleButton`）与顶栏开关分别位于两个
  * 组件树分支、props 够不着，必须共享同一份开合态。`reset` 保留用户当前选择。
  */
+/**
+ * 一条流的初始累积态（`streamStart` 时用作新桶的基底）。
+ *
+ * 从 `INITIAL_CHAT_STATE.streaming` 拆出来是因为状态里已改为按会话分桶，
+ * 不再有"全局 streaming 初值"这个东西。
+ */
+export const INITIAL_STREAMING_STATE: StreamingState = {
+  active: false,
+  seq: undefined,
+  messageId: null,
+  startedAt: '',
+  content: '',
+  reasoning: '',
+  reasoningSegs: [],
+  progress: [],
+  degraded: null,
+  aborted: false,
+  sources: [],
+  context: null,
+};
+
 export const INITIAL_CHAT_STATE: ChatUiState = {
   open: false,
   activeConvId: null,
   messages: [],
-  streaming: {
-    active: false,
-    seq: undefined,
-    messageId: null,
-    startedAt: '',
-    content: '',
-    reasoning: '',
-    reasoningSegs: [],
-    progress: [],
-    degraded: null,
-    aborted: false,
-    sources: [],
-    context: null,
-  },
+  streamingByConv: {},
   degradedByMessage: {},
   progressByMessage: {},
   reasoningSegsByMessage: {},
   notice: null,
-  lastStreamedId: null,
+  lastStreamedIds: [],
   pendingRefs: [],
   compaction: null,
 };
@@ -237,25 +261,34 @@ export type ChatAction =
   | { type: 'setRefs'; refs: ChatRef[] }
   /** 会话压缩记录（服务端 `conversation.compaction` 的缓存；`null` = 未压缩 / 已撤销） */
   | { type: 'setCompaction'; compaction: ConversationCompaction | null }
+  /**
+   * 流式动作一律带 `convId`（REQ-20261202-004）：多条流并存时，动作必须自报属于哪个会话，
+   * 否则无法判定该写进哪个桶。`convId` 同时是"谁能收尾"的判定依据之一。
+   */
   /** `seq`：本轮流序号（可选，见 `StreamingState.seq`）；`at`：本轮开始时间（调用方注入，reducer 保持纯净） */
-  | { type: 'streamStart'; messageId: string; seq?: number; at?: string; replacingId?: string }
-  | { type: 'streamContent'; text: string }
-  | { type: 'streamReasoning'; text: string }
-  | { type: 'streamProgress'; step: ProgressStep }
-  | { type: 'streamDegraded'; mark: DegradedMark }
-  | { type: 'streamSources'; sources: SourceRef[] }
+  | { type: 'streamStart'; convId: string; messageId: string; seq?: number; at?: string; replacingId?: string }
+  | { type: 'streamContent'; convId: string; text: string }
+  | { type: 'streamReasoning'; convId: string; text: string }
+  | { type: 'streamProgress'; convId: string; step: ProgressStep }
+  | { type: 'streamDegraded'; convId: string; mark: DegradedMark }
+  | { type: 'streamSources'; convId: string; sources: SourceRef[] }
   /** 上下文用量（字符口径；每轮可多次 → 后到者覆盖先到者，取最新基数） */
-  | { type: 'streamContext'; chars: number; parts: ContextCharsParts }
+  | { type: 'streamContext'; convId: string; chars: number; parts: ContextCharsParts }
   /** 本轮被中止（收到 `aborted` 事件，或用户 abort 而事件未达）→ 收尾时写进消息标记（N6） */
-  | { type: 'streamAborted' }
-  | { type: 'streamFailed' }
+  | { type: 'streamAborted'; convId: string }
+  | { type: 'streamFailed'; convId: string }
   /**
    * 校正本轮 assistant 消息 id（`done` / `aborted` 事件携带**服务端落盘后的真实 id**）。
    * `meta` 给的是预估值，与落盘后的 `m{seq}` 可能不同 → 不校正会造成本地/磁盘 id 错位。
    */
-  | { type: 'streamMessageId'; messageId: string }
-  /** `seq`：仅当与 `StreamingState.seq` 一致时才收尾（可选，向后兼容纯 reducer 单测） */
-  | { type: 'streamEnd'; seq?: number }
+  | { type: 'streamMessageId'; convId: string; messageId: string }
+  /** `seq`：仅当同会话桶的 `seq` 一致时才收尾（可选，向后兼容纯 reducer 单测） */
+  | { type: 'streamEnd'; convId: string; seq?: number }
+  /**
+   * 清掉某个会话的流式桶（切 scope / 删除会话时用；不产生消息）。
+   * 与 `streamEnd` 的区别：后者会把内容并入 `messages`，本动作**纯丢弃**。
+   */
+  | { type: 'streamDrop'; convId: string }
   /** 一次性提示（`done.warning` 落地）；`null` = 清除 */
   | { type: 'notice'; text: string | null }
   | { type: 'reset' };
@@ -264,27 +297,31 @@ export type ChatAction =
  * 纯函数 reducer（**无副作用**，便于测试与并发推理）。
  *
  * 关键约定：
- * · `streamEnd` 后 `content`/`reasoning`/`progress`/`aborted` 清空（已并入 `messages`）
- * · `setActiveConv` 视为"切会话" → **调用方负责 abort 进行中的流**（reducer 不做副作用），
- *   并清空该会话的降级标记表
- * · **"谁能收尾"由调用方把关**：被取代的旧流不得再 dispatch `streamEnd`
+ * · `streamEnd` 后**该会话的桶**被删除（内容已并入 `messages`，或仅丢弃 —— 见下）
+ * · `setActiveConv` 只切"用户正在看哪个会话"，**不动任何流式桶**（REQ-20261202-004）
+ * · **"谁能收尾"由调用方 + 桶令牌双层把关**：被取代的旧流不得再 dispatch `streamEnd`
  *   （见 `useChatStream` 的流序号令牌）—— 否则它会把新流的累积态重置为初始态
+ * · **跨会话归属**：`streamEnd` 时若桶不属于当前 `activeConvId`，只清桶、不碰 `messages`
+ *   （否则 A 的回答会写进 B 的消息列表）
  */
 export function chatReducer(state: ChatUiState, action: ChatAction): ChatUiState {
   switch (action.type) {
     case 'setOpen':
       return { ...state, open: action.open };
     case 'setActiveConv':
+      // ★ 只换"正在看哪个会话"：**不清任何流式桶**（REQ-20261202-004）。
+      //   旧语义会在这里把 streaming 重置为初值 —— 那正是"切会话即打断"的另一半成因
+      //   （即便不 abort，令牌失配也会让消费循环 break）。
+      //   当前会话的在途内容由渲染层从 streamingByConv 取，切走再切回仍在。
       return {
         ...state,
         activeConvId: action.convId,
         messages: [],
-        streaming: INITIAL_CHAT_STATE.streaming,
         degradedByMessage: {},
         progressByMessage: {},
         reasoningSegsByMessage: {},
         notice: null,
-        lastStreamedId: null,
+        lastStreamedIds: [],
         compaction: null,
         // ⚠️ 引用**不在此处清空**：`setActiveConv` 同样被「首次发送时惰性建会话」调用，
         //    在这里清会让"刚加入引用就发送"的第一条消息把引用标签清掉（实测缺陷）。
@@ -305,177 +342,323 @@ export function chatReducer(state: ChatUiState, action: ChatAction): ChatUiState
     case 'notice':
       return { ...state, notice: action.text };
 
-    // ▼ 流式动作：全部只改 streaming，不触碰 messages（消息在 streamEnd 时一次性并入）
+    // ▼ 流式动作：全部只改 `streamingByConv[convId]`，不触碰 messages（消息在 streamEnd 时并入）
     case 'streamStart': {
+      const prevBucket = state.streamingByConv[action.convId];
       // ★ 防「迟到且携带旧令牌的 streamStart」把守门复位：
-      //   若允许更小的 seq 覆写 `streaming.seq`，被取代的旧流其 `streamEnd{seq: 旧值}`
+      //   若允许更小的 seq 覆写桶的 `seq`，被取代的旧流其 `streamEnd{seq: 旧值}`
       //   会**重新通过**守门 → 又回到"旧流重置新流累积态、新回答整段丢失"的原始缺陷。
       //   （唯一可能携带旧 seq 的来源是旧流迟到的 `meta` 事件。）
       //   `undefined`（未带令牌的纯 reducer 单测）不参与比较，保持向后兼容。
       if (
         action.seq !== undefined &&
-        state.streaming.seq !== undefined &&
-        action.seq < state.streaming.seq
+        prevBucket?.seq !== undefined &&
+        action.seq < prevBucket.seq
       ) {
         return state;
       }
-      // 新流开始：清空上一轮的累积态与一次性提示，避免交错（切会话 / 重新生成 / 编辑重发都走这里）
+      // 新流开始：清空**该桶**上一轮的累积态，避免交错（重新生成 / 编辑重发都走这里）
       return {
         ...state,
         notice: null,
-        lastStreamedId: null,
-        streaming: {
-          active: true,
-          seq: action.seq,
-          messageId: action.messageId,
-          replacingId: action.replacingId,
-          // meta 事件会再次 streamStart 校正 id：已开始的轮保留原开始时间（时间戳不跳）
-          startedAt: state.streaming.active && state.streaming.startedAt
-            ? state.streaming.startedAt
-            : (action.at ?? state.streaming.startedAt),
-          content: '',
-          reasoning: '',
-          reasoningSegs: [],
-          progress: [],
-          degraded: null,
-          aborted: false,
-          sources: [],
-          // 新一轮从头统计（`context` 事件到达后填入本轮基数）
-          context: null,
+        lastStreamedIds: [],
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: {
+            active: true,
+            seq: action.seq,
+            messageId: action.messageId,
+            replacingId: action.replacingId,
+            // meta 事件会再次 streamStart 校正 id：已开始的轮保留原开始时间（时间戳不跳）
+            startedAt: prevBucket?.active && prevBucket.startedAt
+              ? prevBucket.startedAt
+              : (action.at ?? prevBucket?.startedAt ?? ''),
+            content: '',
+            reasoning: '',
+            reasoningSegs: [],
+            progress: [],
+            degraded: null,
+            aborted: false,
+            sources: [],
+            // 新一轮从头统计（`context` 事件到达后填入本轮基数）
+            context: null,
+          },
         },
       };
     }
 
-    case 'streamContent':
-      // 增量追加（SSE 逐帧语义）；单写者由 useChatStream 保证
+    case 'streamContent': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
+      // 增量追加（SSE 逐帧语义）；单写者由 useChatStream 保证（每会话一条）
       // 正文开始输出 → 封当前思考段（之后的思考属于新位置，见 reasoningSegs）
       return {
         ...state,
-        streaming: {
-          ...state.streaming,
-          content: state.streaming.content + action.text,
-          reasoningSegs: closeLastReasoningSeg(state.streaming.reasoningSegs),
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: {
+            ...bucket,
+            content: bucket.content + action.text,
+            reasoningSegs: closeLastReasoningSeg(bucket.reasoningSegs),
+          },
         },
       };
+    }
 
-    case 'streamReasoning':
+    case 'streamReasoning': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
       // D7：只进内存态，不落盘、不写进 messages
       // 同时按锚点续段/起段：未封尾段 → 追加；否则以当前正文长度起新段（interleave 用）
       return {
         ...state,
-        streaming: {
-          ...state.streaming,
-          reasoning: state.streaming.reasoning + action.text,
-          reasoningSegs: appendReasoningSeg(state.streaming.reasoningSegs, action.text, state.streaming.content.length, state.streaming.progress.length + state.streaming.reasoningSegs.length),
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: {
+            ...bucket,
+            reasoning: bucket.reasoning + action.text,
+            reasoningSegs: appendReasoningSeg(bucket.reasoningSegs, action.text, bucket.content.length, bucket.progress.length + bucket.reasoningSegs.length),
+          },
         },
       };
+    }
 
-    case 'streamProgress':
+    case 'streamProgress': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
       // ★ tool / skill 步骤在此统一捕获 afterChars = 当前已渲染正文长度（"在哪句话之后调的"），
       //   渲染层据此把调用痕迹插回正文原位（interleave），而不是全部堆在消息顶部。
       //   落盘还原路径由服务端 progress.afterChars 提供，两路口径一致（同一事件流同一时刻）。
       //   ⚠️ 新增 kind 必须一并纳入下面的锚点补全，否则它会以 afterChars=0 排到正文最前面。
       return {
         ...state,
-        streaming: {
-          ...state.streaming,
-          progress: [
-            ...state.streaming.progress,
-            action.step.kind === 'tool' || action.step.kind === 'skill'
-              ? { ...action.step, afterChars: state.streaming.content.length, order: state.streaming.progress.length + state.streaming.reasoningSegs.length }
-              : action.step,
-          ],
-          // 工具调用 / skill 加载发生 → 同样封当前思考段（其后的思考是新一段）
-          reasoningSegs: closeLastReasoningSeg(state.streaming.reasoningSegs),
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: {
+            ...bucket,
+            progress: [
+              ...bucket.progress,
+              action.step.kind === 'tool' || action.step.kind === 'skill'
+                ? { ...action.step, afterChars: bucket.content.length, order: bucket.progress.length + bucket.reasoningSegs.length }
+                : action.step,
+            ],
+            // 工具调用 / skill 加载发生 → 同样封当前思考段（其后的思考是新一段）
+            reasoningSegs: closeLastReasoningSeg(bucket.reasoningSegs),
+          },
         },
       };
+    }
 
-    case 'streamDegraded':
+    case 'streamDegraded': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
       // N17：标记必须可见，不得静默。degraded 三类互斥且至多一次（由后端保证），
       // 故后到者不覆盖先到者——保留最先触发的原因，避免把"没检索"显示成"检索降级"。
       return {
         ...state,
-        streaming: { ...state.streaming, degraded: state.streaming.degraded ?? action.mark },
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: { ...bucket, degraded: bucket.degraded ?? action.mark },
+        },
       };
+    }
 
-    case 'streamSources':
-      // ★ 缓冲到 streaming（不是直接挂 messages）：`sources` 事件到达时本轮 assistant
+    case 'streamSources': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
+      const next = { ...state.streamingByConv, [action.convId]: { ...bucket, sources: action.sources } };
+      // ★ 缓冲到桶（不是直接挂 messages）：`sources` 事件到达时本轮 assistant
       //   消息尚未并入 `messages`，此时无处可挂 → 直接挂会静默丢失来源引用。
       //   若重生成场景下该消息已存在，则同步挂上，避免"已有气泡看不到来源"。
-      return {
-        ...state,
-        streaming: { ...state.streaming, sources: action.sources },
-        messages: attachSources(state.messages, state.streaming.messageId, action.sources),
-      };
+      //   ★ 只有"当前会话"才有权改 messages（否则会把 A 的来源挂到 B 上）。
+      return state.activeConvId === action.convId
+        ? { ...state, streamingByConv: next, messages: attachSources(state.messages, bucket.messageId, action.sources) }
+        : { ...state, streamingByConv: next };
+    }
 
-    case 'streamContext':
+    case 'streamContext': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
       // REQ-20261013-001：上下文用量基数（字符口径）。**后到者覆盖**——
       // 工具轮次后 messages 变大，最后一次才是"下一轮将发送"的真实规模。
       return {
         ...state,
-        streaming: { ...state.streaming, context: { chars: action.chars, parts: action.parts } },
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: { ...bucket, context: { chars: action.chars, parts: action.parts } },
+        },
       };
+    }
 
-    case 'streamFailed':
-      return { ...state, streaming: { ...state.streaming, failed: true } };
+    case 'streamFailed': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
+      return {
+        ...state,
+        streamingByConv: { ...state.streamingByConv, [action.convId]: { ...bucket, failed: true } },
+      };
+    }
 
-    case 'streamAborted':
+    case 'streamAborted': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
       // N6：把"本轮被中止"记进累积态 → 收尾时随消息一起落进 `ChatMessage.aborted`
       //     （原先该字段恒为 false，「已中止」徽标永不显示）
       return {
         ...state,
-        streaming: { ...state.streaming, aborted: true },
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: { ...bucket, aborted: true },
+        },
       };
+    }
 
-    case 'streamMessageId':
+    case 'streamMessageId': {
+      const bucket = state.streamingByConv[action.convId];
+      if (!bucket) return state;
       // 用服务端真实 id 覆盖 `meta` 的预估值；**只改 id，不动内容/累积态**
       // 同步预置免动画标记：id 校正使列表 key 变化、气泡重挂载一次，
       // 不带 instant 会重播入场动画（统一渲染路径下这是唯一的极端 remount 点）
       return {
         ...state,
-        lastStreamedId: action.messageId,
-        streaming: { ...state.streaming, messageId: action.messageId },
+        // ★ 追加而非覆盖：多会话并发下另一条流的收尾 id 不该被本次校正冲掉
+        lastStreamedIds: [...state.lastStreamedIds.filter((x) => x !== action.messageId), action.messageId].slice(-20),
+        streamingByConv: {
+          ...state.streamingByConv,
+          [action.convId]: { ...bucket, messageId: action.messageId },
+        },
       };
+    }
 
-    case 'streamEnd':
-      // ★ 守门：带令牌时必须是"当前流"才能收尾。
+    case 'streamEnd': {
+      const bucket = state.streamingByConv[action.convId];
+      // 无桶 = 已被 streamDrop 清掉（切 scope / 删除会话后的迟到帧）→ 静默忽略
+      if (!bucket) return state;
+      // ★ 守门：带令牌时必须与**该桶**的 seq 一致才能收尾。
       //   被取代的旧流（其 finally 迟于新流开始）在此被忽略 —— 否则它会把**新流**的
-      //   streaming 重置为初始态（messageId=null），新流后续 content 收尾时整段丢弃。
+      //   累积态重置为初始态（messageId=null），新流后续 content 收尾时整段丢弃。
       //   `action.seq === undefined` 表示不带令牌（纯 reducer 单测）→ 放行，保持向后兼容。
-      if (action.seq !== undefined && action.seq !== state.streaming.seq) return state;
-      // 收尾：把累积内容并入 messages，并清空流式态
-      // （约定：content / reasoning / progress / aborted 清空）
+      if (action.seq !== undefined && action.seq !== bucket.seq) return state;
+
+      // ★ 跨会话归属（本需求最关键的一处）：
+      //   桶不属于当前会话时，**只清桶、不并入 messages** —— `messages` 装的是
+      //   `activeConvId` 那个会话的消息，把 A 的回答并进去就是数据串台。
+      //   内容已由服务端落盘，切回 A 时 `openConversation` 会重取到（R1 路线）。
+      //
+      // ⚠️ 但**旁挂 map 必须照样留存**：它们以 `${convId}:${messageId}` 为键，
+      //   本来就不会串到别的会话；若此处跳过，A 后台收尾后它的降级标记（N17 要求
+      //   "必须可见、不得静默"）与思考分段会整段丢失，切回 A 时用户在生成过程中
+      //   看到的内容会凭空少两块（进度虽可从落盘 `m.progress` 还原，另两样不能）。
+      const isActive = state.activeConvId === action.convId;
+      const nextStreaming = { ...state.streamingByConv };
+      delete nextStreaming[action.convId];
+
+      /** 旁挂留存（两种归属都要做，见上方注释） */
+      const sideMaps = {
+        degradedByMessage: retainDegraded(state.degradedByMessage, bucket, action.convId),
+        progressByMessage: retainProgress(state.progressByMessage, bucket, action.convId),
+        reasoningSegsByMessage: retainReasoningSegs(state.reasoningSegsByMessage, bucket, action.convId),
+      };
+      /** 收尾的这条 assistant 消息 id（无内容时为 null） */
+      const finishedId = bucket.content && bucket.messageId ? bucket.messageId : null;
+      /**
+       * 免入场动画的 id 集合：**累积**而非覆盖。
+       *
+       * 原先每次 streamEnd 写 `[id]` → 上一条会被冲掉；多会话并发下「B 收尾时把 A
+       * 刚记下的 id 抹掉」，切回 A 时那条消息会重播 `ki-msg-in` 入场动画（"闪一下"）。
+       * 上限 20 条足够覆盖任意实际使用（只服务于"刚收尾"的瞬时判定）。
+       */
+      const nextInstant = finishedId
+        ? [...state.lastStreamedIds.filter((x) => x !== finishedId), finishedId].slice(-20)
+        : state.lastStreamedIds;
+
+      if (!isActive) {
+        return { ...state, ...sideMaps, lastStreamedIds: nextInstant, streamingByConv: nextStreaming };
+      }
+
+      // 当前会话：收尾时把累积内容并入 messages（约定：content / reasoning / progress / aborted 清空）
       // · 无内容的流（如"中止且 content 为空"）不产生空气泡
       // · 已存在同 id 消息时做替换（重新生成的语义：替换而非追加重复）
       return {
         ...state,
-        messages: finalizeStream(state.messages, state.streaming),
-        // ★ 刚收尾的消息 id 记下来：ChatPanel 据此跳过入场动画（防"完成后闪一下"）；
-        //   无内容时 finalizeStream 不产生消息 → 一并清空
-        lastStreamedId: state.streaming.content && state.streaming.messageId
-          ? state.streaming.messageId
-          : null,
-        // ★ N17：降级标记随消息**留存**（不进冻结的 ChatMessage，理由见 degradedByMessage 注释）。
-        //   原先只落在 streaming.degraded，streamEnd 一清空 → 生成结束后回看历史看不到标记。
-        degradedByMessage: retainDegraded(state.degradedByMessage, state.streaming),
-        // ★ 同理留存工具步骤：生成结束后痕迹不消失（原位渲染在消息顶部，见 ChatPanel）
-        progressByMessage: retainProgress(state.progressByMessage, state.streaming),
-        // 统一渲染路径（2026-09-30）：思考分段同机制留存 → 收尾后思考块不消失
-        reasoningSegsByMessage: retainReasoningSegs(state.reasoningSegsByMessage, state.streaming),
-        streaming: INITIAL_CHAT_STATE.streaming,
+        messages: finalizeStream(state.messages, bucket),
+        // ★ 刚收尾的消息 id 记下来：ChatPanel 据此跳过入场动画（防"完成后闪一下"）
+        lastStreamedIds: nextInstant,
+        ...sideMaps,
+        streamingByConv: nextStreaming,
       };
+    }
+
+    case 'streamDrop': {
+      // 纯丢弃：不产生消息（切 scope / 删除或归档会话时用）
+      const hasBucket = Boolean(state.streamingByConv[action.convId]);
+      const nextStreaming = { ...state.streamingByConv };
+      delete nextStreaming[action.convId];
+      /**
+       * ★ 一并摘掉该会话的旁挂条目（REQ-20261202-004 审查补）。
+       *
+       * 键是 `${convId}:${messageId}`，删除会话后这些条目永远无人再读 ——
+       * 不清理就是随会话数增长的内存泄漏（且 `degradedByMessage` 等在切 scope
+       * 时并不会被清，因为 `setActiveConv` 只重置"当前会话视角"的这几张表）。
+       * 前缀匹配即可：`m{seq}` 不含 `:`，不会误删别的会话。
+       *
+       * ⚠️ **不以"有无桶"为前提**：会话可能已经收尾（桶已删、旁挂条目留着），
+       *   此时删除/归档仍须把它们清掉，否则泄漏照旧。
+       */
+      const prefix = `${action.convId}:`;
+      const dropByConv = <V,>(map: Record<string, V>): Record<string, V> => {
+        let changed = false;
+        const out: Record<string, V> = {};
+        for (const k of Object.keys(map)) {
+          if (k.startsWith(prefix)) { changed = true; continue; }
+          out[k] = map[k]!;
+        }
+        return changed ? out : map;
+      };
+      const nextDegraded = dropByConv(state.degradedByMessage);
+      const nextProgress = dropByConv(state.progressByMessage);
+      const nextReasoning = dropByConv(state.reasoningSegsByMessage);
+      const sideChanged =
+        nextDegraded !== state.degradedByMessage
+        || nextProgress !== state.progressByMessage
+        || nextReasoning !== state.reasoningSegsByMessage;
+      // 桶与旁挂都没有 → 无操作（保持引用相等，避免无谓重渲染）
+      if (!hasBucket && !sideChanged) return state;
+      return {
+        ...state,
+        streamingByConv: nextStreaming,
+        degradedByMessage: nextDegraded,
+        progressByMessage: nextProgress,
+        reasoningSegsByMessage: nextReasoning,
+      };
+    }
   }
 }
 
-/** 收尾时把本轮降级标记留存到 `degradedByMessage`（键 = messageId）；无标记/无 id/无内容时原样返回 */
+/**
+ * 旁挂 map 的键（REQ-20261202-004）。
+ *
+ * ★ 为什么必须带 convId：消息 id 是 `m{seq}`，**会话内自增、跨会话会重名**
+ *   （A 的第 3 条与 B 的第 3 条都是 `m3`）。多会话并发时若只按 messageId 索引，
+ *   A 的工具步骤/降级标记会显示在 B 的同名消息上。
+ */
+function sideKey(convId: string, messageId: string): string {
+  return `${convId}:${messageId}`;
+}
+
+/** 收尾时把本轮降级标记留存到 `degradedByMessage`；无标记/无 id/无内容时原样返回 */
 function retainDegraded(
   prev: Record<string, DegradedMark>,
   streaming: StreamingState,
+  convId: string,
 ): Record<string, DegradedMark> {
   const { degraded, messageId, content } = streaming;
   // 无内容 → `finalizeStream` 不会产生消息，标记无处可挂
   if (!degraded || !messageId || !content) return prev;
-  return { ...prev, [streaming.failed && !streaming.aborted ? `local-assistant-${messageId}-${streaming.seq ?? 0}` : messageId]: degraded };
+  return {
+    ...prev,
+    [sideKey(convId, streaming.failed && !streaming.aborted ? `local-assistant-${messageId}-${streaming.seq ?? 0}` : messageId)]: degraded,
+  };
 }
 
 /** reasoning 增量续段：尾段未封 → 追加；否则以当前正文长度为锚起新段 */
@@ -510,10 +693,14 @@ function closeLastReasoningSeg(
 function retainProgress(
   prev: Record<string, ProgressStep[]>,
   streaming: StreamingState,
+  convId: string,
 ): Record<string, ProgressStep[]> {
   const { progress, messageId, content } = streaming;
   if (!progress.length || !messageId || !content) return prev;
-  return { ...prev, [streaming.failed && !streaming.aborted ? `local-assistant-${messageId}-${streaming.seq ?? 0}` : messageId]: progress };
+  return {
+    ...prev,
+    [sideKey(convId, streaming.failed && !streaming.aborted ? `local-assistant-${messageId}-${streaming.seq ?? 0}` : messageId)]: progress,
+  };
 }
 
 /**
@@ -525,12 +712,13 @@ function retainProgress(
 function retainReasoningSegs(
   prev: Record<string, StreamingState['reasoningSegs']>,
   streaming: StreamingState,
+  convId: string,
 ): Record<string, StreamingState['reasoningSegs']> {
   const { reasoningSegs, messageId, content } = streaming;
   if (!reasoningSegs.length || !messageId || !content) return prev;
   return {
     ...prev,
-    [streaming.failed && !streaming.aborted ? `local-assistant-${messageId}-${streaming.seq ?? 0}` : messageId]: reasoningSegs.map((s) => ({ ...s, closed: true })),
+    [sideKey(convId, streaming.failed && !streaming.aborted ? `local-assistant-${messageId}-${streaming.seq ?? 0}` : messageId)]: reasoningSegs.map((s) => ({ ...s, closed: true })),
   };
 }
 
@@ -597,6 +785,44 @@ export interface ChatStore {
   getState(): ChatUiState;
   dispatch(action: ChatAction): void;
   subscribe(listener: () => void): () => void;
+}
+
+/**
+ * 读取某个会话的流式桶（无在途流时返回 null）。
+ *
+ * ★ 视图层**必须**用它而不是自己 `state.streamingByConv[id]`：后者拿到的可能是
+ *   `undefined`，各处再各写一遍 `?? null` 容易漏（本需求改了 16 处读取点）。
+ */
+export function streamingOf(state: ChatUiState, convId: string | null): StreamingState | null {
+  if (!convId) return null;
+  return state.streamingByConv[convId] ?? null;
+}
+
+/**
+ * 是否有**任一**会话正在生成（导航点 / scope 锁的判定源）。
+ *
+ * ★ 返回 primitive（boolean）：`useSyncExternalStore` 的 getSnapshot 必须稳定，
+ *   返回数组/对象会让每个 chunk 都触发全树重渲染。
+ */
+export function hasAnyStreaming(state: ChatUiState): boolean {
+  for (const id in state.streamingByConv) {
+    if (state.streamingByConv[id]?.active) return true;
+  }
+  return false;
+}
+
+/** 正在生成的会话 id 集合（会话列表呼吸点用）；无在途流时返回空数组 */
+export function streamingConvIds(state: ChatUiState): string[] {
+  const out: string[] = [];
+  for (const id in state.streamingByConv) {
+    if (state.streamingByConv[id]?.active) out.push(id);
+  }
+  return out;
+}
+
+/** 旁挂 map 的读取键（与 reducer 写入口径一致；见 `sideKey` 的注释） */
+export function messageSideKey(convId: string | null, messageId: string): string {
+  return `${convId ?? ''}:${messageId}`;
 }
 
 /**

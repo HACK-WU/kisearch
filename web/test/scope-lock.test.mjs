@@ -72,6 +72,9 @@ test('锁定样式存在且与 loading 的 wait 光标区分', () => {
 });
 
 test('ChatPanel 的切 scope → abort 既有契约未被删改', () => {
-  assert.ok(/if \(scopeChanged\) \{[\s\S]{0,200}?stream\.abort\(\)/.test(chat), '既有中止契约必须保留（锁只做前置拦截）');
-  assert.ok(/if \(scopeChanged\) \{[\s\S]{0,400}?setActiveConv/.test(chat), 'abort 与 setActiveConv 必须同进同退');
+  // 窗口放宽到 800：2026-12-02 在 `if (scopeChanged)` 块内加了「跨库不续流」的说明注释，
+  // 原文 200 字符的间距已装不下（契约本身未变，abort 与 setActiveConv 仍同进同退）。
+  // REQ-20261202-004 起 `stream.abort()` 不传参 = 停**全部会话**的流（分桶后语义）。
+  assert.ok(/if \(scopeChanged\) \{[\s\S]{0,800}?stream\.abort\(\)/.test(chat), '既有中止契约必须保留（锁只做前置拦截）');
+  assert.ok(/if \(scopeChanged\) \{[\s\S]{0,1200}?setActiveConv/.test(chat), 'abort 与 setActiveConv 必须同进同退');
 });
