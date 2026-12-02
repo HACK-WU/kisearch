@@ -148,7 +148,7 @@ import {
   type RuleRecord,
   type RulesFile,
 } from '../rules/index.js';
-import { resolveChatCodeRoots } from './code-tools.js';
+import { resolveCodeRoots } from '../code-roots.js';
 // agent 问答只读视图（REQ-20261116-003）：列表 / 详情，独立于主会话列表
 import { AgentAskError, getAgentAsk, listAgentAskGroups } from './agent-asks.js';
 
@@ -816,7 +816,8 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
  * 当前 scope 的可读代码目录（REQ-20261127-001 · S-03）。
  *
  * 只用于设置页展示；执行侧的根解析在 `tool-loop` / `code-tools`，两处共用
- * `resolveChatCodeRoots`，保证「展示的目录」与「AI 实际能读的目录」同源。
+ * `lib/code-roots.ts::resolveCodeRoots`（唯一解析点），保证「展示的目录」与
+ * 「AI 实际能读的目录」同源 —— 2026-12-02 起含视图成员与关联知识库两类根。
  */
 function buildCodeRootsDto(
   cfg: KiConfig,
@@ -826,7 +827,7 @@ function buildCodeRootsDto(
 ): {
   scope: string | null;
   isView: boolean;
-  roots: Array<{ label: string; dir: string; aliases: string[] }>;
+  roots: Array<{ label: string; dir: string; aliases: string[]; source: 'scope' | 'view-member' | 'linked' }>;
   skipped: Array<{ label: string; reason: string }>;
 } {
   const scope = rawScope?.trim() ?? '';
@@ -855,12 +856,25 @@ function buildCodeRootsDto(
     }
   }
 
-  const result = resolveChatCodeRoots(scope, cfg, config.analysis?.targetDirs);
+  // 2026-12-02（事件 #121）：关联库也进可读根，故把授权集一并传下去
+  // （关联解析内部会剔除无权库，且剔除结果不外泄 —— 见 `code-roots.ts` 类型注释）。
+  const resolved = resolveCodeRoots({
+    config: cfg,
+    scope,
+    ...(config.analysis?.targetDirs !== undefined ? { targetDirs: config.analysis.targetDirs } : {}),
+    authScopes,
+  });
   return {
     scope,
     isView,
-    roots: result.roots.map((root) => ({ label: root.label, dir: root.realRoot, aliases: [...root.aliases] })),
-    skipped: result.skipped.map((item) => ({ label: item.label, reason: item.reason })),
+    roots: resolved.roots.map((root) => ({
+      label: root.label,
+      dir: root.realRoot,
+      aliases: [...root.aliases],
+      // 前端据此把关联库根单独成组（与视图成员根区分）
+      source: root.source,
+    })),
+    skipped: resolved.skipped.map((item) => ({ label: item.label, reason: item.reason })),
   };
 }
 

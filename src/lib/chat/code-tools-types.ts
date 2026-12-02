@@ -5,6 +5,8 @@
  * 而 `code-tools.ts` 只 type-import 注册表 —— 类型放这里，两边都只依赖类型，避免运行期环。
  */
 
+import type { CodeRootSkipCode } from '../code-roots.js';
+
 /** 一次对话可读的代码目录 */
 export interface ChatCodeRoot {
   /** 默认 = 库名；多根时作为 `root` 入参 */
@@ -15,14 +17,15 @@ export interface ChatCodeRoot {
   readonly aliases: readonly string[];
 }
 
-/** 未参与读取的原因码（UI 按码映射文案） */
-export type CodeRootSkipReason =
-  | 'unmapped'
-  | 'unreadable'
-  | 'strict-skipped'
-  | 'view-empty'
-  | 'view-error'
-  | 'forbidden';
+/**
+ * 未参与读取的原因码（UI 按码映射文案）。
+ *
+ * 与解析器 `lib/code-roots.ts::CodeRootSkipCode` **用类型关联**而不是各写一份：
+ * 两处一旦分叉，`forbidden` 之外的码会静默漏到前端（显示空白原因）。
+ * `forbidden` 只由 `chat-routes` 的鉴权前置产生 —— 解析器有意**不产出**它，
+ * 因为"无权访问的库名"本身属于敏感信息（见 `code-roots.ts` 头注释）。
+ */
+export type CodeRootSkipReason = CodeRootSkipCode | 'forbidden';
 
 export interface ChatCodeRootsResult {
   readonly roots: readonly ChatCodeRoot[];

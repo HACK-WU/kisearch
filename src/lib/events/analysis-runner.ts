@@ -33,11 +33,10 @@ import {
   defaultPromptConfig,
   readPromptConfig,
   resolveAnalysisTargetDir,
-  // 关联库取目录：**只读 byScope，不回落 defaultDir**（否则所有关联库指向同一仓库）
-  resolveByScopeOnly,
   type AnalysisConfig,
   type PromptSkill,
 } from '../chat/prompt-config.js';
+import { resolveCodeRoots } from '../code-roots.js';
 import { getChatTool, type ChatToolDescribe } from '../chat/mcp-tool-registry.js';
 import { serializeToolResponse } from '../chat/retrieval/tool-response.js';
 // 取图结果分流（REQ-20261123-008 B5）：与对话链路同一套判据/转换，避免两处口径漂移
@@ -1560,43 +1559,45 @@ export async function startEventAnalysis(
   const startedAt = nowFn();
 
   /*
-   * 多根解析（2026-12-02 · REQ-20261201-002 · S-03）。
+   * 多根解析（2026-12-02 · REQ-20261201-002 · S-03；事件 #121 收敛到统一解析器）。
    *
-   * 主根 = 事件所属库的目录（必需，上面已校验）；关联根 = 关联库在 `byScope` 有映射且可读。
-   * 关联清单先过 `resolveScopeLinks`（同一份解析器，含鉴权剔除），再按库名取目录 ——
-   * **不回落 defaultDir**：回落会让所有关联库指向同一仓库，等于读错。
+   * 主根 = 事件所属库的目录（上面已校验并抛错）；其余根（关联库）由
+   * `lib/code-roots.ts` 统一解析 —— 与页面对话 / 追问同一份口径，避免三处各写一套。
    *
-   * 失败方向：关联根的任何问题只进 `skipped`，不阻断分析（主根问题上面已抛）。
+   * 两个不变量（改动前先看）：
+   *   · **主根恒在首位**：候选校验与 `pickAnalysisRoot` 的「主根必需」语义依赖它；
+   *   · **跳过原因必须落地**：此前 `skippedLinkedRoots` 构造完无人消费，关联库为什么
+   *     没生效在界面上完全不可见（事件 #121 的直接病灶）→ 现写入 `contextStep.metrics`。
    */
-  const linkedScopes = (() => {
-    try {
-      return resolveScopeLinks({
-        config: cfg,
-        effectiveScopes: expandViewScopes(cfg, [scope]),
-        authScopes: authScopes ?? null,
-      }).links.map((l) => l.to);
-    } catch {
-      return [] as string[];
-    }
-  })();
+  const rootResolution = resolveCodeRoots({
+    config: cfg,
+    scope,
+    ...(analysisCfg.targetDirs !== undefined ? { targetDirs: analysisCfg.targetDirs } : {}),
+    // 未传（undefined）= 不限权，与工具面「不传即锁定」的语义不冲突：
+    // 这里只用于**剔除**无权关联库，放开的是剔除判定，不是检索能力。
+    authScopes: opts?.authScopes ?? null,
+  });
   const codeRoots: AnalysisCodeRoot[] = [{ label: scope, realRoot, primary: true }];
-  const skippedLinkedRoots: Array<{ label: string; reason: 'unmapped' | 'unreadable' }> = [];
-  for (const lib of linkedScopes) {
+  for (const root of rootResolution.roots) {
     if (codeRoots.length >= ANALYSIS_MAX_CODE_ROOTS) break;
-    const dir = resolveByScopeOnly(analysisCfg.targetDirs, lib);
-    if (!dir) {
-      skippedLinkedRoots.push({ label: lib, reason: 'unmapped' });
-      continue;
-    }
-    const checked = validateTargetRootDir(dir);
-    if (!checked.ok) {
-      skippedLinkedRoots.push({ label: lib, reason: 'unreadable' });
-      continue;
-    }
-    // 与主根同目录则跳过（同一仓库无需两个根）
-    if (codeRoots.some((r) => r.realRoot === checked.realRoot)) continue;
-    codeRoots.push({ label: lib, realRoot: checked.realRoot, primary: false });
+    // 主根已占位：同目录的一律跳过（同一仓库不建两个根）
+    if (root.realRoot === realRoot) continue;
+    if (codeRoots.some((r) => r.realRoot === root.realRoot)) continue;
+    codeRoots.push({
+      label: root.label,
+      realRoot: root.realRoot,
+      // 主 scope 之外一律非主根，即便解析器给了 primary（视图成员等）
+      primary: false,
+    });
   }
+  /**
+   * 参与过但没成为可读根的库（关联库未映射 / 不可读 / 超上限），
+   * 以及视图成员级的跳过。展示口径：只报「哪个库、什么原因」，不含路径。
+   */
+  const skippedRoots = rootResolution.skipped;
+  const skippedRootsText = skippedRoots.length === 0
+    ? ''
+    : skippedRoots.map((s) => `${s.label}(${s.reason})`).join(' · ');
 
   const commit = await probeGitShortCommit(realRoot);
   const members = collectMembers(scope, event.id).map((m) => ({ group: m.group, name: m.name }));
@@ -1620,6 +1621,16 @@ export async function startEventAnalysis(
        * 用户看不到是"没填"还是"填了没喂进去"。
        */
       hasExpectedEffect: event.expectedEffect?.trim() ? 'yes' : 'no',
+      /*
+       * 可读根与跳过原因（2026-12-02 · 事件 #121）。
+       *
+       * 此前跳过原因构造完就丢，界面上「关联库为什么没生效」完全查不到。
+       * 这里落成 metrics，`AiAnalyzePanel` 的 StepMetrics 会原样展示（未知键用键名兜底）。
+       * 只写库名与原因码，不写路径（路径属敏感信息，不下发前端）。
+       */
+      codeRoots: `${codeRoots.length} 个${codeRoots.length > 1 ? `（${codeRoots.map((r) => r.label).join(' / ')}）` : ''}`,
+      ...(skippedRoots.length > 0 ? { skippedRoots: skippedRootsText } : {}),
+      ...(rootResolution.truncated > 0 ? { truncatedRoots: rootResolution.truncated } : {}),
     },
   };
 

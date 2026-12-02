@@ -219,37 +219,73 @@ const CODE_ROOT_SKIP_TEXT: Record<CodeRootSkipReason, string> = {
   'view-empty': '视图无成员',
   'view-error': '视图定义读取失败',
   forbidden: '无权限查看目录',
+  // 关联库专用（2026-12-02 · 事件 #121）：下一步是改「关联知识库」指向的库的目录，
+  // 与成员库的 unmapped / unreadable 不是同一件事，文案必须分开。
+  'linked-unmapped': '关联库未配置目录（不参与）',
+  'linked-unreadable': '关联库目录不可读',
 };
 
+/** 关联库专用跳过码（与成员库跳过分开，界面上归到「关联知识库」一组） */
+function isLinkedSkip(reason: CodeRootSkipReason): boolean {
+  return reason === 'linked-unmapped' || reason === 'linked-unreadable';
+}
+
 /**
- * 视图会话的可读代码目录清单（REQ-20261127-001 · S-03）。
- * 只读、不可编辑；库会话不显示清单（映射在「AI 分析 → 代码目录」里编辑）。
+ * 可读代码目录清单（REQ-20261127-001 · S-03；2026-12-02 · 事件 #121 补关联库）。
+ *
+ * 只读、不可编辑（映射在「AI 分析 → 代码目录」里编辑）。
+ * · 视图会话：成员库根 + 关联库根，跳过原因按组展示；
+ * · 单库会话：只在"一个根都没有"时给一行提示；有根 / 有跳过原因时也展示，
+ *   否则「关联库配了却没生效」在单库会话里同样看不到（事件 #121 的一半现象在单库侧）。
  */
 function CodeRootsBlock({ codeRoots }: { codeRoots?: CodeRootsDto }): JSX.Element | null {
   if (!codeRoots) return null;
-  if (!codeRoots.isView) {
-    return codeRoots.roots.length === 0
-      ? <p className="ki-chat-cfg__note">未配置代码目录：请在「AI 分析 → 代码目录」中为该 scope 指定路径。</p>
-      : null;
-  }
   const isMemberSkip = (reason: CodeRootSkipReason): boolean => (
     reason === 'unmapped' || reason === 'unreadable' || reason === 'strict-skipped'
   );
-  const memberSkipped = codeRoots.skipped.filter((item) => isMemberSkip(item.reason));
-  // 整视图级原因（view-empty / view-error / forbidden）不是「成员」，不能进 banner 的成员列表
-  const scopeIssues = codeRoots.skipped.filter((item) => !isMemberSkip(item.reason));
-  const members = [
-    ...codeRoots.roots.map((root) => root.label),
-    ...memberSkipped.map((item) => item.label),
+  const memberSkips = codeRoots.skipped.filter((item) => isMemberSkip(item.reason));
+  // 关联库跳过（事件 #121）：来源是「关联知识库」边，不是视图成员，单独成组展示
+  const linkedSkips = codeRoots.skipped.filter((item) => isLinkedSkip(item.reason));
+  // 整视图级原因（view-empty / view-error / forbidden）既不是成员也不是关联库
+  const scopeIssues = codeRoots.skipped.filter(
+    (item) => !isMemberSkip(item.reason) && !isLinkedSkip(item.reason),
+  );
+  /** 关联库根（事件 #121）：来源是关联边，与视图成员根分开呈现 */
+  const linkedRoots = codeRoots.roots.filter((root) => root.source === 'linked');
+  const ownRoots = codeRoots.roots.filter((root) => root.source !== 'linked');
+
+  if (!codeRoots.isView) {
+    // 单库：没有可读根且没有任何关联库线索时，才给"去配置"的提示
+    if (codeRoots.roots.length === 0 && linkedSkips.length === 0) {
+      return <p className="ki-chat-cfg__note">未配置代码目录：请在「AI 分析 → 代码目录」中为该 scope 指定路径。</p>;
+    }
+    return (
+      <div>
+        {ownRoots.map((root) => (
+          <div className="ki-chat-cfg__tool" key={`root:${root.label}`}>
+            <span className="ki-chat-cfg__tool-main">
+              <span className="ki-chat-cfg__tool-name">{root.label}</span>
+              <span className="ki-chat-cfg__tool-desc" title={root.dir}>{root.dir}</span>
+            </span>
+          </div>
+        ))}
+        {renderLinkedGroup(linkedRoots, linkedSkips)}
+      </div>
+    );
+  }
+
+  const memberNames = [
+    ...ownRoots.map((root) => root.label),
+    ...memberSkips.map((item) => item.label),
   ];
   const forbidden = scopeIssues.some((item) => item.reason === 'forbidden');
   return (
     <div>
       <p className="ki-chat-cfg__hint">
-        视图「{codeRoots.scope ?? '当前视图'}」= {members.length > 0 ? members.join(' + ') : (forbidden ? '成员不可见' : '（无成员）')}。
+        视图「{codeRoots.scope ?? '当前视图'}」= {memberNames.length > 0 ? memberNames.join(' + ') : (forbidden ? '成员不可见' : '（无成员）')}。
         源码目录取成员库各自的映射，只读；要修改请切到具体知识库。
       </p>
-      {codeRoots.roots.map((root) => (
+      {ownRoots.map((root) => (
         <div className="ki-chat-cfg__tool" key={`root:${root.label}`}>
           <span className="ki-chat-cfg__tool-main">
             <span className="ki-chat-cfg__tool-name">{root.label}</span>
@@ -257,7 +293,7 @@ function CodeRootsBlock({ codeRoots }: { codeRoots?: CodeRootsDto }): JSX.Elemen
           </span>
         </div>
       ))}
-      {memberSkipped.map((item) => (
+      {memberSkips.map((item) => (
         <div className="ki-chat-cfg__tool" key={`skip:${item.label}`}>
           <span className="ki-chat-cfg__tool-main">
             <span className="ki-chat-cfg__tool-name">{item.label}</span>
@@ -265,14 +301,50 @@ function CodeRootsBlock({ codeRoots }: { codeRoots?: CodeRootsDto }): JSX.Elemen
           </span>
         </div>
       ))}
+      {renderLinkedGroup(linkedRoots, linkedSkips)}
       {scopeIssues.map((item) => (
         <p className="ki-chat-cfg__note" key={`issue:${item.reason}:${item.label}`}>
           {CODE_ROOT_SKIP_TEXT[item.reason]}
         </p>
       ))}
-      {codeRoots.roots.length === 0 && memberSkipped.length === 0 && scopeIssues.length === 0
+      {codeRoots.roots.length === 0 && memberSkips.length === 0 && scopeIssues.length === 0
         ? <p className="ki-chat-cfg__note">全部成员库都未配置可读目录，源码只读暂不可用。</p>
         : null}
+    </div>
+  );
+}
+
+/**
+ * 关联库一组（事件 #121）。
+ *
+ * 为什么单独成组：用户的下一步动作完全不同 —— 成员库要改「代码目录」的按 scope 映射，
+ * 关联库要先确认「关联知识库」这条边该不该连，再去改目标库的映射。
+ * 混在一张列表里，用户会以为「配了却不生效」是 bug。
+ */
+function renderLinkedGroup(
+  roots: ReadonlyArray<{ label: string; dir: string; aliases: string[] }>,
+  skips: ReadonlyArray<{ label: string; reason: CodeRootSkipReason }>,
+): JSX.Element | null {
+  if (roots.length === 0 && skips.length === 0) return null;
+  return (
+    <div>
+      <span className="ki-chat-cfg__sublabel">关联知识库</span>
+      {roots.map((root) => (
+        <div className="ki-chat-cfg__tool" key={`linked-root:${root.label}`}>
+          <span className="ki-chat-cfg__tool-main">
+            <span className="ki-chat-cfg__tool-name">{root.label}</span>
+            <span className="ki-chat-cfg__tool-desc" title={root.dir}>{root.dir}</span>
+          </span>
+        </div>
+      ))}
+      {skips.map((item) => (
+        <div className="ki-chat-cfg__tool" key={`linked-skip:${item.label}`}>
+          <span className="ki-chat-cfg__tool-main">
+            <span className="ki-chat-cfg__tool-name">{item.label}</span>
+            <span className="ki-chat-cfg__tool-desc">{CODE_ROOT_SKIP_TEXT[item.reason]}</span>
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

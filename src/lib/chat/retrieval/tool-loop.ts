@@ -208,6 +208,14 @@ interface LoopRuntime {
    * （`ScopeResolver` 内部要读 `views.json` 与库清单，5 个工具各建 = 5 倍开销）。
    */
   scopeResolver: ChatScopeResolver | null;
+  /**
+   * 本轮可读根缓存（2026-12-02 · 事件 #121）。
+   *
+   * `codeBlockFor`（注入块）与工具面构造都要用同一份结果，而解析要读 `views.json`、
+   * 关联边表与库清单（`listAllScopes` 会 readdir 整个 dataDir）。不缓存 = 每轮多读两遍。
+   * 键含 scope 与授权集：同一会话里换了授权就不该命中旧值。
+   */
+  codeRootsCache: Map<string, ChatCodeRootsResult>;
 }
 
 function resolveRuntime(): LoopRuntime {
@@ -243,6 +251,8 @@ function resolveRuntime(): LoopRuntime {
     config: cfg,
     // 默认锁定；`toolLoopPath` 在 `authScopes` 显式传入时再建（见 `scopeResolverFor`）
     scopeResolver: null,
+    // 可读根缓存：一轮内 `codeBlockFor` 与工具面共用同一份解析结果
+    codeRootsCache: new Map(),
   };
 }
 
@@ -544,10 +554,31 @@ async function resolveUserImageParts(
   return { parts, missing };
 }
 
-/** 每轮解析一次可读根；ask 通道恒为空（不装配 fs_*） */
+/**
+ * 每轮解析一次可读根；ask 通道恒为空（不装配 fs_*）。
+ *
+ * 2026-12-02（事件 #121）：`authScopes` 透传下去 —— 关联库要按调用方授权剔除，
+ * 否则受限 Token 的上下文里会出现它无权访问的库名（路径即信息）。
+ * 同时结果在 `runtime` 上缓存一次：同一轮里 `codeBlockFor` 与工具面构造都要用，
+ * 不缓存等于每轮多读一遍 `views.json` + 库清单（`listAllScopes` 会 readdir 整个 dataDir）。
+ */
 function codeRootsFor(input: ToolLoopInput, runtime: LoopRuntime): ChatCodeRootsResult {
   if ((input.toolFace ?? 'chat') === 'ask') return { roots: [], skipped: [] };
-  return resolveChatCodeRoots(input.scope, runtime.config, runtime.promptConfig.analysis?.targetDirs);
+  const authKey = input.authScopes === undefined
+    ? 'undefined'
+    : JSON.stringify(input.authScopes);
+  const cacheKey = `${input.scope}\u0000${authKey}`;
+  const cached = runtime.codeRootsCache.get(cacheKey);
+  if (cached) return cached;
+  const resolved = resolveChatCodeRoots(
+    input.scope,
+    runtime.config,
+    runtime.promptConfig.analysis?.targetDirs,
+    // 未传（undefined）= 与改造前同口径（不参与关联库授权判定）
+    input.authScopes,
+  );
+  runtime.codeRootsCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 /**

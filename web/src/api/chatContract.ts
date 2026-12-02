@@ -697,12 +697,15 @@ export type CodeRootSkipReason =
   | 'strict-skipped'
   | 'view-empty'
   | 'view-error'
-  | 'forbidden';
+  | 'forbidden'
+  /** 关联库专用（2026-12-02 · 事件 #121）：关联边的目标库没配 / 配了读不到 */
+  | 'linked-unmapped'
+  | 'linked-unreadable';
 
 export interface CodeRootsDto {
   scope: string | null;
   isView: boolean;
-  roots: Array<{ label: string; dir: string; aliases: string[] }>;
+  roots: Array<{ label: string; dir: string; aliases: string[]; source?: 'scope' | 'view-member' | 'linked' }>;
   skipped: Array<{ label: string; reason: CodeRootSkipReason }>;
 }
 

@@ -36,9 +36,9 @@ import {
   ANALYSIS_WRITE_TOOL_NAMES,
   defaultPromptConfig,
   readPromptConfig,
-  resolveAnalysisTargetDir,
   type AnalysisConfig,
 } from '../chat/prompt-config.js';
+import { resolveCodeRoots, type CodeRootsResolution } from '../code-roots.js';
 import { serializeToolResponse } from '../chat/retrieval/tool-response.js';
 import { GovernanceError } from '../governance-errors.js';
 import { inferAnalysisView, resolveKindLabel, viewProfile } from './analysis-view.js';
@@ -57,7 +57,6 @@ import {
   FS_READ_MAX_FILE_BYTES,
   createFsToolEntries,
   isSensitiveRelPath,
-  validateTargetRootDir,
   type AnalysisToolEntry,
   type FsSandboxContext,
 } from './analysis-fs-tools.js';
@@ -379,7 +378,17 @@ function buildContext(args: {
   };
 }
 
-/** 解析本次追问可用的只读工具条目（源码 fs_* + 知识库 ki_*，复用分析的工厂） */
+/**
+ * 解析本次追问可用的只读工具条目（源码 fs_* + 知识库 ki_*，复用分析的工厂）。
+ *
+ * 2026-12-02（事件 #121）：由**单根**改为**多根**，解析口径与主分析 / 页面对话统一到
+ * `lib/code-roots.ts`。改造前此处只认事件所属库的 `targetDir`，关联知识库的代码目录
+ * 一律读不到（注释里写的「S-03 范围只覆盖主分析」）。现在关联库与视图成员都能进根，
+ * 失败原因经 `codeRoots.skipped` 回传，供调用方展示。
+ *
+ * 安全口径不变：`denyPath` / `maxFileBytes` 照旧传入 —— 多根只扩大**可读范围**，
+ * 不放松敏感文件与单文件大小限制。
+ */
 function buildAskToolEntries(
   scope: string,
   cfg: KiConfig,
@@ -388,34 +397,44 @@ function buildAskToolEntries(
   controller: AbortController,
   /** 授权范围；**有该键**才允许模型自选 scope（2026-11-25 批 3-C） */
   scopeOpts?: { authScopes?: string[] | null },
-): { entries: readonly AnalysisToolEntry[]; targetDir: string | null } {
-  const rawTargetDir = resolveAnalysisTargetDir(analysisCfg.targetDirs, scope);
+): {
+  entries: readonly AnalysisToolEntry[];
+  codeRoots: CodeRootsResolution;
+} {
+  const codeRoots = resolveCodeRoots({
+    config: cfg,
+    scope,
+    ...(analysisCfg.targetDirs !== undefined ? { targetDirs: analysisCfg.targetDirs } : {}),
+    ...(scopeOpts?.authScopes !== undefined ? { authScopes: scopeOpts.authScopes } : {}),
+  });
   let fsEntries: readonly AnalysisToolEntry[] = [];
-  let targetDir: string | null = rawTargetDir;
-  if (rawTargetDir) {
-    const dirCheck = validateTargetRootDir(rawTargetDir);
-    if (dirCheck.ok) {
-      const fsCtx: FsSandboxContext = {
-        rawRoot: rawTargetDir,
-        realRoot: dirCheck.realRoot,
-        filesRead: new Set(),
-        signal: controller.signal,
-        /**
-         * ★ 2026-12-02（auto-review 修复）：追问链路补敏感文件拦截。
-         *
-         * 主分析（`analysis-runner`）已按 Q2 拍板补了 `denyPath` / `maxFileBytes`，
-         * 追问是**同一批工具、同一批文件**，漏了它等于"主分析读不到的 .env，
-         * 追问一句就能读到" —— 安全口径必须两侧一致。
-         *
-         * 追问仍为**单根**（S-03 范围只覆盖主分析的多根改造），此处保持一致不扩散。
-         */
-        denyPath: isSensitiveRelPath,
-        maxFileBytes: FS_READ_MAX_FILE_BYTES,
-      };
-      fsEntries = createFsToolEntries(fsCtx);
-    } else {
-      targetDir = null;
-    }
+  if (codeRoots.roots.length > 0) {
+    const fsCtx: FsSandboxContext = {
+      // 首根必是主根（`resolveCodeRoots` 保证主 scope 优先写入）；单根时不传 `roots`，
+      // 走 `analysis-fs-tools` 的旧单根路径（行为与改造前一致）。
+      rawRoot: codeRoots.roots[0]!.realRoot,
+      realRoot: codeRoots.roots[0]!.realRoot,
+      filesRead: new Set(),
+      signal: controller.signal,
+      ...(codeRoots.roots.length > 1
+        ? {
+            roots: codeRoots.roots.map((root) => ({
+              label: root.label,
+              realRoot: root.realRoot,
+              primary: root.primary,
+            })),
+          }
+        : {}),
+      /**
+       * 追问链路敏感文件拦截（2026-12-02 auto-review 修复，事件 #121 保留）。
+       *
+       * 主分析已按 Q2 拍板补了 `denyPath` / `maxFileBytes`，追问是**同一批工具、
+       * 同一批文件**，漏了它等于「主分析读不到的 .env，追问一句就能读到」。
+       */
+      denyPath: isSensitiveRelPath,
+      maxFileBytes: FS_READ_MAX_FILE_BYTES,
+    };
+    fsEntries = createFsToolEntries(fsCtx);
   }
   const kbEntries = buildKbReadToolEntries(
     scope,
@@ -428,7 +447,7 @@ function buildAskToolEntries(
   const entries = [...fsEntries, ...kbEntries, ...writeEntries].filter(
     (e) => isAnalysisToolEnabled(analysisCfg, e.name),
   );
-  return { entries, targetDir };
+  return { entries, codeRoots };
 }
 
 /**
@@ -536,7 +555,7 @@ export async function askEventAnalysis(
       analysisCfg = defaultPromptConfig().analysis!;
     }
 
-    const { entries, targetDir } = buildAskToolEntries(
+    const { entries, codeRoots } = buildAskToolEntries(
       scope,
       cfg,
       analysisCfg,
@@ -557,10 +576,23 @@ export async function askEventAnalysis(
       .map((k) => `${k}（${resolveKindLabel(patchView, k)}）`)
       .join(' / ');
 
+    /*
+     * 可读根说明（2026-12-02 · 事件 #121）。
+     *
+     * 只给**标签**不给绝对路径：这段文本随请求发往上游模型，绝对路径等于把用户名与
+     * 服务器目录结构外发（与 `analysis-runner.ts::buildRuntimeEnv` 同口径）。
+     * 多根时必须把标签列全，否则模型不知道 `root` 能填什么。
+     */
+    const targetDirLine = codeRoots.roots.length === 0
+      ? '（当前未配置源码目录，只有知识库工具可用；请改用 ki_* 查证。）'
+      : codeRoots.roots.length === 1
+        ? `可读代码根：${codeRoots.roots[0]!.label}（单根，fs_* 可省略 root）`
+        : `可读代码根（${codeRoots.roots.length} 个，fs_* 必填 root）：${codeRoots.roots.map((r) => r.label).join(' | ')}`;
+
     const systemContent = [
       '你是这次事件分析结果的答疑助手，可调用只读工具重新取证：',
       '先基于给定上下文判断；用户质疑结论或信息不足时，用工具查证（fs_* 读源码、ki_* 读知识库）。',
-      targetDir ? '' : '（当前未配置源码目录，只有知识库工具可用；请改用 ki_* 查证。）',
+      targetDirLine,
       attachedDocs.refs.length || attachedDocs.members.length
         ? '已挂文档清单里的 group/name 可用 ki_get_module_info 读取正文。'
         : '本事件未挂文档；如需背景可用 ki_search 检索知识库。',

@@ -18,12 +18,11 @@ import {
   runFsGrep,
   runFsLs,
   runFsRead,
-  validateTargetRootDir,
   type FsSandboxContext,
   type FsToolResult,
 } from '../events/analysis-fs-tools.js';
-import { resolveAnalysisTargetDir, resolveByScopeOnly, type AnalysisTargetConfig } from './prompt-config.js';
-import { resolveScopeTargets, ViewError } from '../scope-view.js';
+import { resolveByScopeOnly, type AnalysisTargetConfig } from './prompt-config.js';
+import { resolveCodeRoots } from '../code-roots.js';
 import type { KiConfig } from '../config.js';
 import type { ChatMcpToolEntry, ChatToolArgs, ChatToolDescribe } from './mcp-tool-registry.js';
 import type { ChatCodeRoot, ChatCodeRootsResult, ChatToolRunContext, CodeRootSkipReason } from './code-tools-types.js';
@@ -66,67 +65,39 @@ export { resolveByScopeOnly };
 
 /**
  * 解析当前会话可读的代码目录。
- * · 单库：`byScope[scope]` → `defaultDir`；
- * · 视图：成员库各自的 `byScope`（去重，`defaultDir` 不参与），未映射 / 不可读进 `skipped`。
+ *
+ * 2026-12-02（事件 #121）：实现收敛到 `lib/code-roots.ts`（全仓唯一解析点），
+ * 本函数只做**类型适配**（`ResolvedCodeRoot` → `ChatCodeRoot`）+ 视图/跳过码映射。
+ * 语义变化（本函数此前缺的那一条）：**关联知识库也会进可读根**，
+ * 按 `authScopes` 剔除无权项，仅取 `byScope` 精确映射（不回落 `defaultDir`）。
+ *
+ * 口径不变的部分（回归测试守着）：
+ * · 单库 `byScope[scope]` → `defaultDir`；
+ * · 视图只取成员库 `byScope`，`defaultDir` 不参与；
+ * · 同一 realRoot 去重并合并 aliases。
  */
 export function resolveChatCodeRoots(
   scope: string,
   cfg: KiConfig,
   targetDirs?: AnalysisTargetConfig,
+  authScopes?: readonly string[] | null,
 ): ChatCodeRootsResult {
-  let targets;
-  try {
-    targets = resolveScopeTargets(cfg, scope);
-  } catch (err) {
-    if (err instanceof ViewError && err.code === 'VIEW_EMPTY') {
-      return { roots: [], skipped: [{ label: scope, reason: 'view-empty' }] };
-    }
-    // 不静默吞：不是"空视图"就写一行 stderr
-    process.stderr.write(`[code-tools] 解析 scope「${scope}」失败：${(err as Error).message}\n`);
-    // 视图文件坏了不代表单库没配置：单库仍按精确映射工作；
-    // 但**绝不回落 defaultDir** —— 这个 scope 可能正是视图，回落会读错仓库。
-    const dir = resolveByScopeOnly(targetDirs, scope);
-    if (!dir) return { roots: [], skipped: [{ label: scope, reason: 'view-error' }] };
-    const checked = validateTargetRootDir(dir);
-    if (!checked.ok) return { roots: [], skipped: [{ label: scope, reason: 'unreadable' }] };
-    return { roots: [{ label: scope, realRoot: checked.realRoot, aliases: [] }], skipped: [] };
-  }
-
-  if (targets.views.length > 0) {
-    const byRealRoot = new Map<string, ChatCodeRoot>();
-    const skipped: Array<{ label: string; reason: CodeRootSkipReason }> = [];
-    for (const member of targets.skipped) {
-      skipped.push({ label: member.scope, reason: 'strict-skipped' });
-    }
-    for (const member of targets.scopes) {
-      const dir = resolveByScopeOnly(targetDirs, member);
-      if (!dir) {
-        skipped.push({ label: member, reason: 'unmapped' });
-        continue;
-      }
-      const checked = validateTargetRootDir(dir);
-      if (!checked.ok) {
-        skipped.push({ label: member, reason: 'unreadable' });
-        continue;
-      }
-      const existing = byRealRoot.get(checked.realRoot);
-      if (existing) {
-        byRealRoot.set(checked.realRoot, { ...existing, aliases: [...existing.aliases, member] });
-      } else {
-        byRealRoot.set(checked.realRoot, { label: member, realRoot: checked.realRoot, aliases: [] });
-      }
-    }
-    return { roots: [...byRealRoot.values()], skipped };
-  }
-
-  const dir = resolveAnalysisTargetDir(targetDirs, scope);
-  if (!dir) return { roots: [], skipped: [] };
-
-  const checked = validateTargetRootDir(dir);
-  if (!checked.ok) return { roots: [], skipped: [{ label: scope, reason: 'unreadable' }] };
+  const resolved = resolveCodeRoots({
+    config: cfg,
+    scope,
+    ...(targetDirs !== undefined ? { targetDirs } : {}),
+    ...(authScopes !== undefined ? { authScopes } : {}),
+  });
   return {
-    roots: [{ label: scope, realRoot: checked.realRoot, aliases: [] }],
-    skipped: [],
+    roots: resolved.roots.map((root) => ({
+      label: root.label,
+      realRoot: root.realRoot,
+      aliases: [...root.aliases],
+    })),
+    skipped: resolved.skipped.map((item) => ({
+      label: item.label,
+      reason: item.reason as CodeRootSkipReason,
+    })),
   };
 }
 
@@ -135,8 +106,9 @@ export function describeChatCodeRoots(
   scope: string,
   cfg: KiConfig,
   targetDirs?: AnalysisTargetConfig,
+  authScopes?: readonly string[] | null,
 ): ChatCodeRootsResult {
-  return resolveChatCodeRoots(scope, cfg, targetDirs);
+  return resolveChatCodeRoots(scope, cfg, targetDirs, authScopes);
 }
 
 // ─── 选根 ────────────────────────────────────────────────────────────
