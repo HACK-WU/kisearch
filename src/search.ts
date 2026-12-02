@@ -237,11 +237,21 @@ export type SearchResult =
       mode?: 'hybrid' | 'fulltext';
       /** 当前返回的文档结果数。fulltext 模式按文档聚合后计数。 */
       total?: number;
+      /**
+       * 纯后端检索耗时（ms，REQ-20261202-002 R1）。
+       *
+       * 口径：`executeSearch` 的本地分支内部 —— scope/视图展开 → 向量+全文 fan-out
+       * → 跨库重排 → 原文回填，**不含** MCP/HTTP 传输与 daemon 排队。
+       * 缺省表示调用方拿不到（老版本 daemon / 客户端侧计时兜底）。
+       */
+      durationMs?: number;
     }
   | {
       ok: false;
       error: string;
       degraded?: boolean;
+      /** 纯后端耗时（ms）：失败也带，用于"为什么这次这么慢"的诊断（REQ-20261202-002 R3）。 */
+      durationMs?: number;
       /**
        * 结构化错误码（如 VECTOR_DIMENSION_MISMATCH）。前端据此显示与导入页一致的
        * 处置指引——只给文案会让前端退回字符串匹配，检索页与导入页口径分叉。
@@ -335,7 +345,12 @@ const ENGINE_FINAL_RANKINGS = new Set<MultiRankingAlgorithm>([
  */
 const ADAPTIVE_ALPHA = 0.2;
 
-async function executeSearchLocal(params: {
+/**
+ * 检索主流程（**不计时**）。所有出口的 `durationMs` 由外层 `executeSearchLocal` 统一补——
+ * 这里刻意不逐个 return 加字段：出口有 5 个（无可用库 ×2 / 全成员失败 / 成功 ×2 / 异常），
+ * 逐处补必然漏掉一个，而漏掉的那个恰恰是"失败时看不到耗时"。
+ */
+async function executeSearchLocalInner(params: {
   scope?: string;
   query: string;
   limit?: number;
@@ -928,6 +943,22 @@ async function executeSearchLocal(params: {
     // 保留 code：HTTP/MCP 两条出口都按 code 透传，前端才能区分"维度不匹配需重建"与普通失败
     return { ok: false, error: e.message, ...(e.code ? { code: e.code } : {}) };
   }
+}
+
+/**
+ * 检索入口（对外）：给内层结果补 `durationMs`（REQ-20261202-002 R1）。
+ *
+ * ★ 计时放在这一层而不是内层逐出口：内层有 5 个 return，逐处加必然漏；
+ *   而"漏掉的那个"通常是 catch 或全成员失败 —— 正是用户最需要耗时的时候。
+ * ★ 用 `performance.now()` 而不是 `Date.now()`：后者受系统时钟回拨影响，可能出负数。
+ * ★ 向下取整到 1ms 下界：极快的空查询会量出 0.x ms，显示成 `0ms` 反而像没测。
+ */
+async function executeSearchLocal(params: Parameters<typeof executeSearchLocalInner>[0]): Promise<SearchResult> {
+  const startedAt = performance.now();
+  const result = await executeSearchLocalInner(params);
+  const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
+  // 展开在结果之后：`durationMs` 由这里统一写，内层无需知情
+  return { ...result, durationMs } as SearchResult;
 }
 
 export async function executeSearch(params: {

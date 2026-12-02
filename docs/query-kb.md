@@ -44,7 +44,7 @@ ki search "用户登录流程" -s <scope>
 |---|---|
 | `--limit <n>` | 整次检索返回的**总条数**上限（默认 10；引擎单次候选上限 1000） |
 | `--threshold <score>` | 分数阈值。单库建议 `0.02 ~ 0.03`（融合分上限约 0.033）；多库 / 视图建议 `0.6 ~ 0.8`（分数为「语义相似度 + 字面分 ÷ 100」，见 [多库排序规则](./multi-scope-ranking.md)） |
-| `--tags t1,t2` | 按标签过滤（OR）；不传 = 搜全部标签，`ki-search` 内容优先 |
+| `--tags t1,t2` | 按标签过滤（OR，命中所选任一标签即返回）；不传 = 不按标签过滤 |
 | `--mode hybrid\|fulltext` | `hybrid` 默认（语义 + 全文）；`fulltext` 只查全文索引，不调用 embedding |
 | `--timeout <seconds>` | 查询 embedding 超时，超时后降级为关键词检索并在结果中标记 `degraded` |
 | `--original` | 额外返回 local KB 文件级原文（`original` 字段） |
@@ -90,7 +90,7 @@ ki sync-relation \
 
 - [cli.md](./cli.md) —— `search` / `group list` / `get-module-info` 完整参数
 - [mcp-tools.md](./mcp-tools.md) —— MCP 工具参数
-- [architecture.md · 三层标签](./architecture.md#三层标签) —— 三类标签的语义
+- [architecture.md · 标签](./architecture.md#标签tags) —— 标签字段的语义与检索过滤
 - [error-handling.md](./error-handling.md) —— 完整报错清单
 
 ---
@@ -115,6 +115,9 @@ ki search "登录流程" --scope team
   相关内容集中在某个库时，名额就会被它占满（这是正常结果）。`ki search` 的响应里带
   `matchedByScope`（结果来自哪些库、各多少条），Web 检索页会显示「覆盖 N/M 个库」
   并列出本次没有命中的库。排序规则见 [多库联合查询的排序规则](./multi-scope-ranking.md)。
+- **耗时**：响应顶层带 `durationMs`（纯后端，不含传输与排队），成功 / 0 命中 / 失败都返回。
+  Web 检索页在结果头显示「耗时 X」；拿不到该字段（超时、断网、旧版本服务端 / 经 daemon
+  转发时不带）改用前端计时，文案标「（含网络）」以区分口径。
 
 > `ki scope list` 的文本输出**默认不含视图**（保持脚本可解析）；要看视图请用 `ki view list`
 > 或 `ki scope list --views`。

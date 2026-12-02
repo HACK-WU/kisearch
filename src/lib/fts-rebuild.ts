@@ -51,12 +51,14 @@ function hasDenseRelation(rel: FtsRelation): boolean {
 /** 重建 scope 中所有没有 dense memoryId 的 relation（可安全重复执行）。 */
 export async function rebuildFtsOnlyScope(scope: string, groupFilter?: string): Promise<FtsRebuildResult> {
   /**
-   * **先整集合重建**（FIX-4）：全量重建时直接把旧集合丢掉重建，比逐条迁移更彻底
-   * ——FTS 数据完全由 relations-cache + KB 原文派生，随后会全部重写。
+   * **先整集合重建**（FIX-4）：旧 FTS 集合（`tag` 为 STRING）无法原地升级——
+   * zvec 对字符串类字段的 alter/drop 全部不可用，且 `ftsDeleteByIds` 只删文档不改 schema。
+   * 若不 drop，重建会写到旧 schema 上并报 `Expected scalar field[tag] to be a string`
+   * 却没有任何自愈入口（P0：FTS 旧库静默半坏）。
    *
-   * 局部重建（有 groupFilter）**不** drop：那会连带丢掉其他组仍有效的 FTS 文档。
-   * 旧 schema 的局部重建由 `fts-client::getEngine` 的**就地迁移**兜住
-   * （读全量 → 重建 → 写回，tag 由 STRING 转为单元素数组）。
+   * 全量重建（无 groupFilter）时 drop 是安全的：FTS 数据完全由 relations-cache +
+   * KB 原文派生，随后会全部重写。局部重建（有 groupFilter）不 drop——
+   * 那会连带丢掉其他组仍有效的 FTS 文档。
    */
   if (!groupFilter) {
     await deleteFtsCollection(scope);

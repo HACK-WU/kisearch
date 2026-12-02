@@ -129,6 +129,11 @@ export interface SearchResult {
   matchedViews?: string[];
   /** 结构化错误码（ok=false 时），如 VECTOR_DIMENSION_MISMATCH */
   code?: string;
+  /**
+   * 纯后端检索耗时（ms，REQ-20261202-002 R1）：scope/视图展开 → 向量+全文 fan-out
+   * → 重排 → 原文回填，**不含**网络与排队。旧版服务端不下发，缺失时前端自行兜底计时。
+   */
+  durationMs?: number;
   [k: string]: unknown;
 }
 

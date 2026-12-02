@@ -112,9 +112,9 @@ ki import -s my-project --source /path/to/wiki --group wiki
 - 同名不同文件（sourcePath 不同）→ 按 `--conflict-mode` 处理：默认（`incremental`）**直接覆盖**，`suffix` 才生成 `foo_1`、`foo_2` 等副本
 - 新文件 → 正常导入
 
-向量更新采用文档级增量策略：新向量写入成功后才清理受影响文档的旧内容/标签/关系辅助向量，Scope 内无关文档不会被清空；新向量全部失败时旧 KB、旧 relation 和旧向量保留。
+向量更新采用文档级增量策略：新向量写入成功后才清理受影响文档的旧向量，Scope 内无关文档不会被清空；新向量全部失败时旧 KB、旧 relation 和旧向量保留。
 
-**系统性故障下的提交语义**：提交粒度为**文件级**——已成功的文件照常提交可用，失败/未处理的文件进入未完成清单（`result.partial:true`、`stats.files{total,completed,incomplete,scanned,skipped}`、`incomplete[]`），**退出码仍为 0**（stderr 有警告块）；全部未完成时仍是 fail-loud（`ok:false`）。辅助向量（`--tags` 的标签向量、关系/路径导航向量）失败属**降级**：照常提交正文，只在 `errors[]` 记账并提示 `ki restore <scope> --rebuild-vector`，不产生未完成文件。只重试未完成部分：
+**系统性故障下的提交语义**：提交粒度为**文件级**——已成功的文件照常提交可用，失败/未处理的文件进入未完成清单（`result.partial:true`、`stats.files{total,completed,incomplete,scanned,skipped}`、`incomplete[]`），**退出码仍为 0**（stderr 有警告块）；全部未完成时仍是 fail-loud（`ok:false`）。自定义标签写入失败属**降级**：照常提交正文，只在 `errors[]` 记账并提示 `ki restore <scope> --rebuild-vector`，不产生未完成文件。只重试未完成部分：
 
 ```bash
 ki import --scope my-project --retry-incomplete          # 沿用上次源目录与参数
@@ -369,7 +369,7 @@ ki scope clear my-project --yes
 **示例：仅清向量层指定 tag**
 
 ```bash
-ki scope clear my-project --tags ki-search --yes
+ki scope clear my-project --tags api --yes
 ```
 
 输出（`kbCleared:false`，不动 KB 目录）：
@@ -377,7 +377,7 @@ ki scope clear my-project --tags ki-search --yes
 {
   "ok": true,
   "scope": "my-project",
-  "tags": ["ki-search"],
+  "tags": ["api"],
   "deletedVectors": 8,
   "kbCleared": false
 }
@@ -510,7 +510,7 @@ ki tag list --scope my-project
   "scanned": 23,
   "truncated": false,
   "tags": [
-    { "tag": "ki-search", "count": 15 },
+    { "tag": "api", "count": 15 },
     { "tag": "note", "count": 8 }
   ]
 }
@@ -628,11 +628,11 @@ ki doc list --scope my-project --limit 5
 {
   "ok": true,
   "scope": "my-project",
-  "tags": ["ki-search"],
+  "tags": "all",
   "count": 2,
   "docs": [
-    { "docId": "abc123", "scope": "my-project", "tag": "ki-search", "content": "用户登录接口的实现…" },
-    { "docId": "def456", "scope": "my-project", "tag": "ki-search", "content": "数据查询接口的实现…" }
+    { "docId": "abc123", "scope": "my-project", "tags": ["api", "auth"], "content": "用户登录接口的实现…" },
+    { "docId": "def456", "scope": "my-project", "tags": ["api"], "content": "数据查询接口的实现…" }
   ]
 }
 ```
@@ -665,7 +665,7 @@ ki doc delete abc123 zzz999 --scope my-project
   "ok": false,
   "error": "破坏性操作需 --yes 确认：将删除 1 条（1 条未找到）",
   "requireConfirm": true,
-  "willDelete": [{ "docId": "abc123", "scope": "my-project", "tag": "ki-search", "content": "用户登录接口…" }],
+  "willDelete": [{ "docId": "abc123", "scope": "my-project", "tags": ["api", "auth"], "content": "用户登录接口…" }],
   "notFound": ["zzz999"],
   "scopeMismatch": []
 }
@@ -704,9 +704,9 @@ ki search "<自然语言查询>" [-s <scope>] [--limit <n>] [--threshold <score>
 |------|------|--------|
 | `<query>`（位置） | 自然语言查询文本（**必填**；`-q/--query` 等效，位置参数优先） | - |
 | `-s, --scope <scope>` | 项目隔离标识（**多个用逗号分隔聚合检索**：单次查询跨 scope 召回，结果按得分统一排序，每条命中标注来源 `scope`；strict 模式下未注册的多传 scope 会被跳过并在 `skipped` 中提示；**库名写错 / 尚未导入**时不再静默返回空结果——只传一个库会直接报错退出（错误里提示核对库名，若以为是知识视图请用 `ki view list` 查看），多库则只跳过该项并在 `skipped` 中说明；引擎候选上限等召回受限也会写入 `skipped`） | `default` |
-| `--limit <n>` | 返回条数上限（整次检索的总条数；未传 `--tags` 时内部按 tag 取候选，引擎单次候选上限 1000） | `10` |
+| `--limit <n>` | 返回条数上限（整次检索的总条数；引擎单次候选上限 1000） | `10` |
 | `--threshold <score>` | 融合得分阈值，过滤低于此值的命中 | `0`（不过滤） |
-| `--tags <tags>` | 过滤标签（逗号分隔多值，OR 组合） | 不传则搜索全部 tag（内部按 tag 分别取候选并保证 `ki-search` 内容优先；最终总条数仍不超过 `--limit`） |
+| `--tags <tags>` | 过滤标签（逗号分隔多值，OR 组合：命中所选任一标签即返回） | 不传则**不按标签过滤**（返回全部文档；最终总条数仍不超过 `--limit`） |
 | `--mode <mode>` | 检索模式：`hybrid`（默认）或 `fulltext`（仅全文，不调用 embedding） | `hybrid` |
 | `--timeout <seconds>` | 查询 embedding 等待超时；超时后降级为关键词检索，范围 `0.001-60` 秒 | 配置 `embedding.queryTimeoutMs`（未配置为 `3` 秒） |
 | `--original` | 返回 local KB 文件级原文（`original` 字段，未清洗；同一文件多 chunk 命中去重） | 不传（默认仅返回向量匹配数据，不含 `original`） |
@@ -735,7 +735,7 @@ ki search "告警静默策略" -s monitor,alerting
       "memoryId": "6271ebe0…",
       "content": "本文件面向“钉钉通知渠道”的集成与使用…",
       "score": 0.0327,
-      "tag": "ki-search",
+      "tags": ["api", "dingtalk"],
       "group": "BKMonitorWiki/告警系统设计/通知渠道管理",
       "relation": "钉钉集成"
     }
@@ -753,9 +753,15 @@ ki search "告警静默策略" -s monitor,alerting
 
 > `keywords` 与 `isFullText` 字段已从 search 输出与 relations-cache 移除。
 
+**响应顶层字段**（与命中无关的元信息）：
+
+| 字段 | 含义 |
+|------|------|
+| `durationMs` | **纯后端检索耗时（ms）**：scope/视图展开 → 向量+全文 fan-out → 跨库重排 → 原文回填，**不含**传输与排队。成功、0 命中、失败（`ok:false`，含异常）三种出口都带；失败时这个数字是判断"是不是慢到超时"的唯一依据 |
+
 反查使用**内存缓存**：首次构建 `Map<memoryId, …>` 后复用，文件 mtime/size 变化或 10 分钟 TTL 过期才重建，`ki search` 连续调用无额外 IO 开销。
 
-> `restore --rebuild-vector` 与 `ki import` **同构**：读取 local KB（index.json）的文件级原文后，执行同一套清洗（`clean.rules` / hooks）与切分（取 `group-index.source` 记录的 `chunkSize` / `chunkOverlap`），按 **chunk 级**写入内容向量——因此重建结果与 import 的 docId 一致、幂等可重跑。`ki-relation` 向量的 content 仅含 chunk 关系名（如 `foo-01`，与 import 同为每 chunk 一条），Group 归属经结构化 `group` 字段存储（避免 Group 路径词参与 BM25/语义匹配造成误匹配）；`ki-path` 向量 content 为 Group 路径本身。
+> `restore --rebuild-vector` 与 `ki import` **同构**：读取 local KB（index.json）的文件级原文后，执行同一套清洗（`clean.rules` / hooks）与切分（取 `group-index.source` 记录的 `chunkSize` / `chunkOverlap`），按 **chunk 级**写入内容向量——因此重建结果与 import 的 docId 一致、幂等可重跑。`ki-relation` / `ki-path` 辅助向量已取消：Group 路径与 Relation 名称匹配改走本地二元组匹配，不再写入向量。
 
 **关于相关性**：hybrid 检索 = 向量语义 + 全文（BM25）两路融合。头部结果由向量语义主导（通常高度相关）；当查询含宽泛词（如"配置"、"API"）时，全文路可能召回较多低分边缘结果——这是混合检索"召回广"的设计特性，非数据异常。若需收紧，用 `--threshold` 过滤低分命中：
 
@@ -1087,14 +1093,15 @@ ki sync-relation \
 >
 > **MCP 工具 `ki_sync_relation` 同样支持**：入参 `vector: boolean`（默认 `true`），传 `false` 即非向量化——CLI 与 MCP 行为一致。
 
-> **自定义标签（`--tags` / MCP `tags`）**：为**文档内容**（`module-info`）额外指定多个业务标签（逗号分隔），叠加在默认 `ki-search` 之上。`ki-search` 始终写入；每个自定义标签各写一条内容向量（标签字段只能存单值，因此多标签 = 同一内容的多条向量）。不传则只写 `ki-search`（与旧行为一致）。指定后可按 `ki search --tags <自定义标签>` 定向召回：
+> **自定义标签（`--tags` / MCP `tags`）**：为**文档内容**（`module-info`）指定多个业务标签（逗号分隔）。
+> **一份内容一条向量**，标签存为该向量的 `tags` 数组字段，不影响 docId。不传则不打标（`tags` 为空数组）。指定后可按 `ki search --tags <标签>` 定向召回：
 > ```bash
-> # 内容打 api + auth 两个自定义标签（叠加 ki-search）
+> # 内容打 api + auth 两个标签（同一条向量）
 > ki sync-relation -s <scope> -g <group> -r <text> --module-info <md> --tags "api,auth"
 > ```
-> - 内部保留标签（`ki-search` / `ki-relation` / `ki-path`）会被过滤，不可作为自定义标签
-> - 返回值透出 `contentTags`（dense 与 FTS-only 两种模式均为 `["ki-search", ...自定义标签]`）
-> - **重复同步**同一 relation 时，若自定义标签变化（如 `api` 改为 `auth`），旧标签的内容向量会被自动清理，避免残留
+> - **没有保留名**：`ki-search` / `ki-relation` / `ki-path` 与 `api`、`auth` 一样是普通标签，可以自由使用
+> - 返回值透出 `contentTags`（dense 与 FTS-only 两种模式均为 `[...自定义标签]`）
+> - **重复同步**同一 relation 时，新标签整体覆盖旧标签（标签是数组字段，随向量一起 upsert）
 > - MCP 工具 `ki_sync_relation` 同样支持入参 `tags`（逗号分隔字符串）
 
 **示例：写入单条知识**
@@ -1182,7 +1189,7 @@ ki sync-relation -s my-project -i batch-input.json
 }
 ```
 
-> - `tags` 可选：文档内容自定义标签（逗号分隔多个，叠加在默认 `ki-search` 之上，行为同单条模式 `--tags`）
+> - `tags` 可选：文档内容自定义标签（逗号分隔多个，行为同单条模式 `--tags`；不传则不打标）
 > - 各条目的 `group` 会做路径自动补全（对齐单条模式的 `resolveGroupPath` 逻辑）
 > - 单条写入异常不中断整个批量（该条标记 `skipped` + 计入 `failed`，其余继续）
 
@@ -1195,7 +1202,7 @@ ki sync-relation -s my-project -i batch-input.json
       "group": "项目/API",
       "relation": "用户登录接口",
       "evicted": null,
-      "contentTags": ["ki-search", "api", "auth"],
+      "contentTags": ["api", "auth"],
       "vectorStored": true,
       "wikiSynced": true
     },
@@ -1203,7 +1210,7 @@ ki sync-relation -s my-project -i batch-input.json
       "group": "项目/API",
       "relation": "数据查询接口",
       "evicted": null,
-      "contentTags": ["ki-search"],
+      "contentTags": [],
       "vectorStored": true,
       "wikiSynced": true
     }
@@ -1228,7 +1235,7 @@ ki store "待向量化文本" [-s <scope>] [--tags t1,t2]
 |---|---|---|
 | `<text>`（位置） | 待向量化文本；`--text` 保留兼容 | 必填 |
 | `-s, --scope` | 项目隔离标识 | `default` |
-| `--tags` | 标签 | `ki-search` |
+| `--tags` | 标签（逗号分隔） | 不传则不打标 |
 
 > 只写向量层意味着没有 relation 归属，会产生「搜得到但列表里没有」的孤立向量。持久化知识请用 `sync-relation`。
 
@@ -1411,7 +1418,7 @@ stdio 模式无需任何参数，启动后通过 JSON-RPC 协议与 AI Agent 通
 | `relation` | string | 是 | Relation 名称 |
 | `module_info` | string | 是 | 本地 KB Markdown 内容 |
 | `vector` | boolean | 否 | 是否写入向量层（默认 `true`；`false` = 非向量化，仅写 KB 层，无 memoryId、不可被 `ki_search` 召回） |
-| `tags` | string | 否 | 文档内容自定义标签（逗号分隔多个，叠加在默认 `ki-search` 之上，如 `"api,auth"`） |
+| `tags` | string | 否 | 文档内容自定义标签（逗号分隔多个，如 `"api,auth"`；不传则不打标） |
 
 #### `ki_edit_relation`
 
@@ -1435,7 +1442,7 @@ stdio 模式无需任何参数，启动后通过 JSON-RPC 协议与 AI Agent 通
 | `vector` | boolean | 否 | 是否写入向量层（默认 `true`；`false` = 非向量化，仅写 KB 层） |
 
 > 返回：`{ ok, scope, total, succeeded, failed, skipped, results: [{ group, relation, evicted, contentTags, vectorStored, vectorReason?, ftsRemoved?, ftsCleanupFailed?, ftsCleanupReason?, wikiSynced?, wikiFile?, wikiReason?, skipped?, skipReason? }], vectorStored, hints? }`
-> - `results[].vectorStored`（逐条）：该条**主内容向量（`ki-search`）是否成功写入**（成功即可被 `ki_search` 召回；部分自定义 tag 失败仍为 `true`，配合 `vectorReason` 感知不完整）
+> - `results[].vectorStored`（逐条）：该条**内容向量是否成功写入**（成功即可被 `ki_search` 召回；配合 `vectorReason` 感知不完整）
 > - `vectorStored`（顶层）：**所有需向量化的条目全部完整写入成功**才为 `true`；任一条失败（含部分 tag 失败）即为 `false`。⚠️ 注意：顶层与逐条粒度不同——顶层 `false` 不代表每条都失败，需结合 `results[].vectorStored`/`vectorReason` 定位
 > - `results[].ftsRemoved` / `results[].ftsCleanupFailed` / `results[].ftsCleanupReason`（可选）：该条从「只写全文索引」切到向量化时清掉的旧全文索引条数 / 清理失败条数 / 失败原因，语义与单条模式同名字段一致
 > - `hints`（可选）：Group 路径解析提示（自动补全 / 多候选歧义 / 未匹配），供调用方感知路径是否精确命中
@@ -1480,7 +1487,7 @@ stdio 模式无需任何参数，启动后通过 JSON-RPC 协议与 AI Agent 通
 |------|------|------|--------|------|
 | `scope` | string | 否 | `default` | 项目隔离标识（省略则用 default；strict 模式下必须传且须在白名单内） |
 | `text` | string | 是 | — | 待向量化文本 |
-| `tags` | string | 否 | `ki-search` | 逗号分隔 tags |
+| `tags` | string | 否 | 无 | 逗号分隔 tags（不传则不打标） |
 
 #### `ki_bulk_store`
 
@@ -1786,9 +1793,9 @@ ki restore <scope> --rebuild-vector --tags <t1,t2>    # 重建打标：为重建
 | `--list` | 列出可用备份（显式 flag；无操作参数时默认同样列出） |
 | `--from-snapshot` | 从 tar.gz 快照覆盖还原（破坏性操作，需 `--yes` 确认） |
 | `--timestamp <ts>` | 指定快照 timestamp（可选，默认使用最新） |
-| `--rebuild-vector` | 还原后（或独立）从已还原 KB 重建向量：内容(ki-search) + 关系(ki-relation) + 路径(ki-path)。与 `ki import` **同构**：读取 KB 原文后执行同一套清洗（`clean.rules`/hooks）与切分（取 `group-index.source` 记录的 `chunkSize`/`chunkOverlap`），按 **chunk 级**写入，docId 与 import 一致、幂等可重跑 |
+| `--rebuild-vector` | 还原后（或独立）从已还原 KB 重建**内容向量**（辅助向量已取消）。与 `ki import` **同构**：读取 KB 原文后执行同一套清洗（`clean.rules`/hooks）与切分（取 `group-index.source` 记录的 `chunkSize`/`chunkOverlap`），按 **chunk 级**写入，docId 与 import 一致、幂等可重跑 |
 | `--group <path>` | 重建过滤（需配合 `--rebuild-vector`）：仅重建指定 Group 子树的向量，幂等覆盖匹配子集、**不清空其他向量**；不带本参数与 `--tags` 时为全量重建（清空+重建）。限制：局部重建不会清理子树内已删除/变更条目的旧向量（不执行删除），内容发生变化的 Group 建议使用全量重建 |
-| `--tags <t1,t2>` | 重建打标（需配合 `--rebuild-vector`）：逗号分隔，为重建范围内文档附加自定义标签，与已有 `relation.tags` 合并去重（只增不减），并为每个标签生成内容向量；跨命令累积（先 `--tags a` 再 `--tags b` = a∪b），删标签走 `sync-relation`。仅传 `--tags`（不传 `--group`）时范围为全 scope：全部条目幂等刷写（不清空，成本同全量重建）；`--tags` 值缺失/空/全为保留标签（ki-search/ki-relation/ki-path）时拒绝执行，避免误降级为全量清空重建 |
+| `--tags <t1,t2>` | 重建打标（需配合 `--rebuild-vector`）：逗号分隔，为重建范围内文档附加自定义标签，与已有 `relation.tags` 合并去重（只增不减）。仅传 `--tags`（不传 `--group`）时范围为全 scope：全部条目幂等刷写（不清空，成本同全量重建）；`--tags` 值缺失或解析后为空时拒绝执行，避免误降级为全量清空重建 |
 | `--backup-dir <dir>` | 指定备份根目录（默认用配置 backupDir） |
 | `--yes` | 跳过交互确认 |
 

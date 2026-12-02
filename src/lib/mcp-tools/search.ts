@@ -34,6 +34,12 @@ export function registerSearchTool(server: McpServer, opts?: { readOnly?: boolea
       ranking: z.enum(['semantic-similarity', 'semantic-fts-dominant', 'semantic-fts-boost', 'weighted', 'dynamic-ratio', 'semantic-first', 'calibrated-semantic', 'calibrated-adaptive']).optional().describe('多库（视图）排序算法，默认 semantic-similarity（绝对相似度 + 字面加成）。semantic-fts-dominant=字面线性主导、semantic-fts-boost=字面强命中跳级，均为对比用，验证后会收敛为一个'),
     },
     async (args) => {
+      /**
+       * 计时起点（REQ-20261202-002 R3）：`withTimeout` 抛出的超时、以及进 `executeSearch`
+       * 之前就失败的情况都不带 `durationMs` —— 前端只能改用自己计时，并在文案里标「含网络」。
+       * 这里兜一层，让「工具超时」也带一个真实的服务端侧耗时。
+       */
+      const startedAt = performance.now();
       try {
         const result = await withTimeout(
           executeSearch({
@@ -84,11 +90,35 @@ export function registerSearchTool(server: McpServer, opts?: { readOnly?: boolea
           content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
         };
       } catch (err) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: (err as Error).message }],
-        };
+        return searchToolFailurePayload(err as Error & { code?: string }, startedAt);
       }
     }
   );
+}
+
+/**
+ * 组装 `ki_search` 异常出口的返回体（REQ-20261202-002 B1）。
+ *
+ * 抽成独立函数是为了能直测：zod 参数校验失败会在**进入 handler 之前**被 SDK 拒绝
+ * （`MCP error -32602`），根本走不到 catch —— 想验证"catch 回 JSON"只能直接调它。
+ *
+ * ★ 必须回 JSON：Web 端 `callOnce` 只尝试 `JSON.parse`，解析失败就把字符串原样当结果，
+ *   于是 `res.results` 是 undefined，页面显示「未找到相关内容 / 0 条结果」。
+ *   **工具超时会被伪装成「库里没有内容」**，用户只会反复换关键词重试。
+ * ★ `durationMs` 也带上：超时到 60s 才失败，这个数字是用户唯一的诊断依据。
+ */
+export function searchToolFailurePayload(
+  err: Error & { code?: string },
+  startedAt: number,
+): { isError: true; content: { type: 'text'; text: string }[] } {
+  const payload = {
+    ok: false,
+    error: err.message,
+    ...(err.code ? { code: err.code } : {}),
+    durationMs: Math.max(1, Math.round(performance.now() - startedAt)),
+  };
+  return {
+    isError: true,
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+  };
 }

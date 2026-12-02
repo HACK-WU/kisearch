@@ -20,6 +20,7 @@ import { highlightMatch, makeSearchSnippet } from '@/lib/searchText';
 import { dedupeSearchHistory, removeSearchHistoryEntry, upsertSearchHistory } from '@/lib/searchHistory';
 import { cleanSearchUrl } from '@/lib/searchUrlCleanup';
 import { readDocHighlight, writeDocHighlight } from '@/lib/searchPrefs';
+import { searchDurationLabel } from '@/lib/searchDuration';
 import { decideDocHighlight } from '@/lib/searchHighlight';
 import {
   isSearchLimitOutOfRange,
@@ -190,6 +191,39 @@ export function SearchPage(): JSX.Element {
    */
   const [docHighlight, setDocHighlight] = useState<boolean>(() => readDocHighlight());
   const [total, setTotal] = useState(0);
+  /**
+   * 本次检索耗时（REQ-20261202-002）：服务端纯后端耗时优先，取不到时用前端计时兜底。
+   * ★ 两个 state 分开存而不是合成一个数字：兜底值含网络往返，口径不同，
+   *   展示时要标出来（见 `lib/searchDuration.ts`），否则会拿含网络的时间冒充后端耗时。
+   */
+  const [durationServerMs, setDurationServerMs] = useState<number | null>(null);
+  const [durationFallbackMs, setDurationFallbackMs] = useState<number | null>(null);
+  /**
+   * ★ 必须单独记「数字属于哪一次检索」，不能直接用 `loading` 当判据：
+   *   `setDurationServerMs()` 与 `finally` 里的 `setLoading(false)` 在 React 18 自动批处理下
+   *   **合并成一次 render**，此时读到的 `loading` 仍是**上一轮**的 `true` ——
+   *   结果是「耗时永远不显示」，而单测（纯函数）发现不了这个时序问题。
+   *   用「已落地轮次」与「当前轮次」比较，才不依赖渲染时序。
+   */
+  const [durationTick, setDurationTick] = useState(0);
+  const [settledTick, setSettledTick] = useState(-1);
+  /**
+   * 轮次号的**同步**计数器。
+   *
+   * ★ 不能写 `const thisTick = durationTick + 1`：`durationTick` 是渲染时捕获的快照，
+   *   同一渲染周期内 `run()` 被调用两次（用户快速双击，此时按钮还没 disabled）会算出
+   *   **同一个**轮次号，两次请求落地都标记成同一轮 → 先到的耗时配上后到的结果。
+   *   ref 同步递增不会，两次必然拿到不同号。
+   */
+  const durationTickRef = useRef(0);
+  const durationLabel = useMemo(
+    () => searchDurationLabel({
+      serverDurationMs: durationServerMs,
+      fallbackDurationMs: durationFallbackMs,
+      settled: settledTick === durationTick,
+    }),
+    [durationServerMs, durationFallbackMs, durationTick, settledTick],
+  );
   const [error, setError] = useState<string | null>(null);
   /** 错误码（如 VECTOR_DIMENSION_MISMATCH）：与导入页共用同一判定口径，不再靠错误串猜 */
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -281,6 +315,14 @@ export function SearchPage(): JSX.Element {
     setErrorCode(null);
     setDegradeReason(null);
     setSkippedScopes([]);
+    // 耗时也必须清：否则切库后旧库的「耗时 X」会跟着新库的空态一起显示
+    setDurationServerMs(null);
+    setDurationFallbackMs(null);
+    setSettledTick(-1);
+    // 同时推进轮次：切库前那个在途请求回来时，settledTick 会与新的 durationTick 不符而被丢弃，
+    // 否则它的耗时会挂到新库的空态上（结果本身已由 activeScopeRef 拦掉，耗时不能漏网）
+    durationTickRef.current += 1;
+    setDurationTick(durationTickRef.current);
     setViewing(null);
     setHistory([]);
     setForwardHistory([]);
@@ -401,6 +443,17 @@ export function SearchPage(): JSX.Element {
     setSkippedScopes([]);
     setSearchedScopes([]);
     setMatchedByScope([]);
+    setDurationServerMs(null);
+    setDurationFallbackMs(null);
+    // 开始新一轮：把上一轮的落地标记作废，避免旧耗时跟着新结果一起显示
+    const thisTick = durationTickRef.current + 1;
+    durationTickRef.current = thisTick;
+    setDurationTick(thisTick);
+    // 前端兜底计时：只在服务端没回执时用到（超时 / 断网），口径含网络往返
+    const startedAt = performance.now();
+    const recordFallback = (): void => {
+      setDurationFallbackMs(Math.max(1, Math.round(performance.now() - startedAt)));
+    };
     try {
       /**
        * Tag 过滤语义：选中具体 tag 时精确过滤，"全部"时**不传 tags**（= 不过滤）。
@@ -426,8 +479,14 @@ export function SearchPage(): JSX.Element {
         const errMsg = (res as Record<string, unknown>).error as string | undefined;
         setError(errMsg ?? '搜索服务暂不可用');
         setErrorCode((res.code as string | undefined) ?? null);
+        // 失败也带耗时（REQ-20261202-002 R3）：服务端跑完了才有数字，没给就走兜底
+        setDurationServerMs(typeof res.durationMs === 'number' ? res.durationMs : null);
+        if (typeof res.durationMs !== 'number') recordFallback();
         return;
       }
+      setDurationServerMs(typeof res.durationMs === 'number' ? res.durationMs : null);
+      // 老版本服务端不下发 durationMs：改用前端计时，并在文案里标明「含网络」的口径差异
+      if (typeof res.durationMs !== 'number') recordFallback();
       const hits = (res.results ?? []) as Result[];
       setResults(hits);
       setTotal(hits.length);
@@ -460,9 +519,15 @@ export function SearchPage(): JSX.Element {
       setSearchedScopes(Array.isArray(res.scopes) ? res.scopes : []);
       setMatchedByScope(Array.isArray(res.matchedByScope) ? res.matchedByScope : []);
     } catch (e) {
-      if (activeScopeRef.current === searchScope) setError((e as Error).message);
+      if (activeScopeRef.current === searchScope) {
+        setError((e as Error).message);
+        // 请求本身失败（工具超时 / 网络断开）：服务端可能从未回执，只能用前端计时
+        recordFallback();
+      }
     } finally {
       setLoading(false);
+      // 标记「本轮耗时已落地」，与渲染时序无关（见 durationTick 的注释）
+      if (activeScopeRef.current === searchScope) setSettledTick(thisTick);
     }
   };
 
@@ -736,8 +801,9 @@ export function SearchPage(): JSX.Element {
         {historyStorageWarning && <div className="ki-form-hint" role="status">{historyStorageWarning}</div>}
       </form>
 
-      {/* 空状态引导 */}
-      {!loading && results === null && (
+      {/* 空状态引导。`!error` 必须有：失败时上面已经有「搜索失败」块，
+          两者并存会让读者以为"刚打开还没搜"（REQ-20261202-002 B2）。 */}
+      {!loading && results === null && !error && (
         <div className="ki-empty" style={{ padding: 56 }}>
           <div>
             <div style={{ fontSize: 32, marginBottom: 8 }}>⌕</div>
@@ -759,6 +825,12 @@ export function SearchPage(): JSX.Element {
             <div>
               <h3>搜索失败</h3>
               <p>{error}</p>
+              {/* 失败也显示耗时（R3）：慢查询失败时，这个数字是唯一的诊断依据 */}
+              {durationLabel.text && (
+                <p className="ki-cell-sub" style={{ marginTop: 4 }}>
+                  {durationLabel.text}
+                </p>
+              )}
               {dimensionMismatch && (
                 <p style={{ color: '#d4380d' }}>
                   scope「{scope}」的旧向量集合维度与当前 embedding 配置不一致，语义检索不可用。
@@ -827,6 +899,7 @@ export function SearchPage(): JSX.Element {
                 {!loading && searchedScopes.length > 1
                   ? ` · 覆盖 ${matchedByScope.length}/${searchedScopes.length} 个库`
                   : ''}
+                {durationLabel.text ? ` · ${durationLabel.text}` : ''}
               </span>
             </div>
             {results.length === 0 && !loading ? (

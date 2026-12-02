@@ -10,7 +10,7 @@
 
 | 工具 | 作用 | 关键参数 |
 |---|---|---|
-| `ki_search` | 语义检索（hybrid / fulltext）。默认不返回项目规则：`include_rules` 默认 `false`，本会话首次调用请显式设 `true`；同一知识库距上次任一工具调用超过 10 分钟时服务端会自动返回一次 | `query`（必填）、`limit`（默认 10，总条数上限）、`tags`（不传=搜全部）、`mode`、`threshold`、`timeout`、`include_original`、`include_rules` |
+| `ki_search` | 语义检索（hybrid / fulltext）。默认不返回项目规则：`include_rules` 默认 `false`，本会话首次调用请显式设 `true`；同一知识库距上次任一工具调用超过 10 分钟时服务端会自动返回一次。响应顶层带 `durationMs`（纯后端耗时 ms，成功/0 命中/失败都返回；失败时也回 JSON 而非纯文本，客户端可据此区分「没搜到」与「执行失败」） | `query`（必填）、`limit`（默认 10，总条数上限）、`tags`（不传=搜全部）、`mode`、`threshold`、`timeout`、`include_original`、`include_rules` |
 | `ki_group_list` | Group 树 + Relations，支持 hot/warm/cold/emerging/full 分区与向量兜底 | `groups`（单数别名 `group`）、`subtree`、`mode`（默认 hot）、`hot_count`、`depth`、`auto_fallback` |
 | `ki_get_module_info` | 读取本地 KB 原文；同 Group 批量 ≤10 条；超长文档可分段读取。**返回体带 `images[]` 清单**（正文引用了哪些图、各自能不能取） | `group`（必填）、`relation` 或 `relations[]`（二选一）、`start_line` / `start_char` / `max_chars`（可选，分段读取；不传 = 全文） |
 | `ki_scope_list` | 列出所有 scope 及 KB/向量状态；精确读整篇走「本工具 → `ki_group_list` → `ki_get_module_info`」，只有模糊描述时用 `ki_search`。每条含 `wikiSync { enabled, writableDir, writableFrom, rejectReason? }`（`enabled:true` + `writableDir:null` = 配了但写不进去，如未配置 `wikiSync.sourceDir`）。视图定义读取失败时响应带 `viewsWarning`（此时 `views` 缺省 ≠ 没有视图） | — |
