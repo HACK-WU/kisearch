@@ -38,4 +38,11 @@ export interface ChatCodeRootsResult {
 export interface ChatToolRunContext {
   readonly codeRoots?: readonly ChatCodeRoot[];
   readonly signal?: AbortSignal;
+  /**
+   * 当前 Token 的授权 scope 集合（`null` = 鉴权未启用，全放行）。
+   *
+   * 只有写工具消费（`member` 的授权校验，见 `chat/write-target.ts`）；
+   * 源码只读工具忽略本字段。缺省 = 不校验，兼容直接调用 `entry.run()` 的单测。
+   */
+  readonly authScopes?: readonly string[] | null;
 }

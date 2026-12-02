@@ -115,6 +115,15 @@ export interface ToolLoopInput {
   /** 当前 principal 能力；缺省 = 不按能力过滤（兼容旧调用方/测试） */
   capabilities?: ReadonlySet<Capability>;
   /**
+   * 当前 Token 的授权 scope 集合（`null` = 鉴权未启用，全放行）。
+   *
+   * ★ 仅写工具消费（`ki_sync_relation` 等的 `member` 参数）：会话 scope 是视图时，
+   *   模型可以指定 `member` 落到某个成员库 —— 必须按这份授权集合校验，
+   *   否则它会变成绕过视图成员授权的**写入**通道。
+   *   读工具不需要它：读侧早已在 `scope-access.ts` 统一判定。
+   */
+  authScopes?: readonly string[] | null;
+  /**
    * 覆盖本次循环的**轮次上限**（REQ-20261113-001 · S-01）。
    *
    * 缺省 `undefined` ⇒ 沿用 `runtime.maxToolRounds`（对话链路恒 `Infinity`）
@@ -1084,7 +1093,12 @@ async function* toolLoopPath(
       let runError: string | null = null;
       try {
         result = await awaitWithAbort(
-          () => entry.run(input.scope, parsed!, { codeRoots: codeRoots.roots, signal: input.signal }),
+          () => entry.run(input.scope, parsed!, {
+            codeRoots: codeRoots.roots,
+            signal: input.signal,
+            // 写工具的 `member` 授权校验用；读工具忽略本字段
+            authScopes: input.authScopes,
+          }),
           input.signal,
         );
       } catch (err) {

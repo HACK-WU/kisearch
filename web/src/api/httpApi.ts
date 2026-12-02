@@ -1001,6 +1001,11 @@ export interface DataSourceResultView {
   modified?: { group: string; relation: string }[];
   modifiedTotal?: number;
   modifiedTruncated?: boolean;
+  /**
+   * 本次同步的失败错误码（仅 failed 态写入；旧快照/旧 daemon 缺省）。
+   * 缺省时页面回退扫描 `warnings[]` 里形如错误码的条目。
+   */
+  errorCode?: string;
 }
 
 export interface DataSourceGitSyncView {

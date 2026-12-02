@@ -36,6 +36,13 @@ import { PAGE_MIN_CHARS, PAGE_MAX_CHARS } from '../../get-module-info.js';
 import { getModuleInfoByScope } from '../get-module-info-view.js';
 import { tagListByScope } from '../tag-list-view.js';
 import { isViewRequest, resolveScopeTargets } from '../scope-view.js';
+import {
+  resolveChatWriteTarget,
+  writeTargetRejection,
+  withWriteTarget,
+  type ChatWriteTarget,
+} from './write-target.js';
+import { hasDraft } from '../relation-edit-draft.js';
 import { executeScopeList } from '../../scope.js';
 import { executeGroupCreate } from '../group-create.js';
 import { executeGroupDelete } from '../group-delete.js';
@@ -260,6 +267,54 @@ async function submitScoped<T>(toolName: string, scope: string, fn: () => Promis
 /** 无 scope 参数的枚举工具：直接执行（不排队，与 MCP HTTP 层只读口径一致） */
 async function runDirect<T>(fn: () => Promise<T>): Promise<T> {
   return fn();
+}
+
+/**
+ * 写工具入口：先把「视图 → 真实知识库」解析掉，再排队执行。
+ *
+ * ═══ 为什么必须在这里解析（不能交给底层）═══
+ * 会话 scope 由 daemon 注入，用户可以把顶栏切到**视图**；而写锁内的
+ * `assertNotScopeView` 会直接抛 `VIEW_NOT_WRITABLE`（`scope-policy.ts:306`）。
+ * 模型又拿不到 `scope` 参数（N23 结构性剥离），旧代码在视图会话里必然失败，
+ * 且错误文案是给 CLI 的（`ki sync-relation --scope <库>`），对话模型无从执行。
+ *
+ * ═══ 语义（详见 `write-target.ts`）═══
+ * · 非视图：`scope` 原样透传，行为与改造前**逐字节一致**（含排队 key）；
+ * · 视图 + member：校验成员后落到该库，结果补 `view` / `member` 回显；
+ * · 视图 + 单成员：自动采用（无歧义）；
+ * · 视图 + 多成员 + 未指定：返回候选清单（含只读标记），不猜、不静默选一个。
+ *
+ * ★ 排队 key 用**解析后的真实库**：视图会话的两次写入若落到不同成员库，
+ *   本就不该互相串行；用视图名会让它们错误地排队同一把锁，
+ *   而各成员库自身的并发正确性由 `withScopeWriteLock` 保证。
+ *
+ * @param probeDraft 仅 `ki_edit_relation` 的 view/finish/cancel 用：按草稿文件
+ *   反查真实库，避免模型忘记在后续轮次重复 `member`。
+ * @param ctx 运行期上下文：`authScopes` 用于校验 `member` 是否被授权
+ *   （会话 scope 是视图时，模型能指定成员库 —— 不校验就是一条写入越权通道）。
+ */
+async function submitWriteTool<T>(
+  toolName: string,
+  scope: string,
+  member: string | undefined,
+  fn: (target: string) => Promise<T>,
+  probeDraft?: (member: string) => boolean,
+  ctx?: ChatToolRunContext,
+): Promise<T | Record<string, unknown>> {
+  const target: ChatWriteTarget = resolveChatWriteTarget(
+    scope,
+    member,
+    {
+      ...(probeDraft ? { probeDraft } : {}),
+      ...(ctx?.authScopes !== undefined ? { authScopes: ctx.authScopes } : {}),
+    },
+  );
+  if (target.kind !== 'single') {
+    // 不排队：没有真实库可写，排队只会白等一把锁
+    return writeTargetRejection(target);
+  }
+  const result = await submitScoped(toolName, target.scope, () => fn(target.scope));
+  return withWriteTarget(result, target);
 }
 
 // ─── 展示摘要（大字段不进摘要）────────────────────────────────────────
@@ -708,12 +763,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_store',
-        description: '存储一段文本到当前会话知识库的向量索引（用户要求记录某条知识/笔记时使用）。',
+        description: '存储一段文本到当前会话知识库的向量索引（用户要求记录某条知识/笔记时使用）。'
+          + '当前是视图时需用 member 指定目标知识库。',
         parameters: {
           type: 'object',
           properties: {
             text: { type: 'string', description: '待存储的文本内容' },
             tags: { type: 'string', description: '逗号分隔的标签（不传则无标签）' },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
           },
           required: ['text'],
         },
@@ -722,13 +779,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
     specs: [
       { key: 'text', type: 'string', required: true },
       { key: 'tags', type: 'string' },
+      { key: 'member', type: 'string' },
     ],
-    run: (scope, a) => submitScoped('ki_store', scope, () =>
+    run: (scope, a, ctx) => submitWriteTool('ki_store', scope, a.member as string | undefined, (target) =>
       withTimeout(
-        executeStore({ scope, text: a.text as string, tags: a.tags as string | undefined }),
+        executeStore({ scope: target, text: a.text as string, tags: a.tags as string | undefined }),
         TOOL_TIMEOUT.WRITE,
         'ki_store',
-      )),
+      ), undefined, ctx),
   }),
   makeEntry({
     name: 'ki_bulk_store',
@@ -737,21 +795,28 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_bulk_store',
-        description: '从本地 JSON 文件批量导入文本到向量索引（仅在用户明确给出文件路径时使用）。',
+        description: '从本地 JSON 文件批量导入文本到向量索引（仅在用户明确给出文件路径时使用）。'
+          + '当前是视图时需用 member 指定目标知识库。',
         parameters: {
           type: 'object',
-          properties: { input: { type: 'string', description: '批量数据 JSON 文件路径' } },
+          properties: {
+            input: { type: 'string', description: '批量数据 JSON 文件路径' },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
+          },
           required: ['input'],
         },
       },
     },
-    specs: [{ key: 'input', type: 'string', required: true }],
-    run: (scope, a) => submitScoped('ki_bulk_store', scope, () =>
+    specs: [
+      { key: 'input', type: 'string', required: true },
+      { key: 'member', type: 'string' },
+    ],
+    run: (scope, a, ctx) => submitWriteTool('ki_bulk_store', scope, a.member as string | undefined, (target) =>
       withTimeout(
-        executeBulkStore({ scope, inputFile: a.input as string }),
+        executeBulkStore({ scope: target, inputFile: a.input as string }),
         TOOL_TIMEOUT.BULK,
         'ki_bulk_store',
-      )),
+      ), undefined, ctx),
   }),
   makeEntry({
     name: 'ki_sync_relation',
@@ -760,7 +825,8 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_sync_relation',
-        description: '写入/更新一条 Relation（文档）及其本地 KB Markdown 内容到当前会话知识库（自动补建 Group 树）。小文档直接用本工具提交完整正文。',
+        description: '写入/更新一条 Relation（文档）及其本地 KB Markdown 内容到当前会话知识库（自动补建 Group 树）。小文档直接用本工具提交完整正文。'
+          + '当前是视图时需用 member 指定成员库（成员清单见错误提示或 ki_scope_list）。',
         parameters: {
           type: 'object',
           properties: {
@@ -769,6 +835,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
             module_info: { type: 'string', description: '该文档的完整 Markdown 内容' },
             vector: { type: 'boolean', description: '是否写入语义向量层（默认 true；false=仅全文索引，不调 embedding）' },
             tags: { type: 'string', description: '自定义标签（逗号分隔，叠加在默认之上）' },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
           },
           required: ['group', 'relation', 'module_info'],
         },
@@ -780,11 +847,12 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       { key: 'module_info', type: 'string', required: true },
       { key: 'vector', type: 'boolean', default: true },
       { key: 'tags', type: 'string' },
+      { key: 'member', type: 'string' },
     ],
-    run: (scope, a) => submitScoped('ki_sync_relation', scope, () =>
+    run: (scope, a, ctx) => submitWriteTool('ki_sync_relation', scope, a.member as string | undefined, (target) =>
       withTimeout(
         executeSyncRelation({
-          scope,
+          scope: target,
           group: a.group as string,
           relation: a.relation as string,
           moduleInfo: a.module_info as string,
@@ -793,7 +861,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         }),
         TOOL_TIMEOUT.WRITE,
         'ki_sync_relation',
-      )),
+      ), undefined, ctx),
   }),
   makeEntry({
     name: 'ki_bulk_sync_relation',
@@ -802,7 +870,8 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_bulk_sync_relation',
-        description: '批量写入/更新多条 Relation + 本地 KB（单次 ≤50 条，一次 embedding，比逐条 ki_sync_relation 快）。同时写入多条文档时优先使用。',
+        description: '批量写入/更新多条 Relation + 本地 KB（单次 ≤50 条，一次 embedding，比逐条 ki_sync_relation 快）。同时写入多条文档时优先使用。'
+          + '当前是视图时需用 member 指定目标成员库（一批只能写同一个库）。',
         parameters: {
           type: 'object',
           properties: {
@@ -822,6 +891,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
               },
             },
             vector: { type: 'boolean', description: '是否写入语义向量层（默认 true）' },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
           },
           required: ['items'],
         },
@@ -837,16 +907,17 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         itemRequired: ['group', 'relation', 'module_info'],
       },
       { key: 'vector', type: 'boolean', default: true },
+      { key: 'member', type: 'string' },
     ],
     describe: (args: ChatToolArgs): ChatToolDescribe => {
       // 批量条目只给**条数**，正文逐条不进摘要（`items` 在 EXCLUDED_ARG_KEYS 里）
       const count = Array.isArray(args.items) ? (args.items as unknown[]).length : 0;
       return { args: { items: count, ...(args.vector !== undefined ? { vector: args.vector as boolean } : {}) } };
     },
-    run: (scope, a) => submitScoped('ki_bulk_sync_relation', scope, () =>
+    run: (scope, a, ctx) => submitWriteTool('ki_bulk_sync_relation', scope, a.member as string | undefined, (target) =>
       withTimeout(
         executeBulkSyncRelation({
-          scope,
+          scope: target,
           // BulkSyncItem 用 snake 键（与 MCP zod schema 对齐）
           items: (a.items as Array<Record<string, string>>).map((it) => ({
             group: it.group,
@@ -858,7 +929,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         }),
         TOOL_TIMEOUT.BULK,
         'ki_bulk_sync_relation',
-      )),
+      ), undefined, ctx),
   }),
   makeEntry({
     name: 'ki_edit_relation',
@@ -871,6 +942,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
           '局部修改已有的大 Relation：edit 可多轮、每轮同时修改多个不重叠行区间（行号从 1 开始且包含 end_line）；view 查看草稿/发布状态；finish 提交终稿并更新索引；cancel 放弃草稿。',
           '注意：finish 是异步的——返回 queued 后必须用 view 轮询到 published/failed；finish 会覆盖写回该 Relation 的源文件。',
           '小 Relation 建议直接用 ki_sync_relation 提交完整正文。',
+          '当前是视图时首次 edit 需用 member 指定成员库；后续 view/finish/cancel 会按草稿自动定位，忘了传也能继续。',
         ].join(' '),
         parameters: {
           type: 'object',
@@ -896,6 +968,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
             request_id: { type: 'string', description: 'finish 必填：幂等请求 ID，重试沿用' },
             start_line: { type: 'integer', description: 'view 可选：查看草稿起始行' },
             end_line: { type: 'integer', description: 'view 可选：查看草稿结束行（含）' },
+            member: { type: 'string', description: '视图会话里指定文档所在的知识库（必须是当前视图的成员）；多成员视图首次 edit 必填，其余动作可留空' },
           },
           required: ['action'],
         },
@@ -916,30 +989,52 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       { key: 'request_id', type: 'string' },
       { key: 'start_line', type: 'int', min: 1 },
       { key: 'end_line', type: 'int', min: 1 },
+      { key: 'member', type: 'string' },
     ],
-    run: (scope, a) => submitScoped('ki_edit_relation', scope, () =>
-      withTimeout(
-        executeEditRelation({
-          action: a.action as 'edit' | 'view' | 'finish' | 'cancel',
-          scope,
-          group: a.group as string | undefined,
-          relation: a.relation as string | undefined,
-          editId: a.edit_id as string | undefined,
-          expectedRevision: a.expected_revision as string | undefined,
-          edits: a.edits !== undefined
-            ? (a.edits as Array<Record<string, unknown>>).map((e) => ({
-                start_line: Number(e.start_line),
-                end_line: Number(e.end_line),
-                new_text: String(e.new_text ?? ''),
-              }))
-            : undefined,
-          requestId: a.request_id as string | undefined,
-          startLine: a.start_line as number | undefined,
-          endLine: a.end_line as number | undefined,
-        }),
-        a.action === 'cancel' ? TOOL_TIMEOUT.BULK : TOOL_TIMEOUT.WRITE,
+    run: (scope, a, ctx) => {
+      const editId = a.edit_id as string | undefined;
+      /*
+       * view / finish / cancel 只带 edit_id：草稿落在**成员库**的 `.relation-edits/` 下，
+       * 按成员逐个试读即可反查真实库 —— 纯只读探测，不创建任何东西。
+       * ★ 必须用 `hasDraft` 而不是只 stat 活动路径：发布完成/取消后草稿归档到
+       *   `.relation-edits/archive/`，只看活动路径会把「已发布」判成「草稿不存在」，
+       *   导致 finish 之后的轮询（最常见的就是这条）直接失败。
+       * `edit` 不探测：它要么带 edit_id（沿用上面），要么按 group+relation 新建草稿，
+       * 而「探测文档在哪个库」会误判（多库同名文档无法区分），必须由 member 显式指定。
+       */
+      const probeDraft = a.action !== 'edit' && editId
+        ? (m: string): boolean => hasDraft(m, editId)
+        : undefined;
+      return submitWriteTool(
         'ki_edit_relation',
-      )),
+        scope,
+        a.member as string | undefined,
+        (target) => withTimeout(
+          executeEditRelation({
+            action: a.action as 'edit' | 'view' | 'finish' | 'cancel',
+            scope: target,
+            group: a.group as string | undefined,
+            relation: a.relation as string | undefined,
+            editId,
+            expectedRevision: a.expected_revision as string | undefined,
+            edits: a.edits !== undefined
+              ? (a.edits as Array<Record<string, unknown>>).map((e) => ({
+                  start_line: Number(e.start_line),
+                  end_line: Number(e.end_line),
+                  new_text: String(e.new_text ?? ''),
+                }))
+              : undefined,
+            requestId: a.request_id as string | undefined,
+            startLine: a.start_line as number | undefined,
+            endLine: a.end_line as number | undefined,
+          }),
+          a.action === 'cancel' ? TOOL_TIMEOUT.BULK : TOOL_TIMEOUT.WRITE,
+          'ki_edit_relation',
+        ),
+        probeDraft,
+        ctx,
+      );
+    },
   }),
   makeEntry({
     name: 'ki_group_create',
@@ -948,11 +1043,13 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_group_create',
-        description: '在当前会话知识库的 Group 树中创建单个节点（父级必须已存在；scope 不存在则自动创建并返回 createdScope）。',
+        description: '在当前会话知识库的 Group 树中创建单个节点（父级必须已存在；scope 不存在则自动创建并返回 createdScope）。'
+          + '当前是视图时需用 member 指定目标知识库。',
         parameters: {
           type: 'object',
           properties: {
             path: { type: 'string', description: '组路径，如 "工具库/Redis"' },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
           },
           required: ['path'],
         },
@@ -960,13 +1057,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
     },
     specs: [
       { key: 'path', type: 'string', required: true },
+      { key: 'member', type: 'string' },
     ],
-    run: (scope, a) => submitScoped('ki_group_create', scope, () =>
+    run: (scope, a, ctx) => submitWriteTool('ki_group_create', scope, a.member as string | undefined, (target) =>
       withTimeout(
-        executeGroupCreate({ scope, path: a.path as string }),
+        executeGroupCreate({ scope: target, path: a.path as string }),
         TOOL_TIMEOUT.WRITE,
         'ki_group_create',
-      )),
+      ), undefined, ctx),
   }),
 
   // ── 删除 2（默认关闭；配置层显式开启后才暴露给模型）────────────
@@ -977,12 +1075,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_delete_relation',
-        description: '删除当前会话知识库中的一条 Relation 及其关联数据（relations-cache + 本地 KB + wiki 文件 + 向量）。仅当用户明确要求删除时使用。',
+        description: '删除当前会话知识库中的一条 Relation 及其关联数据（relations-cache + 本地 KB + wiki 文件 + 向量）。仅当用户明确要求删除时使用。'
+          + '当前是视图时需用 member 指定文档所在的知识库。',
         parameters: {
           type: 'object',
           properties: {
             group: { type: 'string', description: 'Group 路径（支持模糊匹配）' },
             relation: { type: 'string', description: 'Relation 名称（精确匹配）' },
+            member: { type: 'string', description: '视图会话里指定文档所在的知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
           },
           required: ['group', 'relation'],
         },
@@ -991,13 +1091,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
     specs: [
       { key: 'group', type: 'string', required: true },
       { key: 'relation', type: 'string', required: true },
+      { key: 'member', type: 'string' },
     ],
-    run: (scope, a) => submitScoped('ki_delete_relation', scope, () =>
+    run: (scope, a, ctx) => submitWriteTool('ki_delete_relation', scope, a.member as string | undefined, (target) =>
       withTimeout(
-        executeDeleteRelation({ scope, group: a.group as string, relation: a.relation as string }),
+        executeDeleteRelation({ scope: target, group: a.group as string, relation: a.relation as string }),
         TOOL_TIMEOUT.WRITE,
         'ki_delete_relation',
-      )),
+      ), undefined, ctx),
   }),
   makeEntry({
     name: 'ki_group_delete_empty',
@@ -1006,11 +1107,13 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_group_delete_empty',
-        description: '删除 Group 树中的**空**节点（仅限无子组、无 relation、无本地 KB 的节点；非空会被拒绝并提示用 CLI `ki group delete <path> --yes`）。仅当用户明确要求删除时使用。',
+        description: '删除 Group 树中的**空**节点（仅限无子组、无 relation、无本地 KB 的节点；非空会被拒绝并提示用 CLI `ki group delete <path> --yes`）。仅当用户明确要求删除时使用。'
+          + '当前是视图时需用 member 指定目标知识库。',
         parameters: {
           type: 'object',
           properties: {
             path: { type: 'string', description: '组路径，如 "工具库/Redis"' },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
           },
           required: ['path'],
         },
@@ -1018,13 +1121,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
     },
     specs: [
       { key: 'path', type: 'string', required: true },
+      { key: 'member', type: 'string' },
     ],
-    run: (scope, a) => submitScoped('ki_group_delete_empty', scope, () =>
+    run: (scope, a, ctx) => submitWriteTool('ki_group_delete_empty', scope, a.member as string | undefined, (target) =>
       withTimeout(
-        executeGroupDelete({ scope, path: a.path as string, requireEmpty: true }),
+        executeGroupDelete({ scope: target, path: a.path as string, requireEmpty: true }),
         TOOL_TIMEOUT.WRITE,
         'ki_group_delete_empty',
-      )),
+      ), undefined, ctx),
   }),
   // ── 源码只读 4（REQ-20261127-001）：静态定义，根由 tool-loop 按会话 scope 注入 ──
   ...createChatCodeToolEntries(),

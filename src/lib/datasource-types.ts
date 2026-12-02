@@ -216,6 +216,15 @@ export interface DataSourceResultSnapshot {
   modifiedTruncated?: boolean;
   conflicts: { path: string; relation: string; action: string; unchanged?: boolean }[];
   failures: { path: string; reason: string }[];
+  /**
+   * 本次同步的**失败错误码**（仅 failed 态写入）。
+   *
+   * ★ 为什么单独存一份：错误码此前只藏在 `warnings[]` 的散文条目里
+   *   （`failSync` 把 errCode 塞进 `warning(errCode, errMessage)`），页面要显示
+   *   「错误码」行只能靠正则猜哪条 warning 才是码。失败态把码直接落这里，
+   *   页面与 `ki log` 的判据同一处；旧快照缺省时消费方回退扫 warnings。
+   */
+  errorCode?: string;
 }
 
 export interface DataSourceLastSync {

@@ -18,12 +18,12 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDataSourceDetail, useDataSourceList, useScopeList, useVectorAvailability, useWritableScope } from '@/lib/hooks';
 import { useAuth } from '@/lib/authContext';
 // upstream 侧记录/列表自带 schedule（定时同步），本地侧新增移除接口（removeDataSource）
 import { addRemoteDataSource, getDataSourceDetail, getDocContent, pruneDataSource, removeDataSource, syncDataSource, type DataSourceListRow, type DataSourcePendingItem, type DataSourceRecordView } from '@/api/httpApi';
-import { getTask } from '@/api/tasksApi';
+import { getTask, getTaskLog } from '@/api/tasksApi';
 import { DatasourceEditDialog } from '@/components/DatasourceEditDialog';
 import { describeSchedule, scheduleBadge, scheduleNextLine } from '@/lib/datasourceSchedule';
 // 「已确诊不可用」才算降级：checking / unknown 期间挂「仅全文」会让刷新时闪一遍（2026-11-16）
@@ -34,12 +34,15 @@ import { applyRowOrder, mergeRowOrder } from '@/lib/datasourceOrder';
 import {
   buildDataSourceDetail,
   buildDataSourceListSummary,
+  buildDataSourceLogSection,
   buildDataSourcePendingTree,
   dataSourceStatusView,
   formatSyncDuration,
   resolveDataSourceActiveState,
   type DataSourcePendingTreeNode,
 } from '@/lib/dataSourceDetailModel';
+import type { TaskLogState } from '@/lib/taskDetailModel';
+import { TaskLogSection } from '@/components/TaskLogSection';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { Notice } from '@/components/Notice';
 import { DetailDrawer, DetailSection, DetailStatus } from '@/components/DetailDrawer';
@@ -433,6 +436,41 @@ export function DataSourcePage(): JSX.Element {
     () => buildDataSourcePendingTree(model?.pending.items ?? []),
     [model?.pending.items],
   );
+
+  /**
+   * REQ-20261202-001：上次同步失败时，在详情里直接给「原因与日志」。
+   *
+   * 日志走独立接口 `/api/tasks/:id/log`，不塞进 `/api/datasource/detail`：
+   * 详情接口每 3~15s 轮询一次，日志可达数十 KB，塞进去会拖垮轮询。
+   * 只有在**失败/部分失败且快照带 taskId** 时才请求 —— 成功任务没有待查的事，
+   * 旧快照（无 taskId）请求也只会 400，两种情况都不该发。
+   */
+  const lastSyncForLog = detailQuery.data?.source.lastSync ?? null;
+  const logEnabled = Boolean(
+    lastSyncForLog
+    && (lastSyncForLog.state === 'failed' || lastSyncForLog.state === 'partial')
+    && lastSyncForLog.taskId,
+  );
+  const logQuery = useQuery({
+    // 与任务详情同款：带上 state，失败那一刻要重拉（否则抽屉里永远是打开那一刻的日志）
+    queryKey: ['datasourceLog', scope, lastSyncForLog?.taskId ?? 'none', lastSyncForLog?.state ?? 'none'],
+    queryFn: () => getTaskLog(lastSyncForLog!.taskId!),
+    enabled: logEnabled,
+    staleTime: 0,
+    retry: false,
+  });
+  const logState: TaskLogState = !logEnabled
+    ? { phase: 'idle' }
+    : logQuery.isPending
+      ? { phase: 'loading' }
+      : logQuery.error
+        ? ((logQuery.error as Error & { status?: number }).status === 404
+          ? { phase: 'missing' }
+          : { phase: 'error', message: logQuery.error.message })
+        : logQuery.data
+          ? { phase: 'ready', log: logQuery.data }
+          : { phase: 'idle' };
+  const logSection = buildDataSourceLogSection(lastSyncForLog, logState, scope ?? '');
 
   /** 待删除段常显：无候选时也要给一句说明（否则用户以为功能消失） */
   const pendingEmpty = model ? model.pending.total === 0 && !model.pending.blocked : false;
@@ -1961,6 +1999,11 @@ export function DataSourcePage(): JSX.Element {
                   {availability === undefined && detailQuery.data ? (
                     <Notice tone="warn">当前 daemon 不支持页面同步，请升级并重启。</Notice>
                   ) : null}
+
+                  {/* REQ-20261202-001：失败 / 部分失败时给「原因与日志」。
+                      位置与任务详情同序（提示之后、执行结果之前）；成功任务整区不渲染
+                      —— 判断在 buildDataSourceLogSection 的 visible 里，组件只负责渲染。 */}
+                  <TaskLogSection section={logSection} onRefetch={() => void logQuery.refetch()} />
 
                   {/* ── 执行结果（数据区材质） ── */}
                   <DetailSection

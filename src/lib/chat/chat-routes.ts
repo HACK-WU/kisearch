@@ -266,10 +266,19 @@ function readJsonBody(req: IncomingMessage, maxBytes?: number): Promise<unknown>
 import { isScopeAccessAllowed } from '../scope-access.js';
 import { resolveFindTargets, type SkippedTargetReason } from '../events/find-targets.js';
 
-/** scope 是否在授权集合内（'all' 通配；authScopes=null = 鉴权未启用，全放行） */
+/**
+ * scope 是否可访问（'all' 通配；authScopes=null = 鉴权未启用，全放行）。
+ *
+ * ★ 必须走 `scope-access.ts::isScopeAccessAllowed`，不能只比对名字：
+ *   后者会让「只授权视图名、未授权某些成员」的 Token 通过校验，进而读到/写到
+ *   未授权的成员库 —— 视图就成了绕过成员授权的通道。
+ *   本仓 MCP `tools/call`（`mcp-http.ts:245`）、Web REST（`mcp-http-api.ts:567`）、
+ *   治理页（`governance-scope.ts:102`）、AI 查找（`find-targets.ts:153`）都已是
+ *   这一份实现，本函数此前是**唯一的例外**（2026-12-01 review Q5 修复）。
+ */
 function scopeAllowed(authScopes: string[] | null, scope: string): boolean {
   if (authScopes === null) return true;
-  return authScopes.includes(ALL_SCOPES) || authScopes.includes(scope);
+  return isScopeAccessAllowed(authScopes, scope);
 }
 
 /**
@@ -1957,6 +1966,8 @@ export async function handleConversationMessages(req: IncomingMessage, res: Serv
     skillIds,
     ...(images.length > 0 ? { images } : {}),
     capabilities: ctx.capabilities,
+    // 写工具的 member 授权校验（视图会话可指定成员库）
+    authScopes: ctx.authScopes,
   });
 }
 
@@ -1987,6 +1998,8 @@ export async function handleConversationRegenerate(req: IncomingMessage, res: Se
     userText: lastUser.content,
     mode: 'regenerate',
     capabilities: ctx.capabilities,
+    // 写工具的 member 授权校验（视图会话可指定成员库）
+    authScopes: ctx.authScopes,
   });
 }
 
@@ -2031,6 +2044,8 @@ export async function handleMessageEdit(req: IncomingMessage, res: ServerRespons
     skillIds,
     ...(images !== undefined ? { images } : {}),
     capabilities: ctx.capabilities,
+    // 写工具的 member 授权校验（视图会话可指定成员库）
+    authScopes: ctx.authScopes,
   });
 }
 
@@ -2041,6 +2056,13 @@ interface GenerationSpec {
   config?: KiConfig;
   /** 当前 principal 能力；缺省 = 不过滤（兼容旧调用方/测试） */
   capabilities?: ReadonlySet<Capability>;
+  /**
+   * 当前 Token 的授权 scope 集合（`null` = 鉴权未启用，全放行）。
+   *
+   * ★ 仅用于写工具的 `member` 授权校验：会话 scope 是视图时模型可指定成员库，
+   *   不校验就会变成绕过视图成员授权的写入通道（详见 `chat/write-target.ts`）。
+   */
+  authScopes?: readonly string[] | null;
   convId: string;
   userText: string;
   mode: 'append-user' | 'regenerate' | 'edit';
@@ -2273,6 +2295,7 @@ async function runGeneration(
       ...(forcedSkillIds.length > 0 ? { forcedSkillIds } : {}),
       signal: ac.signal,
       capabilities: spec.capabilities,
+      ...(spec.authScopes !== undefined ? { authScopes: spec.authScopes } : {}),
     });
 
     for await (const ev of events) {

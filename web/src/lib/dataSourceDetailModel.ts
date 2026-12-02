@@ -5,7 +5,8 @@
  * `lastSync` 是数据源自己的快照，字段与任务台账不同。
  */
 import type { DataSourceActiveState, DataSourceLastSyncView, DataSourcePendingItem, DataSourceRecordView, DataSourceSyncState } from '@/api/httpApi';
-import type { DetailItem, DetailRow } from '@/lib/taskDetailModel';
+import type { DetailItem, DetailRow, TaskLogSection, TaskLogState } from '@/lib/taskDetailModel';
+import { cliCommandFor } from '@/lib/taskActions';
 import { describeSchedule } from '@/lib/datasourceSchedule';
 import { ROOT_GROUP_FIELD_LABEL, isRootGroup } from '@/lib/rootGroup';
 
@@ -429,6 +430,24 @@ export function buildDataSourceDetail(
   }
 
   const result = sync?.result;
+  /**
+   * 失败态不能拿空快照冒充「这次处理了 0 篇」。
+   *
+   * `preservePrevSync` 在 failed 时写的是全 0 的空快照（它保留的是**上一版基线**，
+   * 不是本次统计）。原实现无条件由 result 生成 summary，于是页面出现
+   * 「完成 0 · 失败 0 · 跳过 0」——顶部徽标却写着「失败」，用户看到「失败 0」
+   * 会以为这次没有文件失败，与徽标自相矛盾。
+   *
+   * 判据：failed 且各计数全为 0 ⇒ 本次没有走到文件级处理（或统计未产出），
+   * 不生成 summary，让「执行结果」退回空态说明；partial 有真实计数，照常展示。
+   */
+  const countsAllZero = !result ? true : (
+    result.files.scanned === 0
+    && result.files.completed === 0
+    && result.files.skipped === 0
+    && result.files.incomplete === 0
+  );
+  const resultIsNoise = sync?.state === 'failed' && countsAllZero;
   // 「同步参数」取**上次同步实际使用的参数**（lastSync.params），不是当前登记配置：
   // add 改过策略/切分/落点后二者会不同，用 record 会让人误以为结果来自新配置。
   const p = sync?.params;
@@ -566,7 +585,8 @@ export function buildDataSourceDetail(
   // 概览与指标把「完成 / 未变 / 跳过 / 失败」拆成可比较的数字：
   // hero 表达"这次同步到底成了多少"，指标网格补齐其余维度（完成不在网格里，避免与 hero 重复）
   // ★ 分母取 files.scanned（本轮处理量），与任务详情同源；fullScanned 只作「全量扫描」明细。
-  const summary: DataSourceSummary | null = result
+  // ★ resultIsNoise：失败且计数全 0 时不生成概览 —— 否则「失败 0」与顶部「失败」徽标自相矛盾。
+  const summary: DataSourceSummary | null = result && !resultIsNoise
     ? {
       scanned: result.files.scanned,
       completed: result.files.completed,
@@ -577,7 +597,7 @@ export function buildDataSourceDetail(
       fullText: result.fullTextIndexed,
     }
     : null;
-  const metrics: DataSourceMetric[] = result
+  const metrics: DataSourceMetric[] = result && !resultIsNoise
     ? [
       { label: '全量扫描', value: fullScanned },
       { label: '处理', value: result.files.scanned },
@@ -656,3 +676,114 @@ export function buildDataSourceDetail(
     notices,
   };
 }
+
+// ─── 原因与日志（REQ-20261202-001 / REQ-03）─────────────────────────
+
+/**
+ * 数据源「上次同步」→ 日志卡片模型。
+ *
+ * ═══ 为什么需要这层适配 ═══
+ * 任务详情用 `buildLogSection(task, state)`，入参是 `TaskRecord`；数据源的 `lastSync`
+ * 是**另一种快照**（`dataSourceDetailModel.ts` 文件头已定：不伪造 TaskRecord）。
+ * 两者字段差异集中在这里消化，产出的是同一个 `TaskLogSection` 模型 ——
+ * 于是视图层只需要一个 `TaskLogSection` 组件，不需要按数据来源分支。
+ *
+ * 字段映射与差异：
+ *  - `taskId` → 命令 `ki log <id>`（`cliCommandFor` 对 datasource 两类操作的既有口径）；
+ *  - `result.errorCode` → 元信息「错误码」行（旧快照没有该字段 → 扫 warnings 兜底）；
+ *  - 无 `phase` 概念 → 该行不渲染（不编造阶段）；
+ *  - 只有 `at` + `durationMs` → 耗时直接用它；`startedAt` 由二者反推（仅用于定错误码时无意义，
+ *    这里不需要绝对起点，故不做反推）。
+ *
+ * ★ 显示条件：`failed` / `partial` 显示，`ok` / `cancelled` / 无快照不显示。
+ *   cancelled 不显示是因为它没有「失败原因」可查（用户主动取消，日志没有价值）。
+ * ★ 无 `taskId`（旧快照 / 旧 daemon）：显示「没有关联任务记录」，**不发请求、不报错**。
+ */
+export function buildDataSourceLogSection(
+  lastSync: DataSourceLastSyncView | null,
+  state: TaskLogState,
+  scope: string,
+): TaskLogSection {
+  const visible = lastSync !== null && (lastSync.state === 'failed' || lastSync.state === 'partial');
+  const metaRows: Array<{ label: string; value: string }> = [];
+  if (lastSync) {
+    /**
+     * 只认 `result.errorCode`（后端失败态直接落的码）。
+     *
+     * ★ 刻意**不从 `warnings` 里猜**：warnings 同时装着失败码（`VECTOR_UNAVAILABLE`）
+     *   和过程性提示（`GIT_UNTRACKED_SKIPPED` / `CHUNK_PARAM_CLAMPED`），
+     *   两者形状完全一样（全大写+下划线），任何"按形状挑"的启发式都会把提示
+     *   当失败码展示 —— 那比不显示更误导。旧快照（无 errorCode）就不显示该行，
+     *   失败原文本来就在日志正文里，用户照样看得到。
+     */
+    const code = lastSync.result.errorCode;
+    if (code) metaRows.push({ label: '错误码', value: code });
+    // 数据源快照没有 phase 概念：不渲染该行，避免编造一个"阶段"
+    if (lastSync.durationMs > 0) metaRows.push({ label: '耗时', value: formatSyncDuration(lastSync.durationMs) });
+  }
+
+  let body: TaskLogSection['body'];
+  let copyText: string | null = null;
+  /**
+   * 无 taskId：不请求日志接口（`/api/tasks//log` 会 400），直接给确定结论。
+   * 这是旧快照的正常路径，不是错误 —— 文案不能写成"读取失败"。
+   */
+  if (lastSync && !lastSync.taskId) {
+    body = {
+      kind: 'empty',
+      notice: '该次同步没有关联的任务记录（旧版本数据），无法读取运行日志。重新同步一次即可获得完整诊断信息。',
+    };
+  } else {
+    switch (state.phase) {
+      case 'ready': {
+        const { log } = state;
+        if (log.expired) metaRows.unshift({ label: '记录', value: '台账已过期，元信息来自日志头行' });
+        if (log.lines.length > 0) {
+          body = { kind: 'lines', lines: log.lines, rotated: log.rotated, total: log.totalLines };
+          copyText = log.lines.join('\n');
+        } else {
+          body = {
+            kind: 'empty',
+            notice: log.logFile
+              ? '日志文件存在但还没有正文（任务刚开始或已被滚动清理）。'
+              : '该任务没有运行日志（早于日志能力上线，或已被 7 天保留期清理）。',
+          };
+        }
+        break;
+      }
+      case 'missing':
+        body = { kind: 'empty', notice: '该任务没有运行日志（早于日志能力上线，或已被 7 天保留期清理）。' };
+        break;
+      case 'error':
+        body = { kind: 'error', notice: `日志读取失败：${state.message}` };
+        break;
+      case 'loading':
+        body = { kind: 'loading' };
+        break;
+      default:
+        body = { kind: 'loading' };
+        break;
+    }
+  }
+
+  return {
+    title: '原因与日志',
+    visible,
+    metaRows,
+    body,
+    // 无 taskId 时给不出 `ki log <id>`；命令缺省后卡片只剩「重新读取日志」，
+    // 这与「没有关联任务记录」的结论一致（没有任何可复制的定位手段）
+    command: lastSync?.taskId
+      ? cliCommandFor('datasource-sync', scope, lastSync.taskId)
+      : undefined,
+    copyText,
+  };
+}
+
+/**
+ * 旧快照没有 `result.errorCode` 时，从 warnings 里挑错误码兜底。
+ *
+ * @deprecated 已不再使用 —— 见 `buildDataSourceLogSection` 里的说明：
+ *   warnings 的失败码与过程性提示形状一致，靠启发式挑必然误报，
+ *   宁可让旧快照不显示「错误码」行。保留此注释是为了避免有人重新引入同一做法。
+ */

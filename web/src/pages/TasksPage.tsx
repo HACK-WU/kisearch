@@ -11,7 +11,7 @@ import {
   buildLogSection, buildTaskDetail, operationLabel, sourceLabel, stateLabel,
   type TaskLogState,
 } from '@/lib/taskDetailModel';
-import { copyText } from '@/lib/clipboard';
+import { TaskLogSection } from '@/components/TaskLogSection';
 import { buildTaskListRow } from '@/lib/taskListModel';
 import { formatRetention } from '@/lib/taskRetention';
 import {
@@ -150,16 +150,6 @@ function TaskDetailDrawer({ id, tasks, retainedForMs, onClose }: {
           ? { phase: 'ready', log: logQuery.data }
           : { phase: 'idle' };
   const logSection = task ? buildLogSection(task, logState) : null;
-  const [logCopy, setLogCopy] = useState<{ key: string; ok: boolean } | null>(null);
-  const doCopyLog = async (key: string, text: string): Promise<void> => {
-    let ok = true;
-    try {
-      await copyText(text);
-    } catch {
-      ok = false; // 剪贴板不可用（非 https / 权限拒绝）：文本本身可见可手选
-    }
-    setLogCopy({ key, ok });
-  };
 
   return (
     <>
@@ -196,60 +186,9 @@ function TaskDetailDrawer({ id, tasks, retainedForMs, onClose }: {
             <Notice key={`${notice.tone}-${index}`} tone={notice.tone}>{notice.text}</Notice>
           ))}
 
-          {/* S-04：原因与日志（成功任务整区不渲染；正文限高滚动，不做受控 details） */}
-          {logSection && logSection.visible ? (
-            <DetailSection
-              material="data"
-              title={logSection.title}
-              hint={logSection.metaRows.find((row) => row.label === '错误码')?.value}
-            >
-              {logSection.metaRows.length > 0 ? <DetailParams rows={logSection.metaRows} /> : null}
-              {logSection.body.kind === 'loading' ? <p className="ki-task-muted">正在读取运行日志…</p> : null}
-              {logSection.body.kind === 'empty' || logSection.body.kind === 'error' ? (
-                <Notice tone={logSection.body.kind === 'error' ? 'warn' : 'info'}>
-                  {logSection.body.notice}
-                </Notice>
-              ) : null}
-              {logSection.body.kind === 'lines' ? (
-                <>
-                  <p className="ki-task-muted ki-task-log__meta">
-                    共 {logSection.body.total} 行{logSection.body.rotated ? '（更早的已滚动到 .log.1）' : ''}
-                  </p>
-                  <pre className="ki-task-log__lines">{logSection.body.lines.join('\n')}</pre>
-                </>
-              ) : null}
-              <div className="ki-task-log__actions">
-                {logSection.command ? (
-                  <button
-                    className="ki-btn ki-btn--secondary ki-btn--small"
-                    type="button"
-                    onClick={() => void doCopyLog('cmd', logSection.command!)}
-                  >
-                    {logCopy?.key === 'cmd' && logCopy.ok ? '已复制命令' : '复制排查命令'}
-                  </button>
-                ) : null}
-                {logSection.copyText ? (
-                  <button
-                    className="ki-btn ki-btn--secondary ki-btn--small"
-                    type="button"
-                    onClick={() => void doCopyLog('log', logSection.copyText!)}
-                  >
-                    {logCopy?.key === 'log' && logCopy.ok ? '已复制日志' : '复制整段日志'}
-                  </button>
-                ) : null}
-                <button
-                  className="ki-btn ki-btn--secondary ki-btn--small"
-                  type="button"
-                  onClick={() => void logQuery.refetch()}
-                >
-                  重新读取日志
-                </button>
-              </div>
-              {logCopy && !logCopy.ok ? (
-                <p className="ki-task-muted">复制失败：请手动选择文本</p>
-              ) : null}
-            </DetailSection>
-          ) : null}
+          {/* S-04：原因与日志（成功任务整区不渲染；正文限高滚动，不做受控 details）
+              REQ-20261202-001：结构与复制交互已抽到 TaskLogSection，数据源详情复用同一组件 */}
+          {logSection ? <TaskLogSection section={logSection} onRefetch={() => void logQuery.refetch()} /> : null}
 
           {detail.summary || detail.showProgress || detail.progressText || detail.results.length > 0 ? (
             <DetailSection

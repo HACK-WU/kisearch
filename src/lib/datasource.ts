@@ -201,6 +201,9 @@ function normalizeLastSync(raw: unknown): DataSourceLastSync | null {
     groups: Array.isArray(resultRaw.groups) ? resultRaw.groups.filter((item): item is string => typeof item === 'string') : [],
     conflicts: Array.isArray(resultRaw.conflicts) ? resultRaw.conflicts as DataSourceResultSnapshot['conflicts'] : [],
     failures: Array.isArray(resultRaw.failures) ? resultRaw.failures as DataSourceResultSnapshot['failures'] : [],
+    // 失败错误码：本字段是白名单归一化的一部分 —— 不在这里注册，
+    // 写进 datasource.json 的 errorCode 读回时就丢了（页面「错误码」行永远空）
+    ...(optionalString(resultRaw.errorCode) ? { errorCode: optionalString(resultRaw.errorCode) as string } : {}),
     ...(Array.isArray(resultRaw.created)
       ? {
         created: (resultRaw.created as Array<{ group?: unknown; relation?: unknown }>)
@@ -1422,21 +1425,41 @@ function resultSnapshot(result: ImportResult): DataSourceResultSnapshot {
   };
 }
 
-/** 失败/取消时保留上一版基线与候选，并标记 stale（否则一次失败会抹掉唯一可用凭证） */
+/**
+ * 失败/取消时保留上一版基线与候选，并标记 stale（否则一次失败会抹掉唯一可用凭证）。
+ *
+ * ★ 本次失败任务自己的 `taskId` **必须优先于**上一次的：
+ *   原先只写 `prev?.taskId`，导致失败快照永远指向上一次（多半是成功那次）的任务台账。
+ *   页面据此打开「原因与日志」会读到**另一条任务**的日志 —— 甚至是成功任务的日志，
+ *   恰好看不到本次失败原因。`taskId` 入参由 `failSync` 从 `input` 透传（本次任务）。
+ *
+ * ★ `durationMs` 同样不再恒为 0：失败也要能看出「跑了几秒才挂」，
+ *   起点取 `startedAt`（同步编排入口记录），缺省时退化为 0。
+ */
 function preservePrevSync(
   record: DataSourceRecord,
   state: DataSourceSyncState,
   staleReason: DataSourceStaleReason,
   partialResult?: ImportResult,
-  extra?: { git?: DataSourceGitSyncState; warnings?: DataSourceWarning[] },
+  extra?: {
+    git?: DataSourceGitSyncState;
+    warnings?: DataSourceWarning[];
+    taskId?: string;
+    startedAt?: number;
+    errorCode?: string;
+  },
 ): DataSourceLastSync {
   const prev = record.lastSync;
   const now = Date.now();
+  const taskId = extra?.taskId ?? prev?.taskId;
+  const durationMs = extra?.startedAt !== undefined && now > extra.startedAt
+    ? now - extra.startedAt
+    : 0;
   return {
     at: now,
-    durationMs: 0,
+    durationMs,
     state,
-    ...(prev?.taskId ? { taskId: prev.taskId } : {}),
+    ...(taskId ? { taskId } : {}),
     params: {
       group: record.group,
       conflictMode: record.conflictMode,
@@ -1452,6 +1475,7 @@ function preservePrevSync(
       groups: [],
       conflicts: [],
       failures: [],
+      ...(extra?.errorCode ? { errorCode: extra.errorCode } : {}),
     },
     seenRels: prev?.seenRels ?? [],
     pendingDelete: {
@@ -1508,6 +1532,17 @@ function checkGitReachable(dir: string): { ok: true } | { ok: false; code: 'SOUR
   return { ok: true };
 }
 
+/**
+ * 同步失败的统一出口。
+ *
+ * ★ `taskId` / `errorCode` 由本函数自己从入参推导，**不改 15 处调用点**：
+ *   - `input.taskId` 就是本次任务的 id（页面 / CLI / 定时同步都会传）；
+ *   - `code` 就是错误码，落进 `result.errorCode` 供页面「错误码」行直接读，
+ *     不再让消费方去 `warnings[]` 里正则猜。
+ *
+ * ★ `startedAt` 只有部分调用链在手（编排入口记录），拿不到时耗时按 0 处理，
+ *   不为了一个展示字段去改所有调用点签名。
+ */
 function failSync(
   scope: string,
   input: SyncDataSourceInput,
@@ -1515,13 +1550,21 @@ function failSync(
   code: string,
   error: string,
   staleReason: DataSourceStaleReason,
-  extra?: { git?: DataSourceGitSyncState; warnings?: DataSourceWarning[] },
+  extra?: {
+    git?: DataSourceGitSyncState;
+    warnings?: DataSourceWarning[];
+    startedAt?: number;
+  },
 ): SyncDataSourceResult {
   if (!input.dryRun) {
     writeDataSource(scope, {
       ...record,
       updatedAt: Date.now(),
-      lastSync: preservePrevSync(record, 'failed', staleReason, undefined, extra),
+      lastSync: preservePrevSync(record, 'failed', staleReason, undefined, {
+        ...extra,
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        errorCode: code,
+      }),
     });
   }
   return { ok: false, scope, code, error };
@@ -1697,7 +1740,7 @@ async function importAndPersist(args: {
       errCode,
       errMessage,
       'not-recomputed',
-      { ...(gitState ? { git: gitState } : {}), warnings },
+      { ...(gitState ? { git: gitState } : {}), warnings, startedAt },
     );
   }
 

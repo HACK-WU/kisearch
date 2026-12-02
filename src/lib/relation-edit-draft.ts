@@ -128,6 +128,22 @@ export function loadDraft(scope: string, editId: string): RelationEditDraft {
   return draft;
 }
 
+/**
+ * 该库下是否存在这个草稿（活动路径**或**归档路径）。
+ *
+ * 为什么单独导出：发布完成 / 取消后草稿会被移到 `archive/`（见 `saveDraft`），
+ * 只 stat 活动路径会把「已发布」误判成「草稿不存在」。视图会话里调用方要靠它
+ * 反查真实库（`chat/write-target.ts` 的 probeDraft），漏判会让 finish 后的轮询失败。
+ */
+export function hasDraft(scope: string, editId: string): boolean {
+  try {
+    assertEditId(editId);
+  } catch {
+    return false;
+  }
+  return fs.existsSync(draftPath(scope, editId)) || fs.existsSync(archivedDraftPath(scope, editId));
+}
+
 export function saveDraft(draft: RelationEditDraft): void {
   const archived = draft.status === 'published' || draft.status === 'cancelled';
   const file = archived ? archivedDraftPath(draft.scope, draft.editId) : draftPath(draft.scope, draft.editId);

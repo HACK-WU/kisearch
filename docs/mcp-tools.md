@@ -76,6 +76,7 @@ MCP 不提供 scope / doc 级联删除，也不提供 `--force` 类操作：需�
 | ki_group_list | **按成员库分桶**（`buckets`），不合并同名 Group |
 | ki_tag_list | **合并各库 tag 并累加计数**，每条带 `scopes` 标明来源库 |
 | ki_get_module_info | 支持可选 `member` 指定来源库。同一文档在多个成员库都存在时必须指定；批量查询（`relations`）也需指定 `member`（视图只有一个成员时自动采用） |
+| ki_sync_relation / ki_bulk_sync_relation / ki_delete_relation / ki_group_create / ki_group_delete_empty / ki_store / ki_bulk_store / ki_edit_relation | **视图不能直接作为写入目标**（视图只是检索聚合、不是知识库）。需用可选 `member` 指定成员库：单成员视图自动采用；多成员视图未指定时返回 `code: "VIEW_WRITE_NEEDS_MEMBER"` + `members[]` / `writable[]`（标明可写与只读），`member` 不在成员内返回 `VIEW_MEMBER_INVALID`。**`member` 同样受 Token 授权约束**：视图按「视图名 ∧ 全部成员」全有或全无判定，不满足时返回 `code: "VIEW_FORBIDDEN"` 且**不下发**任何成员名（防枚举）。写入成功时结果附带 `view` 与 `member` 回显真实落点。`ki_edit_relation` 的 `view` / `finish` / `cancel` 会按草稿文件自动定位成员库，可省略 `member` |
 
 **单库请求零变化**：`scope` 不是视图时，响应里不会出现 `buckets` / `matchedViews` / `matchedByScope` / `views`。
 
