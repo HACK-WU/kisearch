@@ -11,27 +11,40 @@
  *   node scripts/run-tests.mjs --jobs 8          # 并发文件数（默认 min(4, CPU/2)，最小 1）
  *   node scripts/run-tests.mjs --serial          # 串行执行
  *   node scripts/run-tests.mjs --timeout 300     # 单文件超时秒数（默认 120，0=不限）
+ *   node scripts/run-tests.mjs --no-build        # 跳过前置构建（默认会先编译 dist）
  *
  * 为什么分批：每个测试文件是一个独立 Node 进程（jiti 转译 + 模块图加载），
  * 其中还有大量「文件内再 spawn CLI」的用例，串行时总体是各文件耗时之和。
  * 但依赖固定端口或真实 daemon 的用例并行会互相抢端口，因此这类文件单独串行。
+ *
+ * 为什么前置构建：`src/lib/vector-client.ts` / `fts-client.ts` / `health-check.ts`
+ * 都从 **dist/zvec-engine** 导入引擎（worker_threads 只能加载编译后的 worker.js，
+ * 源码目录无法直接运行）。jiti 只转译主线程的 .ts，不会替我们编译引擎 ——
+ * dist 一旦落后于 src，测试就是「新代码 + 旧引擎」：实测 dist 缺 ARRAY_STRING 映射时，
+ * schema 构建报 `Expected a number for DataType`，而该错误又被 spawn 的未知 id 分支丢弃，
+ * 最终表现为整个文件卡到超时（2026-12 全量测试跑不完即由此而来）。
+ * 编译本身约 0.8s，相对于全量 7 分钟可忽略，因此默认每次构建。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { jitiCliPath } from '../src/lib/jiti-cli.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
 
 function parseArgs(argv) {
   const dirs = [];
   let jobs = Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
   let timeoutSec = 120;
+  let build = true;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--serial') jobs = 1;
+    else if (arg === '--no-build') build = false;
     else if (arg === '--jobs') jobs = Math.max(1, Number(argv[++i]) || 1);
     else if (arg === '--timeout') timeoutSec = Math.max(0, Number(argv[++i]) || 0);
     else if (arg.startsWith('--')) {
@@ -39,7 +52,38 @@ function parseArgs(argv) {
       process.exit(2);
     } else dirs.push(arg);
   }
-  return { dirs: dirs.length > 0 ? dirs : ['test', 'test/chat'], jobs, timeoutSec };
+  return { dirs: dirs.length > 0 ? dirs : ['test', 'test/chat'], jobs, timeoutSec, build };
+}
+
+/**
+ * 编译引擎到 dist/zvec-engine（运行时唯一加载入口）。
+ *
+ * 失败即终止：带着过期/缺失的 dist 继续跑，只会得到「引擎初始化 20s 超时」这类
+ * 与真实缺陷无关的假红，比直接失败更难排查。
+ */
+function buildEngine() {
+  // tsc 的 package.json 未导出 ./bin/tsc（exports 白名单），故按 bin 字段定位，
+  // 与 jiti-cli.mjs 的解析口径一致。
+  const tsPkgPath = require.resolve('typescript/package.json');
+  const tsPkg = JSON.parse(fs.readFileSync(tsPkgPath, 'utf8'));
+  const tscBinRel = typeof tsPkg.bin === 'string' ? tsPkg.bin : tsPkg.bin?.tsc;
+  if (typeof tscBinRel !== 'string') {
+    console.error('✗ 找不到 typescript 的 tsc 可执行文件，无法前置构建 dist/zvec-engine。');
+    process.exit(1);
+  }
+  const tscBin = path.resolve(path.dirname(tsPkgPath), tscBinRel);
+  const startedAt = Date.now();
+  const result = spawnSync(process.execPath, [tscBin, '-p', path.join(root, 'tsconfig.src.json')], {
+    cwd: root,
+    stdio: 'inherit',
+  });
+  if (result.status !== 0) {
+    console.error(`\n✗ 前置构建失败（tsc -p tsconfig.src.json，退出码 ${result.status}）。`);
+    console.error('  dist/zvec-engine 是引擎的唯一运行时入口，构建不过就不要跑测试。');
+    console.error('  排查完可单独执行：npx tsc -p tsconfig.src.json');
+    process.exit(result.status ?? 1);
+  }
+  console.log(`前置构建完成：dist/zvec-engine（${((Date.now() - startedAt) / 1000).toFixed(1)}s）`);
 }
 
 /**
@@ -51,7 +95,7 @@ function isPortOrDaemonSensitive(absolutePath) {
   return content.includes('bin/ki.mjs') || content.includes('7423') || content.includes('hasTestEmbeddingKey');
 }
 
-const { dirs, jobs, timeoutSec } = parseArgs(process.argv.slice(2));
+const { dirs, jobs, timeoutSec, build } = parseArgs(process.argv.slice(2));
 
 const files = dirs.flatMap((target) => {
   const absolute = path.join(root, target);
@@ -161,6 +205,7 @@ async function runParallel(list, concurrency) {
 }
 
 // 串行车道先跑：避免与并行车道抢占 7423 / daemon
+if (build) buildEngine();
 await runSerial(serialFiles, '串行：端口 / daemon / 真实 embedding 相关');
 await runParallel(parallelFiles, jobs);
 

@@ -51,6 +51,8 @@ export class ZvecEngineProxy {
   private crashListeners: Array<(err: Error) => void> = [];
   private readyResolve: ((s: PersistedSchema) => void) | null = null;
   private readyReject: ((e: Error) => void) | null = null;
+  /** 在途的 create/open 请求 id（失败响应靠它认领，成功路径由 kind:'ready' 落定） */
+  private spawnId: string | null = null;
 
   /**
    * spawn worker 并等待 ready（create/open 完成）
@@ -98,16 +100,24 @@ export class ZvecEngineProxy {
           readOnly: (config as ZvecEngineOpenConfig).readOnly ?? false,
         };
 
-    this.post({ id: newMessageId(), kind: mode, payload } as WorkerRequest);
+    // create/open 的响应不走 pending（成功路径由 kind:'ready' 消息 resolve），
+    // 但失败时 worker 只回 `{id, ok:false, error}`，没有 ready 消息 ——
+    // 必须记下该 id，否则 onMessage 会把它当「未知 id」丢弃，readyPromise 永不落定，
+    // 上层只能等到 withOpenTimeout 的 20s 兜底，且真实错误被替换成「超时」。
+    const spawnId = newMessageId();
+    this.spawnId = spawnId;
+    this.post({ id: spawnId, kind: mode, payload } as WorkerRequest);
 
     try {
       this.persistedSchema = await readyPromise;
       this.state = 'open';
+      this.spawnId = null;
       // open 完就进入空闲态：调用方若不再发请求，不该被 worker 拖着不退（见 unrefWhenIdle）
       this.unrefWhenIdle();
       return this.persistedSchema;
     } catch (err) {
       this.state = 'failed';
+      this.spawnId = null;
       throw err;
     }
   }
@@ -142,7 +152,18 @@ export class ZvecEngineProxy {
    * close: drain 在途 → worker closeSync → terminate
    */
   async close(drainTimeoutMs: number = DEFAULT_DRAIN_TIMEOUT_MS): Promise<void> {
-    if (this.state === 'closed' || this.state === 'crashed' || this.state === 'failed') {
+    if (this.state === 'closed') {
+      return;
+    }
+    // crashed：worker 线程已自行退出（error/exit 已触发），无句柄可收，直接返回。
+    if (this.state === 'crashed') {
+      return;
+    }
+    // failed：spawn 的 create/open 已失败（worker 回了 ok:false）。worker 线程**仍存活
+    // 且被 ref 着**，不 terminate 会让进程永远退不掉（node --test 表现为跑完不退出）。
+    // 此时 open/create 已返回错误、未持有 LOCK，终止不会造成「幽灵占用」。
+    if (this.state === 'failed') {
+      await this.terminate();
       return;
     }
     // 收尾期间必须保活：drain/closeSync 的等待若只剩 unref 句柄，进程会先退出（锁靠 OS 回收）
@@ -191,6 +212,7 @@ export class ZvecEngineProxy {
     // 且 pending 已清空，它会把正在 terminate 的 worker unref 掉 —— 主线程随即没有 ref
     // 句柄，进程（或 node:test 的事件循环）会在 terminate 落定前判定为空并退出。
     this.state = 'closed';
+    this.spawnId = null;
     this.rejectAllPending(new WorkerUnavailableError('worker terminated'));
     if (this.worker) {
       try {
@@ -316,6 +338,22 @@ export class ZvecEngineProxy {
     const { id } = msg as { id: string };
     const entry = this.pending.get(id);
     if (!entry) {
+      // create/open 的**失败**响应：worker 走 catch 分支只回 `{id, ok:false, error}`，
+      // 不会有 kind:'ready'，也不在 pending 里。认领它并 reject readyPromise，
+      // 让真实错误（schema 非法 / 磁盘异常等）立刻冒泡，而不是等 20s 超时兜底。
+      if (id === this.spawnId && (msg as { ok?: boolean }).ok === false) {
+        const errMsg = msg as unknown as { error: import('./worker-protocol.js').SerializedError };
+        const err = deserializeError(errMsg.error);
+        this.spawnId = null;
+        if (this.readyReject) {
+          this.readyReject(err);
+          this.readyResolve = null;
+          this.readyReject = null;
+        }
+        // 与「未知 id」分支同口径：worker 已无在途请求，允许进程退出
+        this.unrefWhenIdle();
+        return;
+      }
       // 未知 id（协议异常/晚到的重复响应）：同样要重新评估空闲态，
       // 否则 worker 会被上一轮请求永久 ref 住（#109 的挂住现象会从这条缝隙复现）
       this.unrefWhenIdle();
@@ -335,6 +373,7 @@ export class ZvecEngineProxy {
   private handleCrash(err: Error): void {
     if (this.state === 'crashed') return;
     this.state = 'crashed';
+    this.spawnId = null;
     const wrapped = new WorkerCrashedError(`worker crashed: ${err.message}`, { cause: err });
     this.rejectAllPending(wrapped);
     if (this.readyReject) {
