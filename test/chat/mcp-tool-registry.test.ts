@@ -39,33 +39,47 @@ describe('工具注册表 · 与配置层白名单对齐', () => {
   });
 });
 
-describe('工具注册表 · scope 结构性剥离（N23）', () => {
-  it('所有 ToolDef 的 parameters 均不含 scope 键', () => {
+/**
+ * ★ 2026-12-02（REQ-20261201-002）：契约从「全部工具剥离 scope」收窄为
+ *   「**写工具**剥离 scope，只读 5 件套开放」（详见 `design/S02_§3.1.1`）。
+ *   验收依据：`review/p1-verification.md`（模型确实会按关联提示正确传 scope）。
+ */
+describe('工具注册表 · scope 暴露面（N23 收窄：只读开放 / 写工具锁定）', () => {
+  const READ_WITH_SCOPE = new Set(['ki_search', 'ki_group_list', 'ki_get_module_info', 'ki_get_image', 'ki_tag_list']);
+
+  it('只读工具的 scope 暴露与白名单一致；写工具一律不含 scope', () => {
     for (const entry of CHAT_MCP_TOOLS) {
       const params = entry.def.function.parameters as { properties?: Record<string, unknown> };
       const props = Object.keys(params.properties ?? {});
-      assert.ok(!props.includes('scope'), `${entry.name} 不得暴露 scope`);
+      const hasScope = props.includes('scope');
+      if (entry.readOnly) {
+        assert.equal(hasScope, READ_WITH_SCOPE.has(entry.name), `${entry.name} 的 scope 暴露与白名单不符`);
+      } else {
+        assert.ok(!hasScope, `${entry.name} 是写工具，不得暴露 scope（跨库写入会落错库）`);
+      }
       assert.equal(entry.def.type, 'function');
       assert.ok(entry.def.function.description.length > 0, `${entry.name} 需有描述`);
       assert.equal(entry.def.function.name, entry.name);
     }
   });
 
-  it('ki_search 的暴露面为 query/mode/limit（阈值/标签等不暴露）', () => {
+  it('ki_search 的暴露面为 query/mode/limit/scope（阈值/标签等仍不暴露）', () => {
     const ki = getChatTool('ki_search')!;
     const props = Object.keys((ki.def.function.parameters as { properties: Record<string, unknown> }).properties);
-    assert.deepEqual(props.sort(), ['limit', 'mode', 'query']);
+    assert.deepEqual(props.sort(), ['limit', 'mode', 'query', 'scope']);
   });
 });
 
 describe('工具注册表 · 参数解析', () => {
   const ki = getChatTool('ki_search')!;
 
-  it('越界参数（模型幻觉的 scope/threshold）被静默丢弃，必填缺失抛错', () => {
+  it('未知参数（threshold 等）被静默丢弃；scope 现在会保留；必填缺失抛错', () => {
     const parsed = ki.parse('{"query":"acks","scope":"other-project","threshold":0.9}');
-    // ★ REQ-20261015-001：limit 未传时**不写入**（改由 tool-loop 在执行必经点补运行时配置的默认值）
-    assert.deepEqual(Object.keys(parsed).sort(), ['mode', 'query']);
+    // ★ REQ-20261201-002：scope 进入白名单 → 保留（是否真能跨库由运行期鉴权决定）
+    // ★ REQ-20261015-001：limit 未传时**不写入**（改由 tool-loop 在执行必经点补运行时默认值）
+    assert.deepEqual(Object.keys(parsed).sort(), ['mode', 'query', 'scope']);
     assert.equal((parsed as Record<string, unknown>).query, 'acks');
+    assert.equal((parsed as Record<string, unknown>).scope, 'other-project');
     assert.throws(() => ki.parse('{}'), /query/);
     assert.throws(() => ki.parse('not json'), /JSON/);
   });

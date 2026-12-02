@@ -115,4 +115,43 @@ describe('clonePromptConfig · 白名单字段搬运', () => {
     assert.equal('maxFiles' in draft.analysis, false, 'maxFiles 已取消');
     assert.equal(draft.analysis.reasoningEffort, 'medium');
   });
+
+  /**
+   * 2026-12-02（REQ-20261201-002）：知识库关联边表。
+   *
+   * 这是本文件头警告的第 5 次同类坑 —— 漏搬不会报错，只会在"改别的配置保存"时
+   * 把用户配的关联**静默清空**。所以既要验"搬了"，也要验"深拷"（改草稿不影响基线）。
+   */
+  it('analysis.scopeLinks 必须被搬运，且逐条深拷', () => {
+    const src = {
+      ...base(),
+      analysis: {
+        targetDirs: { byScope: {} },
+        prompt: { content: 'p', at: 't' },
+        skills: [],
+        tools: {},
+        scopeLinks: [
+          { from: 'kisearch-memory', to: 'kisearch', description: '代码实现位置', at: '2026-12-01T00:00:00.000Z' },
+          { from: 'kisearch-memory', to: 'kisearch-atlas', description: '架构图与链路', at: '2026-12-01T00:00:00.000Z' },
+        ],
+      },
+    };
+    const draft = clonePromptConfig(src);
+    assert.equal(draft.analysis.scopeLinks.length, 2, '关联边必须被搬运');
+    assert.equal(draft.analysis.scopeLinks[0].to, 'kisearch');
+    assert.equal(draft.analysis.scopeLinks[1].description, '架构图与链路');
+
+    // 深拷：改草稿的描述不得改到基线
+    draft.analysis.scopeLinks[0].description = '改动后';
+    assert.equal(src.analysis.scopeLinks[0].description, '代码实现位置', '基线被草稿污染');
+  });
+
+  it('无 scopeLinks 时不凭空造出该字段（缺省 ≠ 空数组）', () => {
+    const src = {
+      ...base(),
+      analysis: { targetDirs: { byScope: {} }, prompt: { content: 'p', at: 't' }, skills: [], tools: {} },
+    };
+    const draft = clonePromptConfig(src);
+    assert.equal('scopeLinks' in draft.analysis, false, '未配置时不该写出空数组（语义不同）');
+  });
 });

@@ -72,7 +72,10 @@ import { buildSystemMessages } from './retrieval-skill.js';
 import { findEnabledSkill, promptSnapshotBlocks, readPromptConfig, type PromptConfig } from '../prompt-config.js';
 import { applyBudgetDefault, applyReadWindowDefault, enabledChatToolEntries, type ChatMcpToolEntry, type ChatToolArgs } from '../mcp-tool-registry.js';
 import { applyFsReadWindow, CODE_TOOL_NAMES, isCodeTool, renderCodeReadBlock, resolveChatCodeRoots } from '../code-tools.js';
-import type { ChatCodeRootsResult } from '../code-tools-types.js';
+import type { ChatCodeRootsResult, ChatScopeResolver } from '../code-tools-types.js';
+// 复用 recall 侧的 scope 解析器（2026-12-02）：存在性 + 授权 + 视图展开的口径必须与
+// `ki_recall` 完全一致，另写必然漂移（视图「全有或全无」与 `all` 通配最容易漏）。
+import { makeScopeResolver } from '../../recall/tool-runner.js';
 import { canUseTool } from '../../auth/tool-permissions.js';
 import type { Capability } from '../../auth/capabilities.js';
 import { collectReplayItems, withEvidenceBlock, type ReplayItem } from './replay.js';
@@ -145,6 +148,14 @@ export interface ToolLoopInput {
    * `ask` 一律不装配源码只读 `fs_*`；缺省 `chat`（存量调用方零改动）。
    */
   toolFace?: 'chat' | 'ask';
+  /**
+   * 调用方授权集（2026-12-02 · REQ-20261201-002）。
+   *
+   * **不传 = 保持范围锁定**（旧调用 / 单测 / `ki_ask` 通道行为完全不变）；
+   * 传了（含显式 `null` = 本机不限权）才开启模型自选 scope。
+   * 与 `analysis-runner.ts::AnalysisRunnerInput.authScopes` 同口径。
+   */
+  authScopes?: string[] | null;
 }
 
 /** 运行期上下文（从配置解析；不改变冻结的 ToolLoopInput 签名） */
@@ -189,6 +200,14 @@ interface LoopRuntime {
   budget: { responseChars: number; hitsPerCall: number };
   /** 部署配置（REQ-20261127-001）：源码根解析需要 views / scope 定义 */
   config: KiConfig;
+  /**
+   * 模型自选 scope 的解析器（2026-12-02 · REQ-20261201-002）。
+   *
+   * `null` = 范围锁定（`ToolLoopInput.authScopes` 未传时的默认）。
+   * 每轮建一次后随 `ChatToolRunContext` 传给工具 —— **不是每个工具各建一次**
+   * （`ScopeResolver` 内部要读 `views.json` 与库清单，5 个工具各建 = 5 倍开销）。
+   */
+  scopeResolver: ChatScopeResolver | null;
 }
 
 function resolveRuntime(): LoopRuntime {
@@ -222,7 +241,27 @@ function resolveRuntime(): LoopRuntime {
       hitsPerCall: promptConfig.searchHitsPerCall ?? CHAT_BUDGET.maxHitsPerCall,
     },
     config: cfg,
+    // 默认锁定；`toolLoopPath` 在 `authScopes` 显式传入时再建（见 `scopeResolverFor`）
+    scopeResolver: null,
   };
+}
+
+/**
+ * 按 `authScopes` 决定是否开启模型自选 scope（2026-12-02 · REQ-20261201-002）。
+ *
+ * ★ **不传 = 锁定**（含 `ki_ask` 通道与既有单测）：这是安全默认 ——
+ *   若改成"默认放开"，旧调用方会突然获得"无鉴权自由换库"的能力。
+ * ★ 复用 `makeScopeResolver`（`recall/tool-runner.ts`）：存在性 + 授权 + 视图展开
+ *   的口径必须与 `ki_recall` 完全一致，另写必然漂移。
+ */
+function scopeResolverFor(input: ToolLoopInput, runtime: LoopRuntime): ChatScopeResolver | null {
+  if (input.authScopes === undefined) return null;
+  // 与 recall 侧同源：失败不回落默认，回可行动错误
+  return makeScopeResolver({
+    config: runtime.config,
+    tokenScopes: input.authScopes,
+    defaultTargets: [input.scope],
+  });
 }
 
 /**
@@ -819,6 +858,14 @@ async function* toolLoopPath(
   const capabilities = input.capabilities;
   const toolFace = input.toolFace ?? 'chat';
   const codeRoots = codeRootsFor(input, runtime);
+  /**
+   * 模型自选 scope 的解析器：**每轮建一次**（与 `codeRoots` 同范式）。
+   *
+   * 不在每个工具的 `run` 里各建 —— `makeScopeResolver` 会读 `views.json` 与库清单，
+   * 5 个工具各建一次等于 5 倍 IO。它本身无状态（纯函数集合），跨轮复用也安全。
+   * `null` = 范围锁定（`authScopes` 未传）。
+   */
+  const scopeResolver = scopeResolverFor(input, runtime);
   const toolEntries = selectToolEntries(runtime.toolEntries, { capabilities, toolFace, codeRoots });
   /** 执行查表用**过滤后的工具面**（堵构造式调用：未暴露的工具一律按未知工具拒绝） */
   const entryByName = new Map(toolEntries.map((entry) => [entry.name, entry]));
@@ -1096,6 +1143,8 @@ async function* toolLoopPath(
           () => entry.run(input.scope, parsed!, {
             codeRoots: codeRoots.roots,
             signal: input.signal,
+            ...(scopeResolver ? { scopeResolver } : {}),
+            ...(input.authScopes !== undefined ? { authScopes: input.authScopes } : {}),
             // 写工具的 `member` 授权校验用；读工具忽略本字段
             authScopes: input.authScopes,
           }),
@@ -1333,12 +1382,21 @@ async function* finalize(p: {
   };
 }
 
-/** 来源引用去重（同 group/doc/lineStart 只留一条） */
+/**
+ * 来源引用去重（同 scope/group/doc/lineStart 只留一条）。
+ *
+ * ★ 2026-12-02（REQ-20261201-002 · B0）：加上 `scope`。
+ *   这是**唯一影响"人看到的引用列表"**的去重点（`toSourceRefs` 已透传 `r.scope`，
+ *   见 `projection.ts` 的 `...(h.scope ? { scope: h.scope } : {})`）。
+ *   不加则跨库同名文档的引用会被静默合并 —— 用户点开引用看到的是 A 库的文档，
+ *   而结论其实来自 B 库，属"看得见但指错"的错位。
+ *   单库场景 `r.scope` 缺省 ⇒ 键前缀为空串，**去重结果与改造前一致**。
+ */
 function dedupeSources(refs: SourceRef[]): SourceRef[] {
   const seen = new Set<string>();
   const out: SourceRef[] = [];
   for (const r of refs) {
-    const key = `${r.group}\u0000${r.doc}\u0000${r.lineStart}`;
+    const key = `${r.scope ?? ''}\u0000${r.group}\u0000${r.doc}\u0000${r.lineStart}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r);

@@ -45,4 +45,30 @@ export interface ChatToolRunContext {
    * 源码只读工具忽略本字段。缺省 = 不校验，兼容直接调用 `entry.run()` 的单测。
    */
   readonly authScopes?: readonly string[] | null;
+  /**
+   * 模型自选 scope 的解析器（2026-12-02 · REQ-20261201-002）。
+   *
+   * **未注入 = 只允许默认 scope**（与 2026-11-25 之前一致）：旧调用 / 单测 /
+   * `ki_ask` 通道不传，行为零变化。由 tool-loop 每轮建一次后传入（不是每个工具各建）。
+   *
+   * 为什么复用 `recall/tool-runner.ts::ScopeResolver` 而不是在 chat 侧另写：
+   * 「存在性 + 授权 + 视图展开」的口径必须与 `ki_recall` 完全一致，另写必然漂移
+   * （视图「全有或全无」与 `all` 通配是最容易漏的两条）。
+   */
+  readonly scopeResolver?: ChatScopeResolver;
+}
+
+/** 与 `recall/tool-runner.ts::ScopeResolver` 同形（独立声明避免 chat→recall 的类型耦合） */
+export interface ChatScopeResolver {
+  /** 校验 + 展开成员库；失败回可行动错误（**不回落默认**） */
+  resolveScope: (requested: string[]) => ChatScopeResolution | { error: string };
+  /** 授权范围内的可用库 + 视图（错误文案用） */
+  scopeCatalog: () => { scopes: string[]; views: Record<string, string[]> };
+}
+
+export interface ChatScopeResolution {
+  /** 实际检索 / 读取的物理库（视图已展开成员） */
+  physical: string[];
+  /** 回显给模型与审计的名字（可能是视图名） */
+  display: string[];
 }

@@ -222,6 +222,17 @@ export async function confirmDraftLocations(
       const key = `${cand.file}\0${cand.line}`;
       if (existingKeys.has(key)) continue;
       existingKeys.add(key);
+      /*
+       * ★ 2026-12-02（REQ-20261201-002 · S-03）：候选可能来自关联库。
+       *
+       * 若不按 `cand.root` 反查就无条件用 `draft.targetDir`，关联库的候选会被记成
+       * **主根**的路径 —— 用户点开源码会看到同名但不同的文件（静默错位，最难排查）。
+       * 单根 / 旧 draft（无 `root`、无 `codeRootsSnapshot`）走原路径，行为逐字节不变。
+       */
+      const rootEntry = cand.root
+        ? cur.draft.codeRootsSnapshot?.find((r) => r.label === cand.root)
+        : undefined;
+      const targetDir = rootEntry?.realRoot ?? cur.draft.targetDir;
       additions.push({
         id: `loc_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
         file: cand.file,
@@ -230,8 +241,13 @@ export async function confirmDraftLocations(
         snippet: cand.snippet,
         why: cand.why,
         confidence: cand.confidence,
-        targetDir: cur.draft.targetDir,
-        commit: cur.draft.commit,
+        targetDir,
+        /*
+         * commit 只对主根有值（`probeGitShortCommit(realRoot)` 在启动时探的）。
+         * 关联根的 commit 不现探：确认路径是同步热点，且该字段仅用于「定位基线可复核」，
+         * 关联根的候选已由 `verifyCandidateLocationInRoots` 独立验真过。
+         */
+        commit: rootEntry && rootEntry.realRoot !== cur.draft.targetDir ? null : cur.draft.commit,
         confirmedAt: now,
       });
     }

@@ -13,6 +13,7 @@
 import {
   FS_READ_MAX_FILE_BYTES,
   FS_READ_MAX_LINES,
+  isSensitiveRelPath,
   runFsFind,
   runFsGrep,
   runFsLs,
@@ -21,7 +22,7 @@ import {
   type FsSandboxContext,
   type FsToolResult,
 } from '../events/analysis-fs-tools.js';
-import { resolveAnalysisTargetDir, type AnalysisTargetConfig } from './prompt-config.js';
+import { resolveAnalysisTargetDir, resolveByScopeOnly, type AnalysisTargetConfig } from './prompt-config.js';
 import { resolveScopeTargets, ViewError } from '../scope-view.js';
 import type { KiConfig } from '../config.js';
 import type { ChatMcpToolEntry, ChatToolArgs, ChatToolDescribe } from './mcp-tool-registry.js';
@@ -38,50 +39,30 @@ export function isCodeTool(name: string): boolean {
 /** 单次工具调用超时（页面对话没有 `budgetMs`，大仓库 grep 需要一道硬闸） */
 export const FS_TOOL_TIMEOUT_MS = 10_000;
 
-// ─── 敏感文件拒绝（对话侧独有；分析侧不传 denyPath，行为不变）──────────
+// ─── 敏感文件拒绝：**实现在 analysis-fs-tools**（2026-12-02 下沉）──────────
+//
+// 为什么不再在本模块定义：本模块已**值导入** `analysis-fs-tools`（`runFs*` / 常量），
+// 若反过来让 fs-tools 引用本模块的 `isSensitiveRelPath` 会形成值级循环依赖。
+// 下沉后两边都从 fs-tools 取同一份实现，规则天然不会漂移。
+//
+// 分析侧自 2026-12-02 起也传 `denyPath`（多根后 AI 可读关联库整个仓库）。
+//
+// ⚠️ 必须 `import` 后再 `export`（不能用 `export { x } from`）：本模块的 `runSandbox`
+//    内部还要直接调用它，纯转发不会把名字引入本地作用域。
 
-const SENSITIVE_DIRS: ReadonlySet<string> = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker']);
-
-const SENSITIVE_BASENAMES: readonly RegExp[] = [
-  /^\.env(\..*)?$/i,
-  /^\.npmrc$/i,
-  /^\.netrc$/i,
-  /^\.git-credentials$/i,
-  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
-  /^credentials(\..*)?$/i,
-  /^secrets?(\..*)?$/i,
-  /\.(pem|key|p12|pfx|jks|keystore)$/i,
-];
-
-/**
- * 对话侧敏感路径判定：凭据目录 / 私钥 / `.env` 一律不读、不搜、不列。
- * 例外：`.pub` 公钥与 `.env.example|sample|template|dist` 模板不拦（它们不是秘密）。
- */
-export function isSensitiveRelPath(relPath: string): boolean {
-  const segments = relPath.split('/').filter((s) => s.length > 0);
-  if (segments.some((s) => SENSITIVE_DIRS.has(s.toLowerCase()))) return true;
-  const base = segments[segments.length - 1] ?? '';
-  if (/\.pub$/i.test(base)) return false;
-  if (/^\.env\.(example|sample|template|dist)$/i.test(base)) return false;
-  return SENSITIVE_BASENAMES.some((re) => re.test(base));
-}
+export { isSensitiveRelPath };
 
 // ─── 根解析（S-02：单库 + 视图多根）────────────────────────────────────
 
 /**
  * 只读 `byScope` 的精确映射（**不回落 `defaultDir`**）。
  * 视图成员必须用它：回落到默认目录会把所有成员映射到同一仓库，等于读错。
+ *
+ * 2026-12-02：实现下沉到 `prompt-config.ts`（与 `AnalysisTargetConfig` 同处），
+ * 此处 re-export 保持既有调用方（本模块与测试）不变，同时让分析链路可直接从
+ * `prompt-config` 取值，不必反向依赖 `chat/`。
  */
-export function resolveByScopeOnly(
-  targetDirs: AnalysisTargetConfig | undefined,
-  scope: string,
-): string | null {
-  if (!targetDirs) return null;
-  const value = Object.prototype.hasOwnProperty.call(targetDirs.byScope, scope)
-    ? targetDirs.byScope[scope]?.trim()
-    : '';
-  return value || null;
-}
+export { resolveByScopeOnly };
 
 /**
  * 解析当前会话可读的代码目录。

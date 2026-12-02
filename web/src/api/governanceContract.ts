@@ -451,6 +451,14 @@ export type AnalysisRunStatusDto = 'running' | 'ready' | 'partial' | 'failed' | 
 
 export interface AnalysisCandidateDto {
   id: string;
+  /**
+   * 候选所属可读根（2026-12-02 · REQ-20261201-002）。
+   *
+   * **缺省 = 主根**（事件所属库）：单根场景后端不写该键，保持旧形状。
+   * 多根时（配置了关联库且关联库有代码目录）才有值 —— 界面要显示它，
+   * 否则两个仓库的同名文件在用户眼里无法区分，无法判断该确认哪一条。
+   */
+  root?: string;
   file: string;
   line: number;
   endLine?: number;

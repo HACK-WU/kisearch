@@ -203,6 +203,14 @@ export type AnalysisRunStatus = 'running' | 'ready' | 'partial' | 'failed' | 'ca
 
 export interface AnalysisCandidate {
   id: string;
+  /**
+   * 候选所属的可读根标签（2026-12-02 · REQ-20261201-002）。
+   *
+   * **缺省 = 主根**（事件所属库）—— 单根场景不写该键，保持旧形状。
+   * 多根时由 `verifyCandidateLocationInRoots` 回填；确认候选时用它反查真正的 `targetDir`，
+   * 否则关联库的候选会被记成主根路径，用户点开源码会看到**同名但不同**的文件。
+   */
+  root?: string;
   file: string;
   line: number;
   endLine?: number;
@@ -294,6 +302,17 @@ export interface AnalysisDraft {
   status: AnalysisRunStatus;
   targetDir: string;
   commit: string | null;
+  /**
+   * 本轮可读根快照（2026-12-02 · REQ-20261201-002）。
+   *
+   * **缺省 = 单根**（旧 draft 兼容，按 `targetDir` 处理）。
+   * 确认候选时用它把 `cand.root` → `realRoot`，否则关联库的候选会被记成主根路径
+   * （用户点开源码会读到同名但不同的文件，属静默错位）。
+   *
+   * ⚠️ 存的是**绝对路径**，但只落本地 `.analysis.json`（不上传、不外发），
+   *    与既有 `targetDir` 同档。
+   */
+  codeRootsSnapshot?: Array<{ label: string; realRoot: string; primary: boolean }>;
   errorCode?: string;
   errorMessage?: string;
   /**

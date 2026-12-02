@@ -125,14 +125,41 @@ describe('SR-01 契约 · 检索 skill（与工具 schema 同源）', () => {
     );
   });
 
-  it('工具 schema：不暴露 scope（N23 禁止跨 scope）—— 18 个工具全量校验（批次 2 + 源码只读）', () => {
+  /**
+   * ★ 2026-12-02（REQ-20261201-002）：本条契约**被有意修改**。
+   *
+   * 原断言是「18 个工具**全部**不得暴露 scope」（N23 绝对禁止跨 scope）。
+   * 新契约收窄为「**写工具**不得暴露 scope」：
+   *   · 只读 5 件套开放 `scope`（模型可自主换库/换视图，逐次鉴权、失败不回落）；
+   *   · 写工具仍锁会话 scope —— 跨库写入会让内容落进错库且用户无法核对。
+   * 理由与实测见 `design/S02_对话链路自选scope与关联注入_DESIGN.md` 与
+   * `review/p1-verification.md`（模型确实会按关联提示正确传 scope）。
+   */
+  it('工具 schema：只读工具可暴露 scope，写工具不得暴露（N23 收窄版）', () => {
+    /** 允许暴露 scope 的只读工具（与 S-02 §3.1.1 一致） */
+    const READ_TOOLS_WITH_SCOPE = new Set([
+      'ki_search',
+      'ki_group_list',
+      'ki_get_module_info',
+      'ki_get_image',
+      'ki_tag_list',
+    ]);
     for (const entry of CHAT_MCP_TOOLS) {
       const props = Object.keys((entry.def.function.parameters as { properties: Record<string, unknown> }).properties ?? {});
-      assert.ok(!props.includes('scope'), `${entry.name} 不得暴露 scope 参数`);
+      const hasScope = props.includes('scope');
+      if (entry.readOnly) {
+        assert.equal(
+          hasScope,
+          READ_TOOLS_WITH_SCOPE.has(entry.name),
+          `${entry.name}：只读工具的 scope 暴露应与白名单一致（${hasScope ? '多了' : '少了'}）`,
+        );
+      } else {
+        assert.ok(!hasScope, `${entry.name} 是写工具，不得暴露 scope（跨库写入会落错库）`);
+      }
     }
     const ki = getChatTool('ki_search')!;
     const props = Object.keys((ki.def.function.parameters as { properties: Record<string, unknown> }).properties);
-    assert.deepEqual(props.sort(), ['limit', 'mode', 'query']);
+    assert.deepEqual(props.sort(), ['limit', 'mode', 'query', 'scope']);
   });
 });
 

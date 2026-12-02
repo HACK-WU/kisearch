@@ -28,6 +28,14 @@ import { CHAT_BUDGET, type SourceRef } from '../chat-contract.js';
 /** 进上游上下文的瘦身投影（工具返回值，给模型看） */
 export interface ToolProjection {
   hits: Array<{
+    /**
+     * 命中来源库（2026-12-02 · REQ-20261201-002 · B0）。
+     *
+     * 多库 / 视图 / 关联库检索时有值；**单库时省略**（保持旧形状，不增加既有调用方负担）。
+     * 为什么模型也需要它：去重键加了 scope 后，跨库同名文档会各出现一条 —— 不带来源库
+     * 模型看到两条"一模一样"的命中会当成重复。
+     */
+    scope?: string;
     group: string;
     /** = SearchHit.relation（文档名） */
     doc: string;
@@ -80,10 +88,18 @@ function linesOf(hit: unknown): { lineStart: number; lineEnd: number } | null {
   return { lineStart: start, lineEnd: end };
 }
 
-/** 去重键：同 `(group, doc, lineStart)` 视为重复（多 tag 会产生重复命中） */
+/**
+ * 去重键：同 `(scope, group, doc, lineStart)` 视为重复（多 tag 会产生重复命中）。
+ *
+ * ★ 2026-12-02（REQ-20261201-002 · B0）：加上 `scope`。
+ *   为什么必须加：跨库检索（自选 scope / 视图 / 关联库）时，**不同库里的同名文档是不同知识** ——
+ *   不带 scope 会让 A、B 两库的 `同一 group + 同名文档 + 同起始行` 被静默合并成一条，
+ *   模型少看到一份证据且无从察觉。`search.ts:694` 只在 `multi` 时才给命中打 `scope`，
+ *   单库场景该字段缺省 ⇒ 键前缀为空串，**单库去重结果与改造前完全一致**。
+ */
 function dedupeKey(hit: unknown, lines: { lineStart: number } | null): string {
-  const h = hit as { group?: string; relation?: string };
-  return `${h.group ?? ''}\u0000${h.relation ?? ''}\u0000${lines ? lines.lineStart : 0}`;
+  const h = hit as { scope?: string; group?: string; relation?: string };
+  return `${h.scope ?? ''}\u0000${h.group ?? ''}\u0000${h.relation ?? ''}\u0000${lines ? lines.lineStart : 0}`;
 }
 
 /**
@@ -118,8 +134,10 @@ export function toToolProjection(result: SearchResult, budget = CHAT_BUDGET): To
       truncated = true;
       break;
     }
-    const h = hit as { group?: string; relation?: string };
+    const h = hit as { scope?: string; group?: string; relation?: string };
     hits.push({
+      // 单库时 `hit.scope` 缺省 → 不写该键，保持旧形状（见 ToolProjection.scope 注释）
+      ...(h.scope ? { scope: h.scope } : {}),
       group: h.group ?? '',
       doc: h.relation ?? '',
       lines: lines ? `${lines.lineStart}-${lines.lineEnd}` : '?',

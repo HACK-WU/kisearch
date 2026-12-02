@@ -44,6 +44,16 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
           tools: { ...c.analysis.tools },
           // 2026-11-18：maxRounds / maxFiles 预算取消，不再作为配置字段搬运
           ...(c.analysis.reasoningEffort !== undefined ? { reasoningEffort: c.analysis.reasoningEffort } : {}),
+          /**
+           * 2026-12-02（REQ-20261201-002）：知识库关联边表。
+           *
+           * ⚠️ 漏搬 = 「改别的配置一保存，关联全被清空」——
+           *    这正是本文件头警告的第 5 次同类坑，必须逐项展开数组元素（浅拷会把
+           *    草稿与基线指向同一批对象，编辑一条等于改了两份）。
+           */
+          ...(c.analysis.scopeLinks !== undefined
+            ? { scopeLinks: c.analysis.scopeLinks.map((l) => ({ ...l })) }
+            : {}),
         },
       }
     : {}),

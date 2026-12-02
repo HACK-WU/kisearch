@@ -54,7 +54,9 @@ import {
   DSML_FORCE_ANSWER_SYSTEM,
 } from './analysis-runner.js';
 import {
+  FS_READ_MAX_FILE_BYTES,
   createFsToolEntries,
+  isSensitiveRelPath,
   validateTargetRootDir,
   type AnalysisToolEntry,
   type FsSandboxContext,
@@ -398,6 +400,17 @@ function buildAskToolEntries(
         realRoot: dirCheck.realRoot,
         filesRead: new Set(),
         signal: controller.signal,
+        /**
+         * ★ 2026-12-02（auto-review 修复）：追问链路补敏感文件拦截。
+         *
+         * 主分析（`analysis-runner`）已按 Q2 拍板补了 `denyPath` / `maxFileBytes`，
+         * 追问是**同一批工具、同一批文件**，漏了它等于"主分析读不到的 .env，
+         * 追问一句就能读到" —— 安全口径必须两侧一致。
+         *
+         * 追问仍为**单根**（S-03 范围只覆盖主分析的多根改造），此处保持一致不扩散。
+         */
+        denyPath: isSensitiveRelPath,
+        maxFileBytes: FS_READ_MAX_FILE_BYTES,
       };
       fsEntries = createFsToolEntries(fsCtx);
     } else {

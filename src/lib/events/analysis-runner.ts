@@ -33,6 +33,8 @@ import {
   defaultPromptConfig,
   readPromptConfig,
   resolveAnalysisTargetDir,
+  // 关联库取目录：**只读 byScope，不回落 defaultDir**（否则所有关联库指向同一仓库）
+  resolveByScopeOnly,
   type AnalysisConfig,
   type PromptSkill,
 } from '../chat/prompt-config.js';
@@ -80,15 +82,22 @@ import { clearResume, readResume, writeResume, type ResumeState } from './analys
 import { readRefs } from './refs-store.js';
 import { executeRecall } from '../mcp-tools/recall.js';
 import { resolveRecallTargets } from '../recall/targets.js';
-import { readViews } from '../scope-view.js';
+import { readViews, expandViewScopes } from '../scope-view.js';
+// 关联知识库的唯一解析点（2026-12-02），与对话侧共用
+import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
 import { listAllScopes } from '../scope.js';
 import { readStageLogs } from './stage-log.js';
 import { findEventIn, getEventsDir, readAllEvents } from './store.js';
 import { getType } from './type-service.js';
 import {
+  ANALYSIS_MAX_CODE_ROOTS,
+  FS_READ_MAX_FILE_BYTES,
   createFsToolEntries,
+  isSensitiveRelPath,
   validateTargetRootDir,
   verifyCandidateLocation,
+  verifyCandidateLocationInRoots,
+  type AnalysisCodeRoot,
   type AnalysisToolEntry,
   type FsSandboxContext,
 } from './analysis-fs-tools.js';
@@ -1550,6 +1559,45 @@ export async function startEventAnalysis(
 
   const startedAt = nowFn();
 
+  /*
+   * 多根解析（2026-12-02 · REQ-20261201-002 · S-03）。
+   *
+   * 主根 = 事件所属库的目录（必需，上面已校验）；关联根 = 关联库在 `byScope` 有映射且可读。
+   * 关联清单先过 `resolveScopeLinks`（同一份解析器，含鉴权剔除），再按库名取目录 ——
+   * **不回落 defaultDir**：回落会让所有关联库指向同一仓库，等于读错。
+   *
+   * 失败方向：关联根的任何问题只进 `skipped`，不阻断分析（主根问题上面已抛）。
+   */
+  const linkedScopes = (() => {
+    try {
+      return resolveScopeLinks({
+        config: cfg,
+        effectiveScopes: expandViewScopes(cfg, [scope]),
+        authScopes: authScopes ?? null,
+      }).links.map((l) => l.to);
+    } catch {
+      return [] as string[];
+    }
+  })();
+  const codeRoots: AnalysisCodeRoot[] = [{ label: scope, realRoot, primary: true }];
+  const skippedLinkedRoots: Array<{ label: string; reason: 'unmapped' | 'unreadable' }> = [];
+  for (const lib of linkedScopes) {
+    if (codeRoots.length >= ANALYSIS_MAX_CODE_ROOTS) break;
+    const dir = resolveByScopeOnly(analysisCfg.targetDirs, lib);
+    if (!dir) {
+      skippedLinkedRoots.push({ label: lib, reason: 'unmapped' });
+      continue;
+    }
+    const checked = validateTargetRootDir(dir);
+    if (!checked.ok) {
+      skippedLinkedRoots.push({ label: lib, reason: 'unreadable' });
+      continue;
+    }
+    // 与主根同目录则跳过（同一仓库无需两个根）
+    if (codeRoots.some((r) => r.realRoot === checked.realRoot)) continue;
+    codeRoots.push({ label: lib, realRoot: checked.realRoot, primary: false });
+  }
+
   const commit = await probeGitShortCommit(realRoot);
   const members = collectMembers(scope, event.id).map((m) => ({ group: m.group, name: m.name }));
   const refs = readRefs(scope, event.id).map((r) => ({ group: r.group, name: r.name }));
@@ -1581,6 +1629,8 @@ export async function startEventAnalysis(
     status: 'running',
     targetDir: realRoot,
     commit,
+    // 多根时落快照（确认候选要按 cand.root 反查真实 targetDir）；单根不写该键
+    ...(codeRoots.length > 1 ? { codeRootsSnapshot: codeRoots.map((r) => ({ label: r.label, realRoot: r.realRoot, primary: r.primary })) } : {}),
     conclusion: null,
     chain: [],
     candidates: [],
@@ -1620,6 +1670,8 @@ export async function startEventAnalysis(
     analysisCfg,
     realRoot,
     commit,
+    // 多根（主根 + 关联库）：后台执行需要它来构造 fsCtx 与候选校验
+    codeRoots,
     runId,
     startedAt,
     controller,
@@ -1646,6 +1698,11 @@ async function executeAnalysisBackground(input: {
   llmStatus: LlmStatus;
   analysisCfg: AnalysisConfig;
   realRoot: string;
+  /**
+   * 可读根（多根；2026-12-02 · REQ-20261201-002）。
+   * 首项恒为主根（= `realRoot`）。**不传 = 单根**（旧调用 / 单测行为不变）。
+   */
+  codeRoots?: readonly AnalysisCodeRoot[];
   commit: string | null;
   runId: string;
   startedAt: number;
@@ -1659,8 +1716,15 @@ async function executeAnalysisBackground(input: {
 }): Promise<void> {
   const {
     scope, event, eventType, members, refs, logs, cfg, llmStatus,
-    analysisCfg, realRoot, runId, startedAt, controller, resume, deps,
+    analysisCfg, realRoot, commit, runId, startedAt, controller, resume, deps,
   } = input;
+  /**
+   * 可读根：不传则退化为单根（旧调用 / 单测行为不变）。
+   * 首项恒为主根（= `realRoot`），与 `startEventAnalysis` 的构造一致。
+   */
+  const codeRoots: readonly AnalysisCodeRoot[] = input.codeRoots && input.codeRoots.length > 0
+    ? input.codeRoots
+    : [{ label: scope, realRoot, primary: true }];
   const nowFn = deps?.nowFn ?? (() => Date.now());
   /** 本次「这一段」的起点：续跑时 `startedAt` 是上一段的起点，不能用来算耗时 */
   const segmentStart = nowFn();
@@ -1677,6 +1741,15 @@ async function executeAnalysisBackground(input: {
     // 续跑时把上次已读清单带上：统计数字与"这本书读没读过"的判断都接着算
     filesRead: new Set(resume?.filesRead ?? []),
     signal: controller.signal,
+    /**
+     * ★ 2026-12-02（REQ-20261201-002 · S-03）：
+     * · `roots`：多根（主根 + 关联库）。仅 1 个根时**不传**，走旧的单根路径（行为逐字节不变）。
+     * · `denyPath` / `maxFileBytes`：多根后 AI 能读关联库整个仓库，必须补敏感文件拦截。
+     *   分析侧此前**没有**这两项 —— 这是有意的收紧（Q2 已拍板），不是回归。
+     */
+    ...(codeRoots.length > 1 ? { roots: codeRoots } : {}),
+    denyPath: isSensitiveRelPath,
+    maxFileBytes: FS_READ_MAX_FILE_BYTES,
   };
   const allEntries = [
     ...createFsToolEntries(fsCtx),
@@ -1706,6 +1779,30 @@ async function executeAnalysisBackground(input: {
     return `${base}；只读工具（ki_search / ki_get_module_info / ki_group_list / ki_tag_list / ki_get_image）`
       + '可按需传 scope 换库或视图（每次调用可用不同；受你的授权范围限制，传错会报错而非回落）。'
       + '写工具固定作用于事件所在库。';
+  })();
+
+  /**
+   * 关联知识库块（2026-12-02 · REQ-20261201-002）。
+   *
+   * 与对话侧共用 `resolveScopeLinks` + `renderScopeLinksBlock`（唯一解析点）。
+   * `effectiveScopes` 传事件所属库：治理域已在 `governance-scope.ts::resolveGovernanceTargets`
+   * 把视图名解析为物理库，故此处拿到的一定是物理库名。
+   * `expandViewScopes` 是**防御性**调用（对非视图名幂等），防上游未来放宽。
+   *
+   * 失败方向：解析异常 → 空串 → 不注入，绝不阻断分析。
+   */
+  const scopeLinksBlock = (() => {
+    try {
+      return renderScopeLinksBlock(
+        resolveScopeLinks({
+          config: cfg,
+          effectiveScopes: expandViewScopes(cfg, [scope]),
+          authScopes: input.authScopes ?? null,
+        }),
+      );
+    } catch {
+      return '';
+    }
   })();
 
   const callableSkills = analysisCfg.skills.filter((s) => s.enabled);
@@ -1741,6 +1838,8 @@ async function executeAnalysisBackground(input: {
         ...(onDemandSkills.length > 0 ? ['use_skill'] : []),
       ],
       buildWriteWarnings(scope, analysisCfg, cfg),
+      // 关联块非空才追加（空串会让 buildRuntimeEnv 多出一个空行）
+      ...(scopeLinksBlock ? [scopeLinksBlock] : []),
       [kbScopeEnv],
     ),
     buildOutputTail(inferAnalysisView(event.typeId)),
@@ -2236,7 +2335,14 @@ async function executeAnalysisBackground(input: {
 
     if (parsed) {
       for (const rawCand of parsed.candidates) {
-        const check = await verifyCandidateLocation(realRoot, rawCand.file, rawCand.line, rawCand.endLine);
+        /*
+         * ★ 2026-12-02（REQ-20261201-002 · S-03）：多根校验。
+         * 单根时不传 `roots` 的旧路径仍走 `verifyCandidateLocation`（行为不变）；
+         * 多根时逐根试，成功则带回 `root` 标签 —— 该标签会在确认候选时用来反查 targetDir。
+         */
+        const check = codeRoots.length > 1
+          ? await verifyCandidateLocationInRoots(codeRoots, rawCand.file, rawCand.line, rawCand.endLine)
+          : await verifyCandidateLocation(realRoot, rawCand.file, rawCand.line, rawCand.endLine);
         if (!check.ok) {
           droppedCount += 1;
           unconfirmed.push(`已剔除无效候选 ${check.reason}`);
@@ -2244,6 +2350,8 @@ async function executeAnalysisBackground(input: {
         }
         verifiedCandidates.push({
           id: `cand_${verifiedCandidates.length + 1}`,
+          // 多根时记录来源根（单根不写该键，保持旧形状）
+          ...('root' in check && check.root !== scope ? { root: check.root } : {}),
           file: check.file,
           line: check.line,
           ...(check.endLine !== undefined ? { endLine: check.endLine } : {}),

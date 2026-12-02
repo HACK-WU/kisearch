@@ -95,6 +95,7 @@ import {
 } from './chat-store.js';
 import { projectNextContextChars, runToolLoop } from './retrieval/tool-loop.js';
 import { summarizeForCompaction } from './compaction.js';
+import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
 import { chatLog, CHAT_LOG_EVENTS } from './chat-log.js';
 import {
   ANALYSIS_TOOL_GROUPS,
@@ -111,6 +112,8 @@ import {
   MAX_SKILLS,
   MCP_TOOL_GROUPS,
   PROMPT_MAX_CHARS,
+  SCOPE_LINKS_DESC_MAX_CHARS,
+  SCOPE_LINKS_LIMIT,
   PromptConfigError,
   SKILL_DESC_MAX_CHARS,
   SKILL_DESC_SUGGESTED_CHARS,
@@ -759,6 +762,10 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
       // 前端不硬编码上限；旧 daemon 不返回这两个字段 → 前端据此判定「后端可能未重启」并 fail-loud
       analysisPromptMaxChars: CAPABILITY_PROMPT_MAX_CHARS,
       findPromptMaxChars: CAPABILITY_PROMPT_MAX_CHARS,
+      // ── 知识库关联（2026-12-02 · REQ-20261201-002）：前端不硬编码上限 ──
+      // 缺字段 = 旧版 daemon → 前端据此「关联区不渲染」（与 analysisPromptMaxChars 同判据）
+      scopeLinkDescMaxChars: SCOPE_LINKS_DESC_MAX_CHARS,
+      scopeLinksMax: SCOPE_LINKS_LIMIT,
       // ── AI 查找（REQ-20261116-005）：范围上限，前端一律读这里 ──
       // 2026-11-18：分析 / 检索的轮次·文件·候选·超时预算整体取消，不再下发任何预算上下界
       // ── AI 查找：工具调用次数上限的取值边界与默认值（2026-11-19）──
@@ -2281,7 +2288,32 @@ async function runGeneration(
     } catch {
       chatRulesBlock = '';
     }
-    const convSystemPrompt = [chatRulesBlock, convAfterPrep.systemPrompt]
+    /*
+     * 关联知识库块（2026-12-02 · REQ-20261201-002）—— **每轮现算**，不进 `conv.injected.blocks`。
+     *
+     * 为什么不能冻结成首轮快照：关联是运维期可变配置，沿用快照会导致"改了关联，老会话
+     * 永远看不到"，与它"候选提示"的定位相悖（用户已拍板 Q1：不冻结）。
+     *
+     * 为什么放在 `convSystemPrompt` 尾部而非独立 system 块：
+     * `tool-loop.ts` 文件头有实测记录 —— 独立 system 块曾被上游误认为"最新的用户输入"。
+     *
+     * 失败方向：解析异常 → 空串 → 整段不注入，绝不阻断对话（关联是增强项）。
+     */
+    let scopeLinksBlock = '';
+    try {
+      const linksConfig = spec.config ?? loadConfig();
+      scopeLinksBlock = renderScopeLinksBlock(
+        resolveScopeLinks({
+          config: linksConfig,
+          // 视图先展开成成员库：视图会话要把**全部成员**的出边并集注入
+          effectiveScopes: expandViewScopes(linksConfig, [scope]),
+          authScopes: spec.authScopes ?? null,
+        }),
+      );
+    } catch {
+      scopeLinksBlock = '';
+    }
+    const convSystemPrompt = [chatRulesBlock, scopeLinksBlock, convAfterPrep.systemPrompt]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
       .join('\n\n');
 

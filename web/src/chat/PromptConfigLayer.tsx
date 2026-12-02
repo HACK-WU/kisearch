@@ -447,6 +447,13 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const [newScopeDir, setNewScopeDir] = useState('');
   /** 「保存目录配置」被拦下的原因（逐行文案，空 = 无错） */
   const [analysisDirErrors, setAnalysisDirErrors] = useState<string[]>([]);
+  // ── 知识库关联边表（2026-12-02 · REQ-20261201-002）──
+  /** 新增行草稿（null = 未在新增）；已有行直接改 draft */
+  const [linkDraft, setLinkDraft] = useState<{ from: string; to: string; description: string } | null>(null);
+  /** 关联块的校验错误（描述为空 / 超长 / 自关联） */
+  const [linkErrors, setLinkErrors] = useState<string[]>([]);
+  /** 正在编辑的描述（`${from}\0${to}` → 文本），用于失焦保存、防抖合并 */
+  const [linkDescEditing, setLinkDescEditing] = useState<Record<string, string>>({});
   /**
    * 上一次基线里的 `targetDirs` 签名。
    * 目录块是显式保存，而本层**其他字段**仍是即时保存 —— 它们每次 PUT 成功都会回传新基线，
@@ -849,6 +856,118 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   useEffect(() => {
     saveAnalysisDirsRef.current = saveAnalysisDirs;
   });
+
+  // ── 知识库关联边表（2026-12-02 · REQ-20261201-002）──────────────────
+  //
+  // 保存策略：**单条即时保存**（与目录映射行同口径）。理由：边表行数少、每次只改一条，
+  // 即时保存能让"改了关联 → 下一轮对话立即生效"成立（关联块是每轮现算的）。
+  // 描述编辑额外做防抖合并：`PUT` 是整份替换，边打边存会放大写入并打断其它行的编辑态。
+
+  /** 边表（草稿） */
+  const scopeLinks = draft?.analysis?.scopeLinks ?? [];
+  /** 关联区是否渲染：旧后端不返回 limits 字段 → 不渲染（否则配了也保存不了） */
+  const linksSupported = data?.limits.scopeLinkDescMaxChars !== undefined;
+
+  /** 写回边表（空数组时**删除该键**：未配置与"配了但清空"在语义上是同一件事） */
+  /**
+   * 写回边表。
+   *
+   * ★ 必须把"计算"放进 `mutate` 回调里（基于最新的 `a`），**不能**用 render 期的
+   *   `scopeLinks` 快照算好再传进来：`draftRef` 是同步更新的，而 render 期变量是旧值，
+   *   连续快速操作（如连点两次删除）会拿旧数组覆盖，导致第一条删除被撤销。
+   *
+   * 空数组时**删除该键**：未配置与"配了但清空"在语义上是同一件事。
+   */
+  const setScopeLinks = (
+    mutate: (current: Array<{ from: string; to: string; description: string; at: string }>) => Array<{ from: string; to: string; description: string; at: string }>,
+  ): void => {
+    mutateAnalysis((a) => {
+      const { scopeLinks: current, ...rest } = a;
+      const next = mutate(current ?? []);
+      return next.length > 0 ? { ...rest, scopeLinks: next } : rest;
+    });
+  };
+
+  /** 校验单条边；返回错误文案（空串 = 通过） */
+  const validateLink = (l: { from: string; to: string; description: string }): string => {
+    if (!l.from.trim()) return '请选择源库';
+    if (!l.to.trim()) return '请选择关联库';
+    if (l.from.trim() === l.to.trim()) return '不能关联自己';
+    const desc = l.description.trim();
+    if (!desc) return '描述不能为空（AI 靠它判断是否该查这个库）';
+    const max = data?.limits.scopeLinkDescMaxChars ?? 120;
+    if (desc.length > max) return `描述不超过 ${max} 字（当前 ${desc.length}）`;
+    // 重复校验读 `draftRef`（最新草稿）而非 render 期快照：
+    // 快照在"刚保存完、还没重渲染"的窗口里是旧值，会漏判重复。
+    const currentLinks = draftRef.current?.analysis?.scopeLinks ?? [];
+    if (currentLinks.some((x) => x.from === l.from.trim() && x.to === l.to.trim())) return '该关联已存在';
+    return '';
+  };
+
+  /** 新增一条边并即时保存 */
+  const addScopeLink = (): void => {
+    if (!linkDraft) return;
+    const err = validateLink(linkDraft);
+    if (err) {
+      setLinkErrors([err]);
+      return;
+    }
+    setLinkErrors([]);
+    const { from, to, description } = linkDraft;
+    setScopeLinks((current) => [
+      ...current,
+      { from: from.trim(), to: to.trim(), description: description.trim(), at: new Date().toISOString() },
+    ]);
+    setLinkDraft(null);
+  };
+
+  /** 删除一条边并即时保存 */
+  const removeScopeLink = (from: string, to: string): void => {
+    setScopeLinks((current) => current.filter((l) => !(l.from === from && l.to === to)));
+  };
+
+  /**
+   * 改描述（失焦保存）。
+   *
+   * 空描述/超长 → 不写回（保留原值并提示），避免"改着改着把描述删没了"。
+   */
+  const commitLinkDesc = (from: string, to: string, next: string): void => {
+    const key = `${from}\u0000${to}`;
+    const desc = next.trim();
+    const max = data?.limits.scopeLinkDescMaxChars ?? 120;
+    if (!desc || desc.length > max) {
+      setLinkErrors([!desc ? '描述不能为空' : `描述不超过 ${max} 字`]);
+      // 还原到磁盘值
+      setLinkDescEditing((m) => {
+        const { [key]: _drop, ...rest } = m;
+        return rest;
+      });
+      return;
+    }
+    setLinkErrors([]);
+    setScopeLinks((current) => current.map((l) => (
+      l.from === from && l.to === to ? { ...l, description: desc, at: new Date().toISOString() } : l
+    )));
+    setLinkDescEditing((m) => {
+      const { [key]: _drop, ...rest } = m;
+      return rest;
+    });
+  };
+
+  /** 目标库是否存在 / 是否视图（用于标灰；`useScopeList` 未就绪时一律按正常渲染，防误标） */
+  const linkTargetState = (to: string): 'ok' | 'missing' | 'is-view' => {
+    const views = scopeListData?.views ?? [];
+    if (views.some((v) => v.view === to)) return 'is-view';
+    const scopes = scopeListData?.scopes ?? [];
+    if (scopes.length === 0) return 'ok'; // 清单未就绪 → 不误判
+    return scopes.some((s) => s.scope === to) ? 'ok' : 'missing';
+  };
+
+  /** 目标库代码目录状态（仅提示，不阻断保存） */
+  const linkTargetHasDir = (to: string): boolean => {
+    const byScope = draft?.analysis?.targetDirs.byScope ?? {};
+    return Boolean(byScope[to]?.trim());
+  };
 
   // ── 思考级别（REQ-20261016-001）：选项**一律来自 config.yaml 的清单**（本地不内置取值表）──
   //    「跟随配置默认（不覆盖）」= **删除覆盖值**（哨兵只存在内存里，不落盘、不下发）
@@ -1819,6 +1938,147 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 </ul>
               ) : null}
             </div>
+
+            {/* 1.5 关联知识库（2026-12-02 · REQ-20261201-002）
+                · 位置：紧跟「代码目录」（两者同属"库与目录的对应关系"）
+                · 语义：**候选提示**，不改变默认检索范围 —— hint 里必须说清，
+                  否则用户会以为"配了就一定会查"，与实测行为（AI 自主判断）不符 */}
+            {linksSupported && (
+              <div className="ki-chat-cfg__field">
+                <span className="ki-chat-cfg__label">
+                  关联知识库
+                  <em className="ki-chat-cfg__badge">
+                    {scopeLinks.length} 条{scopeLinks.some((l) => linkTargetState(l.to) !== 'ok') ? ' · 有失效' : ''}
+                  </em>
+                </span>
+                <p className="ki-chat-cfg__hint">
+                  AI 需要时才查，<b>不会自动并入</b>默认检索范围；「AI 对话」与「AI 分析」共用这份配置。
+                  描述会原样交给 AI，请写清「什么场景该查它」——AI 靠它判断要不要跨库。
+                </p>
+
+                <div className="ki-chat-cfg__list">
+                  {scopeLinks.map((link) => {
+                    const key = `${link.from}\u0000${link.to}`;
+                    const state = linkTargetState(link.to);
+                    const editing = linkDescEditing[key];
+                    return (
+                      <div key={key} className="ki-chat-cfg__dirrow">
+                        <span className="ki-chat-cfg__note">{link.from}</span>
+                        <span className="ki-chat-cfg__note">→</span>
+                        <span className="ki-chat-cfg__note">
+                          {link.to}
+                          {state === 'missing' && <>（已不存在）</>}
+                          {state === 'is-view' && <>（视图不可关联）</>}
+                        </span>
+                        <input
+                          type="text"
+                          className="ki-chat-cfg__dirinput"
+                          aria-label={`${link.from} → ${link.to} 的描述`}
+                          aria-invalid={state !== 'ok' || undefined}
+                          disabled={readOnly}
+                          value={editing ?? link.description}
+                          placeholder="例如：模块专家契约层，查接口职责时看"
+                          onChange={(e) => setLinkDescEditing((m) => ({ ...m, [key]: e.target.value }))}
+                          // 失焦保存：打字过程中不打扰；空/超长时不写回并提示
+                          onBlur={(e) => {
+                            if (editing === undefined) return;
+                            commitLinkDesc(link.from, link.to, e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitLinkDesc(link.from, link.to, (e.target as HTMLInputElement).value);
+                          }}
+                        />
+                        {!linkTargetHasDir(link.to) && state === 'ok' && (
+                          <span className="ki-chat-cfg__note" title="该库未配代码目录：只参与知识库检索，不参与代码检索">
+                            ⚠未配目录
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="ki-chat-btn ki-chat-btn--ghost"
+                          disabled={readOnly}
+                          aria-label={`删除 ${link.from} → ${link.to} 的关联`}
+                          onClick={() => removeScopeLink(link.from, link.to)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {/* 新增行（填完点「确认」= 加入并立即落盘） */}
+                  {linkDraft && (
+                    <div className="ki-chat-cfg__dirrow">
+                      <ScopeMultiPicker
+                        single
+                        scopes={scopeListData?.scopes ?? []}
+                        value={linkDraft.from ? [linkDraft.from] : []}
+                        onChange={(next) => setLinkDraft({ ...linkDraft, from: next[0] ?? '' })}
+                        maxWidth={160}
+                        placeholder="源库"
+                        emptyHint="源库"
+                      />
+                      <span className="ki-chat-cfg__note">→</span>
+                      <ScopeMultiPicker
+                        single
+                        scopes={(scopeListData?.scopes ?? []).filter((s) => s.scope !== linkDraft.from)}
+                        value={linkDraft.to ? [linkDraft.to] : []}
+                        onChange={(next) => setLinkDraft({ ...linkDraft, to: next[0] ?? '' })}
+                        maxWidth={160}
+                        placeholder="关联库"
+                        emptyHint="关联库"
+                      />
+                      <input
+                        type="text"
+                        className="ki-chat-cfg__dirinput"
+                        aria-label="关联描述"
+                        placeholder="什么场景该查它（必填）"
+                        value={linkDraft.description}
+                        onChange={(e) => setLinkDraft({ ...linkDraft, description: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') addScopeLink();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="ki-chat-btn ki-chat-btn--ghost"
+                        disabled={readOnly}
+                        onClick={addScopeLink}
+                      >
+                        确认
+                      </button>
+                      <button
+                        type="button"
+                        className="ki-chat-btn ki-chat-btn--ghost"
+                        onClick={() => {
+                          setLinkDraft(null);
+                          setLinkErrors([]);
+                        }}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  className="ki-chat-cfg__add"
+                  disabled={readOnly || scopeLinks.length >= (data.limits.scopeLinksMax ?? 50)}
+                  onClick={() => {
+                    setLinkErrors([]);
+                    setLinkDraft({ from: '', to: '', description: '' });
+                  }}
+                >
+                  ＋ 添加关联
+                </button>
+                {linkErrors.length > 0 ? (
+                  <ul className="ki-chat-cfg__warnlist">
+                    {linkErrors.map((msg, i) => <li key={`${i}-${msg}`}>{msg}</li>)}
+                  </ul>
+                ) : null}
+              </div>
+            )}
 
             {/* 2. 基础提示词 */}
             <div className="ki-chat-cfg__field">

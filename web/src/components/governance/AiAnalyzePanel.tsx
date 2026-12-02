@@ -628,6 +628,15 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
                 />
                 <span>
                   <span className="gov-cand__name gov-codeloc__path">
+                    {/*
+                      * 多根时显示来源仓库标签（2026-12-02 · REQ-20261201-002）：
+                      * 两个仓库可能有同名同路径的文件，不标 label 用户无法判断该确认哪一条。
+                      * `root` 缺省 = 主根（单根场景后端不写该键），此时不显示任何前缀，
+                      * 与改造前的展示逐字一致。
+                      */}
+                    {c.root ? (
+                      <span className="gov-cand__root" title={`来自代码根：${c.root}`}>[{c.root}]</span>
+                    ) : null}
                     {c.file}:{c.line}{c.endLine ? `-${c.endLine}` : ''}
                   </span>
                   <span className="gov-cand__why">{c.why}</span>

@@ -253,13 +253,26 @@ export function parseToolArgs(raw: string, toolName: string, specs: readonly Arg
 /**
  * 带 scope 的工具执行：入 OperationCoordinator（scope 维度）。
  * 配置快照语义与 runKbSearch 一致（队列出队后用入队时的配置，不用磁盘最新）。
+ *
+ * ★ 2026-12-02（REQ-20261201-002）：`scope` 支持数组。
+ *   模型自选 scope 后可一次涉及多个物理库（视图展开 / 逗号多值），互斥判定必须覆盖
+ *   **全部**生效库 —— 只锁首个库会与其它写操作并行，读到半截。
+ *
+ *   `params.scope` 仍写**逗号串**：它只用于日志与过程面板的可读展示（`OperationRequest.params`
+ *   是 `Record<string, unknown>`，但那几处按字符串渲染）。真正的互斥与用量记账靠第三参
+ *   `scopes` 数组（`OperationCoordinator.submit` 已支持 `string | string[]`）。
  */
-async function submitScoped<T>(toolName: string, scope: string, fn: () => Promise<T>): Promise<T> {
+async function submitScoped<T>(
+  toolName: string,
+  scope: string | readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  const scopes = Array.isArray(scope) ? [...scope] : [scope as string];
   const config = loadConfig();
   const outcome = await getSharedOperationCoordinator().submit(
-    { operation: `chat-mcp-${toolName}`, params: { scope } },
+    { operation: `chat-mcp-${toolName}`, params: { scope: scopes.join(',') } },
     () => runWithConfigSnapshot(config, fn),
-    [scope],
+    scopes,
   );
   return outcome.result as T;
 }
@@ -267,6 +280,115 @@ async function submitScoped<T>(toolName: string, scope: string, fn: () => Promis
 /** 无 scope 参数的枚举工具：直接执行（不排队，与 MCP HTTP 层只读口径一致） */
 async function runDirect<T>(fn: () => Promise<T>): Promise<T> {
   return fn();
+}
+
+// ─── 模型自选 scope（2026-12-02 · REQ-20261201-002）──────────────────
+
+/**
+ * 只读工具共用的 `scope` 参数描述（5 个工具同文，避免措辞漂移）。
+ *
+ * 措辞依据：实测（`review/p1-verification.md`）模型能读懂"缺省用默认、传错会报错"，
+ * 且**不需要**知道内部解析细节；多说反而增加误解（如以为可以传通配符）。
+ */
+const SCOPE_PARAM_DESC =
+  '库名或视图名（多个用逗号）。缺省查本会话默认范围。'
+  + '不确定有哪些可用时先调 ki_scope_list。传不存在 / 无权的会直接报错，不会回落。';
+
+/** `scope` 参数规格（5 个只读工具共用） */
+const SCOPE_ARG_SPEC = { key: 'scope', type: 'string' } as const;
+
+/**
+ * 解析模型传入的 `scope` 为实际要查的物理库。
+ *
+ * · 未传 → 默认范围（会话 scope），`display` 也用它；
+ * · 传了但**没有注入 resolver** → 明确报"不允许改变检索范围"（不在旧调用上偷偷放开）；
+ * · 传了且 resolver 通过 → 用解析结果（视图已展开）。
+ *
+ * ★ 失败**不回落默认**：回落会造成"以为查 A、实际查 B"的静默错位，
+ *   宁可让模型看到可行动错误后自行修正（与 `ki_recall` 同口径）。
+ */
+function resolveToolScopes(
+  defaultScope: string,
+  raw: unknown,
+  resolver: ChatToolRunContext['scopeResolver'],
+): { ok: true; physical: string[]; display: string[] } | { ok: false; error: string } {
+  // 字符串（可逗号多值）或数组 → 统一成名字列表
+  const asked = ((): string[] => {
+    if (typeof raw === 'string') return raw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (Array.isArray(raw)) {
+      return raw.filter((s): s is string => typeof s === 'string').flatMap((v) => v.split(',').map((s) => s.trim()).filter(Boolean));
+    }
+    return [];
+  })();
+
+  if (asked.length === 0) return { ok: true, physical: [defaultScope], display: [defaultScope] };
+
+  if (!resolver) {
+    return {
+      ok: false,
+      error: `本次不允许改变检索范围；默认范围：${defaultScope}`,
+    };
+  }
+  const r = resolver.resolveScope(asked);
+  if ('error' in r) return { ok: false, error: r.error };
+  if (r.physical.length === 0) {
+    return { ok: false, error: `这些 scope 都不可用；默认范围：${defaultScope}` };
+  }
+  return { ok: true, physical: r.physical, display: r.display };
+}
+
+/**
+ * 单库工具（`ki_get_module_info` / `ki_get_image`）的"逐个试，命中即止"。
+ *
+ * 为什么不是"一次查多库"：这两个工具是**定位一篇**语义（按 group + relation 读全文/取图），
+ * 多库并查会返回多份同名文档，模型无法判断该用哪份。所以按顺序试、首个成功即止
+ * （与 `analysis-runner.ts` 的 `tryEachScope` 同口径）。
+ */
+async function tryEachPhysical<T>(
+  physical: readonly string[],
+  fn: (scope: string) => Promise<{ ok: boolean; value?: T; error?: string }>,
+): Promise<{ ok: true; scope: string; value: T } | { ok: false; error: string }> {
+  let lastError = '';
+  for (const s of physical.slice(0, MAX_SCOPE_ATTEMPTS)) {
+    const r = await fn(s);
+    if (r.ok) return { ok: true, scope: s, value: r.value as T };
+    lastError = r.error ?? lastError;
+  }
+  return { ok: false, error: lastError || `未在 ${physical.join('、')} 中找到` };
+}
+
+/** 单次工具调用最多试几个物理库（视图可能展开出多个；防一次调用打满 IO） */
+const MAX_SCOPE_ATTEMPTS = 5;
+
+/**
+ * `ki_get_module_info` 的非成功分支 → 可行动错误文案（多库逐个试时只需字符串）。
+ *
+ * 与单库分支返回的结构化体不同：多库场景下"哪一类失败"对模型意义不大
+ * （它只关心"这个库里没有，换下一个"），故收敛成一句话，避免把原始结构塞进重试循环。
+ */
+function describeModuleInfoFailure(outcome: {
+  kind: string;
+  view?: string;
+  member?: string;
+  members?: readonly string[];
+  candidates?: unknown;
+  searched?: readonly string[];
+  failures?: readonly unknown[];
+}): string {
+  switch (outcome.kind) {
+    case 'view-empty':
+      return `视图 ${outcome.view ?? ''} 没有可用的成员库`;
+    case 'bad-member':
+      return `member "${outcome.member ?? ''}" 不是视图 ${outcome.view ?? ''} 的成员`;
+    case 'batch-needs-member':
+      return '视图模式下批量查询必须指定 member（同一 Group 下逐库调用，或先指定来源库）';
+    case 'ambiguous':
+      return `该文档在视图 ${outcome.view ?? ''} 的多个知识库中同时存在，请用 member 指定来源库`;
+    case 'not-found':
+      return `在视图 ${outcome.view ?? ''} 的 ${outcome.searched?.length ?? 0} 个成员库中均未找到该文档`;
+    default:
+      return '未找到该文档';
+  }
 }
 
 /**
@@ -407,8 +529,17 @@ function makeEntry(config: {
   };
 }
 
+/**
+ * `ki_search` 的工具描述。
+ *
+ * ★ 2026-12-02（REQ-20261201-002）：首句从"scope 由系统注入，不可指定"改为
+ *   "默认查本会话的库；确有需要时可传 scope 换库或视图"。
+ *   为什么必须改：旧文案**明确禁止**模型传 scope，是新能力最大的拦路虎 ——
+ *   实测（`review/p1-verification.md`）模型会严格服从这类禁令。
+ *   新措辞同时保留"默认优先"的暗示，避免模型为了"更确定"而盲扫关联库。
+ */
 const SEARCH_DESC = [
-  '检索当前会话的知识库（scope 由系统注入，不可指定），返回带 group/文档/行号的命中片段。',
+  '检索知识库（默认查本会话的库；确有需要时可传 scope 换库或视图），返回带 group/文档/行号的命中片段。',
   '当提问包含【确切字面片段】（引号内文字 / 报错信息 / 函数名 / 配置键 / 文件路径）时用 mode=fulltext（不调用 embedding，快且精确）；其余概念性问题用 mode=hybrid（语义+全文）。',
   '无需检索的闲聊不调用；证据足够后停止，勿重复相同查询。',
   '若未命中，必须如实说明"知识库中未找到"，不得用自身知识冒充知识库结论。',
@@ -445,6 +576,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
               description: 'fulltext=仅全文（快，不调 embedding）；hybrid=语义+全文（默认）',
             },
             limit: { type: 'integer', minimum: 1, maximum: CHAT_BUDGET.maxHitsPerCallHardMax, description: `返回条数上限（1–${CHAT_BUDGET.maxHitsPerCallHardMax}，整次检索最多返回的文档数）；不传时使用系统默认条数；引擎单次候选上限 1000，超出时部分 tag 召回可能减少` },
+            scope: { type: 'string', description: SCOPE_PARAM_DESC },
           },
           required: ['query'],
         },
@@ -455,22 +587,29 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       { key: 'mode', type: 'enum', values: ['fulltext', 'hybrid'], default: 'hybrid' },
       // default 刻意不设：AI 未传时由 tool-loop 在**执行必经点**补运行时配置值（设死会与配置漂移）
       { key: 'limit', type: 'int', min: 1, max: CHAT_BUDGET.maxHitsPerCallHardMax },
+      SCOPE_ARG_SPEC,
     ],
     describe: (args: ChatToolArgs): ChatToolDescribe => ({
       query: args.query as string | undefined,
       mode: args.mode as RetrievalMode | undefined,
     }),
-    run: (scope, a) => submitScoped('ki_search', scope, () =>
-      withTimeout(
-        executeSearch({
-          scope,
-          query: a.query as string,
-          mode: a.mode as RetrievalMode | undefined ?? 'hybrid',
-          limit: a.limit as number | undefined ?? CHAT_BUDGET.maxHitsPerCall,
-        }),
-        TOOL_TIMEOUT.WRITE,
-        'ki_search',
-      )),
+    run: (defaultScope, a, ctx) => {
+      const picked = resolveToolScopes(defaultScope, a.scope, ctx?.scopeResolver);
+      if (!picked.ok) return Promise.resolve({ ok: false, error: picked.error });
+      // 多库一次查（executeSearch 原生支持逗号串 / 视图名）
+      const scopeArg = picked.physical.join(',');
+      return submitScoped('ki_search', picked.physical, () =>
+        withTimeout(
+          executeSearch({
+            scope: scopeArg,
+            query: a.query as string,
+            mode: a.mode as RetrievalMode | undefined ?? 'hybrid',
+            limit: a.limit as number | undefined ?? CHAT_BUDGET.maxHitsPerCall,
+          }),
+          TOOL_TIMEOUT.WRITE,
+          'ki_search',
+        ));
+    },
   }),
   makeEntry({
     name: 'ki_group_list',
@@ -487,6 +626,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
             subtree: { type: 'string', description: '以指定 Group 路径为根输出子树结构（与 groups 互斥）' },
             mode: { type: 'string', description: '展示分区：hot|warm|cold|emerging|full（逗号分隔），默认 hot' },
             depth: { type: 'integer', minimum: 1, maximum: 10, description: '索引层级深度，默认 4' },
+            scope: { type: 'string', description: SCOPE_PARAM_DESC },
           },
         },
       },
@@ -496,43 +636,56 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       { key: 'subtree', type: 'string' },
       { key: 'mode', type: 'string', default: 'hot' },
       { key: 'depth', type: 'int', min: 1, max: 10, default: 4 },
+      SCOPE_ARG_SPEC,
     ],
     /**
      * 视图展开必须走 `queryGroupByScope`：会话 scope 由前端选定，用户完全可以把**视图**选成
      * 会话 scope；直接调 `executeQueryGroup` 会拿视图名当物理库名，报「知识库尚未导入」（#110）。
      */
-    run: (scope, a) => submitScoped('ki_group_list', scope, async () => {
-      const outcome = await queryGroupByScope(scope, {
-        groupsParam: a.groups as string | undefined,
-        subtreeParam: a.subtree as string | undefined,
-        hotCount: 5,
-        depth: a.depth as number | undefined ?? 4,
-        modes: String(a.mode ?? 'hot').split(',').map((m) => m.trim()).filter(Boolean),
-        autoFallback: true,
-        // 单成员 30s + 视图整体 90s：视图是串行查成员，只设单成员上限会让 N 成员最坏 N×30s
-        timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_group_list', totalMs: VIEW_TOTAL_TIMEOUT.CHAT },
-      });
-      // 单库：保持既有返回形状（{ok,scope,output} / {ok:false,error,hint}）零变化
-      if (outcome.kind === 'single') return outcome.result;
-      if (outcome.kind === 'view-empty') {
+    run: (defaultScope, a, ctx) => {
+      const picked = resolveToolScopes(defaultScope, a.scope, ctx?.scopeResolver);
+      if (!picked.ok) return Promise.resolve({ ok: false, error: picked.error });
+      /**
+       * ★ 多库/视图走 `queryGroupByScope`（其 `groupsParam` 支持逗号多值 → 逐成员分桶）；
+       *   单一物理库仍走原路径以保持返回形状零变化。
+       *   注意传进去的是**模型给的原名**（可能是视图名）时才走分桶分支 ——
+       *   `resolveToolScopes` 已展开，这里用 `physical.length > 1 || display 与原 scope 不同` 判定。
+       */
+      const useMultiBranch = picked.physical.length > 1 || picked.display[0] !== defaultScope;
+      const scopeName = useMultiBranch ? picked.physical.join(',') : defaultScope;
+      return submitScoped('ki_group_list', picked.physical, async () => {
+        const outcome = await queryGroupByScope(scopeName, {
+          groupsParam: a.groups as string | undefined,
+          subtreeParam: a.subtree as string | undefined,
+          hotCount: 5,
+          depth: a.depth as number | undefined ?? 4,
+          modes: String(a.mode ?? 'hot').split(',').map((m) => m.trim()).filter(Boolean),
+          autoFallback: true,
+          // 单成员 30s + 视图整体 90s：视图是串行查成员，只设单成员上限会让 N 成员最坏 N×30s
+          timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_group_list', totalMs: VIEW_TOTAL_TIMEOUT.CHAT },
+        });
+        // 单库：保持既有返回形状（{ok,scope,output} / {ok:false,error,hint}）零变化
+        if (outcome.kind === 'single') return outcome.result;
+        if (outcome.kind === 'view-empty') {
+          return {
+            ok: false,
+            view: outcome.view,
+            error: `视图 ${outcome.view} 没有可用的成员库`,
+            skipped: outcome.skipped,
+          };
+        }
+        // 视图 / 多库：与 CLI / MCP 同形（view + members + memberTotal + buckets），单成员失败只在桶内呈现
         return {
-          ok: false,
+          ok: true,
           view: outcome.view,
-          error: `视图 ${outcome.view} 没有可用的成员库`,
-          skipped: outcome.skipped,
+          members: outcome.members,
+          // 标量、先于数组保留：buckets 被序列化层截断时，用它对比才发现少了成员
+          memberTotal: outcome.memberTotal,
+          buckets: outcome.buckets,
+          ...(outcome.skipped.length > 0 ? { skipped: outcome.skipped } : {}),
         };
-      }
-      // 视图：与 CLI / MCP 同形（view + members + memberTotal + buckets），单成员失败只在桶内呈现
-      return {
-        ok: true,
-        view: outcome.view,
-        members: outcome.members,
-        // 标量、先于数组保留：buckets 被序列化层截断时，用它对比才发现少了成员
-        memberTotal: outcome.memberTotal,
-        buckets: outcome.buckets,
-        ...(outcome.skipped.length > 0 ? { skipped: outcome.skipped } : {}),
-      };
-    }),
+      });
+    },
   }),
   makeEntry({
     name: 'ki_get_module_info',
@@ -552,6 +705,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
             start_line: { type: 'integer', minimum: 1, description: '分段读取：起始行（1-based）。上次返回 nextStart 时用它续读；不传从第 1 行开始' },
             start_char: { type: 'integer', minimum: 0, description: '分段读取：起始行内字符偏移。仅当上次返回的 nextStart.char > 0 时才需要带上' },
             max_chars: { type: 'integer', minimum: PAGE_MIN_CHARS, maximum: PAGE_MAX_CHARS, description: `分段读取：本次正文的字符上限（${PAGE_MIN_CHARS}–${PAGE_MAX_CHARS}）。不传时按本轮工具返回预算自动取值` },
+            scope: { type: 'string', description: SCOPE_PARAM_DESC },
           },
           required: ['group'],
         },
@@ -565,72 +719,91 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       { key: 'start_line', type: 'int', min: 1 },
       { key: 'start_char', type: 'int', min: 0 },
       { key: 'max_chars', type: 'int', min: PAGE_MIN_CHARS, max: PAGE_MAX_CHARS },
+      SCOPE_ARG_SPEC,
     ],
     /**
      * 视图展开必须走 `getModuleInfoByScope`：会话 scope 可以被用户选成视图，
      * 直接调 `executeGetModuleInfo` 会把视图名当物理库名报「尚未导入」（#110 同根因）。
+     *
+     * ★ 2026-12-02：模型传 `scope` 时**逐个物理库试，命中即止**（定位一篇的语义，
+     *   多库并查会返回多份同名文档，模型无从选择）。
      */
-    run: (scope, a) => submitScoped('ki_get_module_info', scope, async () => {
+    run: (defaultScope, a, ctx) => {
+      const picked = resolveToolScopes(defaultScope, a.scope, ctx?.scopeResolver);
+      if (!picked.ok) return Promise.resolve({ ok: false, error: picked.error });
       // 分段参数：只在模型（或预算注入）真的给了才下传，缺省仍走全文语义
       const page = {
         ...(a.start_line !== undefined ? { startLine: a.start_line as number } : {}),
         ...(a.start_char !== undefined ? { startChar: a.start_char as number } : {}),
         ...(a.max_chars !== undefined ? { maxChars: a.max_chars as number } : {}),
       };
-      const outcome = await getModuleInfoByScope({
-        scope,
-        group: a.group as string,
-        relation: a.relation as string | undefined,
-        relations: a.relations as string[] | undefined,
-        member: a.member as string | undefined,
-        page,
-        timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_get_module_info' },
-        totalMs: VIEW_TOTAL_TIMEOUT.CHAT,
-      });
-      switch (outcome.kind) {
-        case 'single':
-          // 视图唯一命中 / 指定了 member 时，把来源库一并告诉模型（同文档可能在别库另有版本）
-          return outcome.member
+      /** 单库执行体（原逻辑，参数化为 target 以便多库时复用） */
+      const runOne = async (target: string) => {
+        const outcome = await getModuleInfoByScope({
+          scope: target,
+          group: a.group as string,
+          relation: a.relation as string | undefined,
+          relations: a.relations as string[] | undefined,
+          member: a.member as string | undefined,
+          page,
+          timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_get_module_info' },
+          totalMs: VIEW_TOTAL_TIMEOUT.CHAT,
+        });
+        // 命中（单库或视图唯一命中）→ ok；其余分支都按失败处理，交由 tryEachPhysical 试下一个库
+        if (outcome.kind === 'single') {
+          const payload = outcome.member
             ? { ...(outcome.result as Record<string, unknown>), member: outcome.member }
-            : outcome.result;
-        case 'view-empty':
-          return {
-            ok: false,
-            view: outcome.view,
-            error: `视图 ${outcome.view} 没有可用的成员库`,
-            skipped: outcome.skipped,
-          };
-        case 'bad-member':
-          return {
-            ok: false,
-            view: outcome.view,
-            error: `member "${outcome.member}" 不是视图 ${outcome.view} 的成员`,
-            members: outcome.members,
-          };
-        case 'batch-needs-member':
-          return {
-            ok: false,
-            view: outcome.view,
-            error: '视图模式下批量查询必须指定 member（同一 Group 下逐库调用，或先指定来源库）',
-            candidates: outcome.candidates,
-          };
-        case 'ambiguous':
-          return {
-            ok: false,
-            view: outcome.view,
-            error: `该文档在视图 ${outcome.view} 的多个知识库中同时存在，请用 member 指定来源库`,
-            candidates: outcome.candidates,
-          };
-        case 'not-found':
-          return {
-            ok: false,
-            view: outcome.view,
-            error: `在视图 ${outcome.view} 的 ${outcome.searched.length} 个成员库中均未找到该文档`,
-            searched: outcome.searched,
-            ...(outcome.failures.length > 0 ? { failed: outcome.failures } : {}),
-          };
-      }
-    }),
+            : (outcome.result as Record<string, unknown>);
+          return { ok: true, value: payload };
+        }
+        return { ok: false, error: describeModuleInfoFailure(outcome) };
+      };
+
+      return submitScoped('ki_get_module_info', picked.physical, async () => {
+        // 只有 1 个物理库（绝大多数情形）→ 原路径，返回形状与错误分支完全不变
+        if (picked.physical.length === 1) {
+          const only = picked.physical[0]!;
+          const outcome = await getModuleInfoByScope({
+            scope: only,
+            group: a.group as string,
+            relation: a.relation as string | undefined,
+            relations: a.relations as string[] | undefined,
+            member: a.member as string | undefined,
+            page,
+            timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_get_module_info' },
+            totalMs: VIEW_TOTAL_TIMEOUT.CHAT,
+          });
+          switch (outcome.kind) {
+            case 'single':
+              return outcome.member
+                ? { ...(outcome.result as Record<string, unknown>), member: outcome.member }
+                : outcome.result;
+            case 'view-empty':
+              return { ok: false, view: outcome.view, error: `视图 ${outcome.view} 没有可用的成员库`, skipped: outcome.skipped };
+            case 'bad-member':
+              return {
+                ok: false,
+                view: outcome.view,
+                error: `member "${outcome.member}" 不是视图 ${outcome.view} 的成员`,
+                members: outcome.members,
+              };
+            case 'batch-needs-member':
+              return {
+                ok: false,
+                view: outcome.view,
+                error: '视图模式下批量查询必须指定 member（同一 Group 下逐库调用，或先指定来源库）',
+                candidates: outcome.candidates,
+              };
+            default:
+              return { ok: false, error: describeModuleInfoFailure(outcome) };
+          }
+        }
+        // 多库（模型传了逗号多值 / 视图展开成多成员）→ 逐个试，命中即止
+        const got = await tryEachPhysical(picked.physical, runOne);
+        if (!got.ok) return { ok: false, error: got.error };
+        return { ...(got.value as Record<string, unknown>), scope: got.scope };
+      });
+    },
   }),
   /**
    * `ki_get_image`（REQ-20261123-008 B2）：按读文档返回的 `images[].ref` 取图。
@@ -661,6 +834,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
               description: `images[].ref 原样传回，1~${MAX_IMAGES_PER_CALL} 张`,
             },
             member: { type: 'string', description: '视图会话里指定图片来源库（必须是当前视图的成员库）；单成员视图可省略，多成员视图必填' },
+            scope: { type: 'string', description: SCOPE_PARAM_DESC },
           },
           required: ['group', 'refs'],
         },
@@ -670,36 +844,50 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       { key: 'group', type: 'string', required: true },
       { key: 'refs', type: 'stringArray', required: true, maxItems: MAX_IMAGES_PER_CALL },
       { key: 'member', type: 'string' },
+      SCOPE_ARG_SPEC,
     ],
     /**
      * 图片按 `dataDir/<scope>/…/assets` 取，**视图名不是物理目录**：
      * 会话 scope 是视图时必须落到成员库，否则取图必然"文件缺失"。
      * member 只允许视图成员库（或会话自身），防止借 member 越权读别的库。
+     *
+     * ★ 2026-12-02：模型传 `scope` 时，允许范围扩为「该 scope 展开后的物理库」——
+     *   与 `member` 的授权口径保持一致（member 仍必须落在允许范围内）。
      */
-    run: (scope, a) => submitScoped('ki_get_image', scope, async () => {
-      const targets = resolveScopeTargets(loadConfig(), scope);
-      const allowed = isViewRequest(targets) ? targets.scopes : [scope];
-      const asked = a.member as string | undefined;
-      if (asked !== undefined && !allowed.includes(asked)) {
-        return {
-          ok: false,
-          error: `member "${asked}" 不在当前会话的检索范围内（可用：${allowed.join('、')}）`,
-        };
-      }
-      const target = asked ?? (allowed.length === 1 ? allowed[0] : undefined);
-      if (target === undefined) {
-        return {
-          ok: false,
-          error: `当前会话是视图，取图需指定 member（成员库：${allowed.join('、')}）`,
-        };
-      }
-      return withTimeout(
-        // allowSvg：SVG 走 worker 栅格化（D9）；READ 档 30s 覆盖"3 张 × 单张 10s"最坏情况
-        executeGetImage({ scope: target, group: a.group as string, refs: a.refs as string[], allowSvg: true }),
-        TOOL_TIMEOUT.READ,
-        'ki_get_image',
-      );
-    }),
+    run: (defaultScope, a, ctx) => {
+      const picked = resolveToolScopes(defaultScope, a.scope, ctx?.scopeResolver);
+      if (!picked.ok) return Promise.resolve({ ok: false, error: picked.error });
+      return submitScoped('ki_get_image', picked.physical, async () => {
+        // 允许的取图库 = 解析后的物理库 ∪ 每个物理库作为视图时展开的成员
+        const allowed: string[] = [];
+        for (const s of picked.physical) {
+          const targets = resolveScopeTargets(loadConfig(), s);
+          if (isViewRequest(targets)) allowed.push(...targets.scopes);
+          else allowed.push(s);
+        }
+        const uniqAllowed = [...new Set(allowed)];
+        const asked = a.member as string | undefined;
+        if (asked !== undefined && !uniqAllowed.includes(asked)) {
+          return {
+            ok: false,
+            error: `member "${asked}" 不在本次允许的范围内（可用：${uniqAllowed.join('、')}）`,
+          };
+        }
+        const target = asked ?? (uniqAllowed.length === 1 ? uniqAllowed[0] : undefined);
+        if (target === undefined) {
+          return {
+            ok: false,
+            error: `本次涉及多个知识库，取图需指定 member（成员库：${uniqAllowed.join('、')}）`,
+          };
+        }
+        return withTimeout(
+          // allowSvg：SVG 走 worker 栅格化（D9）；READ 档 30s 覆盖"3 张 × 单张 10s"最坏情况
+          executeGetImage({ scope: target, group: a.group as string, refs: a.refs as string[], allowSvg: true }),
+          TOOL_TIMEOUT.READ,
+          'ki_get_image',
+        );
+      });
+    },
   }),
   makeEntry({
     name: 'ki_tag_list',
@@ -708,37 +896,46 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_tag_list',
-        description: '列出当前会话知识库下使用过的 tag（含文档数，按数量降序）。用于发现可用的过滤标签。',
-        parameters: { type: 'object', properties: {} },
+        description: '列出知识库下使用过的 tag（含文档数，按数量降序）。用于发现可用的过滤标签。',
+        parameters: {
+          type: 'object',
+          properties: { scope: { type: 'string', description: SCOPE_PARAM_DESC } },
+        },
       },
     },
-    specs: [],
+    specs: [SCOPE_ARG_SPEC],
     /** 视图合并各成员库 tag 并累加计数；直连核心会拿视图名查出空列表（静默冒充「没有 tag」） */
-    run: (scope) => submitScoped('ki_tag_list', scope, async () => {
-      const outcome = await tagListByScope(scope, {
-        timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_tag_list' },
-        totalMs: VIEW_TOTAL_TIMEOUT.CHAT,
+    run: (defaultScope, a, ctx) => {
+      const picked = resolveToolScopes(defaultScope, a.scope, ctx?.scopeResolver);
+      if (!picked.ok) return Promise.resolve({ ok: false, error: picked.error });
+      // tag 是**聚合语义**（全貌），多库必须逐成员合并而非命中即止
+      const scopeArg = picked.physical.join(',');
+      return submitScoped('ki_tag_list', picked.physical, async () => {
+        const outcome = await tagListByScope(scopeArg, {
+          timeout: { ms: TOOL_TIMEOUT.READ, label: 'ki_tag_list' },
+          totalMs: VIEW_TOTAL_TIMEOUT.CHAT,
+        });
+        if (outcome.kind === 'view-empty') {
+          return {
+            ok: false,
+            view: outcome.view,
+            error: `视图 ${outcome.view} 没有可用的成员库`,
+            skipped: outcome.skipped,
+          };
+        }
+        if (outcome.kind === 'view') {
+          return {
+            ok: true,
+            view: outcome.view,
+            members: outcome.members,
+            count: outcome.tags.length,
+            tags: outcome.tags,
+            ...(outcome.skipped.length > 0 ? { skipped: outcome.skipped } : {}),
+          };
+        }
+        return outcome.result;
       });
-      if (outcome.kind === 'view-empty') {
-        return {
-          ok: false,
-          view: outcome.view,
-          error: `视图 ${outcome.view} 没有可用的成员库`,
-          skipped: outcome.skipped,
-        };
-      }
-      if (outcome.kind === 'view') {
-        return {
-          ok: true,
-          view: outcome.view,
-          members: outcome.members,
-          count: outcome.tags.length,
-          tags: outcome.tags,
-          ...(outcome.skipped.length > 0 ? { skipped: outcome.skipped } : {}),
-        };
-      }
-      return outcome.result;
-    }),
+    },
   }),
   makeEntry({
     name: 'ki_scope_list',

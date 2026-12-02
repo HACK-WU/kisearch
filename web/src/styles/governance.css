@@ -609,6 +609,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 多根来源标签（2026-12-02）：只做轻度弱化，避免与文件名抢视觉权重 */
+.gov-cand__root {
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-weight: 500;
+  font-size: var(--ki-font-size-xs);
+  color: var(--ki-color-text-subtle);
+  background: var(--ki-color-bg-subtle);
+}
 .gov-cand__meta {
   display: block;
   font-size: var(--ki-font-size-xs);

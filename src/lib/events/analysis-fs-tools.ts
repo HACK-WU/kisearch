@@ -50,12 +50,81 @@ const IGNORED_DIRS = new Set([
 
 const FORBIDDEN_SYSTEM_ROOTS = new Set(['/', '/proc', '/sys', '/dev']);
 
+// ─── 敏感路径拒绝（2026-12-02：从 chat/code-tools.ts 下沉到此处）──────────
+//
+// 为什么下沉：`code-tools.ts` 已经**值导入**本模块（`FS_READ_MAX_FILE_BYTES` / `runFs*`），
+// 若反过来由本模块 import `code-tools` 的 `isSensitiveRelPath`，会构成值级循环依赖 ——
+// ESM 下不必然报错，但模块求值顺序不确定时顶层常量可能为 `undefined`，属难查的隐患。
+// 放在这里还有一个好处：敏感名单与 `FS_READ_MAX_FILE_BYTES` 同属"沙箱安全策略"，天然内聚。
+
+const SENSITIVE_DIRS: ReadonlySet<string> = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker']);
+
+const SENSITIVE_BASENAMES: readonly RegExp[] = [
+  /^\.env(\..*)?$/i,
+  /^\.npmrc$/i,
+  /^\.netrc$/i,
+  /^\.git-credentials$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  /^credentials(\..*)?$/i,
+  /^secrets?(\..*)?$/i,
+  /\.(pem|key|p12|pfx|jks|keystore)$/i,
+];
+
+/**
+ * 敏感路径判定：凭据目录 / 私钥 / `.env` 一律不读、不搜、不列。
+ *
+ * 例外：`.pub` 公钥与 `.env.example|sample|template|dist` 模板不拦（它们不是秘密）。
+ *
+ * 两侧共用：对话侧（`code-tools`）一直用它；分析侧自 2026-12-02 起也传（多根后
+ * AI 可读关联库整个仓库，没有拦截是明确的安全缺陷）。
+ */
+export function isSensitiveRelPath(relPath: string): boolean {
+  const segments = relPath.split('/').filter((s) => s.length > 0);
+  if (segments.some((s) => SENSITIVE_DIRS.has(s.toLowerCase()))) return true;
+  const base = segments[segments.length - 1] ?? '';
+  if (/\.pub$/i.test(base)) return false;
+  if (/^\.env\.(example|sample|template|dist)$/i.test(base)) return false;
+  return SENSITIVE_BASENAMES.some((re) => re.test(base));
+}
+
+// ─── 多根（2026-12-02 · REQ-20261201-002 · S-03）────────────────────────
+
+/**
+ * 分析侧一个可读代码根。
+ *
+ * 与对话侧 `ChatCodeRoot` 的差别：分析侧有「主根必需」语义 —— 主根是事件所属库的目录，
+ * 缺它整次分析不启动；关联根只是可选补充。所以单独一个类型，不复用。
+ */
+export interface AnalysisCodeRoot {
+  /** 根标签（默认取库名），作为 `fs_*` 的 `root` 入参 */
+  readonly label: string;
+  /** validateTargetRootDir 后的真实路径 */
+  readonly realRoot: string;
+  /** true = 主根（事件所属库）；false = 关联库 */
+  readonly primary: boolean;
+}
+
+/** 分析侧可读根集合解析结果 */
+export interface AnalysisCodeRootsResult {
+  /** 主根恒在首位 */
+  readonly roots: readonly AnalysisCodeRoot[];
+  /** 未参与的关联库及原因（主根问题会抛错，不走这里） */
+  readonly skipped: ReadonlyArray<{ label: string; reason: 'unmapped' | 'unreadable' }>;
+}
+
 export interface FsSandboxContext {
   rawRoot: string;
   realRoot: string;
   /** 已读文件集合：去重计数用（2026-11-18 起不再作为上限闸门） */
   filesRead: Set<string>;
   signal?: AbortSignal;
+  /**
+   * 全部可读根（多根；2026-12-02）。
+   *
+   * **不传 = 退化为 `[realRoot]` 单根**（旧调用 / 单测 / `ask-runner` 行为逐字节不变）。
+   * 传了则 `fs_*` 工具要求模型用 `root` 指定根（多于一个时）。
+   */
+  roots?: readonly AnalysisCodeRoot[];
   /**
    * 可选：敏感路径拒绝谓词（REQ-20261127-001）。
    * 传 relPath（相对根、POSIX），返回 true = 拒绝读取 / 跳过命中 / 不列出。
@@ -134,6 +203,54 @@ export function validateTargetRootDir(
   } catch (err) {
     return { ok: false, code: 'ANALYSIS_TARGET_UNREADABLE', error: `目标目录不可读（${rawDir}）：${(err as Error).message}` };
   }
+}
+
+// ─── 选根（多根；2026-12-02 · REQ-20261201-002 · S-03）──────────────────
+
+/** 单次调用最多几个可读根（`grep` 全量扫多根会打满 IO 与超时预算） */
+export const ANALYSIS_MAX_CODE_ROOTS = 5;
+
+export type AnalysisRootPick =
+  | { ok: true; root: AnalysisCodeRoot }
+  | { ok: false; code: 'NO_ROOT' | 'ROOT_REQUIRED' | 'UNKNOWN_ROOT'; error: string };
+
+/**
+ * 从上下文选本次要读的根。
+ *
+ * 规则（与对话侧 `pickRoot` 同形，但语义按分析域"主根必需"调整）：
+ * · `ctx.roots` 不传 → 退化为单根 `ctx.realRoot`（**旧行为逐字节不变**）；
+ * · 只有一个根 → `root` 可省略；传了必须匹配其 label；
+ * · 多个根 → `root` 必填；未知 label → 列出可用项。
+ */
+export function pickAnalysisRoot(ctx: FsSandboxContext, raw: unknown): AnalysisRootPick {
+  const roots: readonly AnalysisCodeRoot[] = ctx.roots && ctx.roots.length > 0
+    ? ctx.roots
+    : [{ label: path.basename(ctx.realRoot) || ctx.realRoot, realRoot: ctx.realRoot, primary: true }];
+
+  if (roots.length === 0) {
+    return { ok: false, code: 'NO_ROOT', error: '本次没有可读的代码根' };
+  }
+
+  const wanted = typeof raw === 'string' ? raw.trim() : '';
+  if (wanted) {
+    const hit = roots.find((r) => r.label === wanted);
+    if (!hit) {
+      return {
+        ok: false,
+        code: 'UNKNOWN_ROOT',
+        error: `未知的可读根「${wanted}」；可用：${roots.map((r) => r.label).join(' | ')}`,
+      };
+    }
+    return { ok: true, root: hit };
+  }
+
+  if (roots.length === 1) return { ok: true, root: roots[0]! };
+
+  return {
+    ok: false,
+    code: 'ROOT_REQUIRED',
+    error: `本次有 ${roots.length} 个可读根，请指定 root：${roots.map((r) => r.label).join(' | ')}`,
+  };
 }
 
 /**
@@ -566,6 +683,44 @@ export async function runFsRead(
 }
 
 /**
+ * 多根候选校验（2026-12-02 · REQ-20261201-002 · S-03）。
+ *
+ * **按顺序试全部根**，首个成功即返回并带回 `root` 标签。
+ *
+ * 为什么不要求模型输出 `root:file:line`：模型收尾时不一定记得自己读的是哪个根，
+ * 格式变复杂会显著降低成功率。N ≤ 5 时逐根 stat 的成本可接受。
+ */
+export async function verifyCandidateLocationInRoots(
+  roots: readonly AnalysisCodeRoot[],
+  rawFile: string,
+  line: number,
+  endLine?: number,
+): Promise<
+  | { ok: true; root: string; file: string; line: number; endLine?: number; realSnippet: string }
+  | { ok: false; reason: string }
+> {
+  const tried: string[] = [];
+  for (const root of roots) {
+    const r = await verifyCandidateLocation(root.realRoot, rawFile, line, endLine);
+    if (r.ok) {
+      return {
+        ok: true,
+        root: root.label,
+        file: r.file,
+        line: r.line,
+        ...(r.endLine !== undefined ? { endLine: r.endLine } : {}),
+        realSnippet: r.realSnippet,
+      };
+    }
+    tried.push(root.label);
+  }
+  return {
+    ok: false,
+    reason: `在所有可读根（${tried.join(' | ')}）中都找不到 ${rawFile}:${line}`,
+  };
+}
+
+/**
  * 汇总后二次校验候选代码位置（REQ-20261113-003 · S-04 防幻觉）：
  * 确认文件真实落在 `realRoot` 内、非二进制且 `line` 未超出总行数。
  */
@@ -607,8 +762,96 @@ export async function verifyCandidateLocation(
   }
 }
 
-/** 构造仅供 `analysis-runner` 使用的 4 个专属只读文件工具 */
+/**
+ * 归一化路径参数：剥掉模型回传的 `{label}:` 前缀，并据此推断根。
+ *
+ * ★ 2026-12-02（auto-review 修复 · P0）：
+ *   多根时工具返回 `main:src/x.ts`，模型很自然会把**这个返回值原样**传给下一次调用。
+ *   若不剥前缀，`resolveSafePath` 会把它当成文件名，报「路径不存在：main:src/x.ts」——
+ *   实测复现（`path` 回传即失败），且模型很可能反复重试同一写法。
+ *   对话侧早有等价实现（`code-tools.ts::normalizePathArg`），分析侧此前漏了。
+ *
+ * 规则（与对话侧同语义）：
+ * · `path` 以某个已知根的 `{label}:` 开头 → 剥掉，并把根定为该 label；
+ * · 与显式传的 `root` 不一致时**以前缀为准**（前缀是工具自己产生的，更可信）；
+ * · 无前缀 → 原样返回，由 `pickAnalysisRoot` 按 `root` 决定。
+ *
+ * ⚠️ **前提：label 不含 `:`**。这条由 `validateScope`（`scope.ts`，只放行
+ *    `[a-zA-Z0-9_-]`）保证 —— 若将来放宽库名字符集允许冒号，`"a:b:path"` 会被
+ *    误剥成 label=`a`、path=`b:path`。放宽时须同步改这里的匹配方式（如要求前缀后
+ *    紧跟非冒号字符，或改用结构化字段传根）。
+ */
+export function normalizeRootedPath(
+  roots: readonly AnalysisCodeRoot[],
+  rawRoot: unknown,
+  rawPath: unknown,
+): { root: unknown; path: unknown } {
+  const p = typeof rawPath === 'string' ? rawPath : '';
+  // ★ 必须扫**全部**已知根，不能只扫显式 `root` 对应的那个：
+  //   模型可能传 `root=main` 却回传 `linked:src/x.ts`（上一步查的是 linked）——
+  //   此时应以路径前缀为准，否则会去 main 下找 `linked:src/x.ts` 并报 NOT_FOUND。
+  for (const root of roots) {
+    const prefix = `${root.label}:`;
+    if (!p.startsWith(prefix)) continue;
+    const rest = p.slice(prefix.length);
+    return { root: root.label, path: rest.length > 0 ? rest : '.' };
+  }
+  return { root: rawRoot, path: rawPath };
+}
+
+/**
+ * 构造仅供 `analysis-runner` / `analysis-ask-runner` 使用的 4 个专属只读文件工具。
+ *
+ * ★ 2026-12-02（REQ-20261201-002 · S-03）：支持多根。
+ * · `ctx.roots` 不传 → 单根（行为与改造前逐字节一致）；
+ * · 多根时每个工具多一个 `root` 参数（必填），返回体的 path/hits 加 `{label}:` 前缀，
+ *   避免不同仓库的同名文件在模型眼里"串台"。
+ */
 export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToolEntry[] {
+  /** 本次可读根数（>1 时才暴露 `root` 参数，保持单根场景的 schema 零变化） */
+  const rootsCount = ctx.roots && ctx.roots.length > 0 ? ctx.roots.length : 1;
+  /** 已知根（用于剥前缀；单根时也给出，便于模型回传 `label:path`） */
+  const knownRoots: readonly AnalysisCodeRoot[] = ctx.roots && ctx.roots.length > 0
+    ? ctx.roots
+    : [{ label: path.basename(ctx.realRoot) || ctx.realRoot, realRoot: ctx.realRoot, primary: true }];
+
+  /** 有多个根时才追加 `root` 参数定义 */
+  const rootProp = rootsCount > 1
+    ? {
+        root: {
+          type: 'string',
+          description: `可读根（必填）：${(ctx.roots ?? []).map((r) => r.label).join(' | ')}`,
+        },
+      }
+    : {};
+
+  /**
+   * 统一执行：先选根，再用该根构造临时 ctx 调底层 `runFs*`。
+   *
+   * 为什么不改 `runFs*` 签名：它们是对话侧也在复用的共享实现（`code-tools.ts` 直接 import），
+   * 加 `root` 参数会波及对话侧与既有单测。**选根只在这一层做**，底层仍收单根 ctx。
+   */
+  const runWithRoot = async (
+    rawRoot: unknown,
+    rawPath: unknown,
+    fn: (rootCtx: FsSandboxContext, relPath: unknown) => Promise<FsToolResult>,
+  ): Promise<Record<string, unknown>> => {
+    // 先剥 `label:` 前缀并据此推断根（模型常把上一步的返回值原样回传）
+    const norm = normalizeRootedPath(knownRoots, rawRoot, rawPath);
+    const pick = pickAnalysisRoot(ctx, norm.root);
+    if (!pick.ok) return { error: pick.error, code: pick.code };
+    const rootCtx: FsSandboxContext = {
+      ...ctx,
+      rawRoot: pick.root.realRoot,
+      realRoot: pick.root.realRoot,
+    };
+    const r = await fn(rootCtx, norm.path);
+    if (!r.ok) return { error: r.error, code: r.code };
+    // 多根时给路径类字段加 `{label}:` 前缀（单根不加，保持旧形状）
+    if (rootsCount <= 1) return r.data;
+    return prefixRootLabel(r.data, pick.root.label);
+  };
+
   return [
     {
       name: 'fs_read',
@@ -620,9 +863,10 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
           parameters: {
             type: 'object',
             properties: {
-              path: { type: 'string', description: '相对目标根目录的文件路径，如 "src/auth/guard.ts"' },
+              path: { type: 'string', description: '相对所选根的文件路径，如 "src/auth/guard.ts"' },
               offset: { type: 'integer', minimum: 1, description: '起始行号（1-based），默认 1' },
               limit: { type: 'integer', minimum: 1, maximum: FS_READ_MAX_LINES, description: `读取行数，默认 ${FS_READ_DEFAULT_LINES}，上限 ${FS_READ_MAX_LINES}` },
+              ...rootProp,
             },
             required: ['path'],
           },
@@ -630,15 +874,13 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
       },
       describe: (args) => ({
         label: '读取文件',
-        summary: `${String(args.path ?? '')}${args.offset ? `:${args.offset}` : ''}`,
+        summary: `${typeof args.root === 'string' ? `${args.root}:` : ''}${String(args.path ?? '')}${args.offset ? `:${args.offset}` : ''}`,
       }),
-      run: async (args) => {
-        const r = await runFsRead(ctx, String(args.path ?? ''), {
+      run: async (args) => runWithRoot(args.root, args.path, (c, relPath) =>
+        runFsRead(c, String(relPath ?? ''), {
           ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-        });
-        return r.ok ? r.data : { error: r.error, code: r.code };
-      },
+        })),
     },
     {
       name: 'fs_grep',
@@ -651,8 +893,9 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
             type: 'object',
             properties: {
               pattern: { type: 'string', description: '检索正则或关键词（如报错文本、函数名、错误码）' },
-              path: { type: 'string', description: '限定子目录或单文件（相对路径），默认整个目标目录' },
+              path: { type: 'string', description: '限定子目录或单文件（相对路径），默认整个所选根' },
               glob: { type: 'string', description: '文件名 glob 过滤（如 "*.ts"、"src/**/*.tsx"）' },
+              ...rootProp,
             },
             required: ['pattern'],
           },
@@ -660,15 +903,13 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
       },
       describe: (args) => ({
         label: '检索源码',
-        summary: String(args.pattern ?? '').slice(0, 60),
+        summary: `${typeof args.root === 'string' ? `[${args.root}] ` : ''}${String(args.pattern ?? '').slice(0, 60)}`,
       }),
-      run: async (args) => {
-        const r = await runFsGrep(ctx, String(args.pattern ?? ''), {
-          ...(typeof args.path === 'string' ? { path: args.path } : {}),
+      run: async (args) => runWithRoot(args.root, args.path, (c, relPath) =>
+        runFsGrep(c, String(args.pattern ?? ''), {
+          ...(typeof relPath === 'string' ? { path: relPath } : {}),
           ...(typeof args.glob === 'string' ? { glob: args.glob } : {}),
-        });
-        return r.ok ? r.data : { error: r.error, code: r.code };
-      },
+        })),
     },
     {
       name: 'fs_find',
@@ -682,6 +923,7 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
             properties: {
               name: { type: 'string', description: '文件名子串或 glob（如 "guard.ts"、"*.tsx"）' },
               path: { type: 'string', description: '限定起始子目录（相对路径），默认 "."' },
+              ...rootProp,
             },
             required: ['name'],
           },
@@ -689,12 +931,10 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
       },
       describe: (args) => ({
         label: '查找文件',
-        summary: String(args.name ?? '').slice(0, 60),
+        summary: `${typeof args.root === 'string' ? `[${args.root}] ` : ''}${String(args.name ?? '').slice(0, 60)}`,
       }),
-      run: async (args) => {
-        const r = await runFsFind(ctx, String(args.name ?? ''), typeof args.path === 'string' ? args.path : '.');
-        return r.ok ? r.data : { error: r.error, code: r.code };
-      },
+      run: async (args) => runWithRoot(args.root, args.path, (c, relPath) =>
+        runFsFind(c, String(args.name ?? ''), typeof relPath === 'string' ? relPath : '.')),
     },
     {
       name: 'fs_ls',
@@ -707,18 +947,39 @@ export function createFsToolEntries(ctx: FsSandboxContext): readonly AnalysisToo
             type: 'object',
             properties: {
               path: { type: 'string', description: '相对子目录路径，默认 "."' },
+              ...rootProp,
             },
           },
         },
       },
       describe: (args) => ({
         label: '浏览目录',
-        summary: String(args.path ?? '.'),
+        summary: `${typeof args.root === 'string' ? `[${args.root}] ` : ''}${String(args.path ?? '.')}`,
       }),
-      run: async (args) => {
-        const r = await runFsLs(ctx, typeof args.path === 'string' ? args.path : '.');
-        return r.ok ? r.data : { error: r.error, code: r.code };
-      },
+      run: async (args) => runWithRoot(args.root, args.path, (c, relPath) =>
+        runFsLs(c, typeof relPath === 'string' ? relPath : '.')),
     },
   ];
+}
+
+/**
+ * 给结果里的路径类字段加 `{label}:` 前缀（多根场景）。
+ *
+ * 覆盖三个形状：`path`（read/ls）、`hits[].file`（grep）、`paths[]`（find）。
+ * 只加前缀不做别的变换 —— 加前缀是为了让模型能区分"两个仓库的同名文件"，
+ * 而不是改变返回语义（行号、内容都原样保留）。
+ */
+function prefixRootLabel(data: Record<string, unknown>, label: string): Record<string, unknown> {
+  const prefix = (p: unknown): unknown => (typeof p === 'string' && p.length > 0 && !p.startsWith(`${label}:`) ? `${label}:${p}` : p);
+  const out: Record<string, unknown> = { ...data, root: label };
+  if (typeof data.path === 'string') out.path = prefix(data.path);
+  if (Array.isArray(data.hits)) {
+    out.hits = data.hits.map((hit) => (
+      hit !== null && typeof hit === 'object' && typeof (hit as { file?: unknown }).file === 'string'
+        ? { ...(hit as Record<string, unknown>), file: prefix((hit as { file: string }).file) }
+        : hit
+    ));
+  }
+  if (Array.isArray(data.paths)) out.paths = data.paths.map(prefix);
+  return out;
 }

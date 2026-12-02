@@ -517,6 +517,23 @@ export interface AnalysisTargetConfig {
   byScope: Record<string, string>;
 }
 
+/**
+ * 一条知识库关联边（2026-12-02 · REQ-20261201-002）。
+ *
+ * ⚠️ 语义是**候选提示**：只进系统提示让 AI 自己判断要不要跨库，不改变默认检索范围。
+ * `from` / `to` 均为物理库名（不得是视图名）；`(from, to)` 唯一。
+ */
+export interface ScopeLink {
+  /** 源库（出边所属） */
+  from: string;
+  /** 目标库（被关联方） */
+  to: string;
+  /** 人类填写的「什么场景该查它」，原样交给 AI；必填，建议 ≤ 120 字 */
+  description: string;
+  /** 最后修改时间（ISO 8601） */
+  at: string;
+}
+
 export interface AnalysisConfig {
   targetDirs: AnalysisTargetConfig;
   prompt: CapabilityPrompt;
@@ -533,6 +550,12 @@ export interface AnalysisConfig {
    * ⚠️ 2026-11-18：原 `maxRounds` / `maxFiles` 预算已整体取消，后端不再读取。
    */
   reasoningEffort?: string;
+  /**
+   * 知识库关联边表（2026-12-02 · REQ-20261201-002）。
+   *
+   * 旧后端不返回该字段 → **关联区不渲染**（与 `analysisPromptMaxChars` 同判据）。
+   */
+  scopeLinks?: ScopeLink[];
 }
 
 /** AI 分析工具分组（只读默认开；`danger` 组默认关、开启需二次确认） */
@@ -625,6 +648,14 @@ export interface PromptConfigLimits {
    */
   analysisPromptMaxChars?: number;
   findPromptMaxChars?: number;
+  /**
+   * 知识库关联（2026-12-02 · REQ-20261201-002）。
+   *
+   * **缺失 = 旧版 daemon**（不认 `analysis.scopeLinks`）→ 设置页**不渲染关联区**，
+   * 否则用户会配了保存、后端却整段丢弃。
+   */
+  scopeLinkDescMaxChars?: number;
+  scopeLinksMax?: number;
   /**
    * AI 查找范围上限（REQ-20261116-005）；缺失 = 旧版 daemon。
    *

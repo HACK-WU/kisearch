@@ -29,6 +29,9 @@ import path from 'path';
 
 import { atomicWriteConfig, resolveDefaultChatDir, type KiConfig } from '../config.js';
 import { REASONING_EFFORT_MAX_CHARS, REASONING_EFFORT_RESERVED } from '../config-schema.js';
+// validateScope：库名字符集校验（`../lib/scope.ts`）。关联边的 from/to 必须是合法库名，
+// 否则会进 system 提示并被模型当作 scope 传下去 → 直接吃"不存在"错误。
+import { validateScope } from '../scope.js';
 import {
   DOC_EDITING_SKILL_DESCRIPTION,
   DOC_EDITING_SKILL_PROMPT,
@@ -78,6 +81,17 @@ export const SKILL_DESC_MAX_CHARS = 200;
 /** 描述的建议长度（仅前端字数提示，不是硬闸门） */
 export const SKILL_DESC_SUGGESTED_CHARS = 120;
 export const MAX_SKILLS = 20;
+
+/**
+ * 关联边描述上限（2026-12-02 · REQ-20261201-002）。
+ *
+ * 实测依据（`review/p1-verification.md`）：40 字左右即可让模型准确判断"该不该查这个库"，
+ * 120 留了充足余量；再长只会挤占 system 提示预算，而描述的价值在「场景」不在篇幅。
+ * ⚠️ 与 `scope-links.ts` 的同名常量必须一致（那边是 SSOT，这边为了 `limits` 下发而复用）。
+ */
+export const SCOPE_LINKS_DESC_MAX_CHARS = 120;
+/** 关联边条数的配置级硬上限（单实例） */
+export const SCOPE_LINKS_LIMIT = 50;
 /** skill id：小写字母/数字开头，允许连字符（与 scope 命名风格一致，便于后续按 id 引用） */
 export const SKILL_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /**
@@ -473,6 +487,24 @@ export interface AnalysisTargetConfig {
   byScope: Record<string, string>;
 }
 
+/**
+ * 一条知识库关联边（单向），2026-12-02（REQ-20261201-002）。
+ *
+ * ⚠️ 语义是**候选提示**：只进系统提示让 AI 自己判断要不要跨库，
+ *    **绝不并入默认检索范围**（那是 2026-11-25 删掉的 `find.ranges` 的做法）。
+ * `from` / `to` 均为物理库名，不得是视图名；`(from, to)` 唯一。
+ */
+export interface ScopeLink {
+  /** 源库（出边所属） */
+  from: string;
+  /** 目标库（被关联方）；不得等于 `from`，不得是视图 */
+  to: string;
+  /** 人类填写的「什么场景该查它」，原样交给 AI；必填，建议 ≤ 120 字 */
+  description: string;
+  /** 最后修改时间（ISO 8601） */
+  at: string;
+}
+
 /** 分析前预取的配置：`limit` 是交给 `ki_recall` 的候选条数上限 */
 export interface AnalysisRecallConfig {
   enabled: boolean;
@@ -503,6 +535,19 @@ export interface AnalysisConfig {
    *    旧配置里的这两个键读取时静默忽略（轮次与文件数不再设限，超时由内部 90s 兜底）。
    */
   reasoningEffort?: string;
+  /**
+   * **知识库关联边表**（2026-12-02 · REQ-20261201-002）。
+   *
+   * 放 `analysis` 域的原因：代码目录（`targetDirs`）本就在这里，且对话侧**早已**
+   * 复用 `promptConfig.analysis?.targetDirs`（`tool-loop.ts` / `chat-routes.ts`）——
+   * 关联边与目录同属"哪个库、在哪、和谁相关"，放同一域用户填一次就够。
+   *
+   * ⚠️ 读取走**软通道**：任一条非法只忽略该条并写 `softNotes`，**不触发整份回退默认**
+   *    （否则一条手改坏的边会把提示词 / skill / 工具开关一起打回默认值）。
+   * ⚠️ **读取兼容 ≠ 保存保留**：旧版本能读新文件不报错，但它保存时是整份重写且以自身
+   *    白名单为准，`scopeLinks` 会被丢弃。回滚前请先备份 `prompt-config.json`。
+   */
+  scopeLinks?: ScopeLink[];
 }
 
 /**
@@ -888,6 +933,28 @@ export function resolveAnalysisTargetDir(targetDirs: AnalysisTargetConfig | unde
   if (scoped) return scoped;
   const def = targetDirs.defaultDir?.trim() ?? '';
   return def || null;
+}
+
+/**
+ * 只读 `byScope` 的**精确映射**（**不回落 `defaultDir`**）。
+ *
+ * 用于「必须精确指向某个库自己的仓库」的场景：
+ * · 对话侧视图成员 —— 回落到默认目录会把所有成员映射到同一仓库，等于读错；
+ * · 分析侧关联库 —— 同上，关联库没有自己的目录时**宁可不读**，也不该借主根的默认值。
+ *
+ * 2026-12-02 从 `chat/code-tools.ts` 下沉到此处：它与 `AnalysisTargetConfig` /
+ * `resolveAnalysisTargetDir` 同属"目录映射解析"，放一起后 `events/` 侧（分析链路）
+ * 不必为了取一次 byScope 值而反向依赖 `chat/` 模块（分层方向乱）。
+ */
+export function resolveByScopeOnly(
+  targetDirs: AnalysisTargetConfig | undefined,
+  scope: string,
+): string | null {
+  if (!targetDirs) return null;
+  const value = Object.prototype.hasOwnProperty.call(targetDirs.byScope, scope)
+    ? targetDirs.byScope[scope]?.trim()
+    : '';
+  return value || null;
 }
 
 /** 内置 skill 的默认内容（供「恢复默认」使用） */
@@ -1466,6 +1533,15 @@ function normalizeAnalysisSection(
     }
     issues.push({ path: fieldPath, message });
   };
+  /**
+   * 只提示、**不丢弃**（如"超长已截断""重复已用新的覆盖"）。
+   *
+   * 与 `failField` 的区别：那些情形该项仍然生效（只是被修正），说"已忽略该项"是错的，
+   * 会让用户以为配置丢了。非软通道下这类提示不进 `issues`（进 issues 会触发整份回退）。
+   */
+  const noteField = (fieldPath: string, message: string): void => {
+    if (soft) opts?.softNotes?.push(`${fieldPath}：${message}`);
+  };
 
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     failField('analysis', '应为对象');
@@ -1509,6 +1585,90 @@ function normalizeAnalysisSection(
         }
       }
       out.targetDirs = nextTarget;
+    }
+  }
+
+  // scopeLinks（知识库关联边表，2026-12-02 · REQ-20261201-002）
+  //
+  // ★ 全部走 failField（soft 通道）：单条非法只跳过该条，**不触发整份回退默认**。
+  //   为什么这么严：一条手改坏的边不该把提示词 / skill / 工具开关一起打回默认值。
+  if (obj.scopeLinks !== undefined) {
+    const rawLinks = obj.scopeLinks;
+    if (!Array.isArray(rawLinks)) {
+      // 非数组（含手改成 {} 的）→ 忽略整段，视为"没有关联"
+      failField('analysis.scopeLinks', '应为数组 [{ from, to, description, at }]');
+    } else {
+      const outLinks: ScopeLink[] = [];
+      /** (from,to) → 在 outLinks 里的下标（重复时后者覆盖前者） */
+      const index = new Map<string, number>();
+
+      for (let i = 0; i < rawLinks.length; i += 1) {
+        const at = `analysis.scopeLinks[${i}]`;
+        const item = rawLinks[i];
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          failField(at, '应为对象 { from, to, description, at }');
+          continue;
+        }
+        const rec = item as Record<string, unknown>;
+
+        // from / to：非空字符串 + 字符集合法 + 命中保留键黑名单
+        const from = typeof rec.from === 'string' ? rec.from.trim() : '';
+        const to = typeof rec.to === 'string' ? rec.to.trim() : '';
+        if (!from || !to) {
+          failField(at, 'from 与 to 都必须是非空字符串');
+          continue;
+        }
+        if (FORBIDDEN_RECORD_KEYS.has(from) || FORBIDDEN_RECORD_KEYS.has(to)) {
+          failField(at, `from/to 不能是保留键（${from} → ${to}）`);
+          continue;
+        }
+        try {
+          validateScope(from);
+          validateScope(to);
+        } catch (err) {
+          failField(at, `from/to 不是合法库名：${(err as Error).message}`);
+          continue;
+        }
+        if (from === to) {
+          failField(at, '不能关联自己（from === to）');
+          continue;
+        }
+
+        // description：必填；超长**截断**而非丢弃（用户本意是保留这条关联）
+        const rawDesc = typeof rec.description === 'string' ? rec.description : '';
+        const desc = rawDesc.replace(/\s+/g, ' ').trim();
+        if (!desc) {
+          failField(at, '描述不能为空（AI 靠它判断是否跨库）');
+          continue;
+        }
+        let description = desc;
+        if (desc.length > SCOPE_LINKS_DESC_MAX_CHARS) {
+          description = `${desc.slice(0, SCOPE_LINKS_DESC_MAX_CHARS)}…`;
+          // 只提示不丢弃：这条关联仍然生效，只是描述被截短
+          noteField(`${at}.description`, `超过 ${SCOPE_LINKS_DESC_MAX_CHARS} 字，已截断（关联本身保留）`);
+        }
+
+        // at：非法则补当前时间（不阻断 —— 它只是展示用的元数据）
+        const rawAt = typeof rec.at === 'string' ? rec.at : '';
+        const atIso = Number.isFinite(Date.parse(rawAt)) ? new Date(rawAt).toISOString() : new Date().toISOString();
+
+        const link: ScopeLink = { from, to, description, at: atIso };
+        const key = `${from}\u0000${to}`;
+        const prev = index.get(key);
+        if (prev !== undefined) {
+          // 重复 (from,to)：**后者覆盖前者**（用户"删了再加"应看到新描述）
+          outLinks[prev] = link;
+          noteField(at, '与前面的关联重复，已用较新的一条覆盖（关联仍生效）');
+        } else if (outLinks.length >= SCOPE_LINKS_LIMIT) {
+          // 达到配置级硬上限后不再收（一次提示，不逐条刷屏）
+          failField(at, `关联总数超过上限 ${SCOPE_LINKS_LIMIT}，本条已忽略`);
+        } else {
+          index.set(key, outLinks.length);
+          outLinks.push(link);
+        }
+      }
+
+      out.scopeLinks = outLinks;
     }
   }
 
