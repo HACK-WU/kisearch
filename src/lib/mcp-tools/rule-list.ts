@@ -33,7 +33,10 @@ export function registerRuleListTool(server: McpServer): void {
     'ki_rule_list',
     DESCRIPTION,
     {
-      scope: z.string().min(1).describe('知识库名或视图名；视图返回成员并集'),
+      scope: z.string().min(1).describe(
+        '知识库名或视图名；视图返回成员并集。'
+        + '传 "__global__" 可读全局规则（对所有库生效的那部分），返回 isGlobal=true',
+      ),
       include_expired: z.boolean().optional().default(false).describe('是否包含已过期的人工规则，默认 false'),
     },
     async (args) => {

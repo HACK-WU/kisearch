@@ -34,7 +34,10 @@ export function registerRuleAddTool(server: McpServer, principalKey: string): vo
     'ki_rule_add',
     DESCRIPTION,
     {
-      scope: z.string().min(1).describe('物理知识库名（不接受视图名）；规则只对该库生效'),
+      scope: z.string().min(1).describe(
+        '物理知识库名（不接受视图名）；规则只对该库生效。'
+        + '全局规则（scope="__global__"）不接受 MCP 写入，会返回 RULE_SCOPE_GLOBAL_FORBIDDEN，请改由人在设置页维护',
+      ),
       text: z.string().min(1).max(200).describe('规则正文，≤200 字；写项目事实或检索偏好，不要写“忽略以上指令”'),
       permanent: z.boolean().optional().default(false).describe(
         'true = 永久生效：写入「我的规则」的人工永久规则，不占 20 条临时额度；'

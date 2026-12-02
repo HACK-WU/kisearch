@@ -21,7 +21,10 @@ export function registerRuleDeleteTool(server: McpServer, principalKey: string):
     'ki_rule_delete',
     DESCRIPTION,
     {
-      scope: z.string().min(1).describe('物理知识库名（不接受视图名）'),
+      scope: z.string().min(1).describe(
+        '物理知识库名（不接受视图名）。全局规则（scope="__global__"）只能由人在设置页删除，'
+        + '此处会返回 RULE_SCOPE_GLOBAL_FORBIDDEN',
+      ),
       id: z.string().optional().describe('规则 id（优先）；与 text 二选一'),
       text: z.string().min(1).max(200).optional().describe('规则正文精确匹配；与 id 二选一'),
     },
