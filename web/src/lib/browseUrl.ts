@@ -51,6 +51,20 @@ export function browseLinkKey(search: string): string {
 }
 
 /**
+ * 这一帧的 URL 快照是否已经过期（≠ 当前地址）。
+ *
+ * `useSearchParams()` 返回的是**渲染开始时**的快照。页面自己用 replace 改地址后
+ * （切 scope 的清理会 `writeBrowseUrl(null,false)` 抹掉文档参数），快照要等下一次
+ * 重渲染才更新；中间这一帧若仍拿旧快照做「URL → scope」回写，就会把用户刚选的新
+ * scope 覆盖回旧值（`/browse` 切 scope 偶发不生效的根因，2026-12-02）。
+ *
+ * 判据与深链接比较键同口径（剔除 `chat=1`）：面板开合不属于 URL 目标变化。
+ */
+export function isBrowseUrlSnapshotStale(snapshot: string, currentSearch: string): boolean {
+  return browseLinkKey(snapshot) !== browseLinkKey(currentSearch);
+}
+
+/**
  * 「这个查询串是页面自己写的」标记（sessionStorage，标签页内跨刷新有效）。
  *
  * 用途：刷新与外部深链接在客户端看起来一样（都是首次挂载 + URL 带文档参数），

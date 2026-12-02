@@ -13,6 +13,7 @@ import {
   browseLinkKey,
   browseSearch,
   isBrowseUrlSelfWritten,
+  isBrowseUrlSnapshotStale,
   markBrowseUrlSelfWritten,
 } from '@/lib/browseUrl';
 import { chatOpenFromSearch, withChatOpenParam } from '@/lib/chatOpenUrl';
@@ -309,6 +310,19 @@ export function BrowsePage(): JSX.Element {
   });
   const importTask = isLoading ? importTaskQuery.data ?? null : null;
   useEffect(() => {
+    /*
+     * `directTarget` 是**渲染开始时**的查询串快照。切 scope 的清理 effect 会在同一轮里
+     * 用 replace 抹掉旧文档参数（`writeBrowseUrl(null,false)`），而后者的 React 状态更新
+     * 还要等下一次渲染才生效 —— 中间这一帧拿旧快照回写 scope，就会把用户刚选的新 scope
+     * 覆盖回旧值（`/browse` 切 scope 偶发不生效，2026-12-02）。地址已变即本轮跳过，
+     * 下一轮用新快照照常应用（外部深链接两边一致，不受影响）。
+     */
+    const currentSearch = window.location.search.replace(/^\?/, '');
+    if (isBrowseUrlSnapshotStale(directTarget, currentSearch)) {
+      // 比较基准跟当前地址走：否则旧快照会把 writeBrowseUrl 刚写好的基准又改回去
+      currentSearchRef.current = currentSearch;
+      return;
+    }
     // URL 是权威的「当前地址」：无论本轮是否应用，都先把写回时的比较基准同步过来
     // （浏览器前进后退、地址栏手改都走这里）。
     currentSearchRef.current = directTarget;

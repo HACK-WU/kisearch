@@ -32,6 +32,7 @@ const {
   browseLinkKey,
   browseSearch,
   isBrowseUrlSelfWritten,
+  isBrowseUrlSnapshotStale,
   markBrowseUrlSelfWritten,
 } = await vite.ssrLoadModule('/src/lib/browseUrl.ts');
 after(async () => vite.close());
@@ -129,6 +130,48 @@ describe('browseLinkKey（深链接比较键剔除面板标记）', () => {
     assert.notEqual(
       browseLinkKey('scope=kisearch&group=g&relation=r1&chat=1'),
       browseLinkKey('scope=kisearch&group=g&relation=r2&chat=1'),
+    );
+  });
+});
+
+describe('isBrowseUrlSnapshotStale（渲染快照 vs 当前地址）', () => {
+  it('同一地址 → 不过期', () => {
+    assert.equal(isBrowseUrlSnapshotStale('scope=a&group=g&relation=r', 'scope=a&group=g&relation=r'), false);
+    assert.equal(isBrowseUrlSnapshotStale('', ''), false);
+  });
+
+  it('页面自己 replace 过地址（切 scope 清掉文档参数）→ 过期', () => {
+    assert.equal(isBrowseUrlSnapshotStale('scope=default&group=final&relation=doc', ''), true);
+  });
+
+  it('面板标记不参与判定（开关 AI 面板不算地址过期）', () => {
+    assert.equal(isBrowseUrlSnapshotStale('scope=a&group=g&relation=r', 'scope=a&group=g&relation=r&chat=1'), false);
+  });
+
+  it('地址真的换了目标 → 过期（交下一轮用新快照应用）', () => {
+    assert.equal(isBrowseUrlSnapshotStale('scope=a&group=g&relation=r1', 'scope=a&group=g&relation=r2'), true);
+  });
+});
+
+/**
+ * 源码契约（不是行为单测）：
+ * 切 scope 时页面自己 replace 地址，`useSearchParams()` 快照会滞后一帧。
+ * 深链 effect 必须先用 `isBrowseUrlSnapshotStale` 判掉过期快照，否则会把用户刚选的
+ * 新 scope 覆盖回旧 URL 的值（2026-12-02 顶栏 scope「点了没切过去」的根因）。
+ */
+describe('BrowsePage 深链 effect 的过期快照守卫（源码契约）', () => {
+  it('effect 内先判过期再回写 scope', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(path.join(webRoot, 'src/pages/BrowsePage.tsx'), 'utf-8');
+    const effect = src.slice(src.indexOf('useEffect(() => {\n    /*\n     * `directTarget` 是**渲染开始时**'));
+    assert.ok(effect.length > 0, '深链 effect 入口注释应存在（定位锚点）');
+    assert.ok(
+      effect.indexOf('isBrowseUrlSnapshotStale(directTarget, currentSearch)') < effect.indexOf('setScope(targetScope)'),
+      '过期快照守卫必须排在 setScope 回写之前',
+    );
+    assert.ok(
+      /if \(isBrowseUrlSnapshotStale\(directTarget, currentSearch\)\) \{[\s\S]{0,200}?return;/.test(effect),
+      '过期时应直接返回，不得继续应用旧快照',
     );
   });
 });
