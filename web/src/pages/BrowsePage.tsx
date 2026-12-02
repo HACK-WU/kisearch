@@ -159,11 +159,17 @@ export function BrowsePage(): JSX.Element {
     }) > 0;
   /** 手动刷新窗口：本地请求 ~70ms，旋转一闪而过等于没反馈，故保证至少转 600ms */
   const [manualRefreshing, setManualRefreshing] = useState(false);
+  /**
+   * 当前文档正文的重载信号（刷新目录时递增）。正文由 ModuleDrawer 用组件内 state 持有，
+   * 不进 React Query，invalidateQueries 刷不到它；递增序号保证连续刷新每次都能触发。
+   */
+  const [docReloadSignal, setDocReloadSignal] = useState(0);
 
-  /** 点击刷新：失效本页查询，并在最小反馈时长内保持旋转 */
+  /** 点击刷新：失效本页查询 + 重取当前文档正文，并在最小反馈时长内保持旋转 */
   const refreshNow = (): void => {
     if (manualRefreshing) return;
     setManualRefreshing(true);
+    setDocReloadSignal((n) => n + 1);
     void Promise.all([
       queryClient.invalidateQueries(),
       new Promise((resolve) => setTimeout(resolve, 600)),
@@ -1499,6 +1505,8 @@ export function BrowsePage(): JSX.Element {
         onClose={asDrawer ? closeSearchDrawer : closeDocument}
         // 正文读取走 read 通道的 HTTP 接口（不再用 MCP）：导入/向量化期间不被排队
         fetcher={getDocContent}
+        /* 刷新目录时一并重取当前正文（文档正文不进 React Query，invalidateQueries 刷不到） */
+        reloadSignal={docReloadSignal}
         onLocalLink={handleLocalLink}
         /* 移动入口只给「页内阅读态」：检索结果抽屉的头部同时承担结果导航，
            移动后没有稳定的落点可回到结果列表，宁可不提供入口也不给半截体验。 */

@@ -373,6 +373,11 @@ interface ModuleDrawerProps {
    */
   fetcher?: (scope: string, group: string, relation: string, member?: string) => Promise<{ content?: string; scope?: string; error?: string; hint?: string }>;
   /**
+   * 正文重载信号（浏览页「刷新」按钮递增）。值变化时重新拉取一次正文，用于刷新目录时同步刷新当前文档。
+   * 用递增序号而非布尔量：连续刷新每次都要触发；不传则不启用，其它调用方行为不变。
+   */
+  reloadSignal?: number;
+  /**
    * 来源库（视图模式必传）：`scope` 是视图名时，正文要从**哪个成员库**读。
    *
    * 视图下同一 `group + relation` 可能存在于多个成员库，后端返回 409
@@ -523,6 +528,7 @@ export function ModuleDrawer({
   editable = false,
   onClose,
   fetcher,
+  reloadSignal,
   member,
   onLocalLink,
   canGoBack = false,
@@ -921,6 +927,18 @@ export function ModuleDrawer({
     setErrorTrash(null);
     setLoadAttempt((attempt) => attempt + 1);
   }, []);
+
+  /**
+   * 页面级刷新信号 → 重新拉取正文。ref 记住上一值以跳过首次挂载（挂载时取数 effect 已拉过）。
+   * 不把信号直接塞进取数 effect 依赖：那条 effect 的闸门是 `content !== null`，
+   * 必须先清空 content 才会重拉 —— 正好复用 retryLoad 的既有语义。
+   */
+  const lastReloadSignalRef = useRef(reloadSignal);
+  useEffect(() => {
+    if (reloadSignal === undefined || reloadSignal === lastReloadSignalRef.current) return;
+    lastReloadSignalRef.current = reloadSignal;
+    retryLoad();
+  }, [reloadSignal, retryLoad]);
 
   /**
    * 跳到回收站（文档已被删除时唯一的出口）。
