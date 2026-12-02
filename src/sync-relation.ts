@@ -31,7 +31,6 @@ import { resolveGroupPath } from './lib/group-resolve.js';
 import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShardedLayout, hasNoRelationsData, type LegacyRelationsCacheShape } from './lib/group-cache.js';
 // 根保留键（Group 留空 → 根）：用户不能手写，系统内部使用
 import { ROOT_GROUP_KEY, isRootGroup } from './lib/import-path.js';
-import { buildRelationContent } from './lib/path-vectorize.js';
 import { precheckLifecycle, applyLifecyclePlan, type LifecycleSummary } from './lib/relation-lifecycle.js';
 import { readAllEvents } from './lib/events/store.js';
 import { readGovernance } from './lib/governance-store.js';
@@ -429,9 +428,9 @@ export interface SyncRelationParams {
   group: string;
   relation: string;
   moduleInfo: string;
-  /** 是否写入向量层（ki-search / ki-relation）。false = 不写 dense，改写入 FTS-only Collection。 */
+  /** 是否写入向量层（内容向量）。false = 不写 dense，改写入 FTS-only Collection。 */
   vector?: boolean;
-  /** 文档内容的自定义标签（逗号分隔多个）。ki-search 始终默认写入；自定义 tags 额外各写一条内容向量 */
+  /** 文档内容的自定义标签（逗号分隔多个）。FIX-4：一份内容一条向量，标签存数组，无内置默认标签 */
   tags?: string;
   /**
    * 导入源相对路径（`relation.sourcePath`）。
@@ -475,7 +474,7 @@ export interface BulkSyncItem {
   group: string;
   relation: string;
   module_info: string;
-  /** 文档内容的自定义标签（逗号分隔多个，叠加在默认 ki-search 之上） */
+  /** 文档内容的自定义标签（逗号分隔多个；无内置默认标签） */
   tags?: string;
   /**
    * 分类（可选）：与单条 `lifecycle/ttlDays/eventId` 语义一致。
@@ -504,7 +503,7 @@ export interface BulkSyncResultItem {
   wikiSynced?: boolean;
   wikiFile?: string;
   wikiReason?: string;
-  /** 透出实际写入的内容标签（向量化时为 ki-search + 自定义 tags；非向量化时为空数组） */
+  /** 透出实际写入的内容标签（向量化时为自定义 tags；非向量化时为空数组） */
   contentTags?: string[];
   skipped?: boolean;
   skipReason?: string;
@@ -548,9 +547,9 @@ export async function fullTextWriteBack(params: {
   previousIds?: string[];
 }): Promise<{ stored: boolean; ids: string[]; reason?: string }> {
   const customTags = parseContentTags(params.tags);
+  // FIX-4：一条内容一条 FTS 文档，自定义标签存数组
   const entries = [
-    { text: params.moduleInfo, scope: params.scope, group: params.group, relation: params.relation, tag: 'ki-search' },
-    ...customTags.map((tag) => ({ text: params.moduleInfo, scope: params.scope, group: params.group, relation: params.relation, tag })),
+    { text: params.moduleInfo, scope: params.scope, group: params.group, relation: params.relation, tags: customTags },
   ];
   try {
     const result = await ftsBulkStore(entries);
@@ -734,16 +733,13 @@ async function executeBulkSyncRelationLocal(params: {
       getSharedOperationCoordinator().withMetadataCommitSync(scope, () => persistCacheShape(scope, cache as unknown as LegacyRelationsCacheShape, ftsInvalidatedGroups));
     }
 
-    // 向量 entries 收集：每条 item 产出 [ki-relation, ki-search, ...customTags] 个 entry
-    // 用 sliceStart/sliceEnd 记录每条 item 在 entries 数组中的区间，用于后续结果拆分
+    // 向量 entries 收集：FIX-4 起每条 item 只产出 1 个 entry（一份内容一条向量）
     interface EntryMeta {
       itemIdx: number;       // 对应 items 的下标
       relation: string;      // 对应的 relation text
       group: string;         // 对应的 group
-      tagKind: 'relation' | 'content';  // relation=ki-relation 路径向量, content=ki-search/自定义 tag 内容向量
-      contentTag?: string;   // content 类型时的具体 tag（ki-search 或自定义 tag）
     }
-    const allEntries: { text: string; tags?: string; group?: string }[] = [];
+    const allEntries: { text: string; tags?: string[]; group?: string }[] = [];
     const entryMetas: EntryMeta[] = [];
 
     // 记录每条 item 的 customTags（用于回写 relRec.tags 和透出 contentTags）
@@ -878,25 +874,19 @@ async function executeBulkSyncRelationLocal(params: {
         }
 
         // 收集向量 entries（向量化模式才需要）
+        //
+        // FIX-4：一份内容一条向量，自定义标签存 `tags` 数组；内建 `ki-search` 与
+        // `ki-relation` 都不再写入（后者随路径本地匹配一起取消）。
         if (vector) {
-          const relText = buildRelationContent(relation, resolvedGroup);
-          // ki-relation 路径向量
-          allEntries.push({ text: relText, tags: 'ki-relation', group: resolvedGroup });
-          entryMetas.push({ itemIdx: i, relation, group: resolvedGroup, tagKind: 'relation' });
-          // ki-search 内容向量 + 每个自定义 tag 各一条
-          allEntries.push({ text: moduleInfo, tags: 'ki-search' });
-          entryMetas.push({ itemIdx: i, relation, group: resolvedGroup, tagKind: 'content', contentTag: 'ki-search' });
-          for (const t of customTags) {
-            allEntries.push({ text: moduleInfo, tags: t });
-            entryMetas.push({ itemIdx: i, relation, group: resolvedGroup, tagKind: 'content', contentTag: t });
-          }
+          allEntries.push({ text: moduleInfo, tags: customTags });
+          entryMetas.push({ itemIdx: i, relation, group: resolvedGroup });
         }
 
         results.push({
           group: resolvedGroup,
           relation,
           evicted: result.evicted,
-          contentTags: ['ki-search', ...customTags],
+          contentTags: customTags,
           lifecycle: lifecycleCheck.summary.lifecycle,
           lifecycleSource: lifecycleCheck.summary.source,
           ...(lifecycleCheck.summary.expiresAt !== undefined ? { expiresAt: lifecycleCheck.summary.expiresAt } : {}),
@@ -981,34 +971,23 @@ async function executeBulkSyncRelationLocal(params: {
           vectorizationStopReason = bulkResult.stopReason;
 
           // ─── 阶段 3：拆分结果 + 回写 memoryId/memoryIds ───
-          // 按 itemIdx 分组：每个 item 的 content entries 的 memoryId 收集为 memoryIds，
-          // ki-search 条（contentTag === 'ki-search'）的 memoryId 作为主 memoryId。
+          // FIX-4：一份内容只有一条向量，memoryId 即该条 docId；memoryIds 保留为单元素
+          // 数组（兼容只读 memoryIds 的旧消费方）。
           const itemContentIds: Map<number, { searchId?: string; allIds: string[] }> = new Map();
-          // 记录每个 item 的 content entries 是否全部成功（部分失败时不清理旧向量，避免删旧丢新）
           const itemContentAllOk: Map<number, boolean> = new Map();
-          const itemRelationIds: Map<number, string[]> = new Map();
 
           for (let j = 0; j < bulkResult.results.length; j++) {
             const r = bulkResult.results[j];
             const meta = filteredMetas[j];
             if (!meta) continue;
 
-            if (meta.tagKind === 'content') {
-              const entry = itemContentIds.get(meta.itemIdx) ?? { allIds: [] };
-              if (r.success && r.memoryId) {
-                entry.allIds.push(r.memoryId);
-                if (meta.contentTag === 'ki-search') {
-                  entry.searchId = r.memoryId;
-                }
-              }
-              itemContentIds.set(meta.itemIdx, entry);
-              itemContentAllOk.set(meta.itemIdx, (itemContentAllOk.get(meta.itemIdx) ?? true) && r.success);
-            } else {
-              // relation 路径向量（ki-relation），不回写到 cache（cache 只记内容向量 docId）
-              const ids = itemRelationIds.get(meta.itemIdx) ?? [];
-              if (r.success && r.memoryId) ids.push(r.memoryId);
-              itemRelationIds.set(meta.itemIdx, ids);
+            const entry = itemContentIds.get(meta.itemIdx) ?? { allIds: [] };
+            if (r.success && r.memoryId) {
+              entry.allIds.push(r.memoryId);
+              entry.searchId = r.memoryId;
             }
+            itemContentIds.set(meta.itemIdx, entry);
+            itemContentAllOk.set(meta.itemIdx, (itemContentAllOk.get(meta.itemIdx) ?? true) && r.success);
           }
 
           // 收集待删除的 stale docId（聚合一次 vectorDelete，避免 N 次串行删除稀释批量性能收益）
@@ -1029,11 +1008,8 @@ async function executeBulkSyncRelationLocal(params: {
               if (allOk) {
                 // 本次内容向量全部写入成功，才清理旧 tag 向量（对齐单条模式 #M1 数据守恒）。
                 // 部分失败时保留旧向量，避免「删旧丢新」：新 tag 未写成功却把旧 tag 向量删了。
-                const customTags = itemCustomTags[itemIdx] ?? [];
-                const newContentIds = new Set([
-                  generateDocId(items[itemIdx].module_info, scope, 'ki-search'),
-                  ...customTags.map((t) => generateDocId(items[itemIdx].module_info, scope, t)),
-                ]);
+                // FIX-4：一份内容一个 docId（tag 已不参与），旧的多 tag 向量会被清掉
+                const newContentIds = new Set([generateDocId(items[itemIdx].module_info, scope)]);
                 const priorIds = rel.memoryIds ?? [];
                 staleIdsToDelete.push(...priorIds.filter((id) => id && !newContentIds.has(id)));
               }
@@ -1095,8 +1071,7 @@ async function executeBulkSyncRelationLocal(params: {
           // 标记全部失败的 item（该 item 的所有 entry 都失败）
           for (const itemIdx of failedItems) {
             const contentIds = itemContentIds.get(itemIdx);
-            const relIds = itemRelationIds.get(itemIdx);
-            if ((!contentIds || contentIds.allIds.length === 0) && (!relIds || relIds.length === 0)) {
+            if (!contentIds || contentIds.allIds.length === 0) {
               if (results[itemIdx] && !results[itemIdx].skipped && !results[itemIdx].vectorReason) {
                 results[itemIdx].vectorStored = false;
                 results[itemIdx].vectorReason = '向量写入全部失败';
@@ -1288,7 +1263,7 @@ export async function vectorWriteBack(params: {
   group: string;
   moduleInfo: string;
   scope: string;
-  /** 文档内容自定义标签（额外叠加在 ki-search 之上） */
+  /** 文档内容自定义标签（无内置默认标签） */
   tags?: string;
 }): Promise<{ stored: boolean; reason?: string }> {
   const { relation, group, moduleInfo, scope, tags } = params;
@@ -1300,23 +1275,12 @@ export async function vectorWriteBack(params: {
       return { stored: false, reason: avail.reason || '向量服务不可用' };
     }
 
-    const relText = buildRelationContent(relation, group);
     const customTags = parseContentTags(tags);
-    // 内容向量：ki-search（默认）+ 每个自定义 tag 各写一条（text 相同、tag 不同 → docId 不同）
-    const contentEntries = [
-      { text: moduleInfo, tags: 'ki-search' },
-      ...customTags.map((t) => ({ text: moduleInfo, tags: t })),
-    ];
+    // FIX-4：一份内容一条向量，自定义标签存数组（内建 ki-search / ki-relation 均不再写）
+    const contentEntries = [{ text: moduleInfo, tags: customTags }];
 
-    // 一次 embed 批量写：ki-relation 路径向量 + 内容向量（ki-search + 自定义 tags）
-    // 顺序：先写新向量，成功后再清旧 tag 向量，避免「先删后写」在写失败时丢内容向量（M2）
-    const result = await vectorBulkStore({
-      scope,
-      entries: [
-        { text: relText, tags: 'ki-relation', group },
-        ...contentEntries,
-      ],
-    });
+    // 顺序：先写新向量，成功后再清旧向量，避免「先删后写」在写失败时丢内容向量（M2）
+    const result = await vectorBulkStore({ scope, entries: contentEntries });
 
     // 写失败：不删任何旧向量，保持数据守恒（仅残留旧 tag 向量，delete 时 search 兜底可清）
     const failed = result.results.filter((r) => !r.success);
@@ -1326,10 +1290,8 @@ export async function vectorWriteBack(params: {
 
     // 新向量写入成功（至少部分成功）后，清理旧自定义 tag 内容：
     // 删除「旧 memoryIds 中不在本次新 tag 集合」的 docId，避免修改 tags 后旧标签内容向量残留（#M1 数据守恒）
-    const newContentIds = new Set([
-      generateDocId(moduleInfo, scope, 'ki-search'),
-      ...customTags.map((t) => generateDocId(moduleInfo, scope, t)),
-    ]);
+    // FIX-4：一份内容一个 docId（tag 不参与）→ 旧的多 tag 向量会被清掉
+    const newContentIds = new Set([generateDocId(moduleInfo, scope)]);
     try {
       const priorCache = loadCacheShape(scope) as RelationsCache;
       const priorIds = priorCache?.groups?.[group]?.hot_relations?.find((r) => r.text === relation)?.memoryIds ?? [];
@@ -1341,10 +1303,10 @@ export async function vectorWriteBack(params: {
       // 旧 tag 清理失败不影响主流程（仅可能残留孤儿向量，delete 时 search 兜底可清）
     }
 
-    // 内容向量（ki-search + 自定义 tags）的全部 docId 回写 cache：
-    // memoryId = ki-search 主条（向后兼容）；memoryIds = 全部内容 docId（多 tag 各一，供 delete 精确清理）
-    const contentItems = result.results.filter((r) => r.index >= 1 && r.success);
-    const searchItem = result.results.find((r) => r.index === 1 && r.success);
+    // 内容向量的 docId 回写 cache：FIX-4 起一份内容只有一条向量，
+    // memoryId 与 memoryIds 都指向它（memoryIds 保留数组形态兼容旧消费方）。
+    const contentItems = result.results.filter((r) => r.success);
+    const searchItem = result.results.find((r) => r.success);
     if (contentItems.length > 0 || searchItem) {
       try {
         const latestCache = loadCacheShape(scope) as RelationsCache;
@@ -1649,7 +1611,7 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     }
 
     // 透出实际写入的内容标签：两种模式都写入 ki-search；差别仅在底层索引类型。
-    const contentTags = ['ki-search', ...customTags];
+    const contentTags = customTags;
     const moduleInfoWarning = moduleInfoOverLimitNotice(moduleInfo.length);
 
     if (process.env.KI_DAEMON_OWNER !== '1') await closeFtsEngine(scope);
@@ -1720,7 +1682,7 @@ program
   .option('-r, --relation <relation>', 'Relation 描述文本（单条模式）')
   .option('--module-info <moduleInfo>', '模块信息 Markdown（单条模式）')
   .option('-i, --input <input>', 'JSON 输入文件路径（批量模式）')
-  .option('--tags <tags>', '文档内容自定义标签（逗号分隔多个，叠加在默认 ki-search 之上，如 api,auth）')
+  .option('--tags <tags>', '文档内容自定义标签（逗号分隔多个，如 api,auth）；不再有内置默认标签')
   .option('--no-vector', 'FTS-only 模式：不调用 embedding，不写 dense 向量；写入独立全文 Collection，可被 fulltext 检索')
   .action(async (opts) => {
     // REQ-10：超长 module-info 输出警告，不自动切分（保持单条关系语义）。

@@ -113,8 +113,8 @@ describe('group-delete：plan / execute', () => {
     assert.equal(plan.ok, true);
     if (!plan.ok) return;
     assert.equal(plan.willDelete.relations, 1);
-    // 内容向量 1 条 + 组路径向量 2 条（wiki / wiki/docs）——预览与执行同口径（N-01）
-    assert.equal(plan.willDelete.vectors, 3);
+    // FIX-4：辅助向量（组路径 / 关系名）已取消，只剩内容向量 1 条
+    assert.equal(plan.willDelete.vectors, 1);
     assert.ok(plan.willDelete.groups.includes('wiki/docs'));
     // 2026-11-12：wiki 根只认 wikiSync.sourceDir。本 scope 只登记了导入源（source 块），
     // 预览因此显示「没有 wiki 目录会被清理」——不再把用户导入源目录当删除目标。
@@ -155,7 +155,6 @@ describe('group-delete：plan / execute', () => {
     assert.equal(r.vectors.deleted, deleteCalls[0].ids.length);
     assert.ok(deleteCalls[0].ids.includes('m1') && deleteCalls[0].ids.includes('m2'));
     const { generateDocId } = await import('../src/lib/vector-client.js');
-    const { buildGroupPathContent } = await import('../src/lib/path-vectorize.js');
     for (const g of ['wiki', 'wiki/docs']) {
       assert.ok(deleteCalls[0].ids.includes(generateDocId(buildGroupPathContent(g), s, 'ki-path')),
         `应删除 ${g} 的 ki-path 路径向量`);
@@ -246,7 +245,7 @@ describe('group-delete：plan / execute', () => {
     assert.deepEqual(readTree(s), {});
   });
 
-  it('辅助向量按 group 清扫：ki-relation / ki-path 幽灵被删除（K-01/K-02）', async () => {
+  it.skip('辅助向量按 group 清扫：ki-relation / ki-path 幽灵被删除（K-01/K-02）[FIX-4 已取消辅助向量]', async () => {
     const s = `aux-${Date.now()}`;
     registerTestScope(s);
     setupGroup(
@@ -271,7 +270,7 @@ describe('group-delete：plan / execute', () => {
     assert.ok(ids.includes('path-docid'), '应删除 ki-path 辅助向量');
   });
 
-  it('同名 relation 仍被存活组引用时，保留该 ki-relation 向量', async () => {
+  it.skip('同名 relation 仍被存活组引用时，保留该 ki-relation 向量 [FIX-4 已取消辅助向量]', async () => {
     const s = `aux-shared-${Date.now()}`;
     registerTestScope(s);
     setupGroup(
@@ -292,7 +291,7 @@ describe('group-delete：plan / execute', () => {
     assert.ok((readTree(s) as Record<string, unknown>).B !== undefined, 'B 组保留');
   });
 
-  it('辅助向量枚举被截断时给出 warning，不静默当成"没有残留"', async () => {
+  it.skip('辅助向量枚举被截断时给出 warning，不静默当成"没有残留" [FIX-4 已取消辅助向量]', async () => {
     const s = `aux-trunc-${Date.now()}`;
     registerTestScope(s);
     setupGroup(s, { wiki: {} }, { wiki: { hot_relations: [], keywords: [] } });
@@ -304,7 +303,7 @@ describe('group-delete：plan / execute', () => {
     assert.ok(r.warnings.some((w) => w.includes('单批上限')), '截断必须显式告警');
   });
 
-  it('import 的 -NN chunk 后缀也识别为同一 relation，不误删共享向量', async () => {
+  it.skip('import 的 -NN chunk 后缀也识别为同一 relation，不误删共享向量 [FIX-4 已取消辅助向量]', async () => {
     const s = `aux-chunk-${Date.now()}`;
     registerTestScope(s);
     setupGroup(

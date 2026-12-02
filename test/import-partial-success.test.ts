@@ -28,7 +28,6 @@ import { clearRelationMapCache, getRelationMap } from '../src/lib/relation-map.j
 
 const vectorClient = await import('../src/lib/vector-client.js');
 const batchVectorize = await import('../src/lib/batch-vectorize.js');
-const pathVectorize = await import('../src/lib/path-vectorize.js');
 const { handleDirectImport } = await import('../src/lib/import.js');
 const { executeQueryGroup } = await import('../src/query-group.js');
 
@@ -56,9 +55,8 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-partial-success-'));
   results: params.entries.map((entry, index) => ({
     index,
     success: true,
-    memoryId: entry.tags === 'ki-relation' || entry.tags === 'ki-path'
-      ? vectorClient.generateDocId(entry.text, params.scope, entry.tags)
-      : `mock-${entry.tags ?? 'untagged'}-${params.scope}-${index}`,
+    // FIX-4：辅助向量已取消，所有条目都是内容向量
+    memoryId: `mock-${params.scope}-${index}`,
   })),
 });
 (batchVectorize as any).bulkVectorize = async (entries: Entry[]) => {
@@ -108,10 +106,6 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-partial-success-'));
     stopReason: { kind: 'provider-unavailable', code: 'HTTP_503', phase: 'embedding', reason: 'mock embedding unavailable' },
   };
 };
-(pathVectorize as any).bulkStorePaths = async (entries: { text: string; scope: string; tag: string }[]) => ({
-  ok: new Map(entries.map((entry) => [entry.text, vectorClient.generateDocId(entry.text, entry.scope, entry.tag)])),
-  errors: [],
-});
 
 function mkSource(files: Record<string, string>): string {
   const dir = fs.mkdtempSync(path.join(tmpRoot, 'src-'));

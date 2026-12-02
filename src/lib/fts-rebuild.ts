@@ -16,7 +16,7 @@ import { DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP } from './chunker.js';
 import { cleanMarkdownText, runCleanHooks } from './clean.js';
 import { parseContentTags } from './constants.js';
 import { writeJson } from './store.js';
-import { ftsBulkStore, ftsDeleteByIds, getFtsDocId, type FtsStoreEntry } from './fts-client.js';
+import { ftsBulkStore, ftsDeleteByIds, getFtsDocId, deleteFtsCollection, type FtsStoreEntry } from './fts-client.js';
 // S-04 I2 补口（REQ-20261009-003）：本文件的两处分片落盘必须入「元数据提交窗口」
 import { getSharedOperationCoordinator } from './operation-coordinator.js';
 import { buildChunkLineRanges, type FtsLocator } from './original-locator.js';
@@ -50,6 +50,20 @@ function hasDenseRelation(rel: FtsRelation): boolean {
 
 /** 重建 scope 中所有没有 dense memoryId 的 relation（可安全重复执行）。 */
 export async function rebuildFtsOnlyScope(scope: string, groupFilter?: string): Promise<FtsRebuildResult> {
+  /**
+   * **先整集合重建**（FIX-4）：旧 FTS 集合（`tag` 为 STRING）无法原地升级——
+   * zvec 对字符串类字段的 alter/drop 全部不可用，且 `ftsDeleteByIds` 只删文档不改 schema。
+   * 若不 drop，重建会写到旧 schema 上并报 `Expected scalar field[tag] to be a string`
+   * 却没有任何自愈入口（P0：FTS 旧库静默半坏）。
+   *
+   * 全量重建（无 groupFilter）时 drop 是安全的：FTS 数据完全由 relations-cache +
+   * KB 原文派生，随后会全部重写。局部重建（有 groupFilter）不 drop——
+   * 那会连带丢掉其他组仍有效的 FTS 文档。
+   */
+  if (!groupFilter) {
+    await deleteFtsCollection(scope);
+  }
+
   // 批次 2（R4）：双轨读（FtsCache 内存形状不变；新布局分片聚合，旧布局整文件）
   const cachePath = getRelationsCachePath(scope);
   let cache: FtsCache;
@@ -116,12 +130,12 @@ export async function rebuildFtsOnlyScope(scope: string, groupFilter?: string): 
         chunkOverlap,
         relationName: relation.text,
       });
-      const tags = ['ki-search', ...parseContentTags(relation.tags?.join(','))];
+      // FIX-4：一份内容一条 FTS 文档，自定义标签存数组（不再为每个 tag 各写一条）。
+      // 内建 `ki-search` 已取消，不再拼进标签。
+      const tags = parseContentTags(relation.tags?.join(','));
       const entryStart = allEntries.length;
       for (const entry of entries) {
-        for (const tag of tags) {
-          allEntries.push({ text: entry.text, scope, group, relation: relation.text, tag });
-        }
+        allEntries.push({ text: entry.text, scope, group, relation: relation.text, tags });
       }
       records.push({
         group,
@@ -153,7 +167,27 @@ export async function rebuildFtsOnlyScope(scope: string, groupFilter?: string): 
     return { indexed: 0, relations: records.length, errors };
   }
 
-  const stored = await ftsBulkStore(allEntries);
+  let stored: Awaited<ReturnType<typeof ftsBulkStore>>;
+  try {
+    stored = await ftsBulkStore(allEntries);
+  } catch (err) {
+    // 局部重建不 drop 集合，若库仍是旧 schema（tag=STRING），写入会抛 SchemaMismatchError。
+    // 单独给出可执行出路，而不是让底层报错直接透出（用户看不出要重建全量）。
+    const name = (err as Error)?.constructor?.name ?? '';
+    if (name === 'SchemaMismatchError' || /schema/i.test(String((err as Error).message))) {
+      return {
+        indexed: 0,
+        relations: records.length,
+        errors: [{
+          group: '-',
+          relation: '-',
+          error: `全文索引集合的 schema 与当前版本不符（tag 需为 ARRAY_STRING）。`
+            + `局部重建不重建集合，请执行 ki restore ${scope} --rebuild-vector（不带 --group）做全量重建`,
+        }],
+      };
+    }
+    throw err;
+  }
   const storedIds = new Set(stored.ids);
   let indexed = 0;
   for (const record of records) {
@@ -166,9 +200,9 @@ export async function rebuildFtsOnlyScope(scope: string, groupFilter?: string): 
       record.original,
       record.chunks,
     );
-    const tagCount = Math.max(1, parseContentTags(record.relation.tags?.join(',')).length + 1);
+    // FIX-4：一条 chunk 一条 FTS 文档，标签在数组字段里 → 不再需要按 tag 数换算下标
     const newLocators: FtsLocator[] = expected.flatMap((id, index) => {
-      const chunk = record.chunks[Math.floor(index / tagCount)];
+      const chunk = record.chunks[index];
       const range = chunk ? chunkRanges.get(chunk.index) : undefined;
       return range ? [{ ftsId: id, chunkIndex: chunk.index, sourcePath: record.relation.sourcePath, ...range }] : [];
     }).filter((locator) => storedIds.has(locator.ftsId));

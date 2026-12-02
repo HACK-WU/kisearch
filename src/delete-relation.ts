@@ -29,8 +29,6 @@ import {
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShardedLayout, hasNoRelationsData, listGroupPaths, loadGroupCache, deleteGroupCache, buildGroupMatchContext, isRelationsRootPath, type LegacyRelationsCacheShape } from './lib/group-cache.js';
 import { assertNoPendingVectorMigration, vectorSearch, vectorDelete, ensureVectorAvailable, closeEngine, generateDocId } from './lib/vector-client.js';
-import { buildGroupPathContent, deletePathVector } from './lib/path-vectorize.js';
-import { removeRelationPathVectors } from './lib/relation-path-vector.js';
 import {
   recomputeContentVectorIds,
   pickContentVectorHits,
@@ -63,7 +61,7 @@ interface GroupData {
     lastUsedTime: number | null;
     isImported: boolean;
     memoryId?: string;
-    /** 多值：文档内容向量（多 tag 各一）的全部 docId，供 delete 精确清理（与 scoring.ts Relation.memoryIds 一致） */
+    /** 文档内容向量的全部 docId（FIX-4 起一份内容一条，通常单元素；保留数组形态兼容旧 cache） */
     memoryIds?: string[];
     ftsIds?: string[];
     /** 文档级自定义标签：内容向量除 `ki-search` 外每个 tag 各一条，删前重算 docId 时要用 */
@@ -96,23 +94,6 @@ export interface DeleteResult {
   memMethod: 'memoryId' | 'search' | 'skip' | 'none';
   memMemoryId?: string;
   fullTextRemoved: boolean;
-  /**
-   * 路径向量（tag=ki-relation）是否已清理（REQ-20261021-002）。
-   * 写入侧刻意不回写它的 docId（只记内容向量），故删除侧必须按可重算 docId 补删；
-   * 同名 relation 仍被其他组引用时**保留**（docId 跨组共享，删了会误伤）。
-   */
-  relationVectorRemoved: boolean;
-  /** 本次删掉的路径向量条数（0 = 未命中或按共享保护跳过） */
-  relationVectorDeleted?: number;
-  /** 路径向量保留 / 失败的原因（成功命中时不下发） */
-  relationVectorReason?: string;
-  /**
-   * 组级路径向量（tag=ki-path）是否已清理。
-   * 仅「组内最后一篇文档被删」时为 true；组里还有文档时字段不出现（path 属于整组）。
-   */
-  groupPathVectorRemoved?: boolean;
-  /** 组路径向量清理失败原因（未清理到/引擎报错） */
-  groupPathVectorReason?: string;
   /** 回收站回执（S-04）：进站成功才有；`_disabled` 时说明本次未进站 */
   trash?: {
     dirName: string;
@@ -217,7 +198,6 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       memRemoved: false,
       memMethod: 'none',
       fullTextRemoved: true,
-      relationVectorRemoved: false,
     };
 
     // 在途编辑草稿卫兵（fail-loud）：草稿的 baseRevision 绑定当前正文，Relation 一旦被删，
@@ -406,7 +386,7 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       result.wikiError = (err as Error).message;
     }
 
-    // 4. 删除向量记忆（rel 可能为 undefined；优先按 memoryIds 多值删多 tag 内容向量，
+    // 4. 删除向量记忆（rel 可能为 undefined；按 memoryIds 精确删除内容向量，
     //    未命中再用「正文重算 docId」精确补删，最后才走 search 兜底）
     // 移动文档：内容向量 docId 不含 group/relation，新位置写的就是同一批 id —— 不能删
     // 元数据没落盘 ⇒ 磁盘上文档仍在（列表还能看到），此时摘索引会把用户带进
@@ -440,79 +420,9 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       }
     }
 
-    // 4.5 清理路径向量（tag=ki-relation，REQ-20261021-002）：
-    //    写入侧刻意不回写它的 docId（cache 只记内容向量），只按 memoryIds 删会留下孤儿。
-    //    ★ docId 只由 relation 名 + scope + tag 决定 ⇒ **跨组共享**：同名 relation 还活在
-    //    别的组时必须保留，否则会把兄弟组的路径向量一起删掉（与 group-delete 的共享保护同源）。
-    const otherHolders = Object.entries(cache.groups)
-      .filter(([groupPath]) => groupPath !== resolvedGroup)
-      .filter(([, data]) => (data?.hot_relations ?? []).some((item) => item.text === relation))
-      .map(([groupPath]) => groupPath);
-    if (metadataFailed) {
-      result.relationVectorRemoved = false;
-      result.relationVectorReason = '元数据删除失败：文档仍在，路径向量已保留';
-    } else if (params.skipDenseDelete === true) {
-      // 移动文档：路径向量的 docId 同样只由 relation 名决定（buildRelationContent 忽略 group），
-      // 新位置写入的就是同一个 docId —— 这里照删会把刚写好的索引抹掉，而 cache 仍宣称已向量化。
-      // 旧逻辑只靠「另一侧 cache 仍持有同名 relation」侥幸保护，回滚/写入失败等分支站不住。
-      result.relationVectorRemoved = false;
-      result.relationVectorReason = '移动文档：路径向量 docId 与位置无关，已保留（由新位置接续）';
-    } else if (otherHolders.length > 0) {
-      result.relationVectorRemoved = false;
-      result.relationVectorReason = `同名 relation 仍存在于其他组（${otherHolders.join('、')}），路径向量为跨组共享，已保留`;
-    } else {
-      const relVec = await deleteRelationVector(scope, relation, resolvedGroup, {
-        contentVectorCount: contentVectorCount(rel),
-        siblingNames: new Set((cache.groups[resolvedGroup]?.hot_relations ?? []).map((item) => item.text)),
-      });
-      result.relationVectorRemoved = relVec.removed;
-      if (relVec.deleted !== undefined) result.relationVectorDeleted = relVec.deleted;
-      if (relVec.reason) {
-        result.relationVectorReason = relVec.reason;
-        result.reason = `${result.reason || ''} ${relVec.reason}`.trim();
-      }
-    }
-
-    /**
-     * 4.6 组级路径向量（tag=ki-path）：
-     *
-     * 文档级删除过去完全不处理它 —— 组内最后一篇被删掉后 path 向量就成了孤儿，
-     * 语义检索仍能按组路径召回一个已经没有文档的组（用户视角是「文档删了还搜得到」）。
-     *
-     * 判定口径比 `visibility-index::groupHasVisibleDocsIn` **更保守**（那边把 hidden 文档视为
-     * 不占位，这里一律算占位）：只有组内一条 relation 都不剩才清。三条前置条件缺一不可 ——
-     * 组有分片、分片里确实没有文档了、元数据已成功落盘（没落盘说明文档还在磁盘上）。
-     *
-     * 回收站还原不受影响：`trash-service::enqueueRebuild` 会把 path 放进待重建类别。
-     */
-    const remainingInGroup = groupData?.hot_relations?.length ?? 0;
-    if (groupData && remainingInGroup === 0 && !result.cacheRemoved) {
-      // cache 里本来就没有这条（例如上次删除半途退出）：无法确认组内是否真的空了，
-      // 不能清组路径向量，但也不能静默 —— 否则「组路径还能召回一个空组」时没人知道为什么。
-      result.groupPathVectorReason = 'cache 中已无该 relation（可能是上次删除半途），无法确认组内是否为空，已跳过组路径向量清理';
-    } else if (groupData && remainingInGroup === 0 && metadataFailed) {
-      result.groupPathVectorReason = '元数据删除失败：文档仍在，组路径向量已保留';
-    } else if (groupData && remainingInGroup === 0) {
-      try {
-        // 主路：docId 由组路径文本决定，可直接重算 ⇒ 一次 id 删除即可，不付 embedding。
-        // `deletePathVector` 走「语义检索 top-5 + 精确匹配」，前缀相近的组多时可能检索不到
-        // 真身却返回 ok:true（谎报已清理），只适合当历史文本形态的兜底。
-        const groupPathText = buildGroupPathContent(resolvedGroup);
-        const pathId = generateDocId(groupPathText, scope, 'ki-path');
-        const res = await vectorDelete({ scope, ids: [pathId] });
-        if (res.errors.length > 0) throw new Error(res.errors[0].reason);
-        if (res.deleted === 0) {
-          const pathOutcome = await deletePathVector(groupPathText, 'ki-path', scope);
-          if (!pathOutcome.ok) throw new Error(pathOutcome.error ?? 'unknown');
-        }
-        result.groupPathVectorRemoved = true;
-      } catch (err) {
-        const message = (err as Error).message;
-        result.groupPathVectorRemoved = false;
-        result.groupPathVectorReason = `组路径向量未清理: ${message}`;
-        result.reason = `${result.reason || ''} 组路径向量（ki-path）未清理: ${message}`.trim();
-      }
-    }
+    // FIX-4：`ki-relation` / `ki-path` 辅助向量已全部取消（路径与关系名匹配改为本地
+    // 二元组匹配），不再需要清理关系路径向量与组级路径向量。
+    // 内容向量的删除仍按 memoryIds 精确执行（不依赖这两个辅助通道）。
 
     // 注：cache 分片落盘已上移到第 2 步的「元数据提交窗口」内（S-04 I1/I2：分片先落 → KB 后删）。
     result.deleted = result.cacheRemoved;
@@ -564,7 +474,7 @@ async function deleteMemMemory(
   let deleted = 0;
   let deletedId: string | undefined;
 
-  // 第一层：按 memoryIds(docId) 批量删除（多 tag 内容向量全部清理）。正常路径零额外成本。
+  // 第一层：按 memoryIds(docId) 批量删除内容向量。正常路径零额外成本。
   if (ids.length > 0) {
     try {
       const res = await vectorDelete({ scope, ids });
@@ -658,9 +568,15 @@ async function deleteBySearch(
   hint: ContentVectorHint = {},
 ): Promise<{ removed: boolean; method: 'search'; memoryId?: string; reason?: string }> {
   try {
-    // tag 白名单：只查内容向量（ki-search + 文档自定义 tag）。
-    // 不限定 tag 时，历史记录的 tag 字段一旦缺失，`ki-relation`（content 恰好就是 relation
-    // 名）会被标题判据整体命中 ⇒ 绕过 `deleteRelationVector` 的跨组共享保护，删掉兄弟组的关系向量。
+    // 不再按 tag 限白名单（FIX-4：内建 tag 取消，`contentVectorTags` 只返回自定义标签，
+    // 为空时表示**完全不过滤**）。
+    //
+    // 防误删靠的是 `pickContentVectorHits` 的**内容判据**，不是 tag：
+    //   1. `MIN_CONTENT_MATCH_LEN`（40 字符）—— `ki-relation` 向量的 content 只是
+    //      关系名，长度不够，天然被跳过；
+    //   2. 正文必须**完整包含**候选 text（或作为标题前缀命中）。
+    // 跨组共享保护（`hasOtherHoldersIn`）已随辅助向量一起删除，这里只承担
+    // 「按正文找回 docId」这一件事。
     const results = await vectorSearch({
       scope,
       query: relation,
@@ -708,44 +624,6 @@ async function deleteBySearch(
   } catch (err) {
     return { removed: false, method: 'search', reason: `search 兜底失败: ${(err as Error).message}` };
   }
-}
-
-/** cache 记录的内容向量条数（= memoryIds 去掉自定义 tag 后的数量，与 import.ts 同口径） */
-function contentVectorCount(rel?: { memoryIds?: string[]; memoryId?: string; tags?: string[] }): number {
-  const all = rel?.memoryIds?.length ? rel.memoryIds : rel?.memoryId ? [rel.memoryId] : [];
-  return Math.max(0, all.length - (rel?.tags?.length ?? 0));
-}
-
-/**
- * 删除 tag=ki-relation 的**路径向量**（REQ-20261021-002）。
- *
- * 为什么单列一个函数：路径向量的 docId **没有回写到 cache**（见 sync-relation.ts
- * 「relation 路径向量（ki-relation），不回写到 cache（cache 只记内容向量 docId）」），
- * 而 delete-relation 只按 memoryIds 删内容向量 ⇒ 删完 `ki doc list` 仍剩一条孤儿。
- *
- * 好在 docId 可**重算**：`sha256(文本 + scope + tag)`，文本形态有三种——
- *   单条写入：`buildRelationContent()` 只返回 relation 名；
- *   **分块导入**：chunkRelation 形如 `relation-01` / `relation-02`（chunk-entries.ts::deriveChunkRelation
- *     恒带两位后缀，见 import.ts 按 `e.chunkRelation` 写路径向量）——过去只算纯名，
- *     这类文档删完必留 `relation-01` 孤儿且不报原因；
- *   历史（12d14c4 之前）：`${relation} | Group: ${group 空格化}`（keywords 机制已废弃）。
- * 三种都算一遍直接删；仍未命中再按 tag 精确检索兜底（更早形态无法穷举）。
- *
- * ⚠️ docId 跨组共享（只由 relation 名决定），调用方必须先确认没有其他组持有同名 relation。
- */
-async function deleteRelationVector(
-  scope: string,
-  relation: string,
-  group: string,
-  opts: { contentVectorCount?: number; siblingNames?: Set<string> } = {},
-): Promise<{ removed: boolean; deleted?: number; reason?: string }> {
-  const avail = await ensureVectorAvailable();
-  if (!avail.available) {
-    return { removed: false, reason: `路径向量未清理（向量服务不可用：${avail.reason || 'unknown'}）` };
-  }
-  // 候选重算与检索兜底由 relation-path-vector 单点实现：hidden 摘除走同一函数，
-  // 避免「删除删得掉、hidden 摘不掉」的分叉。
-  return removeRelationPathVectors({ scope, relation, group, ...opts });
 }
 
 // ─── wiki 文件定位 ───
@@ -878,8 +756,7 @@ async function executeBatchDeleteLocal(
         fullTextRemoved: false,
         memRemoved: false,
         memMethod: 'none',
-        relationVectorRemoved: false,
-        reason: outcome.error,
+          reason: outcome.error,
       });
       failed++;
     }
@@ -918,8 +795,7 @@ export async function executeBatchDelete(
         fullTextRemoved: false,
         memRemoved: false,
         memMethod: 'none' as const,
-        relationVectorRemoved: false,
-        reason: message,
+          reason: message,
       })),
       total: items.length,
       failed: items.length,

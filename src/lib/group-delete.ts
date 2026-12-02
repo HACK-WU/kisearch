@@ -29,9 +29,7 @@ import {
   assertNoPendingVectorMigration,
   vectorDelete,
   generateDocId,
-  vectorListAuxDocsByGroups,
 } from '../lib/vector-client.js';
-import { buildGroupPathContent } from './path-vectorize.js';
 import { ftsDeleteByIds } from '../lib/fts-client.js';
 import { getSharedOperationCoordinator } from '../lib/operation-coordinator.js';
 import { activeDrafts } from '../lib/relation-edit-draft.js';
@@ -116,12 +114,8 @@ export interface GroupDeleteResult {
     failed: number;
     skipped: number;
     orphanIds: string[];
-    /** 辅助向量按 group 清扫时，因「同名 relation 仍被存活组引用」而保留的条数 */
-    sharedKept?: number;
     /** 内容向量因「同一 docId 仍被存活组引用」而保留的条数（同内容跨组共享） */
     sharedContentKept?: number;
-    /** 辅助向量按 group 枚举到的条数（ki-relation + ki-path） */
-    auxFound?: number;
   };
   fts: { deleted: number; failed: number; orphanIds: string[] };
   degraded: boolean;
@@ -391,19 +385,6 @@ function collectSurvivingReferences(
   return { names, ids, degraded: false };
 }
 
-/**
- * 判断某条 ki-relation 向量是否仍被存活组引用。
- *
- * 两种写入约定并存：`sync-relation` 用 relation 名原文，`import` 按 chunk 追加
- * `-01`/`-02`…（见 `import.ts` 的 `buildRelationContent(\`${text}-${NN}\`)`），
- * 因此既要精确命中，也要剥掉 chunk 后缀再比对。宁可多保留（幽灵）也不误删。
- */
-function isSharedRelationName(text: string, survivors: Set<string>): boolean {
-  if (survivors.has(text)) return true;
-  const stripped = text.replace(/-\d{2,}$/, '');
-  return stripped !== text && survivors.has(stripped);
-}
-
 function resolveWikiSourceDir(scope: string): string | null {
   // 与写回同口径（wiki-sync.ts::resolveWikiRootDir）：source 块须是目录才算数，
   // 单文件导入时它是文件路径，否则 willKeep.wikiDir 会报出 `file/group` 这种假路径。
@@ -500,11 +481,9 @@ export async function planGroupDelete(
     willKeep: {
       wikiDir: wikiSource ? path.join(wikiSource, resolved.canonical) : null,
     },
-    // 辅助向量（ki-relation / ki-path）按 group 元数据清扫，条数只有执行时才能确定；
-    // 且跨组共享的 docId 会被保留，因此实际删除数可能少于预览值
+    // 跨组共享的 docId 会被保留，因此实际删除数可能少于预览值
     hint: '确认无误后追加 --yes 执行（删除前会先把整组移入回收站，可在 Web 回收站恢复；'
-      + '执行时另会按 group 清扫 ki-relation / ki-path 辅助向量；'
-      + '跨组共享的同名 relation / 同内容向量会保留，实际删除数可能少于预览）',
+      + '跨组共享的同内容向量会保留，实际删除数可能少于预览）',
   };
 }
 
@@ -656,26 +635,8 @@ async function executeLocal(scope: string, opts: GroupDeleteOptions): Promise<Gr
     },
   };
 
-  // ── 辅助向量枚举（ki-relation / ki-path）──
-  // 这些向量的 docId 不含 group，无法由 relations 元数据推导（K-01/K-02）；
-  // 但写入时 group 落进了已建索引的标量字段，故按 group 精确枚举后清扫。
-  // 先把枚举做了，再决定是否需要扫存活组：纯树删除（无 relation、无辅助向量）可省掉
-  // O(存活组数) 的引用扫描。
-  let auxDocs: Awaited<ReturnType<typeof vectorListAuxDocsByGroups>>['docs'] = [];
-  let auxSweepFailed = false;
-  try {
-    const aux = await vectorListAuxDocsByGroups({ scope, groups: plan.willDelete.groups });
-    auxDocs = aux.docs;
-    result.vectors.auxFound = auxDocs.length;
-    if (aux.truncated) {
-      result.warnings.push(
-        `辅助向量枚举达到单批上限（${auxDocs.length} 条），可能有残留；可重复执行删除或 ki restore ${scope} --rebuild-vector 清理`,
-      );
-    }
-  } catch (err) {
-    auxSweepFailed = true;
-    result.warnings.push(`辅助向量枚举失败（ki-relation / ki-path 可能残留）: ${(err as Error).message}`);
-  }
+  // FIX-4：辅助向量（ki-relation / ki-path）已取消内建 tag，不再有需要清扫的辅助向量。
+  // 原实现在此处按 group 枚举并清扫这两类向量，随内建 tag 一起移除。
 
   // 存活组的引用集合：确定性 docId 是**跨组共享**的，直接按本组元数据删会误删别的组
   //  - 内容向量：docId = sha256(内容 + scope + tag)，同内容跨组共用一条；
@@ -684,8 +645,8 @@ async function executeLocal(scope: string, opts: GroupDeleteOptions): Promise<Gr
   let survivors: { names: Set<string>; ids: Set<string>; degraded: boolean } = {
     names: new Set(), ids: new Set(), degraded: false,
   };
-  const needSurvivorScan = relationIds.length > 0
-    || auxDocs.some((d) => d.tag === 'ki-relation');
+  // 只需保护内容向量：docId = sha256(内容 + scope) 跨组共享
+  const needSurvivorScan = relationIds.length > 0;
   if (needSurvivorScan) {
     try {
       survivors = collectSurvivingReferences(scope, plan.willDelete.groups);
@@ -704,31 +665,13 @@ async function executeLocal(scope: string, opts: GroupDeleteOptions): Promise<Gr
     }
     vectorIds.add(id);
   }
-  // 组级路径向量（ki-path）的 docId 由内容 + scope + tag 决定，可安全重算删除。
-  // 仅当该组确有内容向量时才重算路径向量 id：避免在纯树/FTS scope 上
-  // 为一堆不存在的 id 初始化向量引擎（会让无向量的测试/CLI 卡在引擎启动）。
-  if (relationIds.length > 0) {
-    for (const group of plan.willDelete.groups) {
-      vectorIds.add(generateDocId(buildGroupPathContent(group), scope, 'ki-path'));
-    }
-  }
   result.vectors.sharedContentKept = sharedContentKept;
 
   if (survivors.degraded) {
     result.warnings.push(
-      `存活组数量超过 ${SURVIVOR_SCAN_GROUP_CAP}，跳过辅助向量清扫与共享向量保护`
-      + `（ki-relation / ki-path 可能残留；可用 ki restore ${scope} --rebuild-vector 重建）`,
+      `存活组数量超过 ${SURVIVOR_SCAN_GROUP_CAP}，跳过共享内容向量保护`
+      + `（同内容跨组共享的向量可能被一并删除）`,
     );
-  } else if (auxDocs.length > 0) {
-    let kept = 0;
-    for (const doc of auxDocs) {
-      if (doc.tag === 'ki-relation' && isSharedRelationName(doc.text, survivors.names)) {
-        kept++;
-        continue;
-      }
-      vectorIds.add(doc.id);
-    }
-    result.vectors.sharedKept = kept;
   }
 
   /**
@@ -879,8 +822,7 @@ async function executeLocal(scope: string, opts: GroupDeleteOptions): Promise<Gr
     }
   }
 
-  // 辅助向量枚举失败也要标 degraded：否则用户会以为「删干净了」，而 ki search 仍能命中关系名
-  result.degraded = result.vectors.failed > 0 || result.fts.failed > 0 || auxSweepFailed;
+  result.degraded = result.vectors.failed > 0 || result.fts.failed > 0;
   if (result.degraded) {
     result.warnings.push('部分向量/FTS 未删除，可用 ki doc delete 清理孤儿索引');
   }

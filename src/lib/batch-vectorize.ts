@@ -19,8 +19,6 @@ import { vectorStore, vectorBulkStore, vectorDelete } from './vector-client.js';
 import { classifyVectorizationStop, type VectorizationStopReason } from '../zvec-engine/errors.js';
 import { logProgress } from './progress.js';
 
-const VECTORIZE_TAG = 'ki-search';
-
 export interface BatchVectorizeResult {
   /** path → docId（成功条目） */
   ok: Map<string, string>;
@@ -70,7 +68,6 @@ export async function vectorizeOne(
     const { docId } = await vectorStore({
       scope,
       text: content,
-      tags: VECTORIZE_TAG,
     });
     return { ok: true, memoryId: docId };
   } catch (err) {
@@ -180,7 +177,8 @@ export async function bulkVectorize(
         scope,
         entries: slice.map((e) => ({
           text: buildVectorizeContent(e),
-          tags: VECTORIZE_TAG,
+          // FIX-4：自定义标签随内容向量写入（数组字段，一份内容一条向量）
+          ...(e.tags && e.tags.length > 0 ? { tags: e.tags } : {}),
         })),
       }, {
         abortSignal: options.abortSignal,

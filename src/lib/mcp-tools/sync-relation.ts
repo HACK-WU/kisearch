@@ -18,7 +18,7 @@ export function registerSyncRelationTool(server: McpServer): void {
       relation: z.string().describe('Relation 名称'),
       module_info: z.string().describe('本地 KB Markdown 内容'),
       vector: z.boolean().optional().default(true).describe('是否写入 dense 向量层。false=FTS-only：不调用 embedding，写入独立全文 Collection'),
-      tags: z.string().optional().describe('文档内容自定义标签（逗号分隔多个，叠加在默认 ki-search 之上，如 "api,auth"）'),
+      tags: z.string().optional().describe('文档内容自定义标签（逗号分隔多个，如 "api,auth"）；不再有内置默认标签'),
       lifecycle: z.enum(['wiki', 'temp', 'event']).optional().describe('文档分类：wiki=永久保留（缺省）/ temp=到期进回收站 / event=跟随事件阶段。覆盖已有文档时不传=保持原值'),
       ttl_days: z.number().int().min(1).max(365).optional().describe('仅 lifecycle=temp：期限天数（1~365）。不传会报 TTL_REQUIRED，不猜期限'),
       event: z.string().optional().describe('仅 lifecycle=event：事件 id（evt_…）或 #3。可用 ki_event_list 查未收口事件、ki_event_create 新建；已收口事件不可绑定，已属其他未收口事件会被拒（DOC_BOUND_TO_OTHER_EVENT）'),

@@ -13,9 +13,9 @@ import { Command } from 'commander';
 import { getLocalKbDir } from './lib/scope.js';
 import { resolveScopeTargets } from './lib/scope-view.js';
 import { loadConfig } from './lib/config.js';
-import { vectorSearch, fullTextSearch, vectorListTags, ensureVectorAvailable, closeEngine, findMissingScopeCollections, SEARCH_TOPK_MAX } from './lib/vector-client.js';
+import { vectorSearch, fullTextSearch, vectorCountScope, ensureVectorAvailable, closeEngine, findMissingScopeCollections, SEARCH_TOPK_MAX } from './lib/vector-client.js';
 import type { VectorSearchResult } from './lib/vector-client.js';
-import { getRelationMap, getRelationAuxIndex, resolveAuxHit, AUX_PATH_TAG, AUX_RELATION_TAG } from './lib/relation-map.js';
+import { getRelationMap } from './lib/relation-map.js';
 import { hiddenEditIndexIds } from './lib/relation-edit-draft.js';
 import { readJson, scopeDirExists } from './lib/store.js';
 import {
@@ -36,7 +36,6 @@ import { DEFAULT_QUERY_EMBED_TIMEOUT_MS, timeoutSecondsToMs } from './lib/query-
  * tag 优先级：默认搜全部时，ki-search（内容）优先，其次 ki-relation / ki-path
  * 路径解析辅助向量，其余自定义 tag 垫底。
  */
-const TAG_PRIORITY = ['ki-search', 'ki-relation', 'ki-path'];
 
 /** 跨库重排的两路权重：字面分占 6 成、名次分占 4 成（等价 1 : 1.5） */
 const MULTI_RERANK_BM25_WEIGHT = 1.5;
@@ -137,12 +136,29 @@ function rerankMultiScope(
  * "无向量 Collection … 请执行 ki import 重新导入" 与 "已降级为全文并给出结果" 同时出现时，
  * 用户看到的是"搜到了，但请重新导入"这种自相矛盾的提示（实测于 2026-11-02 降级验证）。
  */
-const MISSING_COLLECTION_REASON_PREFIX = '无向量 Collection';
-
-function tagPriority(tag: string): number {
-  const idx = TAG_PRIORITY.indexOf(tag);
-  return idx === -1 ? TAG_PRIORITY.length : idx;
+/**
+ * 判断给定 scope 的 dense 集合是否**完全没有数据**（FIX-4 的降级判据，§4.5 G4）。
+ *
+ * 为什么不复用 `vectorListTags` 判空：数组化后无标签文档 `tags` 为 `[]`，
+ * `vectorListTags` 会跳过空标签 → 全库无用户标签时必然返回空，会把**有 dense 数据**
+ * 的库误判为"只有全文索引"并静默降级，结果变差但没有任何报错。
+ *
+ * 判据：任一 scope 的 dense 集合有文档 → 不降级。全部为空/不存在 → 降级。
+ * `vectorCountScope` 不传 tags 时走 `engine.info().docCount`，O(1)。
+ */
+async function isDenseCollectionEmpty(scopes: string[]): Promise<boolean> {
+  for (const scope of scopes) {
+    try {
+      if (await vectorCountScope({ scope }) > 0) return false;
+    } catch {
+      // 单个 scope 计数失败不应触发降级：交给后续 vectorSearch 的 onScopeError 上报
+      return false;
+    }
+  }
+  return true;
 }
+
+const MISSING_COLLECTION_REASON_PREFIX = '无向量 Collection';
 
 // ─── 纯函数（供 MCP / CLI 共享） ───
 
@@ -459,7 +475,7 @@ async function executeSearchLocal(params: {
 
     // 显式传 tags → 单次查询（多 tag OR，复用 vectorSearch 的 buildScopeTagFilter）。
     // 不传 tags（默认搜全部）→ 单次多 tag OR 查询：内部按 tag 分组取候选并保证
-    // TAG_PRIORITY（ki-search 内容优先）；无论哪条路径，最终都按 limit 统一截断。
+    // 无论哪条路径，最终都按 limit 统一截断。
     // 引擎单次检索 topk 上限为 1000（SEARCH_TOPK_MAX），所有放大都要先收敛。
     // 多 scope：各 Collection fan-out 后应用层合并，query vector 在 fan-out 前只生成一次。
     const hiddenByScope = new Map(scopes.map((scope) => [scope, hiddenEditIndexIds(scope)]));
@@ -508,8 +524,6 @@ async function executeSearchLocal(params: {
     };
     let raw: VectorSearchResult[];
     let fullTextCandidateLimit = 0;
-    // 未传 tags = 搜全部 tag：最终结果需要恢复 TAG_PRIORITY 顺序再截断 limit。
-    let implicitAllTags = false;
     if (isFullText) {
       const requestedCandidateLimit = Math.max((params.limit ?? 10) * 10, 50) + hiddenHeadroom;
       fullTextCandidateLimit = Math.min(requestedCandidateLimit, SEARCH_TOPK_MAX);
@@ -528,47 +542,30 @@ async function executeSearchLocal(params: {
         tags: params.tags,
         onScopeError,
       });
-    } else if (params.tags) {
-      // 多库时候选池放大：让跨库重排有足够候选可挑（合并后仍按 limit 截断）
-      // dynamic-ratio：引擎内部按「每路 2 倍」取原料再按最终分截断，这里只传每库配额；
-      // 其余算法在合并层重排，仍需要 2 倍候选池（否则上层看到的候选更少）
-      const mergeBoost = multi && !ENGINE_FINAL_RANKINGS.has(ranking) ? 2 : 1;
-      const requestedTopk = ((params.limit ?? 10) + hiddenHeadroom) * mergeBoost;
-      const topk = Math.min(requestedTopk, SEARCH_TOPK_MAX);
-      if (requestedTopk > topk) {
-        skipped.push({
-          scope: scopes.join(','),
-          reason: `limit ${params.limit ?? 10} 加隐藏补位 ${hiddenHeadroom} 超过引擎单次检索上限 ${SEARCH_TOPK_MAX}；已按 ${topk} 检索，结果可能少于 limit`,
-        });
-      }
-      raw = await vectorSearch({
-        scopes,
-        query: params.query,
-        limit: topk,
-        threshold: params.threshold,
-        tags: params.tags,
-        timeoutMs: params.timeoutMs,
-        onDegrade: (reason) => { degradeReason ??= reason; },
-        onScopeError,
-        // ★ 必须传套用默认值后的 `ranking`：传 `params.ranking` 会让不显式传参的调用方
-        //   （页面 / MCP）落到引擎的「其余算法」分支，分数退回库内融合分。
-        ranking,
-        semanticBonus: params.semanticBonus,
-      });
     } else {
-      const tagUnion = new Map<string, number>();
-      for (const s of scopes) {
-        const { tags } = await vectorListTags({ scope: s });
-        for (const t of tags) tagUnion.set(t.tag, (tagUnion.get(t.tag) ?? 0) + t.count);
-      }
-      const tagNames = [...tagUnion.keys()];
-      if (tagNames.length === 0) {
+      /**
+       * FIX-2b（REQ-20261130-001）：**不传 tags = 不加任何 tag 过滤**。
+       *
+       * 原实现枚举全部 tag（`vectorListTags`），再按 `limit × tag 数` 放大 topk、
+       * 按 tag 分组限额、最后按 `TAG_PRIORITY`（ki-search 优先）排序。三个问题：
+       *   1. 配额算法对小标签极不划算（226 个标签里 220 个可能只有 1 条向量）；
+       *   2. topk 被引擎上限 1000 截断后正文召回反而变少；
+       *   3. 每次检索都要全量扫描标签（ai-docs 39464 条）。
+       * 内建 tag 取消后这套机制的前提（"必须有 tag 才能检索"）已不存在，整段移除。
+       *
+       * ⚠️ 降级判据必须换（§4.5 G4）：原判据 `tagNames.length === 0` 在数组化后
+       * **必然成立**（无标签文档 tags 为 `[]`，`vectorListTags` 会跳过空标签），
+       * 会让 dense 检索全部静默降级为全文——结果变差但没有报错。
+       * 改为「dense 集合是否真的有数据」。
+       */
+      const denseEmpty = await isDenseCollectionEmpty(scopes);
+
+      if (denseEmpty) {
         /**
-         * ★ 向量库没有任何 tag ⇒ 库内文档全是 FTS-only（`import --no-vector` 导入，或
-         * embedding 不可用期间导入的那批）。原实现直接 `raw = []`：既不查全文，也不打
-         * degraded，用户看到"搜不到"却拿不到任何可诊断信息 —— 而降级启动生效后，
-         * 这恰恰是最常见的形态（密钥无效 → 页面/CLI 只能写全文索引）。
-         * 改为回退到全文检索（与 `--mode fulltext` 同一条路径），并显式标记降级原因。
+         * ★ 向量库确实没有 dense 数据 ⇒ 这些 scope 只有 FTS-only 文档
+         * （`import --no-vector` 导入，或 embedding 不可用期间导入的那批）。
+         * 回退到全文检索（与 `--mode fulltext` 同一条路径），并显式标记降级原因，
+         * 避免用户看到"搜不到"却拿不到任何可诊断信息。
          */
         const requestedCandidateLimit = Math.max((params.limit ?? 10) * 10, 50) + hiddenHeadroom;
         fullTextCandidateLimit = Math.min(requestedCandidateLimit, SEARCH_TOPK_MAX);
@@ -581,57 +578,33 @@ async function executeSearchLocal(params: {
         });
         isFullText = true;
         degradeReason ??= '向量库无任何索引（文档可能仅有全文索引），已降级为全文检索';
-        // 本次查询不查向量 ⇒ 前面那条「无向量 Collection … 请执行 ki import 重新导入」不再成立，
-        // 与结果同屏会误导（用户刚用 --no-vector 导入过，重导也不会产生 dense 向量）。
+        // 本次查询不查向量 ⇒ 前面那条「无向量 Collection … 请执行 ki import 重新导入」不再成立
         for (let i = skipped.length - 1; i >= 0; i--) {
           if (skipped[i].reason.startsWith(MISSING_COLLECTION_REASON_PREFIX)) skipped.splice(i, 1);
         }
       } else {
-        // 单次查询（多 tag OR 过滤）：每个 scope 内多 tag 只做 1 次 embedding（逐 tag
-        // 分查会对同一 query 重复 embedding N 次，tag 多时线性放大检索延迟）。topk 按
-        // tag 数放大保障每 tag 候选，但必须收敛到引擎上限（超出会让整次检索失败）；
-        // 查询后按 tag 分组限额 + TAG_PRIORITY 排序，最终仍由 limit 统一截断。
-        // ⚠️ topk 为全局分配，极端场景（单 tag 命中数占满 topk 且 score 全面占优）下
-        // 其他 tag 可能被挤出——多数场景因下游 (scope, group, relation) 去重
-        //（同文档多 tag 各写一条）而效果一致。
-        // 传数组而非 join(',')：tag 值本身可能含逗号，join/split 往返会错拆。
-        const limit = params.limit ?? 10;
-        // dynamic-ratio 由引擎内部放大取原料；其余算法在上层重排，仍需 2 倍候选池
-        const perTagLimit = limit * (multi && !ENGINE_FINAL_RANKINGS.has(ranking) ? 2 : 1);
-        const requestedTopk = perTagLimit * tagNames.length + hiddenHeadroom;
+        // 纯 scope 过滤（tags 为空时不加 tag 条件）：一次普通检索，不做 tag 配额分配。
+        const mergeBoost = multi && !ENGINE_FINAL_RANKINGS.has(ranking) ? 2 : 1;
+        const requestedTopk = ((params.limit ?? 10) + hiddenHeadroom) * mergeBoost;
         const topk = Math.min(requestedTopk, SEARCH_TOPK_MAX);
         if (requestedTopk > topk) {
           skipped.push({
             scope: scopes.join(','),
-            reason: `未传 tags 时按 ${tagNames.length} 个 tag 分配候选（limit ${limit}${hiddenHeadroom > 0 ? ` + 隐藏补位 ${hiddenHeadroom}` : ''} → topk ${requestedTopk}），超过引擎单次检索上限 ${SEARCH_TOPK_MAX}；已按 ${SEARCH_TOPK_MAX} 检索，部分 tag 的召回可能减少。可显式传 tags 缩小范围或降低 limit`,
+            reason: `limit ${params.limit ?? 10} 加隐藏补位 ${hiddenHeadroom} 超过引擎单次检索上限 ${SEARCH_TOPK_MAX}；已按 ${topk} 检索，结果可能少于 limit`,
           });
         }
-        implicitAllTags = true;
-        const hits = await vectorSearch({
+        raw = await vectorSearch({
           scopes,
           query: params.query,
           limit: topk,
           threshold: params.threshold,
-          tags: tagNames,
+          tags: params.tags,
           timeoutMs: params.timeoutMs,
           onDegrade: (reason) => { degradeReason ??= reason; },
           onScopeError,
           ranking,
           semanticBonus: params.semanticBonus,
         });
-        const byTag = new Map<string, VectorSearchResult[]>();
-        for (const h of hits.filter(isVisibleHit)) {
-          const tag = h.tag ?? '';
-          const group = byTag.get(tag);
-          if (group) group.push(h);
-          else byTag.set(tag, [h]);
-        }
-        const perTag: { priority: number; hits: VectorSearchResult[] }[] = [];
-        for (const group of byTag.values()) {
-          perTag.push({ priority: tagPriority(group[0].tag ?? ''), hits: group.slice(0, perTagLimit) });
-        }
-        perTag.sort((a, b) => a.priority - b.priority);
-        raw = perTag.flatMap((p) => p.hits);
       }
     }
 
@@ -676,16 +649,7 @@ async function executeSearchLocal(params: {
     const relationMaps = new Map<string, ReturnType<typeof getRelationMap>>(
       scopes.map((s) => [s, getRelationMap(s)]),
     );
-    // 辅助通道（ki-relation / ki-path）命中反推用的索引：这类向量的 docId 按设计
-    // 不写入 relations-cache，纯按 id 反查看不到 → 「group 有值、relation 为空」。
-    // 与 relationMaps 共用同一份缓存条目，不额外产生一次分片全量读；并且只在本次
-    // 确实召回到辅助通道时才构建（否则白做一次分组 + 排序）。
-    const hasAuxHit = raw.some((r) => r.tag === AUX_RELATION_TAG || r.tag === AUX_PATH_TAG);
-    const relationAuxIndexes = hasAuxHit
-      ? new Map<string, ReturnType<typeof getRelationAuxIndex>>(
-          scopes.map((s) => [s, getRelationAuxIndex(s)]),
-        )
-      : new Map<string, ReturnType<typeof getRelationAuxIndex>>();
+    // FIX-4：辅助通道（ki-relation / ki-path）已取消，不再需要 aux 反查索引。
     const results: SearchHit[] = raw.map((r) => {
       const hit: SearchHit = { ...r };
       // 命中归属 scope：向量字段透出；单 scope 兜底唯一检索 scope（字段由全部写入路径填充，兜底仅防御）
@@ -694,20 +658,18 @@ async function executeSearchLocal(params: {
       if (multi && hitScope) hit.scope = hitScope;
       const map = hitScope ? relationMaps.get(hitScope) : undefined;
       const lookupId = r.ftsId ?? r.memoryId;
-      let meta = map?.get(lookupId);
-      if (!meta && hitScope) {
-        // 兜底：辅助通道命中用向量自带字段反推父文档（ki-relation 的 content 是 chunk 名、
-        // ki-path 的 content 是路径文本）。其他 tag 不适用，resolveAuxHit 内部直接返回 undefined。
-        const auxIndex = relationAuxIndexes.get(hitScope);
-        if (auxIndex) meta = resolveAuxHit(auxIndex, r);
-      }
+      // FIX-4：辅助通道已取消，不再需要 aux 反推兜底
+      const meta = map?.get(lookupId);
       if (meta) {
         hit.group = meta.group;
         // ki-path 命中只能定位到 Group（没有单一文件可指），relation 为空串时保持不写入
         if (meta.relation) hit.relation = meta.relation;
         if (meta.sourcePath) hit.sourcePath = meta.sourcePath;
-        // 附加文档全量自定义标签（tag 字段仅是本条命中的向量 tag，多 tag 文档会去重丢标签）
-        if (meta.tags && meta.tags.length > 0) hit.tags = meta.tags;
+        // 自定义标签以向量字段为准（FIX-4：tags 就是全量标签数组）；
+        // relations-cache 的 meta.tags 仅在向量字段缺失时兜底。
+        if ((!hit.tags || hit.tags.length === 0) && meta.tags && meta.tags.length > 0) {
+          hit.tags = meta.tags;
+        }
       }
       if (r.ftsId) hit.ftsIds = [r.ftsId];
       const documentKey = fullTextDocumentKey(hit);
@@ -908,16 +870,10 @@ async function executeSearchLocal(params: {
       }
     }
 
-    // limit 是整次检索的返回条数上限（MCP 工具/CLI 的公开契约）：上面的 per-tag 分组
-    // 只决定候选与优先级，去重后统一截断。未传 tags 时恢复 TAG_PRIORITY 顺序
-    //（ki-search 内容优先），同优先级内按分数降序——去重分支会改按分数排序，
-    // 不恢复会让辅助向量（ki-relation/ki-path）挤进 limit。
-    if (implicitAllTags) {
-      results.sort((a, b) => {
-        const byPriority = tagPriority(a.tag ?? '') - tagPriority(b.tag ?? '');
-        return byPriority !== 0 ? byPriority : (b.score ?? 0) - (a.score ?? 0);
-      });
-    }
+    // limit 是整次检索的返回条数上限（MCP 工具/CLI 的公开契约）：
+    // 去重后统一截断。FIX-4 后不再有"辅助向量挤进 limit"的问题（辅助向量已取消），
+    // 结果直接按分数降序即可。
+    results.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     results.splice(params.limit ?? 10);
 
     /**
@@ -1015,7 +971,7 @@ program
   .option('-q, --query <query>', '自然语言查询文本')
   .option('--limit <limit>', '返回条数上限（整次检索最多返回的文档数；未传 --tags 时内部按 tag 取候选，最终仍按该值截断；引擎单次候选上限 1000，超出时部分 tag 召回可能减少）', '10')
   .option('--threshold <threshold>', '分数下限：低于此值的命中被丢弃（默认 0 不过滤；单库约 0.02~0.4，多库 / 视图约 0.3~4）', '0')
-  .option('--tags <tags>', '过滤标签（不传则搜索全部 tag：内部按 tag 取候选，最终仍按 --limit 截断，ki-search 内容优先；多个用逗号分隔，OR 组合）')
+  .option('--tags <tags>', '过滤标签（不传则不按标签过滤，返回全部文档；多个用逗号分隔，OR 组合）')
   .option('--timeout <seconds>', '查询 embedding 超时（秒，范围 0.001-60；未传则使用配置值）')
   .option('--original', '返回 local KB 文件级原文（默认不返回，仅返回向量匹配数据，REQ-09）')
   .option('--mode <mode>', '检索模式：hybrid 或 fulltext', 'hybrid')

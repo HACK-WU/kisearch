@@ -24,7 +24,7 @@ import { resolveGroupPath } from './lib/group-resolve.js';
 import { hasShardedLayout, listGroupPaths, loadGroupCache, loadPartitionConfig, writeGroupCache, buildGroupMatchContext } from './lib/group-cache.js';
 // S-04 I2 补口（2026-10-10）：本文件是**读详情**路径，但会回写评分（元数据）→ 必须入提交窗口
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
-import { searchPath } from './lib/path-search.js';
+import { matchRelation } from './lib/path-match.js';
 // 图片清单（REQ-20261123-008 B1）：正文里引用了哪些图、能不能取
 import { buildImageList, type ToolImageRef } from './lib/asset-image.js';
 import { closeEngine } from './lib/vector-client.js';
@@ -219,17 +219,19 @@ export type GetModuleInfoResult =
   | { ok: false; error: string; hint?: string };
 
 /**
- * 在 Group 内查找 Relation：先精确匹配（id 或名称），未命中再走向量模糊兜底。
- * 供单条/批量两条链路复用；searchPath 自带降级（向量不可用返回 null，静默跳过模糊匹配）。
+ * 在 Group 内查找 Relation：先精确匹配（id 或名称），未命中再做本地模糊匹配。
  *
- * @param noVectorFallback true = **跳过**向量兜底（纯元数据读，不打开 zvec）。
+ * 模糊匹配走 `path-match.ts` 的二元组覆盖率，**只扫本组 `hot_relations`**——
+ * 不开引擎、不发 embedding、不跨库。分数低于 0.5 视为未匹配。
+ *
+ * @param noVectorFallback true = **跳过**模糊兜底（纯元数据读）。
  *   这是 HTTP `/api/doc/get` 能以 `read` 类型入队的前提（read 契约要求不触碰引擎，
- *   见 operation-coordinator.ts 的 TaskKind 说明）。
+ *   见 operation-coordinator.ts 的 TaskKind 说明）。改成本地匹配后本可以不再跳过，
+ *   但保留该语义：调用方显式要求"只做精确匹配"时应当尊重。
  */
 async function findRelationWithFuzzy(
   groupData: GroupData,
   relation: string,
-  scope: string,
   noVectorFallback = false
 ): Promise<{ rel: Relation; fuzzyHint?: string } | null> {
   const exact = groupData.hot_relations.find(
@@ -238,14 +240,19 @@ async function findRelationWithFuzzy(
   if (exact) return { rel: exact };
   if (noVectorFallback) return null;
 
-  const fuzzyRel = await searchPath(relation, 'ki-relation', scope);
-  if (fuzzyRel && fuzzyRel.matched) {
-    const fuzzyRelText = fuzzyRel.extractedPath;
-    const fuzzyMatchedRel = groupData.hot_relations.find((r) => r.text === fuzzyRelText);
+  // 本地二元组匹配（`path-match.ts`）：只扫当前组的 hot_relations，不跨库、不碰引擎。
+  //
+  // 原实现走 `searchPath(relation,'ki-relation',scope)`——一次 embedding + zvec 检索，
+  // 阈值 0 意味着永远给 top-1，再由下方 find 做"这条关系名是否真的在本组"的校验。
+  // 校验只能挡住"返回了别组的关系名"，挡不住"本组里最不相干的那条"。
+  // 改为本地匹配后，分数 < 0.5 直接返回 null，调用方走"未找到"分支。
+  const fuzzyRel = matchRelation(relation, groupData.hot_relations);
+  if (fuzzyRel) {
+    const fuzzyMatchedRel = groupData.hot_relations.find((r) => r.text === fuzzyRel.path);
     if (fuzzyMatchedRel) {
       return {
         rel: fuzzyMatchedRel,
-        fuzzyHint: `💡 近似匹配：Relation "${relation}" → "${fuzzyRelText}"（score: ${fuzzyRel.score.toFixed(2)}）`,
+        fuzzyHint: `💡 近似匹配：Relation "${relation}" → "${fuzzyRel.path}"（score: ${fuzzyRel.score.toFixed(2)}）`,
       };
     }
   }
@@ -333,7 +340,7 @@ export async function executeGetModuleInfoLocal(
 
     let rel: Relation | null = null;
     {
-      const found = await findRelationWithFuzzy(groupData, relation, scope, opts.noVectorFallback === true);
+      const found = await findRelationWithFuzzy(groupData, relation, opts.noVectorFallback === true);
       if (found) {
         rel = found.rel;
         if (found.fuzzyHint) hints.push(found.fuzzyHint);
@@ -675,7 +682,7 @@ async function executeGetModuleInfoBatchLocal(params: BatchGetModuleInfoParams):
       : undefined;
 
     for (const relation of relations) {
-      const found = await findRelationWithFuzzy(groupData, relation, scope);
+      const found = await findRelationWithFuzzy(groupData, relation);
       if (!found) {
         const availableRelations = groupData.hot_relations.map((r) => r.text);
         const relationHint = availableRelations.length > 0

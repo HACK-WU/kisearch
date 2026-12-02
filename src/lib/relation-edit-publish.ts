@@ -8,7 +8,6 @@ import { buildChunkEntries } from './chunk-entries.js';
 import { MAX_CHUNKS_PER_FILE, DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP } from './chunker.js';
 import { cleanMarkdownText, runCleanHooks } from './clean.js';
 import { buildChunkLineRanges, type FtsLocator } from './original-locator.js';
-import { buildRelationContent } from './path-vectorize.js';
 import { assertNoPendingVectorMigration, assertVectorDimensionCompatible, generateDocId, vectorBulkStore, vectorDelete, vectorFetchDocs } from './vector-client.js';
 import { ftsBulkStore, ftsDeleteByIds, getFtsDocId } from './fts-client.js';
 import { writeBackToWiki } from './wiki-sync.js';
@@ -17,8 +16,8 @@ import { beginPublishLease, contentRevision, endPublishLease, metadataRevision, 
 import { readLiveRelation, relationIndexMode } from './relation-edit-live.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
 
-type IndexEntry = { text: string; tags: string; group?: string };
-type FtsEntry = { text: string; scope: string; group: string; relation: string; tag: string };
+type IndexEntry = { text: string; tags: string[]; group?: string };
+type FtsEntry = { text: string; scope: string; group: string; relation: string; tags?: string[] };
 
 interface IndexPlan {
   mode: 'dense' | 'fts';
@@ -99,35 +98,21 @@ async function buildIndexPlan(draft: RelationEditDraft, relation: Relation): Pro
   if (chunks.chunks.length > MAX_CHUNKS_PER_FILE) nonRetryable(`编辑后 chunk 数超过 ${MAX_CHUNKS_PER_FILE}，请拆分文档`);
   if (chunks.chunks.length === 0) nonRetryable('编辑后无可索引内容');
 
+  // FIX-4：一份内容一条向量，多标签存数组；内建 `ki-search` / `ki-relation` 不再写入。
   const denseEntries: IndexEntry[] = [];
   const denseContentIds: string[] = [];
   const ftsEntries: FtsEntry[] = [];
   for (const entry of chunks.entries) {
-    denseEntries.push({ text: entry.text, tags: 'ki-search' });
-    denseContentIds.push(generateDocId(entry.text, draft.scope, 'ki-search'));
-    for (const tag of mode === 'fts' || !imported ? tags : []) {
-      denseEntries.push({ text: entry.text, tags: tag });
-      denseContentIds.push(generateDocId(entry.text, draft.scope, tag));
-    }
-    for (const tag of ['ki-search', ...tags]) {
-      ftsEntries.push({ text: entry.text, scope: draft.scope, group: draft.group, relation: draft.relation, tag });
-    }
+    denseEntries.push({ text: entry.text, tags });
+    denseContentIds.push(generateDocId(entry.text, draft.scope));
+    ftsEntries.push({ text: entry.text, scope: draft.scope, group: draft.group, relation: draft.relation, tags });
   }
-  // 导入的 dense 文档沿用文件级 tag 向量（与 ki import 一致）；非导入文档没有文件级
-  // 形态，只能按 chunk 写 tag 向量——这与 ki_sync_relation 的文件级 tag 写入有意不同。
-  // 两条链路互相覆盖时会各自把对方的旧 ID 纳入清理（自愈；代价是一次性重写）。
+  // 导入的 dense 文档沿用文件级标签（与 ki import 一致）
   if (mode === 'dense' && imported) {
-    for (const tag of tags) {
-      denseEntries.push({ text: draft.content, tags: tag });
-      denseContentIds.push(generateDocId(draft.content, draft.scope, tag));
-    }
+    denseEntries.push({ text: draft.content, tags });
+    denseContentIds.push(generateDocId(draft.content, draft.scope));
   }
-  if (mode === 'dense') {
-    for (const entry of chunks.entries) {
-      denseEntries.push({ text: buildRelationContent(entry.chunkRelation ?? draft.relation, draft.group), tags: 'ki-relation', group: draft.group });
-    }
-  }
-  const denseIds = [...new Set(denseEntries.map((entry) => generateDocId(entry.text, draft.scope, entry.tags)))];
+  const denseIds = [...new Set(denseEntries.map((entry) => generateDocId(entry.text, draft.scope)))];
   const uniqueFtsEntries = [...new Map(ftsEntries.map((entry) => [getFtsDocId(entry), entry])).values()];
   const ftsIds = uniqueFtsEntries.map((entry) => getFtsDocId(entry));
   const lineRanges = buildChunkLineRanges(draft.content, chunks.chunks);
@@ -137,44 +122,12 @@ async function buildIndexPlan(draft: RelationEditDraft, relation: Relation): Pro
     const chunkIndex = chunks.chunks[i].index;
     const range = lineRanges.get(chunkIndex);
     if (!range) continue;
-    for (const tag of ['ki-search', ...tags]) {
-      const id = getFtsDocId({ text: entry.text, scope: draft.scope, group: draft.group, relation: draft.relation, tag });
-      ftsLocators.push({ ftsId: id, sourcePath: relation.sourcePath ?? `${draft.relation}.md`, chunkIndex, ...range });
-    }
+    // FIX-4：一条 chunk 一条 FTS 文档（标签在数组字段里），不再按 tag 逐个建 locator
+    const id = getFtsDocId({ text: entry.text, scope: draft.scope, group: draft.group, relation: draft.relation, tags });
+    ftsLocators.push({ ftsId: id, sourcePath: relation.sourcePath ?? `${draft.relation}.md`, chunkIndex, ...range });
   }
+  // FIX-4：`ki-relation` 辅助向量已取消，不再需要探测并清理旧路径向量。
   const oldDenseIds = relationDenseIds(relation);
-  if (oldDenseIds.length > 0) {
-    // 旧 ki-relation 路径向量的 chunk 数无法从 cache 可靠反推（editChunkCount 缺失时
-    // memoryIds 与 tags 的组合会误导）。改为枚举候选 ID 并实际探测向量层：只有确实
-    // 存在的才纳入清理清单，避免残留脏数据，也不会误删不存在的 ID。
-    // 候选上界取 editChunkCount（最终发布记录，最可信）；缺失时用 memoryIds/ftsIds
-    // 数量兜底并夹到 MAX_CHUNKS_PER_FILE，保证探测范围有界。
-    const fallbackBound = Math.max(
-      imported ? 1 : 0,
-      (relation.memoryIds?.length ?? 0) + (relation.ftsIds?.length ?? 0),
-    );
-    // editChunkCount 只由本模块发布时写入：Relation 被 import/sync 重写后它不会更新，
-    // 只取它会漏枚举（旧路径向量既不删除也不隐藏，成为永久孤儿）。取两者最大值兜住
-    // 陈旧值；过估无害——候选先经 vectorFetchDocs 探测，只把确实存在的纳入清理清单。
-    const upperBound = Math.min(Math.max(relation.editChunkCount ?? 0, fallbackBound), MAX_CHUNKS_PER_FILE);
-    const candidates: string[] = [];
-    if (upperBound <= 1) {
-      // 单 chunk：历史上写入的是无后缀路径向量（仅非导入文档走此形态）。
-      if (!imported) candidates.push(generateDocId(buildRelationContent(draft.relation, draft.group), draft.scope, 'ki-relation'));
-    } else {
-      for (let i = 1; i <= upperBound; i++) {
-        const name = `${draft.relation}-${String(i).padStart(2, '0')}`;
-        candidates.push(generateDocId(buildRelationContent(name, draft.group), draft.scope, 'ki-relation'));
-      }
-      // 非导入文档历史上也可能写入过无后缀的单条路径向量。
-      if (!imported) candidates.push(generateDocId(buildRelationContent(draft.relation, draft.group), draft.scope, 'ki-relation'));
-    }
-    const uniqueCandidates = [...new Set(candidates)];
-    if (uniqueCandidates.length > 0) {
-      const present = new Set((await vectorFetchDocs(uniqueCandidates)).map((doc) => doc.docId));
-      for (const id of uniqueCandidates) if (present.has(id)) oldDenseIds.push(id);
-    }
-  }
   return { mode, denseEntries, denseContentIds: [...new Set(denseContentIds)], denseIds,
     ftsEntries: uniqueFtsEntries, ftsIds, ftsLocators, oldDenseIds: [...new Set(oldDenseIds)],
     oldFtsIds: [...new Set(relation.ftsIds ?? [])], chunkCount: chunks.chunks.length };
@@ -429,7 +382,7 @@ async function runFinish(editId: string, scope: string): Promise<void> {
       saveDraft(draft); // 先登记待隐藏 ID，之后才允许 zvec 写入
       if (plan.mode === 'dense') {
         const preexisting = new Set(draft.preexistingDenseIds ?? []);
-        const pending = plan.denseEntries.filter((entry) => !preexisting.has(generateDocId(entry.text, scope, entry.tags)));
+        const pending = plan.denseEntries.filter((entry) => !preexisting.has(generateDocId(entry.text, scope)));
         if (pending.length > 0) {
           const written = await vectorBulkStore({ scope, entries: pending });
           if (written.results.some((item) => !item.success)) {

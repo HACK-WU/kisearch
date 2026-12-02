@@ -19,6 +19,11 @@ export interface ScanResultEntry {
   memoryId: string | null;
   /** 直导专用：chunk 的 relation 名（如 foo-01） */
   chunkRelation?: string;
+  /**
+   * 文档级自定义标签（FIX-4：随内容向量一起写入的数组字段）。
+   * import 时按文件级 `--tags` 填充到该文件的每个 chunk 上。
+   */
+  tags?: string[];
   /** 文件级 relation 名；自动后缀冲突时可能与 sourcePath 的 basename 不同。 */
   fileRelation?: string;
 }

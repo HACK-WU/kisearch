@@ -25,6 +25,7 @@ import type { Relation, PartitionResult as ScoringPartitionResult } from './lib/
 import { DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { resolveGroupPath } from './lib/group-resolve.js';
+import { matchPath } from './lib/path-match.js';
 import { loadCacheShape, hasShardedLayout, getRelationsManifestPath } from './lib/group-cache.js';
 import type { ResolveResult } from './lib/group-resolve.js';
 import { vectorSearch, ensureVectorAvailable, closeEngine } from './lib/vector-client.js';
@@ -818,7 +819,6 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
     // groups 原样透传（存量行为零变化）；仅 subtree 做归一化（新参数，空串等价未传）
     const groupsParam = params.groupsParam;
     const subtreeParam = params.subtreeParam?.trim() || undefined;
-    const autoFallback = params.autoFallback ?? true;
 
     // 互斥护栏：两种路径视角语义不同（Relations 视图 vs 结构子树），同时传时 fail-loud 避免歧义。
     // groups 侧独立 trim 判定：避免"纯空白 groups + subtree"被误放行落入子树以外的分支。
@@ -867,24 +867,14 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
       const resolved = await resolveGroupPath(rawPath, groupIndex, groupsData, scope);
       if (!resolved.matched) {
         let baseOutput = `=== 子树: ${rawPath} ===\n\n(Group 路径不存在)` + (resolved.hint ? `\n\n${resolved.hint}` : '');
-        if (autoFallback) {
-          try {
-            const avail = await ensureVectorAvailable();
-            if (avail.available) {
-              // 降级不阻断兜底，但分数口径会变（BM25 量级），必须随输出标注
-              let fallbackDegraded: string | undefined;
-              const semResults = await vectorSearch({
-                scope,
-                query: rawPath,
-                limit: 5,
-                tags: 'ki-path',
-                onDegrade: (reason) => { fallbackDegraded ??= reason; },
-              });
-              if (semResults.length > 0) {
-                baseOutput += `\n\n💡 语义匹配结果（来自通用搜索）：\n${formatFallbackHits(semResults, fallbackDegraded)}`;
-              }
-            }
-          } catch { /* 语义兜底失败，静默降级 */ }
+        // FIX-4 / v8：路径未命中时给出**本地匹配**的候选（原为 `ki-path` 向量检索，
+        // 阈值 0 意味着恒给 5 条"参考"，即使是完全不存在的路径）。
+        // 现在只展示分数 ≥ 0.5 的候选，匹配不到就不展示——不再凭空造参考。
+        const localCandidates = matchPath(rawPath, scope, { topN: 5 });
+        if (localCandidates.length > 0) {
+          baseOutput += `\n\n💡 相近的 Group 路径：\n${localCandidates
+            .map((c) => `  - ${c.path}（相似度 ${c.score.toFixed(2)}）`)
+            .join('\n')}`;
         }
         return { ok: true, scope, output: baseOutput };
       }
@@ -936,26 +926,13 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
         if (!resolved.matched) {
           const baseOutput = `=== ${gp} ===\n\n(暂无 Relations)\n\n💡 可使用 sync-relation 写入知识条目：\n   ki sync-relation --scope ${scope} --group "${gp}" --relation <描述> --module-info <内容>\n\n${resolved.hint}`;
 
-          // 语义兜底：精确匹配和 ki-path/ki-relation 兜底均未命中时尝试通用语义搜索
-          if (autoFallback) {
-            try {
-              const avail = await ensureVectorAvailable();
-              if (avail.available) {
-                // 降级不阻断兜底，但分数口径会变（BM25 量级），必须随输出标注
-                let fallbackDegraded: string | undefined;
-                const semResults = await vectorSearch({
-                  scope,
-                  query: gp,
-                  limit: 5,
-                  tags: 'ki-path',
-                  onDegrade: (reason) => { fallbackDegraded ??= reason; },
-                });
-                if (semResults.length > 0) {
-                  results.push(baseOutput + `\n\n💡 语义匹配结果（来自通用搜索）：\n${formatFallbackHits(semResults, fallbackDegraded)}`);
-                  continue;
-                }
-              }
-            } catch { /* 语义兜底失败，静默降级 */ }
+          // FIX-4 / v8：本地匹配候选（原本地化替代 `ki-path` 向量兜底）
+          const localCandidates = matchPath(gp, scope, { topN: 5 });
+          if (localCandidates.length > 0) {
+            results.push(`${baseOutput}\n\n💡 相近的 Group 路径：\n${localCandidates
+              .map((c) => `  - ${c.path}（相似度 ${c.score.toFixed(2)}）`)
+              .join('\n')}`);
+            continue;
           }
 
           results.push(baseOutput);

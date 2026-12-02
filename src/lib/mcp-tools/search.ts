@@ -25,7 +25,7 @@ export function registerSearchTool(server: McpServer, opts?: { readOnly?: boolea
         + '单库建议 0.02~0.03，多库 / 视图建议 0.6~0.8（两者量级不同，勿混用）；'
         + '全文模式与降级检索下不生效。',
       ),
-      tags: z.string().optional().describe('过滤标签（不传则搜索全部 tag：内部按 tag 取候选，最终仍按 limit 截断，ki-search 内容优先；多个用逗号分隔，OR 组合）'),
+      tags: z.string().optional().describe('过滤标签（不传则不过滤，搜索全部文档；多个用逗号分隔，OR 组合）。用 ki_tag_list 查看可用 tag'),
       timeout: z.number().positive().max(60).optional().describe('查询 embedding 超时（秒，最大 60；未传则使用配置值）'),
       include_original: z.boolean().optional().default(false).describe('是否返回 local KB 文件级完整原文（默认 false）；fulltext 模式即使关闭也会返回最多 3 个原文命中片段、行号区间、matchCount、matchCountComplete 和 totalLines。chunk fallback 无法可靠映射，或候选池饱和且仍可能有额外 fallback 区域时，matchCount 是已确认下界，matchCountComplete=false'),
       include_rules: z.boolean().optional().default(false).describe('是否随结果返回当前 scope 的项目规则（默认 false）。本会话首次调用 / 从未获取过规则时请设为 true；同一知识库距上次调用超过 10 分钟时服务端会自动返回一次，无需手动开启'),

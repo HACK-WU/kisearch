@@ -18,7 +18,6 @@
 import path from 'path';
 import { loadGroupCache, writeGroupCache } from './group-cache.js';
 import { getLocalKbDir } from './scope.js';
-import { storeOnePathAsync, buildRelationContent, buildGroupPathContent } from './path-vectorize.js';
 import { readJson, writeJson } from './store.js';
 import {
   pendingFilePath, failureFilePath,
@@ -43,10 +42,6 @@ export interface ConsumeDeps {
   writeDense?: (args: { scope: string; group: string; relation: string; content: string }) => Promise<{ ok: boolean; reason?: string }>;
   /** 写 FTS（默认 fullTextWriteBack）；返回写入的 id 列表 */
   writeFts?: (args: { scope: string; group: string; relation: string; content: string; previousIds: string[] }) => Promise<{ ok: boolean; ids?: string[]; reason?: string }>;
-  /** 写 ki-relation 向量（默认 storeOnePathAsync） */
-  writeRelation?: (args: { scope: string; group: string; relation: string }) => Promise<{ ok: boolean; error?: string }>;
-  /** 写 ki-path 向量（默认 storeOnePathAsync） */
-  writePath?: (args: { scope: string; group: string }) => Promise<{ ok: boolean; error?: string }>;
   now?: () => number;
 }
 
@@ -164,30 +159,9 @@ export async function consumePending(scope: string, deps: ConsumeDeps = {}): Pro
           } else {
             reasons.push(res.reason ?? 'fts 写入失败');
           }
-        } else if (kind === 'relation') {
-          // ki-relation：docId 跨组共享，写入幂等（同文本 → 同 docId）
-          const res = deps.writeRelation
-            ? await deps.writeRelation({ scope, group: item.group, relation: item.relation })
-            : await storeOnePathAsync({
-              scope,
-              text: buildRelationContent(item.relation, item.group),
-              tag: 'ki-relation',
-              group: item.group,
-            });
-          if (res.ok) writtenKinds.push(kind);
-          else reasons.push(res.error ?? 'relation 向量写入失败');
-        } else if (kind === 'path') {
-          const res = deps.writePath
-            ? await deps.writePath({ scope, group: item.group })
-            : await storeOnePathAsync({
-              scope,
-              text: buildGroupPathContent(item.group),
-              tag: 'ki-path',
-              group: item.group,
-            });
-          if (res.ok) writtenKinds.push(kind);
-          else reasons.push(res.error ?? 'path 向量写入失败');
         }
+        // FIX-4：`relation` / `path` 两类辅助向量已取消（路径与关系名匹配改为本地匹配），
+        // 不再有对应的补写分支。
       } catch (err) {
         reasons.push((err as Error).message);
       }

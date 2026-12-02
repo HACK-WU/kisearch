@@ -30,7 +30,6 @@ import type { Relation } from './scoring.js';
 import { hasShardedLayout, loadCacheShape, writeGroupCacheBatch, getRelationsRoot as getRelationsRootPath, type GroupCacheDoc } from './group-cache.js';
 // S-02 同口径（REQ-20261009-003）：重建收尾也要做索引整理（与导入一致）
 import { scheduleIndexMaintenance } from './index-maintenance.js';
-import { buildGroupPathContent, buildRelationContent } from './path-vectorize.js';
 import { buildChunkEntries } from './chunk-entries.js';
 import { cleanMarkdownText, runCleanHooks, type CleanRules } from './clean.js';
 import { getSource } from './scope.js';
@@ -55,14 +54,13 @@ const VECTORIZE_BATCH_SIZE = 200;
 const DEFAULT_CHUNK_SIZE = 1000;
 const DEFAULT_CHUNK_OVERLAP = 150;
 
-// 与 import 流程对齐的 tag 常量（VECTORIZE_TAG / ki-relation / ki-path）
-const CONTENT_TAG = 'ki-search';
-const RELATION_TAG = 'ki-relation';
-const PATH_TAG = 'ki-path';
+// FIX-4：内建 tag（ki-search / ki-relation / ki-path）已全部取消。
+// 重建只产出内容向量（含自定义标签数组），不再产出关系名 / 组路径向量。
 
 export interface RebuildVectorEntry {
   text: string;
-  tags: string;
+  /** 文档标签数组（FIX-4；无标签为空数组） */
+  tags?: string[];
   /** 内容向量专用：来源 Group 路径（相对 scope 数据目录） */
   groupPath?: string;
   /** 内容向量专用：关系名（index.json 键） */
@@ -75,10 +73,6 @@ export interface RebuildVectorEntry {
 
 export interface RebuildVectorStats {
   content: number;
-  relation: number;
-  path: number;
-  /** 自定义 tag 内容向量条目数（含恢复的 + --tags 新打的） */
-  tag: number;
   succeeded: number;
   failed: number;
   /** 系统性向量故障后未尝试的条目。 */
@@ -118,7 +112,7 @@ export interface RebuildVectorOptions {
   groupFilter?: string;
   /** --tags 打标：逗号分隔；与范围内 relation 已有 rel.tags 合并去重（只增不减） */
   tags?: string;
-  /** CLI 层是否显式传入了 --tags（NEG：原始值非空但解析后为空时提示保留标签被过滤） */
+  /** CLI 层是否显式传入了 --tags（NEG：原始值非空但解析后为空时拒绝执行） */
   tagsProvided?: boolean;
   /** 跨维度全量重建会替换旧 Collection，必须显式确认。 */
   yes?: boolean;
@@ -309,7 +303,6 @@ export function collectContentEntries(scopeDir: string, groupFilter?: string, st
         }
         entries.push({
           text: String(v),
-          tags: CONTENT_TAG,
           groupPath: groupPath || undefined,
           relationName: k,
         });
@@ -330,38 +323,6 @@ export function collectContentEntries(scopeDir: string, groupFilter?: string, st
   }
   walk(scopeDir, '');
   return entries;
-}
-
-/**
- * 从 chunk 级 content 条目派生 ki-relation 向量条目。
- *
- * 与 import 对齐：**每个 chunk 一条**（文本 = chunk relation 名，如 `foo-01`）。
- * 旧实现从 relations-cache 的 hot_relations 收集（文件级 relation 一条），
- * 导致 rebuild 的 ki-relation 向量数量与 import 不一致。
- */
-export function collectRelationEntries(contentEntries: RebuildVectorEntry[]): RebuildVectorEntry[] {
-  return contentEntries
-    .filter((e) => e.chunkRelation)
-    .map((e) => ({
-      text: buildRelationContent(e.chunkRelation!, e.groupPath),
-      tags: RELATION_TAG,
-      group: e.groupPath,
-    }));
-}
-
-/**
- * 收集 ki-path 向量条目（每个出现过 content chunk 的 group 一条）。
- * 与 import 的 groupSet 语义一致：只对实际有向量条目的 group 建 path 向量。
- */
-export function collectPathEntries(contentEntries: RebuildVectorEntry[]): RebuildVectorEntry[] {
-  const groupSet = new Set<string>();
-  for (const e of contentEntries) {
-    if (e.groupPath) groupSet.add(e.groupPath);
-  }
-  return [...groupSet].map((groupPath) => ({
-    text: buildGroupPathContent(groupPath),
-    tags: PATH_TAG,
-  }));
 }
 
 /**
@@ -411,7 +372,6 @@ async function buildContentChunkEntries(
     for (const e of entries) {
       out.push({
         text: e.text,
-        tags: CONTENT_TAG,
         groupPath: raw.groupPath,
         relationName: raw.relationName,
         chunkRelation: e.chunkRelation,
@@ -426,51 +386,6 @@ async function buildContentChunkEntries(
  * 每个有 tags 字段的 relation，从 local KB（index.json）读取原文，为每个 tag 生成一条内容向量。
  * 用于 rebuild-vector/restore 时自动恢复自定义 tag 向量，使 -t <tag> 可召回。
  */
-export function collectTagEntries(
-  scope: string,
-  groups: Record<string, CacheGroup>,
-  groupFilter?: string
-): RebuildVectorEntry[] {
-  const entries: RebuildVectorEntry[] = [];
-  const config = loadConfig();
-  const scopeDir = getScopeDataDir(config, scope);
-  // 按 group 缓存 index.json 内容，避免每个 relation 重复读文件（性能优化）
-  const localKbCache = new Map<string, Record<string, string> | undefined>();
-
-  for (const [groupPath, g] of Object.entries(groups)) {
-    if (!isInGroupScope(groupPath, groupFilter)) continue;
-    let localKb = localKbCache.get(groupPath);
-    if (localKb === undefined && !localKbCache.has(groupPath)) {
-      // 首次访问该 group：加载 index.json（读取失败则缓存 undefined 避免重复尝试）
-      const localKbPath = path.join(scopeDir, groupPath, 'index.json');
-      try {
-        if (fs.existsSync(localKbPath)) {
-          localKb = JSON.parse(fs.readFileSync(localKbPath, 'utf-8')) as Record<string, string>;
-        }
-      } catch {
-        localKb = undefined;
-      }
-      localKbCache.set(groupPath, localKb);
-    }
-    if (!localKb) continue; // 无 local KB 无法恢复 tag 原文
-    for (const rel of g.hot_relations ?? []) {
-      if (!rel.tags || rel.tags.length === 0) continue;
-      const text = localKb[rel.text]; // 从 local KB 读取文件原文（键 = relation 名）
-      if (!text) continue; // 无原文无法写 tag 向量
-      // 每个 tag 生成一条内容向量（text 相同、tag 不同）
-      for (const tag of rel.tags) {
-        entries.push({
-          text,
-          tags: tag,
-          groupPath: groupPath,
-          relationName: rel.text,
-        });
-      }
-    }
-  }
-  return entries;
-}
-
 /**
  * 回写向量 docId 到 relations-cache 的 rel.memoryId / rel.memoryIds。
  * 匹配键 = groupPath + relationName（index.json 键 ↔ rel.text）。
@@ -606,9 +521,6 @@ async function rebuildScopeVectorsUnlocked(
 
   const emptyStats = (): RebuildVectorStats => ({
     content: 0,
-    relation: 0,
-    path: 0,
-    tag: 0,
     succeeded: 0,
     failed: 0,
     updatedMemoryId: 0,
@@ -633,7 +545,7 @@ async function rebuildScopeVectorsUnlocked(
   let cumulativeNotProcessed = 0;
   let vectorizationStop: VectorizationStopReason | undefined;
 
-  // NEG：显式传入 --tags 但解析后为空（全为保留标签/空白）：
+  // NEG：显式传入 --tags 但解析后为空（全是空白）：
   //   - 无 --group 时拒绝执行（库层与 CLI 层一致，避免程序化调用静默降级为全量清空重建）；
   //   - 有 --group 时仅警告（仍为局部重建，无全量清空风险）。
   if (opts.tagsProvided && cliTags.length === 0) {
@@ -643,11 +555,11 @@ async function rebuildScopeVectorsUnlocked(
         scope,
         partial,
         stats,
-        errors: [{ type: 'tags', path: opts.tags ?? '', error: '--tags 解析后无有效标签（内部保留标签 ki-search/ki-relation/ki-path 不可用）；为避免误降级为全量清空重建，本次未执行' }],
+        errors: [{ type: 'tags', path: opts.tags ?? '', error: '--tags 解析后无有效标签（全是空白）；为避免误降级为全量清空重建，本次未执行' }],
       };
     }
     process.stderr.write(
-      '警告：--tags 解析后无有效标签（内部保留标签 ki-search/ki-relation/ki-path 不可用作自定义标签；已忽略）。\n'
+      '警告：--tags 解析后无有效标签（全是空白；已忽略）。\n'
     );
   }
 
@@ -803,21 +715,33 @@ async function rebuildScopeVectorsUnlocked(
       }
     }
   }
-  const relationEntries = collectRelationEntries(contentEntries);
-  const pathEntries = collectPathEntries(contentEntries);
-  const tagEntries = collectTagEntries(scope, groups, groupFilter);
+  // FIX-4：只重建内容向量（含自定义标签数组）；关系名 / 组路径 / 每标签一条
+  // 的辅助向量都不再产出。
+  // FIX-4：把自定义标签注入到内容条目上（数组字段），一份内容一条向量。
+  // 标签来源：relations-cache 的 relation.tags（`--tags` 打标已在前面合并进去）。
+  const tagByKey = new Map<string, string[]>();
+  for (const [groupPath, g] of Object.entries(groups)) {
+    if (!isInGroupScope(groupPath, groupFilter)) continue;
+    for (const rel of g.hot_relations ?? []) {
+      if (rel.tags && rel.tags.length > 0) {
+        tagByKey.set(`${groupPath}\u0000${rel.text}`, rel.tags);
+      }
+    }
+  }
+  for (const entry of contentEntries) {
+    const tags = entry.groupPath && entry.relationName
+      ? tagByKey.get(`${entry.groupPath}\u0000${entry.relationName}`)
+      : undefined;
+    if (tags && tags.length > 0) entry.tags = tags;
+  }
+
   stats.content = contentEntries.length;
-  stats.relation = relationEntries.length;
-  stats.path = pathEntries.length;
-  stats.tag = tagEntries.length;
-  const allEntries = [...contentEntries, ...relationEntries, ...pathEntries, ...tagEntries];
+  const allEntries = contentEntries;
   logInfo(
     `切分完成：${rawContentEntries.length} 个 KB 条目 → ${contentEntries.length} 个 chunk`
       + `（chunkSize=${chunkSize}, overlap=${chunkOverlap}, clean=${cleanEnabled ? 'on' : 'off'}）`
   );
-  logInfo(
-    `收集到 ${allEntries.length} 个条目（内容 ${stats.content} / 关系 ${stats.relation} / 路径 ${stats.path} / 标签 ${stats.tag}）`
-  );
+  logInfo(`收集到 ${allEntries.length} 个内容条目`);
 
   const migrationId = needsStaging ? randomUUID() : '';
   const migrationPaths = needsStaging ? getVectorMigrationPaths(config, scope, migrationId) : null;

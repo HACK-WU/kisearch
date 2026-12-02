@@ -2179,7 +2179,6 @@ async function handleTags(res: http.ServerResponse, url: URL): Promise<void> {
   }
   if (isViewRequest(viewTargets)) {
     const viewName = viewTargets.views[0];
-    const reserved = new Set(['ki-search', 'ki-relation', 'ki-path']);
     if (viewTargets.scopes.length === 0) {
       sendJson(res, 200, {
         ok: false,
@@ -2221,7 +2220,6 @@ async function handleTags(res: http.ServerResponse, url: URL): Promise<void> {
       }
       succeeded += 1;
       for (const t of outcome.value.tags) {
-        if (reserved.has(t.tag)) continue;
         const hit = merged.get(t.tag);
         if (hit) {
           hit.count += t.count;
@@ -2282,10 +2280,8 @@ async function handleTags(res: http.ServerResponse, url: URL): Promise<void> {
     sendJson(res, 200, { ok: false, error: result.error, tags: [], scope });
     return;
   }
-  // 过滤内部保留 tag（ki-search/ki-relation/ki-path）
-  const reserved = new Set(['ki-search', 'ki-relation', 'ki-path']);
-  const tags = result.tags.filter(t => !reserved.has(t.tag));
-  sendJson(res, 200, { ok: true, tags, scope });
+  // FIX-4：不再过滤任何"保留名"——三个内建 tag 已取消，用户手动打的同名标签应正常显示
+  sendJson(res, 200, { ok: true, tags: result.tags, scope });
 }
 
 // ─── GET /api/atlas/* （REQ-20261120-003）─────────────

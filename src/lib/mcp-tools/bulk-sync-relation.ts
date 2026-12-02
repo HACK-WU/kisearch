@@ -17,7 +17,7 @@ export function registerBulkSyncRelationTool(server: McpServer): void {
         group: z.string().describe('Group 路径（支持 / 层级嵌套）；留空（""）则写入「根」目录（对齐 ki import 的根目录口径）'),
         relation: z.string().describe('Relation 名称'),
         module_info: z.string().describe('本地 KB Markdown 内容'),
-        tags: z.string().optional().describe('文档内容自定义标签（逗号分隔多个，叠加在默认 ki-search 之上，如 "api,auth"）'),
+        tags: z.string().optional().describe('文档内容自定义标签（逗号分隔多个，如 "api,auth"）；不再有内置默认标签'),
         lifecycle: z.enum(['wiki', 'temp', 'event']).optional().describe('该条文档的分类；缺省=wiki（覆盖时保持原值）'),
         ttl_days: z.number().int().min(1).max(365).optional().describe('仅 lifecycle=temp：期限天数'),
         event: z.string().optional().describe('仅 lifecycle=event：事件 id 或 #3（事件需先在页面创建）'),

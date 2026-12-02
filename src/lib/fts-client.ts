@@ -29,7 +29,8 @@ export interface FtsStoreEntry {
   scope: string;
   group: string;
   relation: string;
-  tag?: string;
+  /** 文档标签（FIX-4：数组字段；不传 = 无标签，写入空数组） */
+  tags?: string[];
 }
 
 export interface FtsSearchResult {
@@ -39,7 +40,8 @@ export interface FtsSearchResult {
   scope?: string;
   group?: string;
   relation?: string;
-  tag?: string;
+  /** 文档标签数组；无标签时不输出该字段 */
+  tags?: string[];
 }
 
 const engines = new Map<string, Promise<ZvecEngine>>();
@@ -62,12 +64,35 @@ function buildConfig(scope: string): ZvecEngineConfig {
         { name: SCOPE_FIELD, dataType: 'STRING', indexed: true },
         { name: GROUP_FIELD, dataType: 'STRING', indexed: true },
         { name: RELATION_FIELD, dataType: 'STRING', indexed: true },
-        { name: TAG_FIELD, dataType: 'STRING', indexed: true },
+        { name: TAG_FIELD, dataType: 'ARRAY_STRING', indexed: true },
       ],
       fts: { field: CONTENT_FIELD, tokenizer: 'jieba' },
     },
   };
 }
+
+/**
+ * 打开已有 FTS 集合时的 schema 断言（FIX-4）。
+ *
+ * **为什么必须有**：旧 FTS 集合（`tag` 为 STRING）在 zvec 里 `open` 是**成功的**
+ * ——它不校验 schema。于是症状变成"静默半坏"：
+ *   写入数组 → `Expected scalar field[tag] to be a string`
+ *   contain_any 查询 → `requires ARRAY_STRING field, got "tag": STRING`
+ * 报错零散且都不指向"需要重建"，用户很难定位。加断言后打开即 fail-loud。
+ *
+ * 注意与 dense 的区别：dense 侧的 `schemaAssert` 会连自救路径一起挡住（P0），
+ * 所以那边额外开了只读诊断通道；FTS 侧重建走 `deleteFtsCollection` + `create`，
+ * **不经过 open**，因此这里可以直接严格。
+ */
+const FTS_SCHEMA_ASSERT = {
+  scalarFields: [
+    { name: CONTENT_FIELD, dataType: 'STRING' as const },
+    { name: SCOPE_FIELD, dataType: 'STRING' as const, indexed: true },
+    { name: GROUP_FIELD, dataType: 'STRING' as const, indexed: true },
+    { name: RELATION_FIELD, dataType: 'STRING' as const, indexed: true },
+    { name: TAG_FIELD, dataType: 'ARRAY_STRING' as const, indexed: true },
+  ],
+};
 
 function collectionExists(scope: string): boolean {
   const path = getScopeFtsCollectionPath(loadConfig(), scope);
@@ -79,9 +104,16 @@ function collectionExists(scope: string): boolean {
   }
 }
 
+/**
+ * FTS 文档 ID。
+ *
+ * FIX-4：**tag 不再参与**——一份内容一条 FTS 文档，多标签存 `tags` 数组。
+ * 与原 `tag ?? ''` 段相比，存量 ftsId 全部作废，需 `deleteFtsCollection` +
+ * `rebuildFtsOnlyScope` 重建（仅影响 `import --no-vector` 的文档）。
+ */
 function ftsId(entry: FtsStoreEntry): string {
   return createHash('sha256')
-    .update(`fts\0${entry.scope}\0${entry.group}\0${entry.relation}\0${entry.tag ?? ''}\0${entry.text}`)
+    .update(`fts\0${entry.scope}\0${entry.group}\0${entry.relation}\0${entry.text}`)
     .digest('hex')
     .slice(0, 32);
 }
@@ -102,7 +134,7 @@ async function getEngine(scope: string): Promise<ZvecEngine> {
     const cfg = buildConfig(scope);
     fs.mkdirSync(path.dirname(cfg.dbPath), { recursive: true, mode: 0o700 });
     const engine = collectionExists(scope)
-      ? await ZvecEngine.open({ dbPath: cfg.dbPath, collectionName: COLLECTION_NAME })
+      ? await ZvecEngine.open({ dbPath: cfg.dbPath, collectionName: COLLECTION_NAME, schemaAssert: FTS_SCHEMA_ASSERT })
       : await ZvecEngine.create(cfg);
     engines.set(scope, Promise.resolve(engine));
     return engine;
@@ -128,11 +160,12 @@ async function withEngine<T>(scope: string, op: (engine: ZvecEngine) => Promise<
   }
 }
 
-function filterForScope(scope: string, group?: string, relation?: string, tag?: string): Filter {
+function filterForScope(scope: string, group?: string, relation?: string, tags?: string[]): Filter {
   const clauses: Filter[] = [{ field: SCOPE_FIELD, op: '==', value: scope }];
   if (group !== undefined) clauses.push({ field: GROUP_FIELD, op: '==', value: group });
   if (relation !== undefined) clauses.push({ field: RELATION_FIELD, op: '==', value: relation });
-  if (tag !== undefined) clauses.push({ field: TAG_FIELD, op: '==', value: tag });
+  // FIX-4：tags 是数组字段，只能用包含式；不传则不过滤
+  if (tags && tags.length > 0) clauses.push({ field: TAG_FIELD, op: 'contain_any', values: tags });
   return clauses.length === 1 ? clauses[0] : { and: clauses };
 }
 
@@ -155,13 +188,24 @@ export async function ftsBulkStore(entries: FtsStoreEntry[]): Promise<{ ids: str
         [SCOPE_FIELD]: scope,
         [GROUP_FIELD]: entry.group,
         [RELATION_FIELD]: entry.relation,
-        [TAG_FIELD]: entry.tag ?? 'ki-search',
+        // 恒写数组（§4.3 E1）：省略或 null 会破坏 NOT CONTAIN_ANY 语义
+        [TAG_FIELD]: entry.tags ?? [],
       },
     }))));
     ids.push(...scoped.filter((_, i) => !result.errors?.some((e) => e.id === ftsId(scoped[i]))).map(ftsId));
     failed += result.failed;
   }
   return { ids, failed };
+}
+
+/** 从 FTS 文档读回标签数组；无标签返回 undefined（不输出该字段） */
+function readFtsTags(raw: unknown): string[] | undefined {
+  const list = Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : typeof raw === 'string' && raw.length > 0
+      ? [raw]
+      : [];
+  return list.length > 0 ? list : undefined;
 }
 
 function toResult(hit: Hit): FtsSearchResult {
@@ -172,7 +216,7 @@ function toResult(hit: Hit): FtsSearchResult {
     scope: hit.fields[SCOPE_FIELD] !== undefined ? String(hit.fields[SCOPE_FIELD]) : undefined,
     group: hit.fields[GROUP_FIELD] !== undefined ? String(hit.fields[GROUP_FIELD]) : undefined,
     relation: hit.fields[RELATION_FIELD] !== undefined ? String(hit.fields[RELATION_FIELD]) : undefined,
-    tag: hit.fields[TAG_FIELD] !== undefined ? String(hit.fields[TAG_FIELD]) : undefined,
+    tags: readFtsTags(hit.fields[TAG_FIELD]),
   };
 }
 
@@ -182,14 +226,14 @@ export async function ftsSearch(params: {
   limit?: number;
   group?: string;
   relation?: string;
-  tag?: string;
+  tags?: string[];
 }): Promise<FtsSearchResult[]> {
   const scope = resolveScope(loadConfig(), params.scope);
   if (!collectionExists(scope)) return [];
   const hits = await withEngine(scope, (engine) => engine.ftsSearch({
     match: params.query,
     topk: params.limit ?? 10,
-    filter: filterForScope(scope, params.group, params.relation, params.tag),
+    filter: filterForScope(scope, params.group, params.relation, params.tags),
   }));
   return hits.map(toResult);
 }
@@ -198,12 +242,12 @@ export async function ftsDeleteByFilter(params: {
   scope: string;
   group?: string;
   relation?: string;
-  tag?: string;
+  tags?: string[];
 }): Promise<number> {
   const scope = resolveScope(loadConfig(), params.scope);
   if (!collectionExists(scope)) return 0;
   return withEngine(scope, async (engine) => {
-    const ids = await engine.listIds(filterForScope(scope, params.group, params.relation, params.tag), 10_000);
+    const ids = await engine.listIds(filterForScope(scope, params.group, params.relation, params.tags), 10_000);
     if (ids.length === 0) return 0;
     const result = await engine.delete(ids);
     return result.ok;

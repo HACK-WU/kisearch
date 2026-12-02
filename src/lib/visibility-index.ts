@@ -22,8 +22,6 @@ import { readJson, writeJson } from './store.js';
 import { readAllGroupCaches, loadGroupCache, writeGroupCache } from './group-cache.js';
 import { ftsDeleteByIds } from './fts-client.js';
 import { vectorDelete, vectorSearch, ensureVectorAvailable } from './vector-client.js';
-import { deletePathVector, buildGroupPathContent } from './path-vectorize.js';
-import { removeRelationPathVectors } from './relation-path-vector.js';
 import {
   recomputeContentVectorIds,
   pickContentVectorHits,
@@ -36,7 +34,13 @@ import { listTypes } from './events/type-service.js';
 import type { Relation } from './scoring.js';
 import type { Visibility } from './events/types.js';
 
-export type IndexKind = 'dense' | 'fts' | 'relation' | 'path';
+/**
+ * 索引类型。
+ *
+ * FIX-4（REQ-20261130-001）：`'relation'` / `'path'` 已移除——`ki-relation` / `ki-path`
+ * 辅助向量不再写入，也就没有需要摘除/补写的组级与关系级索引。
+ */
+export type IndexKind = 'dense' | 'fts';
 
 export class NotImplementedError extends Error {
   constructor(feature: string) {
@@ -178,24 +182,18 @@ export function planTransition(from: Visibility, to: Visibility): { remove: Inde
   if (to === 'hidden') {
     return {
       // 从 full 下来要先摘 dense；从 fts-only 下来本就没有 dense
-      remove: [...(from === 'full' ? (['dense'] as IndexKind[]) : []), 'fts', 'relation'],
+      remove: [...(from === 'full' ? (['dense'] as IndexKind[]) : []), 'fts'],
       write: [],
     };
   }
   if (to === 'fts-only') {
     return {
       remove: from === 'full' ? ['dense'] : [],
-      write: from === 'hidden' ? ['fts', 'relation'] : [],
+      write: from === 'hidden' ? ['fts'] : [],
     };
   }
   // to === 'full'
-  /**
-   * `hidden → full` 必须补 `path`：`to==='hidden'` 时组级 `ki-path` 会被摘除（见下方
-   * `groupHasVisibleDocs` 判定），而此前 `write` 不含 path ⇒ 组里唯一的事件文档解绑 /
-   * 恢复 / 重建后，该组路径向量永久缺失，按组路径的语义检索再也搜不到（且页面无感）。
-   * `fts-only → full` 不需要：path 只在 hidden 时被摘，fts-only 期间仍在。
-   */
-  if (from === 'hidden') return { remove: [], write: ['dense', 'fts', 'relation', 'path'] };
+  if (from === 'hidden') return { remove: [], write: ['dense', 'fts'] };
   return { remove: [], write: ['dense'] };
 }
 
@@ -205,15 +203,6 @@ type GroupCaches = ReturnType<typeof readAllGroupCaches>;
 function findRelationIn(caches: GroupCaches, group: string, relation: string): Relation | null {
   const doc = caches.get(group);
   return doc?.hot_relations.find((r) => r.text === relation) ?? null;
-}
-
-/** 同 scope 内是否还有别的组持有同名文档（`ki-relation` docId 跨组共享） */
-function hasOtherHoldersIn(caches: GroupCaches, group: string, relation: string): boolean {
-  for (const [g, doc] of caches) {
-    if (g === group) continue;
-    if (doc.hot_relations.some((r) => r.text === relation)) return true;
-  }
-  return false;
 }
 
 interface Lookups {
@@ -233,21 +222,6 @@ function buildLookups(scope: string): Lookups {
     events: new Map(readAllEvents(scope).map((e) => [e.id, { stageKey: e.stageKey, typeId: e.typeId }])),
     types: new Map(listTypes(scope).map((t) => [t.id, { stages: t.stages.map((s) => ({ key: s.key, visibility: s.visibility })) }])),
   };
-}
-
-/** 组内是否还有非 hidden 文档（决定 `ki-path` 能否摘） */
-function groupHasVisibleDocsIn(caches: GroupCaches, group: string, lookups: Lookups): boolean {
-  const doc = caches.get(group);
-  if (!doc) return false;
-  for (const rel of doc.hot_relations) {
-    const resolved = resolveVisibility({
-      relation: rel,
-      lookupEvent: (id) => lookups.events.get(id) ?? null,
-      lookupType: (id) => lookups.types.get(id) ?? null,
-    });
-    if (resolved.mode !== 'hidden') return true;
-  }
-  return false;
 }
 
 function loadPending(scope: string): PendingFile {
@@ -300,8 +274,8 @@ async function deleteContentVectorsBySearch(
   const hits = await vectorSearch({
     scope,
     query: relation,
-    // tag 白名单：历史记录缺 tag 字段时，ki-relation（content 即 relation 名）会被标题判据
-    // 整体命中 ⇒ 删掉跨组共享的关系向量，绕过 hasOtherHolders 保护
+    // 不按 tag 限白名单（FIX-4）。防误删靠 `pickContentVectorHits` 的内容判据：
+    // 40 字符下限 + 正文完整包含，`ki-relation`（content 仅为关系名）天然不满足
     tags: contentVectorTags(opts.tags),
     limit: CONTENT_FALLBACK_SEARCH_LIMIT,
   });
@@ -497,62 +471,11 @@ async function applyVisibilityCore(args: ApplyArgs, ctx: ApplyContext): Promise<
       continue;
     }
 
-    if (kind === 'relation') {
-      if (hasOtherHoldersIn(ctx.caches, args.group, args.relation)) {
-        skipped.push({ kind, reason: 'other-holders' });
-        continue;
-      }
-      if (!(await ensureVector())) {
-        skipped.push({ kind, reason: 'vector-unavailable' });
-        continue;
-      }
-      // 与 delete-relation 同源（relation-path-vector）：单条 + 分块 `relation-NN` + 历史形态。
-      // 过去这里只走 deletePathVector（按纯名检索），分块导入的文档 hidden 后 `relation-01`
-      // 摘不掉 ⇒ 按关系名仍可被召回。
-      const groupDoc = ctx.caches.get(args.group);
-      const relVec = await removeRelationPathVectors({
-        scope: args.scope,
-        relation: args.relation,
-        group: args.group,
-        contentVectorCount: Math.max(0, (rel?.memoryIds?.length ?? 0) - (rel?.tags?.length ?? 0)),
-        siblingNames: new Set((groupDoc?.hot_relations ?? [])
-          .map((item) => item.text)
-          .filter((name) => name !== args.relation)),
-      });
-      // `missing` = 三种形态都查过且库里没有（上一轮已摘 / 本来就没写）⇒ 视为已清理
-      if (relVec.removed || relVec.missing) removed.push(kind);
-      else {
-        const error = relVec.reason ?? 'unknown';
-        failed.push(kind);
-        failedDetails.push({ kind, error });
-        recordFailure(args.scope, {
-          relation: args.relation, group: args.group, kind, code: 'RELATION_VECTOR_DELETE_FAILED',
-          message: error, attempts: 1, at: now,
-        });
-      }
-      continue;
-    }
+    // FIX-4：`relation` / `path` 两类辅助向量已取消，不再有对应的摘除分支。
 
   }
 
-  /**
-   * `ki-path` 是**组级**索引，不属于文档矩阵（`planTransition` 也不会返回它）：
-   * 单独在循环外判定。放在循环里会永远不执行 —— 这行曾经是一段死代码。
-   */
-  if (args.to === 'hidden') {
-    if (groupHasVisibleDocsIn(ctx.caches, args.group, lookups)) {
-      skipped.push({ kind: 'path', reason: 'group-has-visible-docs' });
-    } else if (!(await ensureVector())) {
-      skipped.push({ kind: 'path', reason: 'vector-unavailable' });
-    } else {
-      const res = await deletePathVector(buildGroupPathContent(args.group), 'ki-path', args.scope);
-      if (res.ok) removed.push('path');
-      else {
-        failed.push('path');
-        failedDetails.push({ kind: 'path', error: res.error ?? 'unknown' });
-      }
-    }
-  }
+  // FIX-4：组级 `ki-path` 向量已取消，不再需要"组内无可见文档时摘除路径向量"这段逻辑。
 
   if (plan.write.length > 0) {
     enqueuePending(args.scope, args.group, args.relation, args.to, plan.write, now);

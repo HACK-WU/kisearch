@@ -43,7 +43,7 @@ async function executeStoreLocal(params: {
     const result = await vectorStore({
       scope,
       text: params.text,
-      tags: params.tags ?? 'ki-search',
+      tags: params.tags,
     });
 
     return { ok: true, scope, docId: result.docId };
@@ -74,7 +74,7 @@ program
   .argument('[text]', '待向量化文本（位置参数，REQ-12；--text 保留兼容）')
   .option('-s, --scope <scope>', '项目隔离标识（default 模式可省略，默认 default；strict 模式必填）')
   .option('-t, --text <text>', '待向量化文本')
-  .option('--tags <tags>', '标签（默认 ki-search）', 'ki-search')
+  .option('--tags <tags>', '标签（逗号分隔；不传则无标签）')
   .action(async (text: string | undefined, opts) => {
     const finalText = text ?? opts.text;
     if (!finalText) {

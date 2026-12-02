@@ -22,7 +22,6 @@ import { readImportIncomplete, getImportIncompletePath } from '../src/lib/import
 
 const vectorClient = await import('../src/lib/vector-client.js');
 const batchVectorize = await import('../src/lib/batch-vectorize.js');
-const pathVectorize = await import('../src/lib/path-vectorize.js');
 const { handleDirectImport } = await import('../src/lib/import.js');
 
 type Entry = { path: string };
@@ -65,10 +64,6 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-retry-'));
   for (const [index, entry] of entries.entries()) ok.set(entry.path, `retry-id-${index}-${entry.path}`);
   return { ok, errors: [] };
 };
-(pathVectorize as any).bulkStorePaths = async (entries: { text: string; scope: string; tag: string }[]) => ({
-  ok: new Map(entries.map((entry) => [entry.text, vectorClient.generateDocId(entry.text, entry.scope, entry.tag)])),
-  errors: [],
-});
 
 function mkSource(files: Record<string, string>): string {
   const dir = fs.mkdtempSync(path.join(tmpRoot, 'src-'));

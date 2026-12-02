@@ -23,7 +23,6 @@ import { isFtsOnlyIndexedRelation } from '../src/lib/scoring.js';
 
 const vectorClient = await import('../src/lib/vector-client.js');
 const batchVectorize = await import('../src/lib/batch-vectorize.js');
-const pathVectorize = await import('../src/lib/path-vectorize.js');
 const ftsClient = await import('../src/lib/fts-client.js');
 
 type VectorDeleteCall = { scope: string; ids: string[] };
@@ -35,9 +34,7 @@ let vectorDeleteCalls: VectorDeleteCall[] = [];
 let vectorDeleteFailureIds = new Set<string>();
 let vectorEvents: string[] = [];
 let vectorizeSequence = 0;
-let pathStoreCalls = 0;
-let pathStoreMode: 'success' | 'stop' = 'success';
-let tagVectorStoreCalls = 0;
+let bulkVectorStoreCalls = 0;
 let ftsWriteMode: 'success' | 'partial' = 'success';
 let ftsDeleteFailureIds = new Set<string>();
 let ftsDeleteCalls: string[][] = [];
@@ -65,13 +62,11 @@ let ftsDeleteCalls: string[][] = [];
   throw new Error('不得通过 Scope 向量数量决定局部导入删除范围');
 };
 (vectorClient as any).vectorBulkStore = async (params: { scope: string; entries: VectorBulkEntry[] }) => {
-  tagVectorStoreCalls++;
-  const results = params.entries.map((entry, index) => {
-    const memoryId = entry.tags === 'ki-relation' || entry.tags === 'ki-path'
-      ? generateDocId(entry.text, params.scope, entry.tags)
-      : `mock-${entry.tags ?? 'untagged'}-${params.scope}-${index}`;
-    return { index, success: true, memoryId };
-  });
+  bulkVectorStoreCalls++;
+  // FIX-4：一份内容一条向量（tag 不参与 docId），辅助向量已取消
+  const results = params.entries.map((_entry, index) => ({
+    index, success: true, memoryId: `mock-${params.scope}-${index}`,
+  }));
   return { results };
 };
 (batchVectorize as any).bulkVectorize = async (entries: { path: string }[]) => {
@@ -114,28 +109,7 @@ let ftsDeleteCalls: string[][] = [];
   }
   return { ok, errors };
 };
-(pathVectorize as any).bulkStorePaths = async (entries: { text: string }[]) => {
-  pathStoreCalls += entries.length;
-  if (pathStoreMode === 'stop') {
-    const succeeded = entries.slice(0, 1);
-    const failed = entries.slice(1, 2);
-    return {
-      ok: new Map(succeeded.map((entry: any) => [entry.text, generateDocId(entry.text, entry.scope, entry.tag)])),
-      errors: failed.map((entry) => ({ text: entry.text, error: 'mock path persistence failure' })),
-      notProcessed: Math.max(0, entries.length - succeeded.length - failed.length),
-      stopReason: {
-        kind: 'collection-unwritable',
-        code: 'ZVEC_WRITE_ERROR',
-        phase: 'persist',
-        reason: 'mock path collection unavailable',
-      },
-    };
-  }
-  return {
-    ok: new Map(entries.map((entry: any) => [entry.text, generateDocId(entry.text, entry.scope, entry.tag)])),
-    errors: [],
-  };
-};
+// FIX-4：辅助向量（ki-relation / ki-path）已取消，不再打桩 bulkStorePaths
 
 (ftsClient as any).ftsBulkStore = async (entries: { scope: string; group: string; relation: string; tag?: string; text: string }[]) => {
   const ids = entries.map((entry) => ftsClient.getFtsDocId(entry));
@@ -168,9 +142,7 @@ function resetMocks(): void {
   vectorDeleteFailureIds = new Set();
   vectorEvents = [];
   vectorizeSequence = 0;
-  pathStoreCalls = 0;
-  pathStoreMode = 'success';
-  tagVectorStoreCalls = 0;
+  bulkVectorStoreCalls = 0;
   ftsWriteMode = 'success';
   ftsDeleteFailureIds = new Set();
   ftsDeleteCalls = [];
@@ -220,7 +192,6 @@ describe('import 增量向量更新', () => {
     assert.equal(vectorEvents.findIndex((event) => event.startsWith('write:')), 0, '必须先写入新向量');
     assert.ok(vectorEvents.some((event) => event.includes(oldTargetId)), '必须删除目标文档旧向量');
     assert.ok(!vectorEvents.some((event) => event.includes(oldOtherId)), '不得删除无关文档向量');
-    assert.equal(pathStoreCalls > 0, true, '应写入受影响文档的辅助路径向量');
     assert.equal(vectorDeleteCalls.some((call) => call.ids.includes(oldOtherId)), false);
 
     fs.rmSync(unrelated, { recursive: true, force: true });
@@ -260,7 +231,6 @@ describe('import 增量向量更新', () => {
   it('系统性 embedding 故障停止后续阶段并回滚本批次新增内容', async () => {
     // 上一个用例会切换到“全部向量失败”模式；这个用例的基线导入必须正常完成。
     vectorizeMode = 'success';
-    pathStoreMode = 'success';
     const scope = newScope('system-stop');
     const original = mkSource({ 'same.md': '# 原文\n\n旧版本。' });
     const updated = mkSource({
@@ -278,8 +248,7 @@ describe('import 增量向量更新', () => {
     vectorizeCalls = [];
     vectorDeleteCalls = [];
     vectorDeleteFailureIds = new Set(['system-partial-id']);
-    pathStoreCalls = 0;
-    tagVectorStoreCalls = 0;
+    bulkVectorStoreCalls = 0;
     try {
       // R1（REQ-20261009-001，用户拍板 Q1）：系统性停止**不再**全批回滚抛错——
       // 文件级完成的部分（same.md 的 chunk 已成功）提交并可用，未完成文件进清单。
@@ -298,8 +267,7 @@ describe('import 增量向量更新', () => {
       assert.equal(result.incomplete.some((item) => item.path === 'later.md'), false, '已成功文件不得进未完成清单');
 
       assert.equal(vectorizeCalls.length, 1, '系统故障后不得继续发起后续 embedding 批次');
-      assert.equal(tagVectorStoreCalls, 0, '正文 embedding 停止后跳过自定义标签向量阶段');
-      assert.equal(pathStoreCalls, 0, '正文 embedding 停止后跳过关系/路径向量阶段');
+      assert.equal(bulkVectorStoreCalls, 0, '正文 embedding 停止后不再发起任何向量写入');
       const afterText = readJsonFile<Record<string, string>>(getLocalKbDir(scope, 'TestWiki'));
       assert.equal(afterText.same, oldText, '未完成文件（same.md）恢复为导入前原文');
       assert.equal(afterText.new, undefined, '未完成文件原文被清理');
@@ -321,61 +289,6 @@ describe('import 增量向量更新', () => {
     }
   });
 
-  it('关系/路径持久化系统故障降级：正文照常提交，仅辅助索引缺失（R1 / P1-1）', async () => {
-    vectorizeMode = 'success';
-    pathStoreMode = 'success';
-    const scope = newScope('path-system-stop');
-    const original = mkSource({ 'same.md': '# 文档\n\n旧全文版本。' });
-    const updated = mkSource({ 'same.md': '# 文档\n\n新的 dense 版本。' });
-    const first = await handleDirectImport({ scope, sourceDir: original, group: 'TestWiki', vector: false });
-    assert.equal(first.ok, true);
-    const beforeCache = loadCacheShape(scope) as { groups: Record<string, { hot_relations: { text: string; ftsIds?: string[]; ftsIndexComplete?: boolean }[] }> };
-    const oldRelation = beforeCache.groups.TestWiki.hot_relations.find((item) => item.text === 'same');
-    const oldFtsIds = [...(oldRelation?.ftsIds ?? [])];
-    const oldText = readJsonFile<Record<string, string>>(getLocalKbDir(scope, 'TestWiki')).same;
-
-    vectorizeCalls = [];
-    vectorDeleteCalls = [];
-    ftsDeleteCalls = [];
-    pathStoreCalls = 0;
-    pathStoreMode = 'stop';
-    try {
-      // P1-1（REQ-20261009-001）：辅助向量阶段停止**不再整批回滚**——正文向量与原文照常提交，
-      // 只有关系/路径辅助向量缺失（显式记账 + 提示 `ki restore <scope> --rebuild-vector` 补建）。
-      const result = await handleDirectImport({ scope, sourceDir: updated, group: 'TestWiki', vector: true });
-      assert.equal(result.ok, true, '辅助向量缺失不再抛错');
-      assert.equal(result.partial, false, '辅助向量缺失不产生未完成文件');
-      assert.equal(result.stats.files.incomplete, 0);
-      assert.ok(pathStoreCalls > 0, '关系/路径阶段确实触发了系统性持久化故障');
-      assert.equal(
-        result.errors.some((item) => item.path === '<ki-path/ki-relation>' && /辅助向量/.test(item.error)),
-        true,
-        '辅助向量缺失必须显式记账（含重建出路）',
-      );
-
-      assert.equal(vectorizeCalls.length, 1);
-      const newText = readJsonFile<Record<string, string>>(getLocalKbDir(scope, 'TestWiki')).same;
-      assert.notEqual(newText, oldText, '正文（local KB）照常提交新版本');
-      assert.match(String(newText), /新的 dense 版本/);
-      const afterCache = loadCacheShape(scope) as typeof beforeCache;
-      const afterRelation = afterCache.groups.TestWiki.hot_relations.find((item) => item.text === 'same');
-      assert.ok((afterRelation?.memoryIds ?? []).length > 0, '正文向量提交并挂载（可检索）');
-      assert.equal(
-        vectorDeleteCalls.some((call) => call.ids.some((id) => id.startsWith('content-'))),
-        false,
-        '不得回滚删除本次正文向量',
-      );
-      assert.equal(
-        ftsDeleteCalls.some((ids) => ids.some((id) => oldFtsIds.includes(id))),
-        true,
-        '切换到 dense 模式后旧 FTS ID 照常清理',
-      );
-    } finally {
-      pathStoreMode = 'success';
-      fs.rmSync(original, { recursive: true, force: true });
-      fs.rmSync(updated, { recursive: true, force: true });
-    }
-  });
 
   it('部分失败且新 docId 被多个文件共享：回滚失败文件时不删除成功文件仍使用的 ID', async () => {
     const scope = newScope('shared-id');
@@ -410,7 +323,6 @@ describe('import 增量向量更新', () => {
 
   it('从 FTS-only 覆盖切换到 dense 后清除 FTS-only 状态', async () => {
     vectorizeMode = 'success';
-    pathStoreMode = 'success';
     const scope = newScope('fts-to-dense');
     const src = mkSource({ 'switch.md': '# 切换文档\n\n先全文索引，再写入 dense。' });
     const ftsImport = await handleDirectImport({ scope, sourceDir: src, group: 'TestWiki', vector: false });
@@ -436,7 +348,7 @@ describe('import 增量向量更新', () => {
     fs.rmSync(src, { recursive: true, force: true });
   });
 
-  it('从 dense 覆盖切换到 FTS-only 后删除旧 dense 内容与路径向量', async () => {
+  it('从 dense 覆盖切换到 FTS-only 后删除旧 dense 内容向量', async () => {
     const scope = newScope('dense-to-fts');
     const original = mkSource({ 'switch.md': '# 切换文档\n\n旧 dense 正文。' });
     const updated = mkSource({ 'switch.md': '# 切换文档\n\n新 FTS 正文。' });

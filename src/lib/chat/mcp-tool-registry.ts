@@ -713,7 +713,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
           type: 'object',
           properties: {
             text: { type: 'string', description: '待存储的文本内容' },
-            tags: { type: 'string', description: '逗号分隔的标签，默认 ki-search' },
+            tags: { type: 'string', description: '逗号分隔的标签（不传则无标签）' },
           },
           required: ['text'],
         },
@@ -721,7 +721,7 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
     },
     specs: [
       { key: 'text', type: 'string', required: true },
-      { key: 'tags', type: 'string', default: 'ki-search' },
+      { key: 'tags', type: 'string' },
     ],
     run: (scope, a) => submitScoped('ki_store', scope, () =>
       withTimeout(

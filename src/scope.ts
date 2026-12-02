@@ -836,9 +836,8 @@ async function executeScopeClearLocal(params: { scope: string; tags?: string[]; 
     let ftsError: string | undefined;
     try {
       if (params.tags && params.tags.length > 0) {
-        for (const tag of params.tags) {
-          ftsDeletedDocs += await ftsDeleteByFilter({ scope: params.scope, tag });
-        }
+        // FIX-4：一次 contain_any 过滤即可（原实现逐 tag 循环，因 tag 是单值字段）
+        ftsDeletedDocs += await ftsDeleteByFilter({ scope: params.scope, tags: params.tags });
       } else {
         ftsRemoved = (await deleteFtsCollection(params.scope)).removed;
       }

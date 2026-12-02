@@ -82,9 +82,9 @@ describe('P0：重建链路系统性停止后的 errors 汇总', () => {
       collectionDimension: (async () => undefined) as never,
     });
 
-    // 总条目 = content 350 + relation 350 + path 1
-    const total = result.stats.content + result.stats.relation + result.stats.path;
-    assert.equal(total, 701);
+    // FIX-4：只重建内容向量（relation / path 辅助向量已取消）→ 总条目 = DO_COUNT
+    const total = result.stats.content;
+    assert.equal(total, DOC_COUNT);
     assert.equal(calls, 1, '系统性停止后不得再提交后续批次');
     assert.equal(result.stats.notProcessed, total, '数量由 stats.notProcessed 承载');
 
@@ -102,7 +102,7 @@ describe('P0：重建链路系统性停止后的 errors 汇总', () => {
     resetConfigCache();
   });
 
-  it('普通失败（无 stopReason）同样设逐条上限：701 条失败 → 50 条明细 + 1 条汇总', async () => {
+  it('普通失败（无 stopReason）同样设逐条上限：全部条目失败 → 50 条明细 + 1 条汇总', async () => {
     const scope = 'plain-fail-cap';
     const { configPath } = setupScope(scope);
     process.env.KI_CONFIG_PATH = configPath;
@@ -122,6 +122,7 @@ describe('P0：重建链路系统性停止后的 errors 汇总', () => {
     const truncated = result.errors.filter((e) => e.path === '<truncated>');
     assert.equal(truncated.length, 1);
     assert.equal(result.errors.filter((e) => e.type === 'vectorize').length, 51, '50 条明细 + 1 条汇总');
-    assert.match(truncated[0].error, /另有 651 条失败明细未逐条列出/);
+    // FIX-4：总条目 = DOC_COUNT（无 relation/path 辅助向量）
+    assert.match(truncated[0].error, new RegExp(`另有 ${DOC_COUNT - 50} 条失败明细未逐条列出`));
   });
 });

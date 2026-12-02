@@ -5,7 +5,7 @@
  */
 
 import type { GroupIndex } from './scope.js';
-import { searchPath } from './path-search.js';
+import { matchPathOne } from './path-match.js';
 
 // ─── 类型定义 ───
 
@@ -98,21 +98,21 @@ export function getDirectChildren(
 /**
  * 解析 Group 路径：直接匹配失败时，自动尝试在顶层 Group 下补全路径
  *
- * 匹配策略（四层查找 + 向量兜底）：
+ * 匹配策略（四层查找 + 本地模糊兜底）：
  * 1. 直接匹配：groupsData 精确匹配 或 group-index 树精确匹配
  * 2. 整段补全：拼接顶层 Group 前缀后匹配
  *    - 唯一命中 → 自动补全
  *    - 多个命中 → 提示候选列表
  * 3. 部分匹配：找到最长存在前缀，记录提示但不立即返回
- * 4. 向量兜底：通过语义向量搜索找到近似路径（优先于部分匹配提示）
- *    - 命中 → 返回近似匹配结果
- *    - 未命中 → 回退到部分匹配提示
+ * 4. 本地模糊兜底：二元组匹配（`path-match.ts`，纯内存、零 embedding）
+ *    - 分数 ≥ 0.5 → 返回近似匹配结果
+ *    - 未匹配 → 回退到部分匹配提示（**不再硬给 top-1**）
  * 5. 完全无匹配 → 提示可用顶层 Group
  *
  * @param userInput 用户输入的 Group 路径
  * @param groupIndex group-index.json 数据
  * @param groupsData relations-cache 中的 groups 数据（用于直接匹配有 Relation 数据的 Group）
- * @param scope 可选，传入 scope 以启用向量语义兜底
+ * @param scope 可选，传入 scope 以启用本地模糊匹配（不传则跳过第 4 步）
  */
 export async function resolveGroupPath(
   userInput: string,
@@ -187,22 +187,31 @@ export async function resolveGroupPath(
     partialMatchHint = `⚠️ 路径 "${userInput}" 未匹配到任何 Group；相近的是 "${longestPrefix}"，但它下面没有 "${failedPart}"。\n${childHint}`;
   }
 
-  // 7. 向量语义兜底（仅当 scope 提供时启用）
+  // 7. 本地路径模糊匹配（仅当 scope 提供时启用）
+  //
+  // 原实现走 `searchPath(userInput,'ki-path',scope)`：向量检索 + embedding 请求，
+  // 阈值 0 表示"永远接受 top-1"，再由下方做存在性校验——但校验只问"路径存在吗"，
+  // 不问"像不像"，于是任何输入都会得到一个看似合理的答案（实测 `完全不存在的分组XYZ`
+  // 返回 `系统配置与异常`，score 0.02）。
+  //
+  // 改为本地二元组匹配后，`matchPathOne` 在分数低于 0.5 时返回 null，
+  // 未匹配就走第 8/9 步给提示——这既省掉一次 embedding 网络请求（93–156ms → 0.09ms），
+  // 也修掉了"凭空编造答案"这个质量门失效问题。
   if (scope) {
-    const fuzzyResult = await searchPath(userInput, 'ki-path', scope);
-    if (fuzzyResult && fuzzyResult.matched) {
-      const candidatePath = fuzzyResult.extractedPath;
-      // 校验向量兜底返回的路径是否真实存在于 group-index 或 groupsData 中
+    const localMatch = matchPathOne(userInput, scope);
+    if (localMatch) {
+      const candidatePath = localMatch.path;
+      // 二次校验：本地索引来自 group-index 树，仍防御性确认它真的可达
       if (pathExistsInTree(groupIndex.groups, candidatePath) || groupsData[candidatePath]) {
         return {
           resolvedPath: candidatePath,
-          hint: `💡 近似匹配："${userInput}" → "${candidatePath}"（score: ${fuzzyResult.score.toFixed(2)}）`,
+          hint: `💡 近似匹配："${userInput}" → "${candidatePath}"（score: ${localMatch.score.toFixed(2)}）`,
           matched: true,
           fuzzyMatched: true,
-          fuzzyScore: fuzzyResult.score,
+          fuzzyScore: localMatch.score,
         };
       }
-      // 向量匹配到的路径不存在于索引中，跳过（可能是旧数据残留）
+      // 索引与调用方数据不同步时（树被改写但缓存未失效），跳过这条候选
     }
   }
 
@@ -224,4 +233,26 @@ export async function resolveGroupPath(
     hint: `⚠️ 路径 "${userInput}" 未匹配到任何 Group。${topGroupHint}`,
     matched: false,
   };
+}
+
+// ─── 文本构造（原 path-vectorize.ts 的纯函数部分，随辅助向量删除保留） ───
+
+/**
+ * 构建组路径的检索文本：整条路径用空格分隔。
+ *
+ * 原用于 `ki-path` 向量的 content；该向量已取消（FIX-4），但这段文本仍被
+ * 文档 / 错误信息 / 旧数据兼容逻辑复用，故保留为纯函数。
+ */
+export function buildGroupPathContent(groupPath: string): string {
+  return groupPath.split('/').filter(Boolean).join(' ');
+}
+
+/**
+ * 构建关系名的检索文本。
+ *
+ * 历史上这里会拼 Group 信息；`ki-relation` 向量的 content 只存 relation 名本身，
+ * 故目前是恒等函数。保留函数名是为了让调用方语义清晰（"取用于检索的关系文本"）。
+ */
+export function buildRelationContent(relationText: string, _groupPath?: string): string {
+  return relationText;
 }

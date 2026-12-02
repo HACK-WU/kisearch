@@ -66,12 +66,6 @@ import { bulkVectorize } from './batch-vectorize.js';
 import { cleanMarkdownText, runCleanHooks, type CleanRules } from './clean.js';
 import { buildChunkLineRanges, type FtsLocator } from './original-locator.js';
 import { acquireImportLock, releaseImportLock, clearImportLock, writeInterruptMark } from './interrupt.js';
-import {
-  buildGroupPathContent,
-  buildRelationContent,
-  bulkStorePaths,
-  type PathVectorizeEntry,
-} from './path-vectorize.js';
 import { assertNoPendingVectorMigration, assertVectorDimensionCompatible, generateDocId, vectorBulkStore, vectorDelete } from './vector-client.js';
 import { ftsBulkStore, ftsDeleteByIds, getFtsDocId } from './fts-client.js';
 import { closeFtsEngine } from './fts-client.js';
@@ -639,7 +633,7 @@ export function collectAndCopyAssets(opts: {
  * 判据（全部本地计算，不调用 embedding）：
  *   1. local KB 原文与本次读到的原文逐字符相同（local KB 存原文，原文一致才谈得上未变）；
  *   2. 由「本次清洗 + 切分结果」推导的 docId 集合与 `relation.memoryIds` **完全一致**——
- *      chunk 内容向量（tag `ki-search`）+ 自定义标签向量（tag=<tag>，text=**文件原文**）。
+ *      chunk 内容向量（标签存 `tags` 数组；FIX-4 起不再有内建 ki-search 与独立标签向量）。
  *      id 集合一致本身即蕴含"清洗与切分结果一致"，故切分参数/清洗规则变化会被自动识别为"变了"；
  *   3. FTS 侧不处于未完成态（`ftsIndexComplete === false` 时需重做以修复全文索引）；
  *      FTS **id 集合不参与比对**（`ftsIds` 只在 --no-vector 模式写入，见函数末尾说明）；
@@ -666,9 +660,12 @@ function isContentUnchanged(args: {
   if (previous.ftsIndexComplete === false) return false;
   const stored = new Set(relationMemoryIds(previous));
   if (stored.size === 0) return false;
+  // FIX-4：docId 只由 text+scope 决定（tag 不参与），一份内容一条向量。
+  // 原实现还会为每个 `--tags` 各加一个 docId —— 数组化后它们全部相同，
+  // expected 集合会退化成「chunk 数」，与 stored（可能含旧多标签向量）对不上，
+  // 导致增量判定恒失败（每次导入都重做）。
   const expected = new Set<string>();
-  for (const entry of args.entries) expected.add(generateDocId(entry.text, args.scope, 'ki-search'));
-  for (const tag of args.tags) expected.add(generateDocId(args.fileText, args.scope, tag));
+  for (const entry of args.entries) expected.add(generateDocId(entry.text, args.scope));
   if (expected.size !== stored.size) return false;
   for (const id of expected) if (!stored.has(id)) return false;
   // 全文索引为何**不**纳入 id 集合比对（challenger 质疑 2026-10-10 的处置）：
@@ -730,11 +727,11 @@ async function handleDirectImportUnlocked(
   // CLI 显式参数优先、配置补齐——rebuild 链路的清洗来源只有配置，两者必须同源。
   let cleanEnabled = args.cleanEnabled !== false;
   let cleanRules: CleanRules | undefined = args.cleanRules;
-  // 文档级自定义标签：逗号分隔、去空、去重、过滤内部保留 tag（ki-search/ki-relation/ki-path）
+  // 文档级自定义标签：逗号分隔、去空、去重（FIX-4 起不再过滤任何"保留名"）
   const customTags = parseContentTags(args.tags);
   // NEG：显式传入 --tags 但解析后为空（全为保留标签/空白）→ 提示，避免用户误以为打标生效
   if (args.tags && customTags.length === 0) {
-    logWarn('--tags 解析后无有效标签（内部保留标签 ki-search/ki-relation/ki-path 不可用作自定义标签；已忽略，本次不打标）');
+    logWarn('--tags 解析后无有效标签（全是空白）；已忽略，本次不打标');
   }
 
   let processedFileCount = 0;
@@ -1303,6 +1300,11 @@ async function handleDirectImportUnlocked(
       chunkOverlap,
       relationName: relation,
     });
+    // FIX-4：把文档级自定义标签挂到该文件的每个 chunk 条目上。
+    // 数组化后一份内容一条向量，标签存在 `tags` 数组里（不再为每个标签各写一条向量）。
+    if (customTags.length > 0) {
+      for (const entry of entries) entry.tags = customTags;
+    }
     if (chunks.length > MAX_CHUNKS_PER_FILE) {
       skipped.push(rel);
       createdMap.delete(`${groupPath}\u0000${relation}`);
@@ -1624,7 +1626,6 @@ async function handleDirectImportUnlocked(
   // ── 文档级自定义 tag 向量写入（可选）：为每个成功导入文件写一条 tag 内容向量 ──
   // 机制对齐 sync-relation：text=文件原文、tags=自定义 tag（每个 tag 各一条），
   // 使 `ki search -t <tag>` 能召回导入文件。tag 向量 docId 回填到文件级 relation 的 memoryIds。
-  let tagMemoryMap = new Map<string, string[]>();
   const tagErrors: { path: string; error: string }[] = [];
   const vectorCleanupErrors: { path: string; error: string }[] = [];
   const failedRecords = new Set<typeof fileRecords[number]>();
@@ -1661,83 +1662,10 @@ async function handleDirectImportUnlocked(
     }
   }
   noteCancel(); // D2：取消不再丢弃已写入的向量
-  if (vector && !systemStopReason && customTags.length > 0) {
-    logPhaseStart(2, TOTAL, `写入自定义标签向量（${customTags.join(', ')}）...`);
-    const tagEntries: { text: string; tags: string; group: string }[] = [];
-    const tagRecords = fileRecords.filter((rec) => !failedRecords.has(rec));
-    // fileRecords 含清洗后原文（textForVector）用于向量化；local KB 存原始 fileText
-    for (const rec of tagRecords) {
-      const origText = fs.readFileSync(sourceIsFile ? sourceDir : path.resolve(sourceDir, rec.rel), 'utf-8');
-      for (const t of customTags) {
-        tagEntries.push({ text: origText, tags: t, group: rec.groupPath });
-      }
-    }
-    if (tagEntries.length > 0) {
-      try {
-        const tagResult = await vectorBulkStore({ scope, entries: tagEntries }, { abortSignal: args.abortSignal });
-        // 聚合到 文件 → [tag memoryIds]（成功条目按 index 回推文件/标签）
-        const newMap = new Map<string, string[]>();
-        for (const item of tagResult.results) {
-          const rec = tagRecords[Math.floor(item.index / customTags.length)];
-          if (!rec) continue;
-          if (item.success && item.memoryId) {
-            const arr = newMap.get(rec.rel) ?? [];
-            arr.push(item.memoryId);
-            newMap.set(rec.rel, arr);
-          } else {
-            // R1（REQ-20261009-001，P0-2）：标签向量属**辅助向量**——写失败不再把文件标为
-            // 「未完成」（否则正文向量已成功的文档会被回滚删除、整批不可用）。降级为记账 +
-            // 提示重建：正文照常提交可浏览/可检索，仅 `ki search -t <tag>` 暂时召回不到该文件。
-            tagErrors.push({
-              path: rec.rel,
-              error: `标签向量写入失败：${item.error || 'unknown error'}（不影响正文，可用 ki restore ${scope} --rebuild-vector 重建标签向量）`,
-            });
-          }
-        }
-        tagMemoryMap = newMap;
-        if (tagResult.stopReason) {
-          systemStopReason = tagResult.stopReason;
-          systemStopStats = {
-            scope,
-            phase: tagResult.stopReason.phase,
-            total: tagEntries.length,
-            succeeded: tagResult.succeeded,
-            failed: tagResult.failed,
-            notProcessed: tagResult.notProcessed ?? 0,
-            partialCommitted: 0,
-          };
-          if ((tagResult.notProcessed ?? 0) > 0) {
-            tagErrors.push({
-              path: '<tags>',
-              error: `标签向量有 ${tagResult.notProcessed} 条未处理（系统性停止：${tagResult.stopReason.kind}/${tagResult.stopReason.code}）；正文已提交，标签可用 ki restore ${scope} --rebuild-vector 重建`,
-            });
-          }
-          logWarn(`标签向量系统性停止（${tagResult.stopReason.kind}/${tagResult.stopReason.code}）：成功 ${tagResult.succeeded}/${tagEntries.length}，已降级为辅助向量缺失（不影响正文可用性）`);
-        }
-        logInfo(`自定义标签向量写入完成：成功 ${tagResult.results.filter((r) => r.success).length}/${tagEntries.length}`);
-      } catch (err) {
-        systemStopReason = classifyVectorizationStop(err as Error, 'embedding');
-        systemStopStats = {
-          scope,
-          phase: 'embedding',
-          total: tagEntries.length,
-          succeeded: 0,
-          failed: tagEntries.length,
-          notProcessed: 0,
-          partialCommitted: 0,
-        };
-        // R1（P0-2）：同上——批量调用失败只让「标签向量」缺失，不标文件未完成、不回滚正文。
-        for (const rec of tagRecords) {
-          tagErrors.push({
-            path: rec.rel,
-            error: `标签向量写入失败：${(err as Error).message}（不影响正文，可用 ki restore ${scope} --rebuild-vector 重建标签向量）`,
-          });
-        }
-        logWarn(`自定义标签向量写入失败：${(err as Error).message}（已降级：正文照常提交，标签可用 ki restore ${scope} --rebuild-vector 重建）`);
-      }
-    }
-    logPhaseDone(2, TOTAL, `标签向量写入完成`);
-  }
+  // FIX-4（REQ-20261130-001）：**不再单独写"自定义标签向量"**。
+  // 原实现为每个 `--tags` 各写一条内容向量（text = 文件原文，tag 不同 → docId 不同）。
+  // 数组化后一份内容只有一条向量：标签随主内容向量写入（见 chunk 条目的 `tags` 字段），
+  // 因此这里整段移除，memoryIds 即该文件的 chunk docId 列表。
 
   const allKnownVectorIds = new Set<string>();
   for (const [groupPath, groupData] of Object.entries(relationsCache0.groups)) {
@@ -1753,16 +1681,14 @@ async function handleDirectImportUnlocked(
       const id = vectorizeResult.ok.get(entry.path);
       if (id) allKnownVectorIds.add(id);
     }
-    for (const id of tagMemoryMap.get(rec.rel) ?? []) allKnownVectorIds.add(id);
   }
 
   // 回滚本批次内未完成向量化的文件：只删除本次新写入且不属于其他已有/成功文件的 ID。
   for (const rec of failedRecords) {
     const oldIds = new Set(relationMemoryIds(rec.previousRelation));
-    const newIds = [
-      ...rec.entries.map((entry) => vectorizeResult.ok.get(entry.path)).filter((id): id is string => !!id),
-      ...(tagMemoryMap.get(rec.rel) ?? []),
-    ];
+    const newIds = rec.entries
+      .map((entry) => vectorizeResult.ok.get(entry.path))
+      .filter((id): id is string => !!id);
     const rollbackIds = newIds.filter((id) => !oldIds.has(id) && !allKnownVectorIds.has(id));
     restoreLocalKb(scope, rec.groupPath, rec.relation, rec.previousLocalText);
     for (const id of await deleteVectorIds(scope, rollbackIds, `回滚文档 ${rec.rel} 的新向量`, false, vectorCleanupErrors)) {
@@ -1866,10 +1792,10 @@ async function handleDirectImportUnlocked(
       if (inMemory) inMemory.ftsIndexComplete = false;
     }
     if (completionInvalidated) persistTouchedGroups(scope, persistedCache, invalidatedGroups);
-    const ftsEntries = activeFileRecords.flatMap((rec) => rec.entries.flatMap((entry) => [
-      { text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tag: 'ki-search' },
-      ...customTags.map((tag) => ({ text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tag })),
-    ]));
+    // FIX-4：一条 chunk 一条 FTS 文档，自定义标签存数组
+    const ftsEntries = activeFileRecords.flatMap((rec) => rec.entries.map((entry) => ({
+      text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tags: customTags,
+    })));
     try {
       const ftsResult = await ftsBulkStore(ftsEntries);
       const storedIds = new Set(ftsResult.ids);
@@ -1880,10 +1806,11 @@ async function handleDirectImportUnlocked(
           fs.readFileSync(sourceIsFile ? sourceDir : path.resolve(sourceDir, rec.rel), 'utf-8'),
           rec.chunks,
         );
-        const expectedEntries = rec.entries.flatMap((entry, entryIndex) => [
-          { entryIndex, entry, fts: { text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tag: 'ki-search' as const } },
-          ...customTags.map((tag) => ({ entryIndex, entry, fts: { text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tag } })),
-        ]);
+        const expectedEntries = rec.entries.map((entry, entryIndex) => ({
+          entryIndex,
+          entry,
+          fts: { text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tags: customTags },
+        }));
         const expected = expectedEntries.map(({ fts }) => getFtsDocId(fts));
         const newIds = expected.filter((id) => storedIds.has(id));
         const oldIds = rec.previousRelation?.ftsIds ?? [];
@@ -1935,65 +1862,10 @@ async function handleDirectImportUnlocked(
   // 关系/路径辅助向量也先写新值，再进入旧向量清理；若某个 relation 的新辅助向量
   // 写失败，则保留该 relation 的旧辅助向量，避免先删后写造成导航索引空洞。
   noteCancel(); // D2：取消不再丢弃已写入的向量
-  const pathEntries: PathVectorizeEntry[] = [];
-  const groupSet = new Set<string>();
-  for (const e of activeEntries) {
-    const groupPath = e.groupPath;
-    groupSet.add(groupPath);
-    pathEntries.push({
-      text: buildRelationContent(e.chunkRelation || deriveChunkRelation(e.path.split('#')[0], Number(e.path.split('#')[1])), groupPath),
-      tag: 'ki-relation',
-      scope,
-      group: groupPath,
-    });
-  }
-  for (const groupPath of groupSet) {
-    pathEntries.push({ text: buildGroupPathContent(groupPath), tag: 'ki-path', scope });
-  }
-  const failedRelationPathTexts = new Set<string>();
-  const auxiliaryErrors: { path: string; error: string }[] = [];
-  // R1（REQ-20261009-001）：本次运行已系统性停止 / 已取消时**跳过关系与路径辅助向量**。
-  // 必要性（不只是省一次请求）：该阶段自带"失败即回滚本批已提交内容"的收尾（见下方
-  // pathResult.stopReason 分支）——嵌 provider 仍不可用时它会删掉刚提交成功的正文向量，
-  // 把 R1 的"部分可用"抵消掉。辅助向量可由 `ki restore <scope> --rebuild-vector` 重建，不影响已完成文档
-  // 的浏览与检索。
-  if (vector && !systemStopReason && !cancelRequested && pathEntries.length > 0) {
-    const pathResult = await bulkStorePaths(pathEntries, { abortSignal: args.abortSignal });
-    if (pathResult.stopReason) {
-      // R1（REQ-20261009-001，P1-1）：辅助向量阶段**降级而非整批回滚**——正文/标签向量此时
-      // 均已成功写入，回滚它们等于把「已完成」重新变成「不可用」（用户视角与修复前一致：文档消失）。
-      // 降级口径：① 未写入成功的 `ki-relation` 条目登记为「路径写入失败」，使下方旧向量清理
-      // 保留其旧索引（导航仍可用，不产生空洞）；② 汇总一条 error 说明辅助向量缺失并给重建出路；
-      // ③ 正文/标签/元数据照常提交。
-      const stopRelationPathTexts = new Set(
-        pathEntries.filter((entry) => entry.tag === 'ki-relation').map((entry) => entry.text),
-      );
-      let pathUnwritten = 0;
-      for (const entry of pathEntries) {
-        if (pathResult.ok.has(entry.text)) continue;
-        pathUnwritten += 1;
-        if (stopRelationPathTexts.has(entry.text)) failedRelationPathTexts.add(entry.text);
-      }
-      auxiliaryErrors.push({
-        path: '<ki-path/ki-relation>',
-        error: `关系/路径辅助向量未全部写入（${pathResult.stopReason.kind}/${pathResult.stopReason.code}）：`
-          + `成功 ${pathResult.ok.size}，未写入 ${pathUnwritten}；未写入部分沿用旧索引，可用 ki restore ${scope} --rebuild-vector 重建（不影响已完成文档的浏览与检索）`,
-      });
-      logWarn(`关系/路径辅助向量系统性停止（${pathResult.stopReason.kind}/${pathResult.stopReason.code}）：成功 ${pathResult.ok.size}/${pathEntries.length}，已降级为辅助索引缺失（正文不受影响）`);
-    }
-    const relationPathTexts = new Set(pathEntries.filter((entry) => entry.tag === 'ki-relation').map((entry) => entry.text));
-    for (const item of pathResult.errors) {
-      if (relationPathTexts.has(item.text)) failedRelationPathTexts.add(item.text);
-      auxiliaryErrors.push({ path: item.text, error: `路径向量写入失败：${item.error}` });
-    }
-    logInfo(`路径向量写入完成：成功 ${pathResult.ok.size}，失败 ${pathResult.errors.length}`);
-  } else if (vector && (systemStopReason || cancelRequested) && pathEntries.length > 0) {
-    auxiliaryErrors.push({
-      path: '<ki-path/ki-relation>',
-      error: `本次运行${cancelRequested ? '已取消' : '因系统性向量故障停止'}，关系/路径辅助向量已跳过；`
-        + `可用 ki restore ${scope} --rebuild-vector 重建（不影响已完成文档的浏览与检索）`,
-    });
-  }
+  // FIX-4（REQ-20261130-001）：`ki-relation` / `ki-path` 辅助向量已取消。
+  // 原实现为每个 chunk 写一条关系名向量、为每个 Group 写一条路径向量，供
+  // `path-search.ts` 做语义兜底；路径与关系名匹配已改为本地二元组匹配
+  // （`path-match.ts`），这两类向量既不再写入也不再读取。
 
   if (vector && activeFileRecords.length > 0) {
     // 正文、标签和路径辅助向量均收束后，再清理旧 FTS-only 索引。
@@ -2032,19 +1904,11 @@ async function handleDirectImportUnlocked(
     );
     const targetKeys = new Set(cleanupRecords.map((rec) => `${rec.groupPath}\u0000${rec.relation}`));
     const protectedVectorIds = new Set<string>();
-    const protectedPathIds = new Set<string>();
     for (const [groupPath, groupData] of Object.entries(relationsCache0.groups)) {
       for (const relation of groupData.hot_relations) {
         const key = `${groupPath}\u0000${relation.text}`;
         if (targetKeys.has(key)) continue;
         for (const id of relationMemoryIds(relation)) protectedVectorIds.add(id);
-        for (let i = 1; i <= relationContentVectorCount(relation); i += 1) {
-          protectedPathIds.add(generateDocId(
-            buildRelationContent(`${relation.text}-${String(i).padStart(2, '0')}`, groupPath),
-            scope,
-            'ki-relation',
-          ));
-        }
       }
     }
 
@@ -2052,39 +1916,14 @@ async function handleDirectImportUnlocked(
     for (const rec of cleanupRecords) {
       const oldIds = relationMemoryIds(rec.previousRelation);
       const newIds = vector
-        ? new Set([
-            ...rec.entries.map((entry) => activeMergedMap.get(entry.path)).filter((id): id is string => !!id),
-            ...(tagMemoryMap.get(rec.rel) ?? []),
-          ])
+        ? new Set(rec.entries
+            .map((entry) => activeMergedMap.get(entry.path))
+            .filter((id): id is string => !!id))
         : new Set<string>();
       for (const id of oldIds) {
         if (!newIds.has(id) && !protectedVectorIds.has(id)) staleIds.add(id);
       }
 
-      const oldRelationName = rec.previousRelation?.text ?? rec.relation;
-      const relationPathTexts = new Set(
-        rec.entries
-          .map((entry) => entry.chunkRelation)
-          .filter((chunkRelation): chunkRelation is string => !!chunkRelation)
-          .map((chunkRelation) => buildRelationContent(chunkRelation, rec.groupPath)),
-      );
-      const relationPathWriteFailed = [...relationPathTexts].some((text) => failedRelationPathTexts.has(text));
-      const newPathIds = new Set(vector ?
-        rec.entries
-          .map((entry) => entry.chunkRelation)
-          .filter((chunkRelation): chunkRelation is string => !!chunkRelation)
-          .map((chunkRelation) => generateDocId(buildRelationContent(chunkRelation, rec.groupPath), scope, 'ki-relation'))
-        : [],
-      );
-      for (let i = 1; i <= relationContentVectorCount(rec.previousRelation); i += 1) {
-        if (relationPathWriteFailed) break;
-        const oldPathId = generateDocId(
-          buildRelationContent(`${oldRelationName}-${String(i).padStart(2, '0')}`, rec.groupPath),
-          scope,
-          'ki-relation',
-        );
-        if (!newPathIds.has(oldPathId) && !protectedPathIds.has(oldPathId)) staleIds.add(oldPathId);
-      }
     }
     // 旧向量清理是收尾动作：若底层只部分删除，仍要把新 relation/local KB
     // 一起落盘，避免出现“KB 已更新但 cache 仍指向旧 memoryIds”的更大不一致；
@@ -2153,7 +1992,7 @@ async function handleDirectImportUnlocked(
   // 自定义 tag 无论是否向量化都持久化到 relation.tags（与 sync-relation 一致，供后续重建恢复）
   const mergedMap = activeMergedMap;
   // `args.tags !== undefined` 覆盖「显式传空串 = 清空 tag」这条路径（R9）
-  if (mergedMap.size > 0 || tagMemoryMap.size > 0 || customTags.length > 0 || args.tags !== undefined) {
+  if (mergedMap.size > 0 || customTags.length > 0 || args.tags !== undefined) {
     for (const rec of activeFileRecords) {
       // 该文件全部 chunk 的 memoryId（按 sourcePath 文件#N 匹配）
       const ids = rec.entries
@@ -2162,12 +2001,10 @@ async function handleDirectImportUnlocked(
       const groupData = relationsCache.groups[rec.groupPath];
       const rel = groupData?.hot_relations.find((r) => r.text === rec.relation);
       if (rel) {
-        // 追加文档级自定义 tag 向量的 docId（使 -t <tag> 可召回）
-        const tagIds = tagMemoryMap.get(rec.rel) ?? [];
-        const allIds = [...ids, ...tagIds];
-        if (allIds.length > 0) {
-          rel.memoryIds = allIds;
-          rel.memoryId = allIds[0]; // 兼容单值消费方
+        // FIX-4：一份内容一条向量（标签在 tags 数组里），memoryIds 即该文件的 chunk docId 列表
+        if (ids.length > 0) {
+          rel.memoryIds = ids;
+          rel.memoryId = ids[0]; // 兼容单值消费方
         }
         /**
          * 持久化自定义 tag 到 KB 层（relation.tags），供 rebuild-vector/restore 恢复 tag 向量。
@@ -2253,7 +2090,7 @@ async function handleDirectImportUnlocked(
     ? 'source 块已跳过（数据源同步不写 group-index.source）'
     : `source 已记录（dir=${sourceDir}）`);
 
-  const importErrors = [...vectorizeResult.errors, ...tagErrors, ...auxiliaryErrors, ...vectorCleanupErrors, ...fullTextErrors, ...lifecycleErrors];
+  const importErrors = [...vectorizeResult.errors, ...tagErrors, ...vectorCleanupErrors, ...fullTextErrors, ...lifecycleErrors];
   // ★ created 在扫描阶段记录，后续向量化/元数据提交失败的文件并不会真正落库 ——
   //   必须剔除，否则失败会被报成「新增」。排序与待删候选同口径（group/relation 升序）。
   const failedKeys = new Set([...failedRecords].map((rec) => `${rec.groupPath}\u0000${rec.relation}`));
@@ -2639,11 +2476,6 @@ function relationMemoryIds(relation: Relation | undefined): string[] {
   const ids = Array.isArray(relation.memoryIds) ? [...relation.memoryIds] : [];
   if (ids.length === 0 && relation.memoryId) ids.push(relation.memoryId);
   return [...new Set(ids)];
-}
-
-function relationContentVectorCount(relation: Relation | undefined): number {
-  if (!relation) return 0;
-  return Math.max(0, relationMemoryIds(relation).length - (relation.tags?.length ?? 0));
 }
 
 function restoreLocalKb(

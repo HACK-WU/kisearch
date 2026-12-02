@@ -9,7 +9,7 @@
  *
  * batch.json 格式:
  *   [
- *     { "text": "内容1", "tags": "ki-search" },
+ *     { "text": "内容1", "tags": "api,decision" },
  *     { "text": "内容2" }
  *   ]
  *
@@ -55,7 +55,7 @@ async function executeBulkStoreLocal(params: {
       return { ok: false, error: `输入文件不存在: ${params.inputFile}` };
     }
 
-    let entries: { text: string; tags?: string }[];
+    let entries: { text: string; tags?: string | string[] }[];
     try {
       const raw = JSON.parse(fs.readFileSync(params.inputFile, 'utf-8'));
       if (!Array.isArray(raw)) {
@@ -67,7 +67,7 @@ async function executeBulkStoreLocal(params: {
         }
         return {
           text: item.text,
-          tags: item.tags || 'ki-search',
+          tags: item.tags,
         };
       });
     } catch (err) {

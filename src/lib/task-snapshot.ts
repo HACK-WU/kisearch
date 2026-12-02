@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TaskParamSnapshot, TaskResultSnapshot } from './task-registry.js';
 import { uploadIdFromSourceDir } from './import-retry.js';
-// ★ 必须复用导入侧同一解析：小写化、去重、过滤内部保留 tag（ki-search/ki-relation/ki-path）。
+// ★ 必须复用导入侧同一解析：小写化、去重。
 //   自解析会让「快照里的 tag」与「实际写进 relation.tags 的 tag」不一致（code-review P1-2 核实成立）。
 import { parseContentTags } from './constants.js';
 
@@ -72,7 +72,7 @@ export function toParamSnapshot(
   if (args.type === 'git' || args.type === 'directory') snapshot.type = args.type;
   if (args.mode === 'incremental' || args.mode === 'full') snapshot.mode = args.mode;
   if (typeof args.group === 'string' && args.group.trim()) snapshot.group = args.group.trim();
-  // 与 `handleDirectImport` 的 `customTags` 同源解析（大小写/去重/保留 tag 过滤），
+  // 与 `handleDirectImport` 的 `customTags` 同源解析（大小写/去重），
   // 保证详情展示的就是实际生效的标签集合
   const tags = parseContentTags(typeof args.tags === 'string' ? args.tags : '').slice(0, MAX_SNAPSHOT_DETAIL);
   if (tags.length > 0) snapshot.tags = tags;

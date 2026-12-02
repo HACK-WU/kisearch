@@ -88,23 +88,26 @@ export const SCOPE_HEAT_CONFIG: PartitionConfig = {
 // ─── 默认根节点 ───
 export const DEFAULT_ROOT_NAME = '项目根';
 
-// ─── 默认标签集（S-05） ───
-/** 不传 tags 时默认查询的三类标签 */
-export const DEFAULT_TAGS = ['ki-search', 'ki-path', 'ki-relation'] as const;
-
-/** 内部保留标签（用户不可用，写向量时过滤） */
-const RESERVED_TAGS = new Set(['ki-search', 'ki-relation', 'ki-path']);
+// ─── 标签解析 ───
 
 /**
- * 解析自定义 tags：逗号分隔、去空、去重、过滤内部保留 tag（ki-search/ki-relation/ki-path）。
- * import / sync-relation 共用，避免重复实现。
+ * 解析自定义 tags：逗号分隔、去空、去重、小写化。
+ *
+ * ⚠️ REQ-20261130-001（FIX-4）：**不再有保留名过滤**。
+ *
+ * 原实现会静默丢弃 `ki-search` / `ki-relation` / `ki-path`——理由是这三个名字
+ * 被系统占用了（内建 tag）。内建语义删除后，禁止用户使用它们的依据消失；
+ * 保留一份黑名单等于凭空造出一条新禁令。这三个名字语义本身是合理的
+ * （`ki-path` = 路径相关、`ki-relation` = 关系相关），用户完全可以当自己的标签用。
+ *
+ * 因此 `--tags ki-path` 现在会**正常写入**，并在 `ki tag list` 中正常出现。
  */
 export function parseContentTags(tags?: string): string[] {
   if (!tags) return [];
   const seen = new Set<string>();
   for (const raw of tags.split(',')) {
     const t = raw.trim().toLowerCase();
-    if (t.length === 0 || RESERVED_TAGS.has(t)) continue;
+    if (t.length === 0) continue;
     seen.add(t);
   }
   return [...seen];

@@ -463,7 +463,7 @@ function validateRebuildOptsOrExit(): void {
       ok: false,
       action: 'rebuild_vector',
       scope,
-      error: '--tags 缺少值或解析后无有效标签（内部保留标签 ki-search/ki-relation/ki-path 不可用）。为避免误将局部重建降级为全量清空重建，本次未执行',
+      error: '--tags 缺少值或解析后无有效标签（全是空白）。为避免误将局部重建降级为全量清空重建，本次未执行',
     });
     process.exit(1);
   }

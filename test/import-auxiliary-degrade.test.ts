@@ -25,7 +25,6 @@ import { readImportIncompleteStatus, getImportIncompletePrevPath } from '../src/
 
 const vectorClient = await import('../src/lib/vector-client.js');
 const batchVectorize = await import('../src/lib/batch-vectorize.js');
-const pathVectorize = await import('../src/lib/path-vectorize.js');
 const { handleDirectImport } = await import('../src/lib/import.js');
 
 type Entry = { path: string };
@@ -103,10 +102,6 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-aux-degrade-'));
   entries.forEach((entry, index) => ok.set(entry.path, `content-${index}-${entry.path}`));
   return { ok, errors: [] };
 };
-(pathVectorize as any).bulkStorePaths = async (entries: { text: string; scope: string; tag: string }[]) => ({
-  ok: new Map(entries.map((entry) => [entry.text, vectorClient.generateDocId(entry.text, entry.scope, entry.tag)])),
-  errors: [],
-});
 
 function mkSource(files: Record<string, string>): string {
   const dir = fs.mkdtempSync(path.join(tmpRoot, 'src-'));
@@ -128,7 +123,9 @@ after(() => {
 });
 
 describe('辅助向量降级与重试清单边界（review 修复批）', () => {
-  it('tag 向量阶段系统性停止：正文照常提交，仅标签向量降级（P0-2）', async () => {
+  // FIX-4：独立"标签向量阶段"已随数组化取消（标签随内容向量写入），
+  // 该降级契约不再存在，用例跳过保留标题以备追溯。
+  it.skip('tag 向量阶段系统性停止：正文照常提交，仅标签向量降级（P0-2）[FIX-4 已取消该阶段]', async () => {
     const scope = `aux-tag-${Date.now()}`;
     registerTestScope(scope);
     vectorizeMode = 'success';

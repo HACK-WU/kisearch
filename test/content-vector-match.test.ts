@@ -87,16 +87,16 @@ describe('pickContentVectorHits', () => {
 });
 
 describe('recomputeContentVectorIds', () => {
-  it('按 ki-search + 自定义 tag 各算一条 docId', () => {
+  it('FIX-4：一份内容只有一条 docId（tag 不再参与），忽略传入的 tags', () => {
     const ids = recomputeContentVectorIds('s1', '正文', ['api', 'auth']);
-    assert.equal(ids.length, 3);
-    assert.ok(ids.includes(generateDocId('正文', 's1', 'ki-search')));
-    assert.ok(ids.includes(generateDocId('正文', 's1', 'api')));
-    assert.ok(ids.includes(generateDocId('正文', 's1', 'auth')));
+    assert.equal(ids.length, 1);
+    assert.deepEqual(ids, [generateDocId('正文', 's1')]);
+    // 不同 tags 得到同一个 id —— 这正是"多标签不再各写一条向量"的保证
+    assert.deepEqual(recomputeContentVectorIds('s1', '正文', []), ids);
   });
 
-  it('重复 / 空 tag 去重，空正文不产生候选', () => {
-    assert.deepEqual(contentVectorTags(['api', 'api', '', 'ki-search']), ['ki-search', 'api']);
+  it('contentVectorTags 只返回自定义标签（去重、去空），空正文不产生候选', () => {
+    assert.deepEqual(contentVectorTags(['api', 'api', '', 'ki-search']), ['api', 'ki-search']);
     assert.deepEqual(recomputeContentVectorIds('s1', '', ['api']), []);
   });
 });

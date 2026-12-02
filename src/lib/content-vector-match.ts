@@ -30,15 +30,29 @@ export const MIN_CONTENT_MATCH_LEN = 40;
 /** 检索兜底单次取回的候选数（tag 多的库里 20 条会被别的文档挤满） */
 export const CONTENT_FALLBACK_SEARCH_LIMIT = 50;
 
-/** 内容向量可能用到的 tag 集合：默认 tag + 文档自定义 tag（与 sync-relation 写入集合一致） */
+/**
+ * 内容向量可能用到的 tag 集合。
+ *
+ * FIX-4（REQ-20261130-001）：内建 `ki-search` 已取消，一份内容只有 **一条** 向量，
+ * 自定义标签存在 `tags` 数组字段里而不是各自的向量。因此：
+ *   - 本函数返回文档的自定义标签（供需要"按标签找向量"的场景传过滤条件）；
+ *   - 但"按正文重算 docId"不再需要遍历标签——只看内容本身。
+ *
+ * @deprecated 仅为兼容尚未清理的调用方；FIX-5 收尾时删除。
+ */
 export function contentVectorTags(tags?: string[]): string[] {
-  return [...new Set(['ki-search', ...(tags ?? []).filter((t) => Boolean(t) && t !== 'ki-search')])];
+  return [...new Set((tags ?? []).filter((t) => Boolean(t)))];
 }
 
-/** 按正文重算内容向量的全部 docId（整篇形态；每个 tag 一条） */
-export function recomputeContentVectorIds(scope: string, content: string, tags?: string[]): string[] {
+/**
+ * 按正文重算内容向量的 docId。
+ *
+ * FIX-4：tag 不再参与 docId，一份内容只有一条向量 → 恒返回单个元素（或空数组）。
+ * 返回值保持数组形态以兼容旧调用方（`.filter` / 展开）。
+ */
+export function recomputeContentVectorIds(scope: string, content: string, _tags?: string[]): string[] {
   if (!content) return [];
-  return contentVectorTags(tags).map((tag) => generateDocId(content, scope, tag));
+  return [generateDocId(content, scope)];
 }
 
 /**
@@ -61,7 +75,8 @@ export function extractKbBody(raw: unknown): string | null {
 export interface ContentVectorHit {
   memoryId: string;
   content?: string;
-  tag?: string;
+  /** 文档标签数组（FIX-4）；旧调用方若只传 tag 会在调用侧归一 */
+  tags?: string[];
 }
 
 export interface ContentVectorMatchParams {
@@ -118,7 +133,9 @@ export function pickContentVectorHits(
   let ambiguous = 0;
 
   for (const hit of hits) {
-    if (hit.tag === 'ki-relation' || hit.tag === 'ki-path') continue;
+    // FIX-4 / v8：不再按标签排除任何文档——`ki-relation` / `ki-path` 已不是保留名，
+    // 用户手动打上这两个标签的**内容向量**必须正常参与归属判定（N22）。
+    // 旧库里残留的辅助向量在 FIX-6 重建后自然消失，无需在此特判。
     const clean = (hit.content || '').replace(/^【标签:[^】]*】\s*/, '');
     const text = clean.trim();
     if (text.length < MIN_CONTENT_MATCH_LEN) continue;

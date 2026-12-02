@@ -40,7 +40,7 @@ import type { VectorizationStopReason } from '../zvec-engine/errors.js';
 import { loadConfig, getEmbeddingConfig, resolveScope } from './config.js';
 import { validateScope } from './scope.js';
 import { interruptGuidance } from './interrupt.js';
-import { ensureVectorLayout, getCollectionsRoot, getScopeCollectionPath, getVectorMigrationMarkerPath, listVectorMigrationBackups } from './scope-collection.js';
+import { ensureVectorLayout, getCollectionsRoot, getScopeCollectionPath, getVectorMigrationMarkerPath, listVectorMigrationBackups, removeScopeCollection } from './scope-collection.js';
 import { getPrecomputedQueryVector } from './query-vector-precompute.js';
 import { DEFAULT_QUERY_EMBED_TIMEOUT_MS } from './query-timeout.js';
 import { ftsSearch as ftsOnlySearch } from './fts-client.js';
@@ -58,7 +58,11 @@ export interface VectorSearchResult {
   ftsId?: string;
   content: string;
   score: number;       // 越大越相关（基座已归一化）
-  tag?: string;
+  /**
+   * 文档标签数组。无标签时**不输出该字段**（而非输出空数组），前端 `r.tags ?? []` 天然兼容。
+   * REQ-20261130-001 FIX-4：tag 由单值 STRING 改为 ARRAY_STRING，一份内容一条向量。
+   */
+  tags?: string[];
   /** 结构化 Group 字段（ki-relation 向量写入时的归属 Group 路径，可能缺失） */
   group?: string;
   /** 命中所属 scope（多 scope 检索时供上层区分来源/反查定位；旧库缺字段时可能缺失） */
@@ -236,7 +240,8 @@ async function probeWithRetry(dbPath: string): Promise<ProbeResult> {
 export interface VectorDocInfo {
   docId: string;
   scope?: string;
-  tag?: string;
+  /** 文档标签数组；无标签时不输出该字段（FIX-4） */
+  tags?: string[];
   content: string;
 }
 
@@ -291,7 +296,6 @@ const FTS_FIELD = 'content';
 const TAG_FIELD = 'tag';
 const SCOPE_FIELD = 'scope';
 const GROUP_FIELD = 'group';
-const DEFAULT_TAG = 'ki-search';
 const MAX_TEXT_LENGTH = 50_000;
 
 /**
@@ -577,22 +581,58 @@ function normalizeTag(tag: string): string {
 }
 
 /**
- * 生成 doc id：sha256(text + scope + tag) 截 32
+ * 把 string | string[] | undefined 归一到标签数组（去空、去重、小写）。
  *
- * tag 参与 id 生成：同 scope + text 打不同 tag → 不同 docId → 各自独立 doc，
- * 支撑「一个内容多 tag 各写一条」的多标签能力（tag 单值字段，多 tag 必须分 doc）。
- * 同 scope + text + tag → 同 docId → 幂等 upsert（重复写入覆盖）。
- *
- * ⚠️ 迁移影响（breaking）：tag 参与生成后，**所有调用 vectorStore/vectorBulkStore 的链路**
- * （sync-relation、ki import、bulk-store、path-vectorize、batch-vectorize）产出的 docId 均改变，
- * 存量向量 docId 与新 scheme 失配。后果：
- *   - 存量 cache 的 memoryId/memoryIds 指向的 docId 失效 → REQ-20260807-001 的「原文召回」、
- *     按 docId 精确删除、ki import 幂等重导（旧 scheme 孤儿向量）在迁移前不可靠；
- *   - delete 有 search 兜底可清，原文召回需 re-import 或 `ki restore <scope> --rebuild-vector` 迁移。
- * 部署含存量向量数据时，发布后需全量 re-import 或 rebuild-vector 迁移。
+ * FIX-4：写入侧**必须**恒写数组字段（无标签写 `[]`），不能省略也不能写 `null`——
+ * zvec 实测：`nullable:true` 下 `tags: null` 写入被拒（Expected scalar field[tags]
+ * to be an array），而 `upsert` **省略该字段会静默清空已有标签**（`['api']` → `[]`）。
  */
-export function generateDocId(text: string, scope: string, tag?: string): string {
-  return createHash('sha256').update(text + scope + (tag ?? '')).digest('hex').slice(0, 32);
+function normalizeTags(tags?: string | string[]): string[] {
+  const list = Array.isArray(tags) ? tags : tags ? tags.split(',') : [];
+  const out = new Set<string>();
+  for (const raw of list) {
+    const t = normalizeTag(raw);
+    if (t.length > 0) out.add(t);
+  }
+  return [...out];
+}
+
+/**
+ * 从引擎读回的 fields 提取标签数组（空数组表示无标签）。
+ *
+ * 引擎里 `ARRAY_STRING` 字段读回是 `string[]`；兼容旧数据（STRING）时退化为单元素数组。
+ * **绝不使用 `String(v)`**——数组经 String() 会得到 `"api,decision"` 这种合成值，
+ * 后续按 tag 计数/过滤全部错位（需求 §4.5 G5）。
+ */
+export function readTagsField(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((x): x is string => typeof x === 'string' && x.length > 0);
+  }
+  if (typeof raw === 'string' && raw.length > 0) return [raw];
+  return [];
+}
+
+/**
+ * 读侧渲染用：有标签返回数组，无标签返回 `undefined`（**不输出该字段**，见 §4.5 G5）。
+ * 前端 `r.tags ?? []` 天然兼容。
+ */
+function tagsOf(raw: unknown): string[] | undefined {
+  const tags = readTagsField(raw);
+  return tags.length > 0 ? tags : undefined;
+}
+
+/**
+ * 生成内容向量的稳定 docId。
+ *
+ * FIX-4（REQ-20261130-001）：**tag 不再参与**——一份内容只有一条向量，多标签存在
+ * `tags` 数组字段里。原规则 `sha256(text + scope + tag)` 会让多标签各写一条向量，
+ * 删除/更新时依赖 memoryIds 精确回查，是历史 bug 高发区。
+ *
+ * ⚠️ 存量 docId 全部作废 → 必须全量重建（`ki restore <scope> --rebuild-vector`）。
+ * `tag` 参数保留但**忽略**，仅为兼容尚未清理的调用方签名（FIX-5 收尾时删除）。
+ */
+export function generateDocId(text: string, scope: string, _tag?: string): string {
+  return createHash('sha256').update(text + scope).digest('hex').slice(0, 32);
 }
 
 /**
@@ -625,12 +665,15 @@ function buildEmbedding(): SiliconFlowProvider {
 /**
  * 集合标量字段定义。
  *
- * 导出供契约测试断言：`group` 必须存在且 `indexed: true` —— 删组清扫
- * （`vectorListAuxDocsByGroups`）依赖按它过滤枚举 `ki-relation` / `ki-path`；
- * 字段一旦被移除或改名，清扫会静默枚举为空（`auxFound: 0` 看起来像"无残留"）。
+ * 导出供契约测试断言：`group` 必须存在且 `indexed: true` —— 按组查询/清扫依赖它。
+ * FIX-4：辅助向量（ki-relation / ki-path）已取消，`vectorListAuxDocsByGroups` 一并移除，
+ * 但 `group` 字段仍被按组查询使用，不可删除。
  */
 export const COLLECTION_SCALAR_FIELDS = [
-  { name: TAG_FIELD, dataType: 'STRING', indexed: true },
+  // ARRAY_STRING：一份内容一条向量，多标签存数组（REQ-20261130-001 FIX-4）。
+  // 存量库为 STRING，无法原地改 schema（zvec 对字符串类字段的 alter/drop 均不可用），
+  // 必须 `ki restore <scope> --rebuild-vector` 重建；`buildOpenConfig` 的 schemaAssert 会 fail-loud。
+  { name: TAG_FIELD, dataType: 'ARRAY_STRING', indexed: true },
   { name: SCOPE_FIELD, dataType: 'STRING', indexed: true },
   { name: GROUP_FIELD, dataType: 'STRING', indexed: true },
   { name: FTS_FIELD, dataType: 'STRING' },
@@ -660,12 +703,42 @@ function buildCreateConfig(scope: string): ZvecEngineConfig {
   };
 }
 
-function buildOpenConfig(scope: string): ZvecEngineOpenConfig {
+/**
+ * 构建 open 配置。
+ *
+ * @param strict 是否带 `schemaAssert` 校验（默认 true）。
+ *   - `strict: true` —— 正常读写路径。旧库（`tag` 为 STRING）在此 fail-loud，
+ *     避免"能打开但一写就报 `Expected scalar field[tag] to be an array`"的静默半坏。
+ *   - `strict: false` —— **仅供只读诊断**（读维度 / 文档数 / 健康检查）。
+ *
+ * 为什么必须有这个旁路（P0）：`schemaAssert` 会让旧库在 `open` 阶段就抛错，
+ * 而 `restore --rebuild-vector` / `scope clear` / `scope delete` 三条自救路径
+ * **都要先打开集合**（读维度、判断是否存在、执行删除）——
+ * 于是"给用户的迁移命令自己会被同一个断言拦死"，唯一出路变成手工 `rm -rf`。
+ * 只读通道让诊断能拿到 `dimension`，重建流程才能继续；写路径仍严格。
+ *
+ * ⚠️ 禁止把 `strict: false` 用到任何写入/检索路径——那会重新引入静默半坏。
+ */
+function buildOpenConfig(scope: string, strict = true): ZvecEngineOpenConfig {
   const config = loadConfig();
   return {
     dbPath: getScopeCollectionPath(config, scope),
     collectionName: COLLECTION_NAME,
     embedding: buildEmbedding(),
+    ...(strict
+      ? {
+          /**
+           * FIX-4：断言 `tags` 是 `ARRAY_STRING`。
+           *
+           * 旧库（tag 为 STRING）无法原地改 schema（zvec 对字符串类字段的
+           * alterColumnSync / dropColumnSync / addColumnSync 全部不可用），
+           * 必须 `ki restore <scope> --rebuild-vector` 重建。
+           */
+          schemaAssert: {
+            scalarFields: COLLECTION_SCALAR_FIELDS.map((f) => ({ ...f })),
+          },
+        }
+      : {}),
   };
 }
 
@@ -875,6 +948,45 @@ function reserveEngineLease(scope: string): EngineMeta {
  * 所有 engine 使用一律经此包装（getEngine 的直接 await 不受在途保护，
  * 会重演 idle close 竞态——见 enableIdleClose 注释）。
  */
+/**
+ * **只读诊断通道**：打开集合、执行一次只读操作、立即关闭，不进入引擎缓存池。
+ *
+ * 与 `withEngine` 的区别只有一点：**不传 `schemaAssert`**（见 `buildOpenConfig` 的 `strict`）。
+ * 用途是让旧库（schema 与当前版本不符）仍能被诊断——读维度、读文档数，
+ * 从而让 `restore --rebuild-vector` 等自救路径可执行。
+ *
+ * 为什么要"用完就关"而不是复用缓存：
+ *   - 这条通道打开的引擎 **不满足当前 schema 契约**，一旦被缓存，后续写入/检索
+ *     会拿到这个"合法但不兼容"的句柄，重新引入静默半坏；
+ *   - 诊断是低频操作（重建前一次、健康检查偶尔），多开一次无害。
+ *
+ * ⚠️ 禁止用于任何写入或检索路径。
+ */
+async function withReadOnlyEngine<T>(scope: string, op: (engine: ZvecEngine) => Promise<T>): Promise<T> {
+  /**
+   * 若该 scope 已有打开的句柄，直接复用它。
+   *
+   * ★ 必要性（实测踩坑）：zvec **不允许同进程重复打开同一 collection**。
+   * 跨维度重建的流程是「在暂存目录 `getEngine` 建好库 → 校验暂存维度
+   * （`vectorCollectionDimension`）→ 切换目录」。第 2 步若无条件再 `open` 一次，
+   * 会与已持有的句柄争锁并挂到 20s 超时，表现为
+   * 「向量库只读打开超过 20000ms 未完成」——即使向量已全部写入成功（`succeeded: 4`）。
+   * 复用句柄既避免争锁，也省一次 open。
+   *
+   * 缓存句柄一定是"当前配置下"打开的（`_engineDbPaths` 有身份校验），
+   * 因此复用它读 `info()` 得到的 schema/维度就是对的。
+   */
+  if (_enginePromises.has(scope)) {
+    return withEngine(scope, op);
+  }
+  const engine = await withOpenTimeout(ZvecEngine.open(buildOpenConfig(scope, false)), '只读打开');
+  try {
+    return await op(engine);
+  } finally {
+    try { await engine.close(); } catch { /* 关闭失败不影响诊断结果 */ }
+  }
+}
+
 async function withEngine<T>(scope: string, op: (engine: ZvecEngine) => Promise<T>): Promise<T> {
   touchEngineUse();
   _inFlightOps++;
@@ -1165,7 +1277,7 @@ export async function vectorSearch(params: {
       memoryId: h.id,
       content: h.text ?? String(h.fields?.[FTS_FIELD] ?? ''),
       score: h.score,
-      tag: h.fields?.[TAG_FIELD] !== undefined ? String(h.fields[TAG_FIELD]) : undefined,
+      tags: tagsOf(h.fields?.[TAG_FIELD]),
       group: h.fields?.[GROUP_FIELD] !== undefined ? String(h.fields[GROUP_FIELD]) : undefined,
       scope: h.fields?.[SCOPE_FIELD] !== undefined ? String(h.fields[SCOPE_FIELD]) : undefined,
       // 分路原始分：[向量路绝对相似度, 字面路 BM25]（仅多库请求携带）
@@ -1241,7 +1353,7 @@ export async function fullTextSearch(params: {
         indexType: 'dense' as const,
         content: hit.text ?? String(hit.fields?.[FTS_FIELD] ?? ''),
         score: hit.score,
-        tag: hit.fields?.[TAG_FIELD] !== undefined ? String(hit.fields[TAG_FIELD]) : undefined,
+        tags: tagsOf(hit.fields?.[TAG_FIELD]),
         group: hit.fields?.[GROUP_FIELD] !== undefined ? String(hit.fields[GROUP_FIELD]) : undefined,
         scope: hit.fields?.[SCOPE_FIELD] !== undefined ? String(hit.fields[SCOPE_FIELD]) : scope,
       } satisfies VectorSearchResult));
@@ -1250,25 +1362,24 @@ export async function fullTextSearch(params: {
     }
   }));
 
-  const ftsOnlyHits = await Promise.all(scopes.flatMap((scope) => {
-    const requestedTags = tagList && tagList.length > 0 ? tagList : [undefined];
-    return requestedTags.map(async (tag) => {
-      try {
-        const hits = await ftsOnlySearch({ scope, query: params.query, limit, tag });
-        return hits.map((hit) => ({
-          memoryId: hit.ftsId,
-          indexType: 'fts' as const,
-          ftsId: hit.ftsId,
-          content: hit.content,
-          score: hit.score,
-          tag: hit.tag,
-          group: hit.group,
-          scope: hit.scope ?? scope,
-        } satisfies VectorSearchResult));
-      } catch (err) {
-        return handleScopeFailure(scope, err);
-      }
-    });
+  // FIX-4：一份内容一条 FTS 文档（tag 不参与 ftsId），故每个 scope 只查一次；
+  // 标签过滤走 contain_any，不再按 tag 拆成 N 次请求。
+  const ftsOnlyHits = await Promise.all(scopes.map(async (scope) => {
+    try {
+      const hits = await ftsOnlySearch({ scope, query: params.query, limit, tags: tagList });
+      return hits.map((hit) => ({
+        memoryId: hit.ftsId,
+        indexType: 'fts' as const,
+        ftsId: hit.ftsId,
+        content: hit.content,
+        score: hit.score,
+        tags: hit.tags,
+        group: hit.group,
+        scope: hit.scope ?? scope,
+      } satisfies VectorSearchResult));
+    } catch (err) {
+      return handleScopeFailure(scope, err);
+    }
   }));
 
   return mergeVectorSearchHits([...hybridHits, ...ftsOnlyHits], limit);
@@ -1282,7 +1393,8 @@ export async function fullTextSearch(params: {
 export async function vectorStore(params: {
   scope: string;
   text: string;
-  tags?: string;
+  /** 文档标签：数组或逗号分隔字符串。不传 = 无标签（写空数组） */
+  tags?: string | string[];
   group?: string;
 }): Promise<VectorStoreResult> {
   if (params.text.length > MAX_TEXT_LENGTH) {
@@ -1290,14 +1402,15 @@ export async function vectorStore(params: {
   }
 
   const scope = resolveScope(loadConfig(), params.scope);
-  const tag = normalizeTag(params.tags ?? DEFAULT_TAG);
+  const tags = normalizeTags(params.tags);
 
-  const docId = generateDocId(params.text, scope, tag);
+  const docId = generateDocId(params.text, scope);
   const result = await withEngine(scope, (engine) => engine.upsert([{
     id: docId,
     text: params.text,
     fields: {
-      [TAG_FIELD]: tag,
+      // 恒写数组（§4.3 E1）：省略字段会让 upsert 静默清空已有标签
+      [TAG_FIELD]: tags,
       [SCOPE_FIELD]: scope,
       ...(params.group ? { [GROUP_FIELD]: params.group } : {}),
     },
@@ -1382,7 +1495,7 @@ export async function optimizeVectorIndex(
  */
 export async function vectorBulkStore(params: {
   scope: string;
-  entries: { text: string; tags?: string; group?: string }[];
+  entries: { text: string; tags?: string | string[]; group?: string }[];
 }, options: VectorBulkStoreOptions = {}): Promise<VectorBulkStoreResult> {
   if (params.entries.length === 0) {
     return { total: 0, totalItems: 0, attempted: 0, succeeded: 0, failed: 0, cancelledItems: 0, results: [] };
@@ -1391,21 +1504,22 @@ export async function vectorBulkStore(params: {
   const scope = resolveScope(loadConfig(), params.scope);
 
   const docs = params.entries.map((e) => {
-    const tag = normalizeTag(e.tags ?? DEFAULT_TAG);
+    const tags = normalizeTags(e.tags);
     return {
-      id: generateDocId(e.text, scope, tag),
+      id: generateDocId(e.text, scope),
       text: e.text,
       fields: {
-        [TAG_FIELD]: tag,
+        // 恒写数组（§4.3 E1）
+        [TAG_FIELD]: tags,
         [SCOPE_FIELD]: scope,
         ...(e.group ? { [GROUP_FIELD]: e.group } : {}),
       },
     };
   });
 
-  // 相同 text+scope+tag 会生成同一个幂等 docId。调度器要求批内 docId
-  // 唯一，因此按最终 docId 合并请求；结果仍按原始 entries 回映射。
-  // 保留最后一次 fields，使行为与旧的顺序 upsert 一致。
+  // 相同 text+scope（tag 已不参与 docId）会生成同一个幂等 docId。调度器要求批内
+  // docId 唯一，因此按最终 docId 合并请求；结果仍按原始 entries 回映射。
+  // 合并时**取并集**而非覆盖：同一 text 的两条 entry 标签不同，覆盖会丢掉前一条的标签。
   const uniqueDocs: typeof docs = [];
   const uniqueById = new Map<string, number>();
   for (const doc of docs) {
@@ -1414,7 +1528,17 @@ export async function vectorBulkStore(params: {
       uniqueById.set(doc.id, uniqueDocs.length);
       uniqueDocs.push(doc);
     } else {
-      uniqueDocs[existingIndex] = doc;
+      // 标签取并集：同 text 的两条 entry 若标签不同，直接覆盖会丢掉前一条的标签
+      // （tag 已不参与 docId，两条会落到同一个 id 上）。
+      const prev = uniqueDocs[existingIndex];
+      const merged = new Set<string>([
+        ...(prev.fields[TAG_FIELD] as string[]),
+        ...(doc.fields[TAG_FIELD] as string[]),
+      ]);
+      uniqueDocs[existingIndex] = {
+        ...doc,
+        fields: { ...doc.fields, [TAG_FIELD]: [...merged] },
+      };
     }
   }
 
@@ -1580,8 +1704,12 @@ export const SCAN_HARD_CAP = 1_280_000;
 const TAG_FETCH_BATCH = 5_000;
 
 /**
- * 构建 scope + tag 过滤：scope 单值必等 / 多值 OR；tags 非空时多 tag 以 OR 组合。
- * tags 为空/未传 → 不按 tag 过滤（覆盖该（些）scope 下全部 tag）。
+ * 构建 scope + tag 过滤：scope 单值必等 / 多值 OR；tags 非空时用 `contain_any`（OR 语义）。
+ * tags 为空/未传 → 不按 tag 过滤（覆盖该（些）scope 下全部文档）。
+ *
+ * FIX-4：`tags` 是 `ARRAY_STRING`，必须用包含式操作符；`==` 对数组字段会报
+ * `Contain_* rel expr only works with array data type`。超过 32 个值由
+ * `compiler.ts` 自动分批（对调用方透明）。
  */
 function buildScopeTagFilter(scopes: string[], tags?: string[]): Filter {
   if (scopes.length === 0) throw new Error('scope 不能为空：至少传入一个 scope');
@@ -1589,9 +1717,7 @@ function buildScopeTagFilter(scopes: string[], tags?: string[]): Filter {
   const scopeCond: Filter = scopeConds.length === 1 ? scopeConds[0] : { or: scopeConds };
   const cleaned = (tags ?? []).map((t) => normalizeTag(t)).filter((t) => t.length > 0);
   if (cleaned.length === 0) return scopeCond;
-  const tagConds: Filter[] = cleaned.map((t) => ({ field: TAG_FIELD, op: '==', value: t }));
-  const tagFilter: Filter = tagConds.length === 1 ? tagConds[0] : { or: tagConds };
-  return { and: [scopeCond, tagFilter] };
+  return { and: [scopeCond, { field: TAG_FIELD, op: 'contain_any', values: cleaned }] };
 }
 
 /** 只读路径使用：不存在/空 Collection 视为空 scope，避免查询意外创建新库。 */
@@ -1707,7 +1833,7 @@ function toDocInfo(d: { id: string; text?: string; fields?: Record<string, unkno
   return {
     docId: d.id,
     scope: d.fields?.[SCOPE_FIELD] !== undefined && d.fields?.[SCOPE_FIELD] !== null ? String(d.fields[SCOPE_FIELD]) : undefined,
-    tag: d.fields?.[TAG_FIELD] !== undefined ? String(d.fields[TAG_FIELD]) : undefined,
+    tags: tagsOf(d.fields?.[TAG_FIELD]),
     content: d.text ?? String(d.fields?.[FTS_FIELD] ?? ''),
   };
 }
@@ -1730,77 +1856,6 @@ export async function vectorListDocs(params: {
     const docs = await engine.fetch(ids, false);
     return docs.map(toDocInfo);
   });
-}
-
-/** 辅助向量（ki-relation / ki-path）文档视图。 */
-export interface VectorAuxDoc {
-  id: string;
-  tag?: string;
-  group?: string;
-  text: string;
-}
-
-/**
- * 按 Group 元数据枚举辅助向量（默认 ki-relation / ki-path）。
- *
- * **为什么需要**：辅助向量的 docId 由 `sha256(text + scope + tag)` 生成，**不含 group**
- * （relation 路径向量的 text 就是 relation 名，见 `buildRelationContent`），所以删组时
- * 无法从 relations 元数据反推出它们的 id —— 历史实现只能保留，导致「删组后 ki search
- * 仍命中关系名」。写入时 group 会落进已建索引的标量字段
- * （schema: `{ name: GROUP_FIELD, indexed: true }`），故这里按 group 精确枚举。
- *
- * **只读**：scope collection 不存在时直接返回空数组，不初始化向量引擎
- * （避免纯树 / FTS-only scope 上的删组被引擎启动拖住）。
- */
-export async function vectorListAuxDocsByGroups(params: {
-  scope: string;
-  groups: string[];
-  /** 只枚举这些标签；默认 `['ki-relation','ki-path']`，传空数组表示不限标签 */
-  tags?: string[];
-  /** 单批 listIds 上限（zvec listIds 无 offset 分页） */
-  limit?: number;
-}): Promise<{ docs: VectorAuxDoc[]; truncated: boolean }> {
-  validateScope(params.scope);
-  const groups = [...new Set(params.groups.filter((g) => typeof g === 'string' && g.length > 0))];
-  if (groups.length === 0) return { docs: [], truncated: false };
-  if (!scopeCollectionExists(params.scope)) return { docs: [], truncated: false };
-
-  const tags = (params.tags ?? ['ki-relation', 'ki-path'])
-    .map((t) => normalizeTag(t))
-    .filter((t) => t.length > 0);
-  const limit = params.limit ?? 20_000;
-  // filter 会被编译成 SQL：组名成百上千时串会很长，按 50 组分批查询后合并。
-  const CHUNK = 50;
-  const out: VectorAuxDoc[] = [];
-  let truncated = false;
-  for (let i = 0; i < groups.length; i += CHUNK) {
-    const slice = groups.slice(i, i + CHUNK);
-    const clauses: Filter[] = [{ field: SCOPE_FIELD, op: '==', value: params.scope }];
-    if (tags.length > 0) {
-      const tagConds: Filter[] = tags.map((t) => ({ field: TAG_FIELD, op: '==', value: t }));
-      clauses.push(tagConds.length === 1 ? tagConds[0] : { or: tagConds });
-    }
-    const groupConds: Filter[] = slice.map((g) => ({ field: GROUP_FIELD, op: '==', value: g }));
-    clauses.push(groupConds.length === 1 ? groupConds[0] : { or: groupConds });
-
-    const docs = await withEngine(params.scope, async (engine) => {
-      const ids = await engine.listIds({ and: clauses }, limit);
-      // listIds 无 offset 分页（只 topk+filter）：命中数顶到 limit 即有截断，必须显式上报，
-      // 否则调用方会把"没枚举完"当成"没有残留"
-      if (ids.length >= limit) truncated = true;
-      if (ids.length === 0) return [];
-      return engine.fetch(ids, false);
-    });
-    for (const d of docs) {
-      out.push({
-        id: d.id,
-        tag: d.fields?.[TAG_FIELD] !== undefined ? String(d.fields[TAG_FIELD]) : undefined,
-        group: d.fields?.[GROUP_FIELD] !== undefined ? String(d.fields[GROUP_FIELD]) : undefined,
-        text: d.text ?? String(d.fields?.[FTS_FIELD] ?? ''),
-      });
-    }
-  }
-  return { docs: out, truncated };
 }
 
 /**
@@ -1849,8 +1904,8 @@ export async function vectorListScopes(scanLimit: number = LIST_ALL_LIMIT): Prom
  * 采用倍增 limit 重查直到取全（10k → 20k → … ≤ SCAN_HARD_CAP）；达到硬上限时
  * truncated:true 表示"已扫描范围内"的近似结果（标签可能漏）。
  * 显式传入 scanLimit 视为硬上限不倍增（CLI 成本控制的既有逃生口）。
- * 内容向量默认带 ki-search tag（vectorStore/vectorBulkStore 的 DEFAULT_TAG），
- * 故本扫描天然 O(全库)，无法用 tag 过滤缩小范围。
+ * FIX-4：内容向量**不再带内置 tag**（`ki-search` 已取消），故本扫描天然 O(全库)，
+ * 无法用 tag 过滤缩小范围。
  */
 export async function vectorListTags(params: {
   scope: string;
@@ -1873,10 +1928,10 @@ export async function vectorListTags(params: {
     for (let i = 0; i < ids.length; i += TAG_FETCH_BATCH) {
       const docs = await engine.fetch(ids.slice(i, i + TAG_FETCH_BATCH), false);
       for (const d of docs) {
-        const raw = d.fields?.[TAG_FIELD];
-        const tag = raw !== undefined && raw !== null ? String(raw) : '';
-        if (tag.length === 0) continue;
-        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+        // 逐个展开计数：数组经 String() 会拼成 "api,decision" 当单标签统计（§4.5 G5 / B7）
+        for (const tag of readTagsField(d.fields?.[TAG_FIELD])) {
+          counts.set(tag, (counts.get(tag) ?? 0) + 1);
+        }
       }
     }
     const tags: VectorTagInfo[] = [...counts.entries()]
@@ -1933,19 +1988,22 @@ export async function vectorCollectionDimension(scope: string): Promise<number |
  * 一次打开集合，返回诊断所需的只读信息（REQ-20261009-003 S-02）。
  * `indexCompleteness`：各向量字段的索引完成度（0 = 全部停留在 flat 缓冲、检索退化为暴力扫描；1 = 已建好）。
  * 现网实测：不调 `optimize()` 时恒为 0（见 requirements/2026-10-09-导入完成口径与索引整理阶段/review/exp-1-indexing-cpu.md）。
+ *
+ * ⚠️ 本函数走 **只读通道**（`strict: false`，不校验 schema）：
+ * 它是 `restore --rebuild-vector` 判断"是否跨维度迁移"的前置步骤，
+ * 若此处因 `schemaAssert` 抛错，旧库将无法进入重建流程（P0：迁移命令被自己的断言拦死）。
+ * 只读通道只 `info()` 不写数据，因此不会造成静默半坏。
  */
 export async function vectorCollectionDiagnostics(
   scope: string,
 ): Promise<{ dimension?: number; indexCompleteness?: Record<string, number> }> {
   validateScope(scope);
   if (!scopeCollectionExists(scope)) return {};
-  return withEngine(scope, async (engine) => {
-    const info = await engine.info();
-    return {
-      dimension: info.dimension,
-      ...(info.indexCompleteness ? { indexCompleteness: info.indexCompleteness } : {}),
-    };
-  });
+  const info = await withReadOnlyEngine(scope, (engine) => engine.info());
+  return {
+    dimension: info.dimension,
+    ...(info.indexCompleteness ? { indexCompleteness: info.indexCompleteness } : {}),
+  };
 }
 
 export interface VectorDimensionStatus {
@@ -1990,6 +2048,34 @@ export async function vectorDeleteScope(
 ): Promise<{ deleted: number; remaining?: number }> {
   validateScope(params.scope);
   if (isCollectionAbsent(params.scope)) return { deleted: 0 };
+
+  /**
+   * 不带 tags = 清空整个 scope 的向量集合。此时**直接删集合目录**，不开引擎。
+   *
+   * 两个理由：
+   *   1. **解开旧库死锁**（P0）：旧库（`tag` 为 STRING）在严格 `open` 时抛
+   *      `SchemaMismatchError`，若这里也走 `withEngine`，`ki scope clear` 会被
+   *      同一断言拦住，用户连"清掉重来"都做不到；
+   *   2. 语义上更彻底：逐条 delete 会留下空集合骨架（schema 仍是旧的），
+   *      下次 create 时 `probe` 看到目录存在又会走 open，问题重现。
+   *
+   * 带 tags 的局部删除仍走引擎（需要按标签过滤，无法用目录操作表达）。
+   */
+  if (!params.tags || params.tags.length === 0) {
+    const config = loadConfig();
+    let deleted = 0;
+    try {
+      // 关掉可能已打开的句柄，避免删除目录时被 worker 占用
+      await closeEngine(params.scope);
+      deleted = (await vectorCountScope({ scope: params.scope })) ?? 0;
+    } catch {
+      // 统计失败不阻断删除：清空是目的，条数只是提示
+    }
+    removeScopeCollection(config, params.scope);
+    onProgress?.(deleted);
+    return { deleted, remaining: 0 };
+  }
+
   const filter = buildScopeTagFilter([params.scope], params.tags);
   return withEngine(params.scope, async (engine) => {
     let total = 0;
