@@ -343,13 +343,16 @@ export function handleExport(options: ExportOptions): ExportResult {
       // 确保目录存在
       fs.mkdirSync(path.dirname(outputFilePath), { recursive: true });
 
-      // 写入文件
-      const markdown = generateMarkdown(
-        groupPath,
-        relationName,
-        content,
-        exportedAt
-      );
+      // 写入文件。空正文（null 或空字符串）导出为空文件（事件 #126 用户口径）：不产出"只有头部"的空壳。
+      // 判定必须与上面 stats.empty 的 `!content` 一致，否则空串会漏过、写出带头部的空文件。
+      const markdown = content
+        ? generateMarkdown(
+          groupPath,
+          relationName,
+          content,
+          exportedAt
+        )
+        : '';
       fs.writeFileSync(outputFilePath, markdown, 'utf-8');
 
       if (content) {

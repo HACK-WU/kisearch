@@ -443,8 +443,8 @@ export interface SyncRelationParams {
   /**
    * 跳过 wiki 写回（移动文档专用）。
    *
-   * `writeBackToWiki` 走 `generateMarkdown` **重新生成**内容（补 front-matter 与标题），
-   * 而移动的语义是「文件原样搬家」。所以移动先自己 `rename` 源文件，再让这里静默跳过，
+   * `writeBackToWiki` 会以 KB 正文**整文件覆盖** wiki 回写目标，而移动的语义是
+   * 「文件原样搬家」。所以移动先自己 `rename` 源文件，再让这里静默跳过，
    * 否则会把用户文件重写一遍。
    */
   skipWikiWriteback?: boolean;
@@ -1589,7 +1589,7 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     }
 
     // Wiki 写回（容错，失败不阻塞）。移动文档跳过：文件已由调用方 rename 到位，
-    // 这里再走 generateMarkdown 会把用户文件重写一遍（见 skipWikiWriteback 注释）。
+    // 这里再走写回链路会把用户文件用 KB 正文覆盖一遍（见 skipWikiWriteback 注释）。
     let wikiSynced: boolean | undefined;
     let wikiFile: string | undefined;
     let wikiReason: string | undefined;

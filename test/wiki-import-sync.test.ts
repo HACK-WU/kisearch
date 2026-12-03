@@ -3,8 +3,8 @@
  *
  * 覆盖：
  *   A. group create → 在 wikiSync.sourceDir 下建同名目录（含嵌套）
- *   B. import（wikiWriteback:true）→ 按 wiki 格式写 <sourceDir>/<group>/<relation>.md
- *      （剥离源 frontmatter；已存在文件跳过，不覆盖手工修改）
+ *   B. import（wikiWriteback:true）→ 按 wiki 目录结构写 <sourceDir>/<group>/<relation>.md
+ *      （内容 = KB 正文原文，不生成也不剥离 frontmatter；已存在文件跳过，不覆盖手工修改）
  *   C. 未配置 / enabled=false / 未传 wikiWriteback → 零写入
  *   D. 导入源位于 wiki 目录内 → 不自我复制
  *
@@ -100,9 +100,10 @@ describe('A. group create 同步建 wiki 目录', () => {
 });
 
 describe('B. import 写回 wiki 文档', () => {
-  it('成功导入后按 wiki 格式写回；源 frontmatter 不重复', async () => {
+  it('成功导入后写回 KB 正文原文：不生成头部、不剥离源 frontmatter', async () => {
     const { scope, wikiDir } = freshScope({});
-    const src = writeSource('report.md', '---\ntitle: 自带头\n---\n# 性能优化分析报告\n\n测试内容。\n');
+    const source = '---\ntitle: 自带头\nauthor: 我\n---\n# 性能优化分析报告\n\n测试内容。\n';
+    const src = writeSource('report.md', source);
 
     const r = await handleDirectImport({ scope, sourceDir: src, group: '性能优化分析', vector: false, wikiWriteback: true });
     assert.equal(r.ok, true);
@@ -111,9 +112,13 @@ describe('B. import 写回 wiki 文档', () => {
 
     const dest = path.join(wikiDir, '性能优化分析', 'report.md');
     const text = fs.readFileSync(dest, 'utf-8');
-    assert.match(text, /^---\ngroupPath: 性能优化分析\nrelation: report\nexportedAt: /);
-    assert.equal(text.includes('title: 自带头'), false, '源 frontmatter 应被替换，不能出现双 frontmatter');
-    assert.ok(text.includes('# 性能优化分析报告'));
+    // 事件 #126：写回内容与导入原文逐字一致——不追加 groupPath/relation/exportedAt 头，
+    // 也不剥掉用户自己的 frontmatter（剥离会让 title/author 永久丢失）
+    assert.equal(text, source, '写回文件应与源正文逐字一致');
+    assert.equal(text.includes('groupPath:'), false, '不得注入 ki 生成的 frontmatter');
+    assert.equal(text.includes('title: 自带头'), true, '用户 frontmatter 必须原样保留');
+    const yamlBlocks = text.match(/^---$/gm) ?? [];
+    assert.equal(yamlBlocks.length, 2, '应保留源文件那一对 ---，不产生第二块');
   });
 
   it('目标文件已存在：跳过，不覆盖手工修改', async () => {

@@ -1351,7 +1351,8 @@ export const SCOPE_CONFIG_NOTES: string[] = [
 //             finalize）、对外上传接口（/open/v1/import/upload）都传 true（2026-11-13 起）；
 //             数据源同步与「重试未完成」不传
 //             group-create.ts:126（建组建同名目录）/ delete-relation（删对应 .md）
-//   · 文件格式：markdown-gen.ts:31-38（groupPath / relation / exportedAt 三段 frontmatter）
+//   · 文件格式：写回内容 = KB 正文原文，不生成 frontmatter（事件 #126）；
+//             `ki export` 产物仍带 groupPath / relation / exportedAt（markdown-gen.ts:31-38）
 //   · 历史补齐：wiki-sync.ts:398 backfillWiki（autoBackfill 只在"目录不存在或为空"时触发）
 
 /** 落点图的一个节点 */
@@ -1428,17 +1429,13 @@ export const WIKI_NO_WRITE_ACTIONS: WikiActionLine[] = [
 /**
  * 写出来的文件长什么样。
  *
- * 字段与顺序必须与 `src/lib/markdown-gen.ts` 的 generateMarkdown 一致
- * （该文件 2026 批次 3 已移除 keywords 字段，示例里不得再出现）。
+ * 事件 #126 起：写回内容 = KB 正文原文，**不生成也不改动 frontmatter**（此前会在正文前拼
+ * groupPath/relation/exportedAt 三行，覆盖用户手写的头）。`ki export` 产物仍带该头部。
  */
 export const WIKI_FILE_SAMPLE = [
-  '---',
-  'groupPath: 部署运维',
-  'relation: 灰度发布流程',
-  'exportedAt: 2026-10-30T10:22:31.204Z',
-  '---',
+  '# 灰度发布流程',
   '',
-  'AI 写入的正文原样落在这里；YAML 头由程序生成，用于回溯 Group 与 Relation。',
+  'AI 写入的正文原样落在这里；文件内容与 KB 正文逐字一致，程序不追加任何头部。',
 ].join('\n');
 
 /** 落点规则（与 wiki-sync.ts 的拼路径逻辑同形） */
@@ -1453,14 +1450,14 @@ export function wikiBackfillCommand(scope: string, force = false): string {
  * 「历史关系怎么办」的四条说明。
  *
  * 前两条讲自动补齐的**边界**（目录非空就不补）—— 这是"配了但历史文档没出现"的头号原因；
- * 后两条讲手动补齐的幂等语义（缺省跳过已存在、不刷 exportedAt，git 不会全量脏 diff）。
+ * 后两条讲手动补齐的幂等语义（缺省跳过已存在、不覆盖用户文件）。
  */
 export function wikiBackfillNotes(scope: string): WikiActionLine[] {
   return [
     { text: '目标目录不存在或为空时，写第一条前会自动全量补齐历史关系（wikiSync.autoBackfill，默认开）。' },
     { text: '目录里已经有文件则不会自动补齐 —— 这是「配了但历史文档没出现」最常见的原因。' },
-    { text: '手动补齐（缺省跳过已存在文件、不刷新 exportedAt）：', code: wikiBackfillCommand(scope) },
-    { text: '要刷新已存在文件的时间戳，全量覆盖：', code: wikiBackfillCommand(scope, true) },
+    { text: '手动补齐（缺省跳过已存在文件、不覆盖手工维护的内容）：', code: wikiBackfillCommand(scope) },
+    { text: '要以 KB 正文覆盖已存在文件，全量覆盖：', code: wikiBackfillCommand(scope, true) },
   ];
 }
 

@@ -482,7 +482,7 @@ node bin/ki.mjs --config /tmp/ki-e2e-test/.ki/config.json \
 - [ ] 返回中 `wikiSynced: true`
 - [ ] `wikiFile` 路径非空
 - [ ] `/tmp/ki-e2e-test/wiki-output/TestWiki/部署指南/Helm Charts.md` 文件已生成
-- [ ] 文件包含 YAML frontmatter（group、relation、keywords）
+- [ ] 文件内容与 KB 正文逐字一致，**不含** ki 生成的 YAML frontmatter
 - [ ] 文件包含正文内容
 
 ### 8.4 路径注入防护
@@ -589,8 +589,8 @@ find /tmp/ki-e2e-test/wiki-output -name "*.md" | sort
 - [ ] 关键词已正确合并到各 Group 的 keywords 中
 - [ ] local KB `我的项目/后端/index.json` 包含 "用户注册接口" 和 "数据库设计" 两个 key
 - [ ] Wiki 目录下生成 3 个 .md 文件，路径分别为 `我的项目/后端/用户注册接口.md` 等
-- [ ] Wiki 文件包含 YAML frontmatter（group、relation、keywords）
-- [ ] Wiki 文件正文为模块信息原文
+- [ ] Wiki 文件**不含** ki 生成的 YAML frontmatter
+- [ ] Wiki 文件正文为模块信息原文（逐字一致）
 
 #### 8.5.2 子场景 B：不创建根节点，直接 sync-relation（自动补建）
 
@@ -715,7 +715,7 @@ node bin/ki.mjs --config /tmp/ki-e2e-test/.ki/config.json \
 - [ ] `stats.exported` 等于 total（local KB 中有内容的条目）
 - [ ] `/tmp/ki-e2e-export/` 下生成 Markdown 文件
 - [ ] 目录结构与 Group 树一致
-- [ ] 每个文件包含 YAML frontmatter（group、relation、keywords、exportedAt）
+- [ ] 每个文件包含 YAML frontmatter（groupPath、relation、exportedAt）
 - [ ] 正文为 local KB 中的原文内容
 
 ### 10.2 检查导出文件格式
@@ -726,9 +726,10 @@ head -20 "/tmp/ki-e2e-export/TestWiki/API 参考/用户认证.md"
 ```
 
 **验证要点**：
-- [ ] frontmatter 含 `group`、`relation`、`keywords`、`exportedAt`
-- [ ] keywords 为 YAML 数组格式
+- [ ] frontmatter 含 `groupPath`、`relation`、`exportedAt`
 - [ ] 正文与 mock-wiki 原文一致
+
+> 注：导出是 ki 新建产物，仍保留 frontmatter；**wiki 回写**（导入回写 / sync_relation / 编辑发布）已不带任何头部，见 8.3 与 8.5.1 的断言。
 
 ---
 
@@ -832,7 +833,7 @@ rm -rf /tmp/ki-e2e-test/wiki-output
 | memoryId 回填 | `.relations/<groupPath>/cache.json` | hot_relations 含 memoryId（直导真实 docId） |
 | local KB 存在 | kb/{scope}/**/index.json | 每个 Group 有 index.json |
 | local KB 内容 | kb/{scope}/**/index.json | 内容为原始 Markdown |
-| Wiki 写回文件 | wikiSync.dir | frontmatter 格式正确 |
+| Wiki 写回文件 | wikiSync.dir | 内容与 KB 正文逐字一致（无 ki 生成的 frontmatter） |
 | 自动补建节点 | group-index.json | 无前置操作时 sync-relation 自动创建 Group 路径 |
 | 纯 sync 无 source | group-index.json | sync-relation 创建的 scope 无 source 块 |
 

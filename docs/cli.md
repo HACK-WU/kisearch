@@ -1422,7 +1422,7 @@ stdio 模式无需任何参数，启动后通过 JSON-RPC 协议与 AI Agent 通
 
 #### `ki_edit_relation`
 
-适合修改已有**大 Relation**；短文档直接用 `ki_sync_relation` 提交完整正文更简单。草稿与正式 KB、Wiki、dense 向量和 FTS-only 全文索引隔离；只有 `finish` 才对最终正文建索引并清理旧 ID。行号从 1 开始，`end_line` 包含在修改范围内，Wiki 文件额外的 frontmatter 不计入行号。
+适合修改已有**大 Relation**；短文档直接用 `ki_sync_relation` 提交完整正文更简单。草稿与正式 KB、Wiki、dense 向量和 FTS-only 全文索引隔离；只有 `finish` 才对最终正文建索引并清理旧 ID。行号从 1 开始，`end_line` 包含在修改范围内。wiki 写回时以该正文整文件覆盖回写目标，不生成也不改动任何 frontmatter。
 
 1. 调用 `ki_get_module_info` 取得正式正文和 `revision`。
 2. 首次 `edit` 传 `scope`、精确 `group`、`relation`、`expected_revision` 与非空 `edits`；返回 `editId` 和草稿 `revision`。每项修改包含 `start_line`、`end_line`、`new_text`，同批区域必须互不重叠，均按本次调用前的同一草稿行号定位。`new_text` 为空字符串表示删除该行区间。

@@ -11,8 +11,9 @@
  *
  * ★ 为什么源文件先搬：它是唯一的**仓库外副作用**，放最前面失败时 ki 侧零改动、
  *   无需回滚；而写库失败时把它搬回去即可。
- * ★ 为什么要 `skipWikiWriteback`：`writeBackToWiki` 会用 `generateMarkdown` 重新生成
- *   内容（补 front-matter / 标题），与「文件原样搬家」的语义不符。
+ * ★ 为什么仍要 `skipWikiWriteback`：写回会以 KB 正文整文件覆盖 wiki 回写目标，
+ *   而移动的语义是「文件原样搬家」——多写一次既无必要，也会把目标文件的时间戳/权限
+ *   一并刷掉。留空则走写回链路，行为与「只搬文件」不符。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -270,7 +271,7 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
     vector: indexMode === 'dense',
     ...(tags.length > 0 ? { tags: tags.join(',') } : {}),
     ...(sourcePath ? { sourcePath } : {}),
-    // 文件已由上面 rename 到位；这里不能再让 generateMarkdown 重写一遍
+    // 文件已由上面 rename 到位；这里不能再让写回链路用 KB 正文覆盖一遍
     skipWikiWriteback: true,
     // 目标是根目录时显式传了保留键，需放行（且不打 groupSource 兜底标记）
     ...(isRootGroup(targetGroup) ? { allowRootGroup: true } : {}),

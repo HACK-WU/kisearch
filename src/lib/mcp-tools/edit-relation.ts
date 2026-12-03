@@ -23,7 +23,7 @@ export function registerEditRelationTool(server: McpServer): void {
     'ki_edit_relation',
     '局部修改已有的大 Relation：edit 可多轮、每轮同时修改多个不重叠行区间（行号从 1 开始且包含 end_line，以当前草稿版本为准）；view 查看草稿/发布状态；finish 提交终稿并一次性更新向量/全文索引、清理旧索引；cancel 放弃尚未开始发布的草稿。'
     + '注意：finish 是异步的——返回 queued 后必须用 view 轮询到 published/failed（超时重试请沿用同一 request_id；view 的 published=true 表示正文已生效，finish 此时只做旧索引清理）。'
-    + 'finish 会用草稿正文覆盖写回该 Relation 的源文件（若该 Group 配置了 wikiSync，会重写其 frontmatter 与正文，目标目录为空时还会自动补齐历史关系）。'
+    + 'finish 会用草稿正文覆盖写回该 Relation 的源文件（若该 Group 配置了 wikiSync，会以该正文整文件覆盖 wiki 回写目标，不生成也不改动任何 frontmatter；目标目录为空时还会自动补齐历史关系）。'
     + '小 Relation 建议直接用 ki_sync_relation 提交完整正文，更简单高效。'
     + '成功时结果里带 url（该文档在 Web 端的地址），请原样告知用户；cancel 不返回链接。',
     {

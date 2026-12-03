@@ -11,6 +11,11 @@
  *
  * 写回路径计算（rootName 概念已移除，group 即完整相对路径）：
  *   {wikiSync.sourceDir}/{group}/{relation}.md
+ *
+ * ★ 写回内容 = KB 正文**原文**（事件 #126）：不再生成任何 YAML frontmatter，也不剥离
+ *   源文件自带的 frontmatter。此前回写会把 groupPath/relation/exportedAt 三行拼在正文前，
+ *   而全仓没有任何代码读回它们；副作用却是覆盖用户手写的 frontmatter、或在未剥离的路径上
+ *   产生双 YAML 块。`ki export` 属新建产物、不覆盖用户文件，仍保留头部（见 markdown-gen.ts）。
  */
 
 import fs from 'fs';
@@ -18,7 +23,6 @@ import path from 'path';
 import { getRelationsCachePath, getLocalKbDir, getKbDir } from './scope.js';
 import { readAllGroupCaches, hasShardedLayout, getRelationsManifestPath } from './group-cache.js';
 import { loadConfig, getScopeWikiSync } from './config.js';
-import { generateMarkdown } from './markdown-gen.js';
 import { groupToRelDir, isSafeGroupPath } from './import-path.js';
 
 // ─── 类型 ───
@@ -147,16 +151,6 @@ export interface WikiImportWritebackResult {
 
 const MAX_WRITEBACK_FAILED_DETAIL = 100;
 
-/** 去掉源文件自带的 frontmatter，避免与 generateMarkdown 生成的头形成双 YAML 块 */
-function stripLeadingFrontmatter(content: string): string {
-  if (!content.startsWith('---')) return content;
-  const end = content.indexOf('\n---', 3);
-  if (end === -1) return content;
-  const after = content.slice(end + 4);
-  if (after !== '' && !/^[\r\n]/.test(after)) return content;
-  return after.replace(/^\r?\n/, '');
-}
-
 /**
  * 导入成功后将文档按 wiki 格式写回 `wikiSync.sourceDir`。
  *
@@ -183,7 +177,6 @@ export function writeImportedDocsToWiki(
   }
 
   const result: WikiImportWritebackResult = { targetDir, written: 0, skipped: 0, failed: [] };
-  const exportedAt = new Date().toISOString();
   for (const item of items) {
     if (!isSafeGroupPath(item.group) || isUnsafeRelationName(item.relation)) {
       result.skipped++;
@@ -209,11 +202,8 @@ export function writeImportedDocsToWiki(
     }
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(
-        dest,
-        generateMarkdown(item.group, item.relation, stripLeadingFrontmatter(item.content), exportedAt),
-        'utf-8',
-      );
+      // 写回内容 = KB 正文原文：不生成头部、不剥离用户头（事件 #126）
+      fs.writeFileSync(dest, item.content, 'utf-8');
       result.written++;
     } catch (err) {
       result.failed.push({ group: item.group, relation: item.relation, reason: (err as Error).message });
@@ -308,14 +298,8 @@ function writeBackToWikiInner(
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
 
-    // 生成 Markdown 并写入
-    const markdown = generateMarkdown(
-      group,
-      relation,
-      moduleInfo,
-      new Date().toISOString()
-    );
-    fs.writeFileSync(filePath, markdown, 'utf-8');
+    // 写回内容 = KB 正文原文（事件 #126）：直接写 moduleInfo，不生成 frontmatter、不剥离、不拆块
+    fs.writeFileSync(filePath, moduleInfo, 'utf-8');
 
     return { synced: true, file: filePath };
   } catch (err) {
@@ -356,9 +340,8 @@ function readLocalKbIndex(scope: string, groupPath: string): Record<string, unkn
  * relations-cache 全部 group（平铺完整路径键），从 local KB 取每条
  * relation 的内容，逐条复用 writeBackToWiki 落盘。
  *
- * 幂等语义：缺省跳过已存在文件（只补缺、不刷新——exportedAt 时间戳
- * 不会变动，避免 git 管理的 wiki 目录产生脏 diff）；opts.force=true
- * 时全量覆盖写（刷新 exportedAt）。
+ * 幂等语义：缺省跳过已存在文件（只补缺、不刷新——不重写用户文件，避免
+ * 覆盖手工维护的内容）；opts.force=true 时全量覆盖写（以 KB 正文覆盖目标文件）。
  *
  * 前置（fail-loud）：
  *   - wikiSync.enabled 显式 false → 拒绝（与单条写回同一门禁）
@@ -435,8 +418,7 @@ export function backfillWiki(scope: string, opts: { force?: boolean } = {}): Wik
         continue;
       }
 
-      // 幂等（Q1）：缺省跳过已存在文件——generateMarkdown 的 exportedAt 为当前时间，
-      // 无脑覆盖会刷新全部已存在文件（git 管理的 wiki 目录每次执行产生全量脏 diff）。
+      // 幂等（Q1）：缺省跳过已存在文件——只补缺不覆盖，避免重写用户手工维护的内容。
       // 路径构造与 writeBackToWiki 一致（同规则同步维护）。
       if (!opts.force) {
         const destPath = groupPath

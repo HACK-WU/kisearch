@@ -699,15 +699,15 @@ describe('Wiki 回写（本页核心区）', () => {
     assert.ok(notes.some((n) => n.text.includes('不会自动补齐')), '必须写清自动补齐的边界');
     const codes = notes.map((n) => n.code).filter(Boolean);
     assert.deepEqual(codes, [wikiBackfillCommand('monitor'), wikiBackfillCommand('monitor', true)]);
-    assert.ok(notes.some((n) => n.text.includes('exportedAt')), '要说明不刷时间戳（git 脏 diff）');
+    assert.ok(notes.some((n) => n.text.includes('不覆盖')), '要说明缺省不覆盖手工维护的内容');
   });
 
-  it('文件示例与 markdown-gen 一致：字段齐全，且无已移除的 keywords', () => {
+  it('文件示例与写回行为一致：内容为正文原文，不含程序生成的 frontmatter', () => {
     const lines = WIKI_FILE_SAMPLE.split('\n');
-    assert.equal(lines[0], '---');
-    assert.ok(lines.includes('groupPath: 部署运维'));
-    assert.ok(lines.includes('relation: 灰度发布流程'));
-    assert.ok(lines.some((l) => l.startsWith('exportedAt: ')));
+    assert.equal(lines[0], '# 灰度发布流程', '首行应是正文标题，不是 ---');
+    assert.equal(WIKI_FILE_SAMPLE.includes('---'), false, '事件 #126：不得再展示 YAML 头');
+    assert.equal(WIKI_FILE_SAMPLE.includes('groupPath:'), false, '事件 #126：不得展示 groupPath 头');
+    assert.equal(WIKI_FILE_SAMPLE.includes('exportedAt:'), false, '事件 #126：不得展示 exportedAt 头');
     assert.equal(WIKI_FILE_SAMPLE.includes('keywords'), false, 'markdown-gen 已移除 keywords');
   });
 

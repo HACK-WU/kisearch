@@ -127,7 +127,7 @@ describe('B. backfillWiki 历史补齐', () => {
     assert.equal(fs.existsSync(path.join(wikiDir, 'docs', 'unsafe')), false); // 无穿越产物
   });
 
-  it('幂等：重复执行已存在文件跳过（内容不变，exportedAt 不刷新）', () => {
+  it('幂等：重复执行已存在文件跳过（内容不变）', () => {
     const target = path.join(wikiDir, 'docs', 'api-design.md');
     const before = fs.readFileSync(target, 'utf-8');
     const r = backfillWiki(scope);
@@ -137,14 +137,16 @@ describe('B. backfillWiki 历史补齐', () => {
     assert.equal(fs.readFileSync(target, 'utf-8'), before); // 内容零变化
   });
 
-  it('force=true：覆盖已存在文件（exportedAt 刷新）', () => {
+  it('force=true：以 KB 正文覆盖已存在文件', () => {
     const target = path.join(wikiDir, 'docs', 'api-design.md');
-    const before = fs.readFileSync(target, 'utf-8');
+    const original = fs.readFileSync(target, 'utf-8');
+    // 去掉 frontmatter 后文件内容不再随时间变化，改用手工污染内容来证明"确实重写过"
+    fs.writeFileSync(target, '手工改坏的内容\n', 'utf-8');
     const r = backfillWiki(scope, { force: true });
     assert.equal(r.ok, true);
     assert.equal(r.stats.written, 2);
     assert.equal(r.stats.existed, 0);
-    assert.notEqual(fs.readFileSync(target, 'utf-8'), before); // 时间戳已刷新
+    assert.equal(fs.readFileSync(target, 'utf-8'), original, 'force 应以 KB 正文复原文件');
   });
 
   it('只认 wikiSync.sourceDir（清掉 source 块后表现不变）', () => {

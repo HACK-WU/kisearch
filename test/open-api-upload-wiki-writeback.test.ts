@@ -118,8 +118,9 @@ describe('A. 对外上传接口：导入完成后写回 wiki', () => {
     const dest = path.join(wikiDir, '上传组', 'uploaded.md');
     assert.equal(fs.existsSync(dest), true, '导入完成后 wiki 目录应出现同名文档');
     const text = fs.readFileSync(dest, 'utf-8');
-    assert.match(text, /^---\ngroupPath: 上传组\nrelation: uploaded\nexportedAt: /);
-    assert.ok(text.includes('对外上传的文档'), '写回内容应是导入的正文');
+    // 事件 #126：写回内容 = 上传文档正文原文，不注入 frontmatter
+    assert.equal(text, '# 对外上传的文档\n\n正文内容。\n', '写回文件应与上传正文逐字一致');
+    assert.equal(text.startsWith('---'), false, '不得注入 ki 生成的 frontmatter');
   });
 
   it('GET /open/v1/import/status → result.wikiWriteback 给出计数（不含 targetDir）', async () => {
