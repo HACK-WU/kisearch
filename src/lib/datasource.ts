@@ -1767,6 +1767,29 @@ async function importAndPersist(args: {
   const warnings = [...(git?.warnings ?? []), ...chunkParams.warnings];
   const missing = result.retryFilter?.missing?.length ?? 0;
   if (missing > 0) warnings.push(warning('GIT_CHANGESET_MISSING_PATHS', `有 ${missing} 个变更文件在扫描前已不存在，已跳过`));
+  /**
+   * 附件未入库（2026-12-03）：正文引用的本地图片没有被复制进库——最常见是源目录里没有
+   * 该文件（导出快照带引用不带图），也包括超限 / 越界 / 后缀不在白名单。
+   *
+   * 为什么单独成一条告警而不是并进 failures：文档本体已正常入库，同步**确实成功**；
+   * 缺图属降级（前端渲染成占位块）。此前这些原因只进 daemon 日志，页面因此显示
+   * 「同步成功」而用户看到的全是「图片无法显示」（monitor-memory 事件）。
+   *
+   * ★ 不得据此把 state 改成 failed / partial —— 那会让水位不推进并触发反复重试。
+   */
+  if (result.assetsMissing > 0) {
+    /**
+     * 文案口径必须自洽：`assetsMissing` 是**去重后的图片数**，`assetWarnings` 是**逐条引用**
+     * 且已按 MAX_ASSET_WARNINGS 截断。两者数字本来就不相等，不能并列成「N 个…等 M 条」
+     * （会出现「120 个…等 50 条」这种自相矛盾）。这里分两句写，各说各的口径。
+     */
+    const sample = result.assetWarnings.slice(0, 3).join('；');
+    const more = result.assetWarnings.length > 3 ? ` 等 ${result.assetWarnings.length} 条引用记录` : '';
+    warnings.push(warning(
+      'ASSET_MISSING',
+      `有 ${result.assetsMissing} 张图片未入库（文档已正常导入，正文图片会显示占位）：${sample}${more}`,
+    ));
+  }
 
   const gitState = git
     ? buildGitState({

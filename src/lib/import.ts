@@ -189,6 +189,13 @@ export const MAX_CREATED_DETAIL = 500;
  */
 export const MAX_MODIFIED_DETAIL = 500;
 
+/**
+ * 附件收集告警的条数上限（超出截断，完整条数看 {@link ImportResult.assetsMissing}）。
+ * 一次整目录同步可产生上千条（每个 md 的每张缺图各一条），全塞进同步快照会撑爆
+ * `datasource.json`，聚合到这一量级已足够定位问题。
+ */
+export const MAX_ASSET_WARNINGS = 50;
+
 /** 一条「本次新建」的文档（= 知识库此前没有这个 relation） */
 export interface ImportCreatedItem {
   /** 落点组（知识库侧路径） */
@@ -318,6 +325,23 @@ export interface ImportResult {
   wikiWriteback?: WikiImportWritebackResult;
   /** 分类应用汇总（仅上传通道且显式传了分类时出现） */
   lifecycle?: ImportLifecycleSummary;
+  /**
+   * 附件收集告警（2026-12-03）：正文引用了本地图片、但源目录里没有该文件（或超限 / 越界 /
+   * 后缀不在白名单等）而未复制进库时的原因明细。
+   *
+   * **为什么必须回传而不是只打日志**：附件缺失不会让文档不可用（正文照常入库），因此
+   * 导入结果仍是成功；此前这些原因只进 `logWarn`，数据源同步因此显示「成功」而页面图片
+   * 全是占位块，用户无从得知（monitor-memory 事件）。
+   *
+   * 空数组表示「没有告警」，而非「不适用」——**所有 `ok: true` 返回点都必须填**，
+   * 否则消费方拿到的形状不一致（`lastSync` 里该字段缺失与本批无告警无法区分）。
+   */
+  assetWarnings: string[];
+  /**
+   * 本次因附件收集失败而**未入库**的引用数（完整计数，不受
+   * {@link MAX_ASSET_WARNINGS} 截断影响）。与 `stats.assets`（成功复制数）互补。
+   */
+  assetsMissing: number;
 }
 
 export interface HandleDirectImportArgs {
@@ -534,6 +558,14 @@ export interface AssetCollectResult {
   copied: string[];
   /** 未复制原因（导入汇总告警用；外链/绝对路径不在此列，属不支持形态由前端占位提示） */
   warnings: string[];
+  /**
+   * 未复制的附件引用（相对 assets 目录的 posix 路径，按首次出现去重）。
+   *
+   * 与 {@link warnings} 一一对应但**已剔除重复**：同一篇 md 里同一张图引用两次只记一次。
+   * 调用方据此跨文档去重计数（同一张图被多篇 md 引用时，用户关心的是「几张图没下来」，
+   * 而不是「几条引用失败」）。`copied` 侧同口径（按落盘路径去重）。
+   */
+  missing: string[];
 }
 
 /**
@@ -555,6 +587,7 @@ export function collectAndCopyAssets(opts: {
 }): AssetCollectResult {
   const copied: string[] = [];
   const warnings: string[] = [];
+  const missing: string[] = [];
   const seen = new Set<string>();
   const srcRoot = path.resolve(opts.sourceDir);
   const dstRoot = path.resolve(opts.assetsDir);
@@ -568,10 +601,12 @@ export function collectAndCopyAssets(opts: {
     const abs = path.resolve(opts.mdDir, decoded);
     if (abs !== srcRoot && !abs.startsWith(srcRoot + path.sep)) {
       warnings.push(`附件引用超出源目录已跳过（${rel}）：${opts.mdLabel}`);
+      missing.push(rel);
       continue;
     }
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
       warnings.push(`附件引用未命中源目录文件已跳过（${rel}）：${opts.mdLabel}`);
+      missing.push(rel);
       continue;
     }
     // 符号链接复检：stat/copyFileSync 跟随软链 → 源目录内后缀伪装的软链可越界读宿主机文件。
@@ -581,25 +616,30 @@ export function collectAndCopyAssets(opts: {
       realAbs = fs.realpathSync(abs);
     } catch {
       warnings.push(`附件读取失败已跳过（${rel}）：${opts.mdLabel}`);
+      missing.push(rel);
       continue;
     }
     if (realAbs !== srcRoot && !realAbs.startsWith(srcRoot + path.sep)) {
       warnings.push(`附件符号链接指向源目录外已跳过（${rel}）：${opts.mdLabel}`);
+      missing.push(rel);
       continue;
     }
     const ext = path.extname(abs).toLowerCase();
     if (!ASSET_EXTENSIONS.includes(ext)) {
       warnings.push(`附件后缀不在白名单已跳过（${rel}，白名单：${ASSET_EXTENSIONS.join(', ')}）：${opts.mdLabel}`);
+      missing.push(rel);
       continue;
     }
     const size = fs.statSync(abs).size;
     if (size > opts.maxAssetBytes) {
       warnings.push(`附件过大已跳过（${size} bytes > ${opts.maxAssetBytes}）：${rel}（${opts.mdLabel}）`);
+      missing.push(rel);
       continue;
     }
     const dst = path.resolve(dstRoot, rel);
     if (!dst.startsWith(dstRoot + path.sep)) {
       warnings.push(`附件目标路径越界已跳过（${rel}）：${opts.mdLabel}`);
+      missing.push(rel);
       continue;
     }
     fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -624,7 +664,7 @@ export function collectAndCopyAssets(opts: {
     }
     copied.push(rel);
   }
-  return { copied, warnings };
+  return { copied, warnings, missing };
 }
 
 /**
@@ -1076,6 +1116,15 @@ async function handleDirectImportUnlocked(
   const plannedRelations = new Map<string, Relation[]>();
   /** 附件收集告警（未命中/超限/越界等，循环后汇总）与已落盘的唯一附件集合（REQ-20260904-001） */
   const assetWarnings: string[] = [];
+  /**
+   * 附件告警的**完整计数**（不受 {@link MAX_ASSET_WARNINGS} 截断影响）。
+   * `assetWarnings` 会按上限截断，计数不能跟着截断——消费方要能说清「一共缺多少张」。
+   *
+   * 口径与 {@link assetCopied} 对称：**按「group::图片路径」去重**后计数。
+   * 不去重会虚报——同一张图常被同组的 00-能力大纲 / 06-最终文档 同时引用
+   *（monitor-memory 实测：25 条引用只对应 20 张不同的图），用户会以为丢了 25 张。
+   */
+  const assetsMissingKeys = new Set<string>();
   /** 用 Set 去重：同一附件被多篇 md 引用时仅计一次（复制为同名覆盖，计数语义 = 落盘文件数） */
   const assetCopied = new Set<string>();
   // R2（REQ-20261009-001）：只重试未完成子集——名单外的文件本轮完全不处理（不读原文、
@@ -1347,7 +1396,21 @@ async function handleDirectImportUnlocked(
         maxAssetBytes,
       });
       for (const copiedRel of assetResult.copied) assetCopied.add(`${groupPath}::${copiedRel}`);
-      assetWarnings.push(...assetResult.warnings);
+      /**
+       * 未入库计数：与 `assetCopied` 同口径——按 `group::图片路径` 去重后再累加。
+       * 不去重会把「同一张图被同组两篇 md 引用」算成两张（monitor-memory 实测 25 条引用
+       * 只有 20 张不同的图），用户会以为丢的比实际更多。
+       * 告警明细仍逐条保留（每条都指明是哪篇 md 的哪个引用），便于定位。
+       */
+      for (const missingRel of assetResult.missing) assetsMissingKeys.add(`${groupPath}::${missingRel}`);
+      /**
+       * 明细带 `groupPath/` 前缀：`AssetCollectResult.warnings` 内的 `mdLabel` 是**相对本条
+       * mapping 的 subdir** 的路径，不含落点 group。多映射数据源里两条 mapping 若结构同构
+       *（md 相对路径与缺失图完全相同），两条告警文案会逐字相同，被数据源的 `pushWarning`
+       * 按 code+message 去重合并 → 计数静默缩水。带上 group 前缀后天然可区分，
+       * 同时也让用户直接看出是哪个 group 缺图。
+       */
+      assetWarnings.push(...assetResult.warnings.map((text) => `${groupPath}｜${text}`));
     }
     /**
      * 内容未变判定（REQ-20261120-001 扩展）。
@@ -1490,6 +1553,9 @@ async function handleDirectImportUnlocked(
       ...(prune ? { prune } : {}),
       groups: [],
       source: { dir: sourceDir, chunkSize, chunkOverlap },
+      // 该分支在循环内已逐文件收集过附件告警（若无告警则为空数组，形状仍一致）
+      assetWarnings: assetWarnings.slice(0, MAX_ASSET_WARNINGS),
+      assetsMissing: assetsMissingKeys.size,
     };
   }
   if (fileRecords.length === 0) {
@@ -1542,6 +1608,9 @@ async function handleDirectImportUnlocked(
         ...(prune ? { prune } : {}),
         groups: [],
         source: { dir: sourceDir, chunkSize, chunkOverlap },
+        // 全部文件被跳过时循环仍执行过附件收集，告警要如实回传（空数组也填，形状一致）
+        assetWarnings: assetWarnings.slice(0, MAX_ASSET_WARNINGS),
+        assetsMissing: assetsMissingKeys.size,
       };
     }
     // 分类锁定是**可判别的**失败：文案要点明"为什么没导进去"及出路，
@@ -2286,6 +2355,10 @@ async function handleDirectImportUnlocked(
     /** S-02：只报告"是否入队"，不等整理完成 */
     indexMaintenance: { scheduled: indexMaintenance.accepted, merged: indexMaintenance.merged },
     ...(wikiWriteback ? { wikiWriteback } : {}),
+    // 附件告警（2026-12-03）：正文引用了本地图片但源目录无此文件时，复制被跳过。
+    // 必须回传——数据源同步靠它把「图没进库」显示成告警，而不是静默成功。
+    assetWarnings: assetWarnings.slice(0, MAX_ASSET_WARNINGS),
+    assetsMissing: assetsMissingKeys.size,
     // 分类汇总（2026-11-16）：只在显式传了分类时出现，未传时既有消费方零影响
     ...(lifecycleRequested && lifecycleRequestedKind
       ? {

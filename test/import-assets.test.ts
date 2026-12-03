@@ -287,3 +287,95 @@ describe('GET /api/asset', () => {
     assert.match(res.headers.get('content-type') ?? '', /image\/png/);
   });
 });
+
+// ─── 附件告警回传（2026-12-03，monitor-memory 缺图事件）─────────────────
+// 缺图不影响导入成功，但必须让调用方看见——否则数据源同步会显示「成功」而页面全是占位块。
+describe('ImportResult.assetWarnings（附件告警回传）', () => {
+  let warnScope = '';
+  let warnGroup = '';
+
+  before(() => {
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
+    warnScope = `asset-warn-${stamp}`;
+    warnGroup = 'teach';
+    process.env.KI_SCOPE = warnScope;
+    ensureScopeDir(warnScope);
+  });
+
+  it('源目录缺图 → assetWarnings 非空、assetsMissing 计入、文案带缺失路径', async () => {
+    const { handleDirectImport } = await import('../src/lib/import.js');
+    // 只写 md，不写它引用的 svg —— 正是 monitor-memory/teach 的形态（导出快照带引用不带图）
+    const srcDir = fs.mkdtempSync(path.join(tmpHome, 'src-missing-'));
+    fs.writeFileSync(
+      path.join(srcDir, 'doc.md'),
+      '# 标题\n\n![一封长信与一叠卡片的对照](./assets/intuition-overview.svg)\n',
+      'utf8',
+    );
+
+    const res = await handleDirectImport({
+      scope: warnScope,
+      sourceDir: srcDir,
+      group: warnGroup,
+      vector: false,
+    });
+
+    assert.equal(res.ok, true, '缺图不得让导入失败——文档本体可用');
+    assert.equal(res.assetsMissing, 1, '应统计到 1 个未入库的引用');
+    assert.equal(res.assetWarnings.length, 1);
+    assert.match(res.assetWarnings[0]!, /intuition-overview\.svg/, '文案必须带具体路径，否则用户无从排查');
+    assert.match(res.assetWarnings[0]!, /未命中源目录文件/, '应说明是「源目录里没有这个文件」');
+    // 带 group 前缀：多映射数据源里两条 mapping 可能产出逐字相同的文案，
+    // 不带前缀会被 pushWarning 按 code+message 去重合并 → 计数静默缩水
+    assert.ok(res.assetWarnings[0]!.startsWith(`${warnGroup}｜`), '明细须以「落点 group｜」开头，避免跨 mapping 撞车');
+
+    fs.rmSync(srcDir, { recursive: true, force: true });
+  });
+
+  it('图片存在时无告警（空数组，形状一致）', async () => {
+    const { handleDirectImport } = await import('../src/lib/import.js');
+    const srcDir = fs.mkdtempSync(path.join(tmpHome, 'src-ok-'));
+    fs.mkdirSync(path.join(srcDir, 'images'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'images', 'ok.png'), makePng());
+    fs.writeFileSync(path.join(srcDir, 'doc.md'), '# 标题\n\n![图](images/ok.png)\n', 'utf8');
+
+    const res = await handleDirectImport({
+      scope: warnScope,
+      sourceDir: srcDir,
+      group: `ok-${Date.now()}`,
+      vector: false,
+    });
+
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.assetWarnings, [], '无告警时必须是空数组，不能是 undefined');
+    assert.equal(res.assetsMissing, 0);
+
+    fs.rmSync(srcDir, { recursive: true, force: true });
+  });
+});
+
+// ─── 计数口径：去重与截断不得自相矛盾（2026-12-03 审查发现）─────────────
+describe('Missing 去重口径（同一张图被多篇 md 引用只计一次）', () => {
+  it('两篇 md 引用同一张缺失图 → assetsMissing 为 1，而非 2', async () => {
+    const { handleDirectImport } = await import('../src/lib/import.js');
+    const srcDir = fs.mkdtempSync(path.join(tmpHome, 'src-dup-'));
+    // monitor-memory 实测形态：同组 00-能力大纲 / 06-最终文档 各引用一次同一张图
+    fs.writeFileSync(path.join(srcDir, 'a.md'), '# A\n\n![图](./assets/shared.svg)\n', 'utf8');
+    fs.writeFileSync(path.join(srcDir, 'b.md'), '# B\n\n![图](./assets/shared.svg)\n', 'utf8');
+
+    // 独立 scope：上一个 describe 的 warnScope 在其块作用域内，这里不可见
+    const dupScope = `asset-dup-${Date.now()}`;
+    ensureScopeDir(dupScope);
+    const res = await handleDirectImport({
+      scope: dupScope,
+      sourceDir: srcDir,
+      group: 'teach',
+      vector: false,
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.assetsMissing, 1, '同一张图被两篇引用只应算 1 张未入库');
+    assert.equal(res.assetWarnings.length, 2, '告警明细仍逐条保留（每篇一条，便于定位）');
+
+    fs.rmSync(srcDir, { recursive: true, force: true });
+  });
+});
