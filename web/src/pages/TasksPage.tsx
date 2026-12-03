@@ -12,12 +12,13 @@ import {
   type TaskLogState,
 } from '@/lib/taskDetailModel';
 import { TaskLogSection } from '@/components/TaskLogSection';
+import { TaskScopeFilter } from '@/components/TaskScopeFilter';
 import { buildTaskListRow } from '@/lib/taskListModel';
 import { formatRetention } from '@/lib/taskRetention';
 import {
-  DEFAULT_TASK_SORT, TASK_FILTERS, countTasks, nextTaskSort, queryTasks, shouldShowTaskPager,
-  taskFilterLabel,
-  type TaskFilter, type TaskSortKey, type TaskSortState,
+  buildTaskScopeOptions, DEFAULT_TASK_SORT, TASK_FILTERS, countTasks, nextTaskSort, queryTasks,
+  shouldShowTaskPager, taskFilterLabel,
+  type TaskFilter, type TaskScopeFilterValue, type TaskSortKey, type TaskSortState,
 } from '@/lib/taskQueryModel';
 import { ItemTree } from '@/components/TaskDetailParts';
 import { ReadOnlyPathTree } from '@/components/ReadOnlyPathTree';
@@ -606,8 +607,10 @@ function TaskActions({
 }
 
 export function TasksPage(): JSX.Element {
-  /** 筛选态：卡片即入口（全部 / 失败·未知 / 部分完成 / 进行中·排队） */
+  /** 筛选态：卡片即入口（全部 / 失败·未知 / 部分完成 / 进行中·排队 / 有更新） */
   const [filter, setFilter] = useState<TaskFilter>('all');
+  /** 知识库筛选（独立维度，与状态卡叠加；'' = 全部知识库）——列头下拉控制 */
+  const [scopeFilter, setScopeFilter] = useState<TaskScopeFilterValue>('');
   /** 排序：默认开始时间降序（最新在前），与表头箭头同一状态 */
   const [sort, setSort] = useState<TaskSortState>(DEFAULT_TASK_SORT);
   /** 搜索：支持知识库 / 任务 / 状态 / 错误 */
@@ -636,12 +639,17 @@ export function TasksPage(): JSX.Element {
     () => new Map(tasks.map((task) => [task.id, buildTaskListRow(task)])),
     [tasks],
   );
-  const visibleTasks = useMemo(() => queryTasks({
+  /**
+   * 查询入参抽成一份：状态卡 + 搜索 + 排序（**不含知识库**）。
+   * 知识库下拉的计数必须与「选中后实际剩几行」完全对得上，所以选项从这份基数里统计；
+   * 列表则在同一份基数上叠加知识库收窄——两处同源，不会出现「下拉写 22、点进去 18」。
+   */
+  const baseQuery = useMemo(() => ({
     tasks,
     filter,
     query: search,
     sort,
-    describe: (task) => {
+    describe: (task: TaskRecord) => {
       const row = rows.get(task.id);
       return {
         summary: row?.resultSummary ?? '',
@@ -651,6 +659,12 @@ export function TasksPage(): JSX.Element {
       };
     },
   }), [tasks, rows, filter, search, sort]);
+  const scopeBaseTasks = useMemo(() => queryTasks(baseQuery), [baseQuery]);
+  const scopeOptions = useMemo(() => buildTaskScopeOptions(scopeBaseTasks), [scopeBaseTasks]);
+  const visibleTasks = useMemo(
+    () => (scopeFilter ? queryTasks({ ...baseQuery, scopeFilter }) : scopeBaseTasks),
+    [baseQuery, scopeFilter, scopeBaseTasks],
+  );
   const pageCount = Math.max(1, Math.ceil(visibleTasks.length / pageSize));
   // 收敛帧不能直接读超界页码：下面的 effect 回写要到下一次渲染才生效，
   // 直接用 page 切片会渲染一帧「有表头无行」的空表（空态判据看的是 visibleTasks）
@@ -692,24 +706,29 @@ export function TasksPage(): JSX.Element {
   }, [selectedId, visibleTasks, pageSize]);
   /**
    * 卡片数字：与列表过滤同一判据（`taskQueryModel.countTasks`），避免「卡上写 3、点进去 2 条」。
-   * ★ `all` 必须走服务端 total：列表只加载最近 200 条，被截断时 `tasks.length` 会小于真实总数，
-   *   而页头写的也是 total —— 两处不一致会让用户以为任务丢了（分页条另有截断说明）。
+   * ★ 知识库维度一律参与计数（2026-12-03）：否则选了库以后卡片数字不动，点进去条数骤减。
+   * ★ `all` 在未选知识库时必须走服务端 total：列表只加载最近 200 条，被截断时 `tasks.length`
+   *   会小于真实总数，而页头写的也是 total —— 两处不一致会让用户以为任务丢了。
+   *   一旦选了知识库，total 不再适用（它是全量口径），回落到按当前窗口过滤后的实数，
+   *   与其它四张卡的算法一致；此时分页条另有「仅加载最近 N 条」说明。
    */
   const counts = useMemo(() => ({
-    all: query.data?.total ?? tasks.length,
-    failed: countTasks(tasks, 'failed'),
-    partial: countTasks(tasks, 'partial'),
-    running: countTasks(tasks, 'running'),
-  }), [tasks, query.data?.total]);
+    all: scopeFilter ? countTasks(tasks, 'all', scopeFilter) : (query.data?.total ?? tasks.length),
+    failed: countTasks(tasks, 'failed', scopeFilter),
+    partial: countTasks(tasks, 'partial', scopeFilter),
+    running: countTasks(tasks, 'running', scopeFilter),
+    updated: countTasks(tasks, 'updated', scopeFilter),
+  }), [tasks, query.data?.total, scopeFilter]);
   /**
    * 台账保留期文案：由 `/api/tasks` 的 `retainedForMs` 派生，前端**不硬编码**数字
    * （2026-11-02 保留期 1 小时 → 7 天，此前三处文案各自写死，全部变成谎话）。
    */
   const retention = formatRetention(query.data?.retainedForMs);
-  /** 是否有生效中的筛选 / 搜索：决定空态文案与「查看全部任务」入口 */
-  const filtering = filter !== 'all' || search.trim().length > 0;
+  /** 是否有生效中的筛选 / 搜索 / 知识库：决定空态文案与「查看全部任务」入口 */
+  const filtering = filter !== 'all' || scopeFilter !== '' || search.trim().length > 0;
   const clearFilters = (): void => {
     setFilter('all');
+    setScopeFilter('');
     setSearch('');
     setPage(1);
   };
@@ -720,6 +739,11 @@ export function TasksPage(): JSX.Element {
   /** 再点一次已选中的卡回到「全部」（少一个专门入口）；「全部」卡自身不弹回 */
   const pickFilter = (key: TaskFilter): void => {
     setFilter((prev) => (prev === key && key !== 'all' ? 'all' : key));
+    setPage(1);
+  };
+  /** 知识库下拉选择：'' = 全部知识库（回退项），不改状态卡 */
+  const pickScope = (next: string): void => {
+    setScopeFilter(next);
     setPage(1);
   };
   const sortArrow = (key: TaskSortKey): string => (
@@ -778,7 +802,9 @@ export function TasksPage(): JSX.Element {
           const active = filter === def.key;
           const tone = def.key === 'failed'
             ? ' ki-task-summary--failure'
-            : def.key === 'partial' ? ' ki-task-summary--partial' : '';
+            : def.key === 'partial'
+              ? ' ki-task-summary--partial'
+              : def.key === 'updated' ? ' ki-task-summary--updated' : '';
           return (
             <button
               type="button"
@@ -807,12 +833,30 @@ export function TasksPage(): JSX.Element {
             <span
               className="ki-task-toolbar__count"
               aria-live="polite"
-              title={search.trim() ? `搜索「${search.trim()}」· ${taskFilterLabel(filter)} · ${visibleTasks.length} 个` : undefined}
+              title={[
+                search.trim() ? `搜索「${search.trim()}」` : '',
+                taskFilterLabel(filter),
+                scopeFilter ? `知识库 ${scopeFilter}` : '',
+                `${visibleTasks.length} 个`,
+              ].filter(Boolean).join(' · ')}
             >
               {search.trim() ? `搜索「${search.trim()}」· ` : ''}
               {taskFilterLabel(filter)} · <b>{visibleTasks.length}</b> 个
+              {scopeFilter ? <span className="ki-task-toolbar__scope"> · 知识库 {scopeFilter}</span> : null}
             </span>
             <span className="ki-task-toolbar__spacer" />
+            {/* 窄屏（≤1199px）「知识库」整列被既有断点隐藏 ⇒ 列头入口随之消失。
+                这里补一个同款下拉，且只在窄屏显示（宽屏由列头承担，不重复占位）。
+                ★ 必须是 div：TaskScopeFilter 根节点是 div，包在 span 里属非法嵌套
+                  （浏览器虽能容错，但 React 会在 hydration / 校验时报错）。 */}
+            <div className="ki-task-scope-filter--narrow">
+              <TaskScopeFilter
+                options={scopeOptions}
+                value={scopeFilter}
+                totalCount={scopeBaseTasks.length}
+                onChange={pickScope}
+              />
+            </div>
             <label className="ki-task-search">
               <span className="ki-task-search__icon" aria-hidden="true">⌕</span>
               <input
@@ -834,11 +878,22 @@ export function TasksPage(): JSX.Element {
                 <h3>{filtering ? '当前筛选下没有任务' : '暂无任务'}</h3>
                 <p>
                   {filtering
-                    ? `筛选：${taskFilterLabel(filter)}${search.trim() ? ` · 关键词「${search.trim()}」` : ''}；共 ${tasks.length} 个任务在其它筛选条件下可见。`
+                    ? `筛选：${taskFilterLabel(filter)}${scopeFilter ? ` · 知识库「${scopeFilter}」` : ''}${search.trim() ? ` · 关键词「${search.trim()}」` : ''}；共 ${tasks.length} 个任务在其它筛选条件下可见。`
                     : 'CLI 或网页启动导入、向量重建后，任务会自动出现在这里。'}
                 </p>
                 {filtering ? (
                   <div className="ki-empty__actions">
+                    {/* 空态下表格不渲染 ⇒ 列头下拉入口消失。若此刻生效的只有知识库维度，
+                        单独给一条「清除知识库筛选」，否则用户只能点「查看全部任务」把状态卡一起丢掉。 */}
+                    {scopeFilter ? (
+                      <button
+                        type="button"
+                        className="ki-btn ki-btn--secondary ki-btn--small"
+                        onClick={() => pickScope('')}
+                      >
+                        清除知识库筛选（{scopeFilter}）
+                      </button>
+                    ) : null}
                     <button type="button" className="ki-btn ki-btn--secondary ki-btn--small" onClick={clearFilters}>
                       查看全部任务
                     </button>
@@ -853,7 +908,17 @@ export function TasksPage(): JSX.Element {
                 <tr className="ki-task-table__head">
                   <th scope="col">状态</th>
                   <th scope="col">任务</th>
-                  <th scope="col" className="ki-task-col--scope">知识库</th>
+                  <th scope="col" className="ki-task-col--scope">
+                    {/* 列头即筛选入口（2026-12-03）：下拉列出本次窗口内出现过的知识库 + 任务数。
+                        ★ 该列在 ≤1199px 由既有断点整列隐藏，窄屏没有这个入口 —— 搜索框仍支持按库名搜，
+                          故不额外做移动端变体（避免与列宽紧张的历史结构冲突）。 */}
+                    <TaskScopeFilter
+                      options={scopeOptions}
+                      value={scopeFilter}
+                      totalCount={scopeBaseTasks.length}
+                      onChange={pickScope}
+                    />
+                  </th>
                   <th scope="col" className="ki-task-col--source">来源</th>
                   <th scope="col" className="ki-task-col--operator">操作者</th>
                   <th scope="col" className="ki-task-col--result">结果摘要</th>

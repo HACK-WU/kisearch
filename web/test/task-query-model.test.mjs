@@ -2,7 +2,7 @@
  * 任务列表查询模型单测（2026-10-30）
  *
  * 锁住「卡片即筛选」之后的口径：
- *   - 4 个筛选态与卡片计数同判据（原「最近结束」已删）；
+ *   - 5 个筛选态与卡片计数同判据（原「最近结束」已删；2026-12-03 追加「有更新」）；
  *   - 搜索支持知识库 / 操作 / 来源 / 错误 / 摘要 / **状态关键词**；
  *   - 默认开始时间降序；点同列翻转、点新列回默认降序；
  *   - 持续时间排序：无耗时（运行中 / 排队中）固定排末尾，不随升降序翻转。
@@ -22,9 +22,11 @@ const vite = await createServer({
   logLevel: 'silent',
 });
 const {
-  TASK_FILTERS, DEFAULT_TASK_SORT, countTasks, matchesTaskFilter, matchesTaskSearch,
-  nextTaskSort, queryTasks, shouldShowTaskPager, sortTasks, taskDurationSeconds, taskFilterLabel,
+  TASK_FILTERS, DEFAULT_TASK_SORT, buildTaskScopeOptions, countTasks, filterTaskScopeRows,
+  matchesTaskFilter, matchesTaskScope, matchesTaskSearch, nextTaskSort, queryTasks,
+  shouldShowTaskPager, sortTasks, taskDurationSeconds, taskFilterLabel,
 } = await vite.ssrLoadModule('/src/lib/taskQueryModel.ts');
+const { taskHasUpdates } = await vite.ssrLoadModule('/src/lib/taskDetailModel.ts');
 
 after(async () => { await vite.close(); });
 
@@ -58,8 +60,9 @@ describe('筛选：4 个筛选态与卡片同判据', () => {
     task({ id: 'g', state: 'cancelled' }),
   ];
 
-  it('卡片顺序与标签固定（全部任务在最左）', () => {
-    assert.deepEqual(TASK_FILTERS.map((def) => def.key), ['all', 'failed', 'partial', 'running']);
+  it('卡片顺序与标签固定（全部任务在最左，「有更新」在最后）', () => {
+    assert.deepEqual(TASK_FILTERS.map((def) => def.key), ['all', 'failed', 'partial', 'running', 'updated']);
+    assert.equal(TASK_FILTERS[4].label, '有更新');
     assert.equal(TASK_FILTERS[0].label, '全部任务');
     assert.equal(taskFilterLabel('failed'), '失败 / 状态未知');
   });
@@ -74,6 +77,76 @@ describe('筛选：4 个筛选态与卡片同判据', () => {
   it('已取消 / 已完成不落进任何异常筛选', () => {
     assert.equal(matchesTaskFilter(task({ state: 'cancelled' }), 'failed'), false);
     assert.equal(matchesTaskFilter(task({ state: 'succeeded' }), 'partial'), false);
+  });
+
+  it('「有更新」只认新增 / 变更 ≥1 篇，且与状态无关', () => {
+    const created = task({ id: 'u1', result: { createdTotal: 2, modifiedTotal: 0 } });
+    const modified = task({ id: 'u2', result: { createdTotal: 0, modifiedTotal: 3 } });
+    const none = task({ id: 'u3', result: { createdTotal: 0, modifiedTotal: 0 } });
+    const failedButUpdated = task({ id: 'u4', state: 'failed', result: { createdTotal: 1 } });
+    assert.equal(matchesTaskFilter(created, 'updated'), true);
+    assert.equal(matchesTaskFilter(modified, 'updated'), true);
+    assert.equal(matchesTaskFilter(none, 'updated'), false);
+    assert.equal(matchesTaskFilter(failedButUpdated, 'updated'), true, '失败任务也可能已写入部分文档');
+    assert.equal(countTasks([created, modified, none, failedButUpdated], 'updated'), 3);
+  });
+
+  it('「有更新」不把「没有快照」读成「0 篇无变化」', () => {
+    // 旧记录 / 运行中：result 缺失 ⇒ 不计入，但也不能当作明确的"无变化"证据
+    assert.equal(taskHasUpdates(task({ result: undefined })), false);
+    assert.equal(taskHasUpdates(task({ result: { files: { completed: 5, skipped: 0, incomplete: 0, unchanged: 0, duplicatesSkipped: 0 } } })), false);
+    assert.equal(matchesTaskFilter(task({ result: undefined }), 'updated'), false);
+  });
+
+  it('「有更新」认明细兜底（只有 created/modified 数组、无 Total 的旧 daemon）', () => {
+    assert.equal(taskHasUpdates(task({ result: { created: [['g', 'r']] } })), true);
+    assert.equal(taskHasUpdates(task({ result: { modified: [['g', 'r']] } })), true);
+    assert.equal(taskHasUpdates(task({ result: { created: [], modified: [] } })), false);
+  });
+});
+
+describe('知识库筛选（独立维度，与状态卡叠加）', () => {
+  const tasks = [
+    task({ id: 'a', scope: 'blog-es' }),
+    task({ id: 'b', scope: 'blog-es', result: { createdTotal: 1 } }),
+    task({ id: 'c', scope: 'docs-site', state: 'failed' }),
+    task({ id: 'd', scope: 'unknown' }),
+  ];
+
+  it('选项按任务数降序、同数按名字升序；unknown 不入选项', () => {
+    assert.deepEqual(buildTaskScopeOptions(tasks), [
+      { scope: 'blog-es', count: 2 },
+      { scope: 'docs-site', count: 1 },
+    ]);
+  });
+
+  it('空值放行（全部知识库），有值精确匹配', () => {
+    assert.equal(matchesTaskScope(task({ scope: 'blog-es' }), ''), true);
+    assert.equal(matchesTaskScope(task({ scope: 'blog-es' }), 'blog-es'), true);
+    assert.equal(matchesTaskScope(task({ scope: 'blog-es' }), 'docs-site'), false);
+  });
+
+  it('knowledge 维度与状态卡叠加收窄', () => {
+    const onlyBlog = queryTasks({ tasks, filter: 'all', query: '', sort: DEFAULT_TASK_SORT, scopeFilter: 'blog-es', describe: () => text() });
+    assert.deepEqual(onlyBlog.map((t) => t.id), ['a', 'b']);
+    const failedBlog = queryTasks({ tasks, filter: 'failed', query: '', sort: DEFAULT_TASK_SORT, scopeFilter: 'blog-es', describe: () => text() });
+    assert.deepEqual(failedBlog.map((t) => t.id), []);
+    const updatedBlog = queryTasks({ tasks, filter: 'updated', query: '', sort: DEFAULT_TASK_SORT, scopeFilter: 'blog-es', describe: () => text() });
+    assert.deepEqual(updatedBlog.map((t) => t.id), ['b']);
+  });
+
+  it('不传 scopeFilter 时行为与旧版一致', () => {
+    const all = queryTasks({ tasks, filter: 'all', query: '', sort: DEFAULT_TASK_SORT, describe: () => text() });
+    assert.equal(all.length, 4);
+  });
+
+  it('卡片计数吃知识库维度：数字必须等于选中后列表的行数', () => {
+    // 回归点（2026-12-03 实际复现过）：卡片只按状态计数时，选库后「卡上写 21、点进去 2 条」
+    assert.equal(countTasks(tasks, 'all', 'blog-es'), 2);
+    const visible = queryTasks({ tasks, filter: 'all', query: '', sort: DEFAULT_TASK_SORT, scopeFilter: 'blog-es', describe: () => text() });
+    assert.equal(countTasks(tasks, 'all', 'blog-es'), visible.length, '卡片数字与列表行数必须同一口径');
+    // 默认参数（不传知识库）保持旧行为
+    assert.equal(countTasks(tasks, 'all'), 4);
   });
 });
 
@@ -177,6 +250,49 @@ describe('组合查询', () => {
  * 回归点：`b89dcaa` 曾要求「单页 / 空态都显示」，导致 0 条时页脚画出
  * 「第 1/1 页 · 共 0 个任务」——与空态卡片「暂无任务」自相矛盾。
  */
+describe('知识库面板搜索与空态判据（filterTaskScopeRows）', () => {
+  const rows = [
+    { key: '', label: '全部知识库', count: 118 },
+    { key: 'big-7', label: 'big-7', count: 31 },
+    { key: 'big-6', label: 'big-6', count: 18 },
+    { key: 'default', label: 'default', count: 16 },
+  ];
+
+  it('无搜索词：全部返回，不显示空态', () => {
+    const r = filterTaskScopeRows(rows, '   ');
+    assert.equal(r.rows.length, 4);
+    assert.equal(r.empty, false);
+  });
+
+  it('回退行永不消失（它是清空筛选的唯一入口）', () => {
+    const r = filterTaskScopeRows(rows, 'big');
+    assert.equal(r.rows[0].key, '', '「全部知识库」必须在首位');
+    assert.deepEqual(r.rows.map((x) => x.key), ['', 'big-7', 'big-6']);
+  });
+
+  it('大小写不敏感 + 包含匹配', () => {
+    assert.deepEqual(filterTaskScopeRows(rows, 'DEFA').rows.map((x) => x.key), ['', 'default']);
+  });
+
+  // 回归点（2026-12-03 两次实现都错过）：
+  it('真正无命中才报空态', () => {
+    const r = filterTaskScopeRows(rows, 'zzz-not-exist');
+    assert.equal(r.empty, true);
+    assert.deepEqual(r.rows.map((x) => x.key), [''], '只剩回退行');
+  });
+
+  it('搜「全部」命中了回退行 → 不能报空态', () => {
+    const r = filterTaskScopeRows(rows, '全部');
+    assert.equal(r.empty, false, '用户搜的词就在眼前，报「没有匹配」是自相矛盾');
+    assert.deepEqual(r.rows.map((x) => x.key), ['']);
+  });
+
+  it('回退行恒在，但不能当成「任意词都有匹配」', () => {
+    // 曾经把「回退行恒在」误读成「有命中」，导致搜什么词都不报空态
+    assert.equal(filterTaskScopeRows(rows, 'q').empty, true);
+  });
+});
+
 describe('shouldShowTaskPager', () => {
   it('0 条 → 不渲染（本次修复的核心口径）', () => {
     assert.equal(shouldShowTaskPager({ loading: false, hasError: false, visibleCount: 0 }), false);

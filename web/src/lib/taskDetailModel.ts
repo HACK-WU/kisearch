@@ -853,3 +853,24 @@ export function taskModifiedLine(task: TaskRecord): string | undefined {
   const total = typeof result.modifiedTotal === 'number' ? result.modifiedTotal : (raw ?? []).length;
   return `变更 ${total} 篇`;
 }
+
+/**
+ * 本次是否**产生了文档变化**（新增或变更 ≥1 篇）——「有更新」筛选卡的唯一判据。
+ *
+ * ★ 与 {@link taskCreatedLine} / {@link taskModifiedLine} 同源：那两个函数返回 `undefined`
+ *   表示「没有快照」（旧记录 / 运行中 / 重建类任务），这里必须同样返回 `false`，
+ *   不能把"未记录"读成"0 篇无变化"。
+ * ★ 不做终态/操作类型白名单：只认快照事实。运行中的任务快照还没落盘 ⇒ 自然不计入，
+ *   避免把"还没跑完"当成"跑完没变化"。
+ */
+export function taskHasUpdates(task: TaskRecord): boolean {
+  const result = task.result;
+  if (!result) return false;
+  const created = typeof result.createdTotal === 'number'
+    ? result.createdTotal
+    : result.created?.length;
+  const modified = typeof result.modifiedTotal === 'number'
+    ? result.modifiedTotal
+    : result.modified?.length;
+  return (created ?? 0) > 0 || (modified ?? 0) > 0;
+}

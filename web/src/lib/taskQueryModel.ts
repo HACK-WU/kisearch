@@ -6,16 +6,19 @@
  * 与 `taskListModel.ts`（行文案）分工：本模块只管「哪些行、什么顺序」，不碰文案格式。
  *
  * ★ 口径约定：
- *   - 筛选态只有 4 个（全部 / 失败·未知 / 部分完成 / 进行中·排队）；
+ *   - 状态筛选态 4 个（全部 / 失败·未知 / 部分完成 / 进行中·排队）+ 「有更新」1 个（2026-12-03）；
  *     原「最近结束」与「全部」差异仅在运行中的少数行，已按用户 2026-10-30 决定删除。
+ *   - 知识库是**独立维度**（`scope`），与状态筛选叠加生效，不进卡片互斥：卡片选一个状态，
+ *     列头再选一个知识库，两者同时收窄（用户 2026-12-03 要求「知识库列可下拉过滤」）。
  *   - 搜索支持状态关键词（输入「失败」「进行中」也能命中），别名表见 `STATE_SEARCH_ALIAS`。
  *   - 排序固定「默认降序」：切换列时回到 desc；无持续时间的行（运行中 / 排队中）永远排末尾。
  */
 import type { TaskRecord, TaskState } from '@/api/tasksApi';
+import { taskHasUpdates } from '@/lib/taskDetailModel';
 
 /* ══════════ 筛选 ══════════ */
 
-export type TaskFilter = 'all' | 'failed' | 'partial' | 'running';
+export type TaskFilter = 'all' | 'failed' | 'partial' | 'running' | 'updated';
 
 export interface TaskFilterDef {
   key: TaskFilter;
@@ -28,7 +31,7 @@ export interface TaskFilterDef {
 
 /**
  * 卡片即筛选入口：顺序固定「全部任务」在最左（用户 2026-10-30 要求），
- * 其余按「需处理 → 可重试 → 进行中」排列。
+ * 其余按「需处理 → 可重试 → 进行中 → 有更新」排列。
  */
 export const TASK_FILTERS: readonly TaskFilterDef[] = [
   {
@@ -55,6 +58,16 @@ export const TASK_FILTERS: readonly TaskFilterDef[] = [
     hint: '进行中',
     match: (task) => task.state === 'queued' || task.state === 'running',
   },
+  {
+    key: 'updated',
+    label: '有更新',
+    hint: '新增 / 变更',
+    /**
+     * 判据只在 `taskHasUpdates` 一处：卡片计数与列表过滤同源。
+     * ★ 与状态筛选互斥（单选卡），但知识库筛选可与之叠加。
+     */
+    match: (task) => taskHasUpdates(task),
+  },
 ];
 
 export function matchesTaskFilter(task: TaskRecord, filter: TaskFilter): boolean {
@@ -62,13 +75,104 @@ export function matchesTaskFilter(task: TaskRecord, filter: TaskFilter): boolean
   return def ? def.match(task) : true;
 }
 
-/** 卡片上的数字：与列表过滤同一判据，避免两套口径 */
-export function countTasks(tasks: readonly TaskRecord[], filter: TaskFilter): number {
-  return tasks.filter((task) => matchesTaskFilter(task, filter)).length;
+/**
+ * 卡片上的数字：与列表过滤**同一判据**，避免两套口径。
+ *
+ * ★ 知识库维度参与计数（2026-12-03）：卡片是「选了状态后还剩几条」的入口，
+ *   若只按状态统计，选了知识库后会出现「卡上写 21、点进去 2 条」——
+ *   正是本模块文件头写明要避免的错位。知识库下拉的数字走 `buildTaskScopeOptions`
+ *   （反向口径：固定状态、按库统计），两者互不冲突。
+ */
+export function countTasks(
+  tasks: readonly TaskRecord[],
+  filter: TaskFilter,
+  scopeFilter: TaskScopeFilterValue = '',
+): number {
+  return tasks.filter((task) => matchesTaskFilter(task, filter) && matchesTaskScope(task, scopeFilter)).length;
 }
 
 export function taskFilterLabel(filter: TaskFilter): string {
   return TASK_FILTERS.find((item) => item.key === filter)?.label ?? '全部任务';
+}
+
+/* ══════════ 知识库（scope）筛选 ══════════ */
+
+/**
+ * 知识库筛选值：`''` = 全部知识库（与 `TaskFilter` 的 `all` 分工不同——
+ * 它是**独立维度**，与状态卡叠加，不参与卡片互斥）。
+ */
+export type TaskScopeFilterValue = string;
+
+export interface TaskScopeOption {
+  scope: string;
+  /** 该库在**本次加载的任务窗口**内的任务数 */
+  count: number;
+}
+
+/**
+ * 知识库下拉选项：按任务数降序、同数按名字升序（用户扫列表时先看"哪个库最活跃"）。
+ *
+ * ★ 口径边界：统计源是**已加载的任务数组**（任务页一次拉 200 条），不是全量台账。
+ *   与卡片计数同理——下拉里的数字必须能对上下拉后列表的行数，否则用户会以为选漏了。
+ * ★ 未知 scope（`unknown` / 空串）不进选项：任务页跨 scope，这类行只在「全部知识库」里出现。
+ */
+export function buildTaskScopeOptions(tasks: readonly TaskRecord[]): TaskScopeOption[] {
+  const counts = new Map<string, number>();
+  for (const task of tasks) {
+    const scope = task.scope?.trim();
+    if (!scope || scope === 'unknown') continue;
+    counts.set(scope, (counts.get(scope) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([scope, count]) => ({ scope, count }))
+    .sort((a, b) => (b.count - a.count) || a.scope.localeCompare(b.scope));
+}
+
+/** 知识库筛选判据（空值放行 = 全部知识库） */
+export function matchesTaskScope(task: TaskRecord, scope: TaskScopeFilterValue): boolean {
+  if (!scope) return true;
+  return task.scope === scope;
+}
+
+/** 下拉面板的一行（`key === ''` 是「全部知识库」回退行） */
+export interface TaskScopeRow {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export interface TaskScopeRowFilterResult {
+  /** 实际渲染的行（回退行恒在首位） */
+  rows: TaskScopeRow[];
+  /** 是否显示「没有匹配的知识库」 */
+  empty: boolean;
+}
+
+/**
+ * 面板内搜索的过滤与空态判据（2026-12-03）。
+ *
+ * ★ 为什么单独抽出来：这段判据在实现里连错两次——
+ *   ① 拿「回退行恒在」当成「有匹配」，导致搜任意词都不报空态；
+ *   ② 又改成「排除回退行再数」，导致搜「全部」时明明命中了却报「没有匹配」。
+ *   两条都是可静态判定、却只能在运行时撞见的口径错误。抽成纯函数后由单测锁定。
+ *
+ * 规则：
+ *   - 回退行（`key === ''`）**永不从列表里消失** —— 它是「清空筛选」的唯一入口，
+ *     被搜没了用户就没有退路；
+ *   - 空态判据 = 有搜索词 **且** 包括回退行在内的所有行都没有字面命中
+ *     （回退行也算一次命中：搜「全部」时它就是用户想要的那行）。
+ */
+export function filterTaskScopeRows(
+  rows: readonly TaskScopeRow[],
+  query: string,
+): TaskScopeRowFilterResult {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return { rows: [...rows], empty: false };
+  const hit = (row: TaskScopeRow): boolean => row.label.toLowerCase().includes(needle);
+  return {
+    rows: rows.filter((row) => row.key === '' || hit(row)),
+    empty: !rows.some(hit),
+  };
 }
 
 /* ══════════ 搜索 ══════════ */
@@ -184,16 +288,24 @@ export interface TaskQueryInput {
   filter: TaskFilter;
   query: string;
   sort: TaskSortState;
+  /** 知识库筛选（独立维度，与状态筛选叠加；空 = 全部知识库） */
+  scopeFilter?: TaskScopeFilterValue;
   /** 行文案（搜索用），由 `buildTaskListRow` 提供，避免本模块依赖展示层 */
   describe(task: TaskRecord): TaskSearchText;
 }
 
-/** 筛选 → 搜索 → 排序，返回新数组（不修改入参） */
+/**
+ * 筛选 → 知识库 → 搜索 → 排序，返回新数组（不修改入参）。
+ * ★ 知识库在搜索之前收窄：搜索是在"已选范围"里找，与卡片筛选同一位次。
+ */
 export function queryTasks(input: TaskQueryInput): TaskRecord[] {
   const filtered = input.tasks.filter((task) => matchesTaskFilter(task, input.filter));
-  const searched = input.query.trim()
-    ? filtered.filter((task) => matchesTaskSearch(task, input.query, input.describe(task)))
+  const scoped = input.scopeFilter
+    ? filtered.filter((task) => matchesTaskScope(task, input.scopeFilter ?? ''))
     : filtered;
+  const searched = input.query.trim()
+    ? scoped.filter((task) => matchesTaskSearch(task, input.query, input.describe(task)))
+    : scoped;
   return sortTasks(searched, input.sort);
 }
 

@@ -3817,12 +3817,16 @@ input[type="range"].ki-range { width: 180px; accent-color: var(--ki-color-primar
    `.ki-vector-dimension-banner > button { margin-left: 40px }`（同为 button，靠 class 数量取胜）。 */
 .ki-vector-dimension-banner > .ki-vector-dimension-banner__dismiss { margin-left: 0; }
 .ki-tasks-page { display: flex; flex-direction: column; gap: 18px; }
-.ki-task-summary-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+/* 5 张卡（2026-12-03 新增「有更新」）：改用 auto-fit 而不是写死列数 ——
+   1440 一行 5 张，1200 自动折成 4+1；≤900 / ≤700 的既有断点仍显式覆盖。 */
+.ki-task-summary-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); gap: 12px; }
 .ki-task-summary { display: flex; align-items: baseline; gap: 10px; padding: 16px 20px; border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-lg); background: var(--ki-color-surface); }
 .ki-task-summary b { color: var(--ki-color-primary); font: 680 32px/1.1 var(--ki-font-mono); letter-spacing: -0.05em; }
 .ki-task-summary span { color: var(--ki-color-text-muted); font-size: var(--ki-font-size-sm); }
 .ki-task-summary--failure b { color: var(--ki-color-danger); }
 .ki-task-summary--partial b { color: var(--ki-color-warning); }
+/* 「有更新」卡（2026-12-03）：有产出用 success 语义，与「需处理 / 可重试 / 进行中」三张区分开 */
+.ki-task-summary--updated b { color: var(--ki-color-success); }
 /* ── 卡片即筛选（2026-10-30 用户要求）──
    整卡是 <button>：hover 主色描边、命中态 aria-pressed + 浅主色底 + 内描边，
    Tab 可达、Enter/Space 可触发（不只靠 hover）。深色下用实色令牌，不走 color-mix。 */
@@ -3872,6 +3876,108 @@ input[type="range"].ki-range { width: 180px; accent-color: var(--ki-color-primar
 .ki-task-toolbar__count b { color: var(--ki-color-text); font-variant-numeric: tabular-nums; }
 .ki-task-toolbar__spacer { flex: 1 1 24px; }
 .ki-task-toolbar__hint { color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); white-space: nowrap; }
+/* 工具条计数里的知识库筛选回显（2026-12-03）：与关键词同样随计数整体截断 */
+.ki-task-toolbar__scope { color: var(--ki-color-primary); }
+
+/* ── 知识库列头筛选（2026-12-03）──
+   触发器是表头里的文字按钮：默认与其它列名同样式，生效后转主色 + 加粗（与排序箭头同语义：
+   「这一列正在影响结果」）。浮层 Portal 到 body，样式里不带定位（left/top 由组件按锚点给）。 */
+.ki-task-scope-filter { display: inline-flex; min-width: 0; max-width: 100%; }
+/**
+ * ★ 表头内必须是**块级 flex + 100% 宽**，不能用 inline-flex（2026-12-03 用户截图「知…」回归）：
+ *   inline-flex 在 `table-layout: fixed` 的 th 里走 shrink-to-fit，配合子项 `min-width: 0`
+ *   会算出「只有箭头那么宽」(实测 44px / th 145px)，标签被压成「知…」。
+ *   改成 flex 填满单元格后标签拿到 103px，「知识库」三个字完整；长库名仍靠省略号收住。
+ */
+.ki-task-table__head th .ki-task-scope-filter { display: flex; }
+.ki-task-table__head th .ki-task-scope-filter__trigger { width: 100%; }
+/* 标签按内容宽、不撑满：否则箭头被推到单元格最右，与文字隔一大段空白（用户 2026-12-03 指出） */
+.ki-task-table__head th .ki-task-scope-filter__label { flex: 0 1 auto; }
+.ki-task-scope-filter__trigger {
+  display: inline-flex; align-items: center; gap: 3px;
+  /* button 默认 text-align:center 会透传给标签里的文字（标签撑满时表现为整列居中）；
+     表头其它列都是左对齐，这里必须显式靠左并让箭头紧跟文字。 */
+  justify-content: flex-start; text-align: left;
+  min-width: 0; max-width: 100%;
+  margin: -3px -5px; padding: 3px 5px; border: 0; border-radius: 4px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer; white-space: nowrap;
+}
+.ki-task-scope-filter__trigger:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-task-scope-filter__trigger:focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 0; }
+.ki-task-scope-filter__trigger.is-active { color: var(--ki-color-primary); font-weight: 650; }
+/* 选中后触发器显示库名：列宽有限（12%），长库名必须省略，否则表头被撑破 */
+.ki-task-scope-filter__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ki-task-scope-filter__arrow { font-size: 10px; line-height: 1; opacity: 0.38; }
+.ki-task-scope-filter__trigger:hover .ki-task-scope-filter__arrow,
+.ki-task-scope-filter__trigger.is-active .ki-task-scope-filter__arrow { opacity: 1; }
+.ki-task-scope-filter__panel {
+  position: fixed; z-index: 130; width: 260px;
+  padding: 5px;
+  background: var(--ki-color-surface); border: 1px solid var(--ki-color-border);
+  border-radius: var(--ki-radius-sm); box-shadow: var(--ki-shadow-2);
+  display: flex; flex-direction: column;
+  max-height: min(360px, calc(100vh - 80px));
+}
+/* 面板内搜索（2026-12-03 用户要求）：几十个知识库必须能按名字过滤 */
+.ki-task-scope-filter__search {
+  display: flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  margin: 0 0 4px; padding: 0 8px; height: 30px;
+  border: 1px solid var(--ki-color-border-strong); border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-surface);
+}
+.ki-task-scope-filter__search:focus-within {
+  border-color: var(--ki-color-primary);
+  box-shadow: 0 0 0 2px var(--ki-color-primary-soft);
+}
+.ki-task-scope-filter__search input {
+  flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: transparent;
+  color: var(--ki-color-text); font: inherit; font-size: var(--ki-font-size-sm);
+}
+.ki-task-scope-filter__search-icon { color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm); }
+.ki-task-scope-filter__options { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.ki-task-scope-filter__empty {
+  margin: 0; padding: 10px 9px;
+  color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm);
+}
+.ki-task-scope-filter__option {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 7px 9px; border: 0; border-radius: 5px; background: none;
+  color: var(--ki-color-text); cursor: pointer; font: inherit; text-align: left;
+}
+.ki-task-scope-filter__option:hover { background: var(--ki-color-hover); }
+.ki-task-scope-filter__option--active { background: color-mix(in srgb, var(--ki-color-primary) 10%, transparent); color: var(--ki-color-primary); }
+.ki-task-scope-filter__mark { flex: 0 0 auto; color: var(--ki-color-text-subtle); font-size: 10px; line-height: 1; }
+.ki-task-scope-filter__option--active .ki-task-scope-filter__mark { color: var(--ki-color-primary); }
+.ki-task-scope-filter__name {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 600;
+}
+.ki-task-scope-filter__count {
+  flex: 0 0 auto; color: var(--ki-color-text-subtle);
+  font-family: var(--ki-font-mono); font-size: var(--ki-font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+/* 工具条里的窄屏入口：默认不占位（宽屏由「知识库」列头承担入口）。
+   ★ 与 `.ki-task-col--scope { display: none }` 同一个断点（≤1199px），否则会出现
+     「宽屏两处入口并存」或「窄屏两处都没有」的空档。触发器补成按钮外观：
+     工具条里没有表头语境，纯文字按钮识别不出可点。 */
+.ki-task-scope-filter--narrow { display: none; }
+@media (max-width: 1199px) {
+  .ki-task-scope-filter--narrow { display: inline-flex; }
+  .ki-task-scope-filter--narrow .ki-task-scope-filter__trigger {
+    margin: 0; padding: 0 10px; height: 32px;
+    border: 1px solid var(--ki-color-border-strong); border-radius: var(--ki-radius-sm);
+    background: var(--ki-color-surface); color: var(--ki-color-text-muted);
+  }
+  .ki-task-scope-filter--narrow .ki-task-scope-filter__trigger:hover {
+    border-color: var(--ki-color-primary); color: var(--ki-color-text);
+  }
+  .ki-task-scope-filter--narrow .ki-task-scope-filter__trigger.is-active { color: var(--ki-color-primary); }
+  /* 工具条是 flex 行：长库名不设上限会把按钮撑到 199px，把搜索框挤到下一行。
+     与表头同口径给个宽度上限，超出走省略号。 */
+  .ki-task-scope-filter--narrow .ki-task-scope-filter__label { max-width: 132px; }
+}
 .ki-task-search {
   display: flex; align-items: center; gap: 6px; flex: 0 1 300px; min-width: 200px;
   padding: 0 10px; height: 32px; border-radius: var(--ki-radius-sm);
