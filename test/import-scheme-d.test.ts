@@ -407,7 +407,7 @@ describe('方案 D 导入：local KB 原文保留 + 格式限制（--no-vector �
     assert.strictEqual(cleared.tags, undefined, '显式传空串 --tags "" 才清除标签');
   });
 
-  it('--tags 全为保留标签：不打标 + stderr 警告（fail-loud 提示，不静默）', () => {
+  it('--tags 传 ki-search/ki-path：按普通标签写入（不再是保留名）', () => {
     const src = mkSource({ 't3.md': '# T3\n内容' });
     const res = execCliRaw(SCRIPT, {
       args: ['--scope', scope, '--source', src, '--group', 'tagkb-c', '--no-vector', '--tags', 'ki-search,ki-path'],
@@ -420,8 +420,9 @@ describe('方案 D 导入：local KB 原文保留 + 格式限制（--no-vector �
 
     const { readAllGroupCaches } = require('../src/lib/group-cache.js');
     const rel = readAllGroupCaches(scope).get('tagkb-c')!.hot_relations.find((x: any) => x.text === 't3');
-    assert.strictEqual(rel.tags, undefined, '保留标签被过滤，不打标');
-    assert.match(res.stderr, /无有效标签/, '应输出警告提示');
+    // 797b56c 删除内建 tag 语义后，这两个名字不再被系统占用，应原样落成用户标签
+    assert.deepStrictEqual(rel.tags, ['ki-search', 'ki-path'], '标签应完整写入');
+    assert.doesNotMatch(res.stderr, /无有效标签/, '不应再出现「无有效标签」警告');
   });
 
   it('废弃参数负向验证：--mode/--root-name 报未知，多余位置参数（含旧 diff 子命令）被拒', () => {

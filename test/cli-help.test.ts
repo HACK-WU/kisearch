@@ -17,6 +17,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
+import { spawn } from 'node:child_process';
 import { execCli } from './test-config.js';
 
 const CLI = path.resolve(import.meta.dirname, '..', 'bin', 'ki.mjs');
@@ -61,10 +62,67 @@ function runCli(args: string[]): { stdout: string; status: number } {
   }
 }
 
-describe('所有子命令支持 -h / --help', () => {
+// ─── 并发辅助 ───
+//
+// 为什么需要：`ki <cmd> -h` 不是入口直接打印帮助，而是 spawn 一个 jiti 子进程去加载
+// `COMMANDS[cmd]` 对应的 src/xxx.ts（见 bin/ki.mjs），单次 40ms~4.1s 不等
+// （同理 `ki mcp -h` 要 4.1s，因为它把 mcp-server.ts 整个模块图拉起来了）。
+// 本套件 28 个命令 × 2 种 flag = 56 次同步 spawn，实测 57~61s，
+// 是全量测试里最贵的单个文件，而它只是检查退出码与帮助文案。
+// 实测同样的 56 次并发执行约 7s，因此改为异步 + 限流并发。
+//
+// 限流而非全开：每个子进程都是完整 Node + jiti 转译，全开会在 CI 小机器上打满内存。
+const CLI_HELP_CONCURRENCY = 8;
+
+/** 异步跑 CLI 并返回 stdout/status（不抛，失败状态由调用方断言） */
+function runCliAsync(args: string[]): Promise<{ stdout: string; status: number }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      env: { ...process.env, NODE_NO_WARNINGS: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    child.stdout.on('data', (c) => { stdout += c.toString(); });
+    child.stderr.on('data', () => { /* 帮助输出只关心 stdout */ });
+    child.on('error', () => resolve({ stdout, status: 1 }));
+    child.on('close', (code) => resolve({ stdout, status: code ?? 1 }));
+  });
+}
+
+/** 把一批 (名称, 参数) 断言并发跑完；断言在收集阶段统一执行，避免并发中的断言交织输出 */
+type HelpCase = { title: string; args: string[]; verify: (r: { stdout: string; status: number }) => void };
+
+function describeConcurrent(cases: HelpCase[]): void {
+  for (const testCase of cases) {
+    it(testCase.title, async () => {
+      testCase.verify(await runCliAsync(testCase.args));
+    });
+  }
+}
+
+/** 简单号牌限流：保证同时运行的子进程不超过 n 个 */
+function makeLimiter(n: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (running >= n) await new Promise<void>((resolve) => queue.push(resolve));
+    running++;
+    try {
+      return await task();
+    } finally {
+      running--;
+      queue.shift()?.();
+    }
+  };
+}
+
+describe('所有子命令支持 -h / --help', { concurrency: CLI_HELP_CONCURRENCY }, () => {
+  // node:test 同文件内的 it 默认**串行**（concurrency 默认 1），必须显式开并发，
+  // 否则下面的 async 只是把同步等待换成异步等待，总耗时不变（实测仍然 56s）。
+  const limit = makeLimiter(CLI_HELP_CONCURRENCY);
   for (const cmd of SUB_COMMANDS) {
-    it(`ki ${cmd} -h → 退出码 0，不输出业务 JSON`, () => {
-      const { stdout, status } = runCli([cmd, '-h']);
+    it(`ki ${cmd} -h → 退出码 0，不输出业务 JSON`, async () => {
+      const { stdout, status } = await limit(() => runCliAsync([cmd, '-h']));
       assert.strictEqual(
         status,
         0,
@@ -73,8 +131,8 @@ describe('所有子命令支持 -h / --help', () => {
       // 防「-h 分支写错 → 静默输出业务 JSON 且 exit 0」：帮助输出不得含 JSON 契约标记
       assert.ok(!stdout.includes('"ok":'), `帮助输出不应含业务 JSON：${stdout}`);
     });
-    it(`ki ${cmd} --help → 退出码 0，不输出业务 JSON`, () => {
-      const { stdout, status } = runCli([cmd, '--help']);
+    it(`ki ${cmd} --help → 退出码 0，不输出业务 JSON`, async () => {
+      const { stdout, status } = await limit(() => runCliAsync([cmd, '--help']));
       assert.strictEqual(
         status,
         0,
@@ -92,10 +150,11 @@ describe('所有子命令支持 -h / --help', () => {
  * token 的四个子命令与参数说明永远看不到。本组把「子命令帮助不得被父级吞掉」
  * 变成结构断言：既要求 token 帮助含子命令与参数，也要求父级帮助不被劫持。
  */
-describe('嵌套子命令 `ki mcp token` 支持 -h / --help', () => {
+describe('嵌套子命令 `ki mcp token` 支持 -h / --help', { concurrency: CLI_HELP_CONCURRENCY }, () => {
+  const limit = makeLimiter(CLI_HELP_CONCURRENCY);
   for (const flag of ['-h', '--help']) {
-    it(`ki mcp token ${flag} 输出 token 子命令帮助而非 mcp 顶层帮助`, () => {
-      const { stdout, status } = runCli(['mcp', 'token', flag]);
+    it(`ki mcp token ${flag} 输出 token 子命令帮助而非 mcp 顶层帮助`, async () => {
+      const { stdout, status } = await limit(() => runCliAsync(['mcp', 'token', flag]));
       assert.strictEqual(status, 0, `stdout=${stdout}`);
       assert.match(stdout, /ki mcp token - /, '应输出 token 子命令帮助标题');
       for (const word of ['list', 'generate', 'update', 'delete']) {
@@ -108,30 +167,31 @@ describe('嵌套子命令 `ki mcp token` 支持 -h / --help', () => {
     });
   }
 
-  it('ki mcp token generate -h 同样输出 token 帮助（不依赖子命令位置）', () => {
-    const { stdout, status } = runCli(['mcp', 'token', 'generate', '-h']);
+  it('ki mcp token generate -h 同样输出 token 帮助（不依赖子命令位置）', async () => {
+    const { stdout, status } = await limit(() => runCliAsync(['mcp', 'token', 'generate', '-h']));
     assert.strictEqual(status, 0, `stdout=${stdout}`);
     assert.match(stdout, /ki mcp token - /);
     assert.ok(stdout.includes('--scope'));
   });
 
-  it('ki mcp -h 仍输出顶层帮助（不被 token 帮助劫持）', () => {
-    const { stdout, status } = runCli(['mcp', '-h']);
+  it('ki mcp -h 仍输出顶层帮助（不被 token 帮助劫持）', async () => {
+    const { stdout, status } = await limit(() => runCliAsync(['mcp', '-h']));
     assert.strictEqual(status, 0, `stdout=${stdout}`);
     assert.match(stdout, /HTTP 模式参数/);
     assert.doesNotMatch(stdout, /^ki mcp token - /m);
   });
 });
 
-describe('手写解析命令的 -h 不被当作 scope 参数', () => {
+describe('手写解析命令的 -h 不被当作 scope 参数', { concurrency: CLI_HELP_CONCURRENCY }, () => {
   const manual: Array<{ cmd: string; help: RegExp }> = [
     { cmd: 'backup', help: /ki backup -/ },
     { cmd: 'restore', help: /ki restore -/ },
     { cmd: 'export', help: /ki export -/ },
   ];
+  const limit = makeLimiter(CLI_HELP_CONCURRENCY);
   for (const { cmd, help } of manual) {
-    it(`ki ${cmd} -h 输出帮助文案而非业务 JSON`, () => {
-      const { stdout, status } = runCli([cmd, '-h']);
+    it(`ki ${cmd} -h 输出帮助文案而非业务 JSON`, async () => {
+      const { stdout, status } = await limit(() => runCliAsync([cmd, '-h']));
       assert.strictEqual(status, 0, `stdout=${stdout}`);
       assert.match(stdout, help, `应输出 ${cmd} 帮助文案`);
       assert.ok(!stdout.includes('"ok":'), `不应输出 JSON 业务结果：${stdout}`);
@@ -139,7 +199,7 @@ describe('手写解析命令的 -h 不被当作 scope 参数', () => {
   }
 });
 
-describe('已删除命令走未知命令分支', () => {
+describe('已删除命令走未知命令分支', { concurrency: CLI_HELP_CONCURRENCY }, () => {
   for (const command of ['setup', 'migrate-vector']) {
     it(`ki ${command} → 退出码 1，stderr 提示未知命令`, () => {
       try {

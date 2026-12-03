@@ -320,9 +320,14 @@ describe('sync-relation 自定义 tags 解析', () => {
     assert.deepStrictEqual(parseContentTags('api, auth ,api, bugfix'), ['api', 'auth', 'bugfix']);
   });
 
-  it('parseContentTags：过滤内部保留 tag（ki-search/ki-relation/ki-path）', async () => {
+  it('parseContentTags：不再过滤 ki-search/ki-relation/ki-path（REQ-20261130-001 FIX-4）', async () => {
     const { parseContentTags } = await import('../src/sync-relation.js');
-    assert.deepStrictEqual(parseContentTags('ki-search,api,ki-relation,ki-path'), ['api']);
+    // 内建 tag 语义已删除（797b56c），这三个名字不再被系统占用，
+    // 因此也不再凭空禁止用户使用（旧实现会静默丢弃，见 constants.ts 注释）。
+    assert.deepStrictEqual(
+      parseContentTags('ki-search,api,ki-relation,ki-path'),
+      ['ki-search', 'api', 'ki-relation', 'ki-path'],
+    );
   });
 
   it('parseContentTags：空/未传返回空数组', async () => {
@@ -338,14 +343,15 @@ describe('sync-relation 自定义 tags 解析', () => {
   });
 });
 
-describe('sync-relation 多 tag docId 唯一性（#M1）', () => {
-  it('generateDocId：同内容不同 tag 产生不同 docId（多 tag 各自独立 doc）', async () => {
+describe('docId 只由内容与 scope 决定（797b56c 一份内容一条向量）', () => {
+  it('generateDocId：同内容不同 tag → 同一个 docId（tag 不再参与）', async () => {
     const { generateDocId } = await import('../src/lib/vector-client.js');
     const idKi = generateDocId('内容', 'scope1', 'ki-search');
     const idApi = generateDocId('内容', 'scope1', 'api');
     const idAuth = generateDocId('内容', 'scope1', 'auth');
-    assert.notStrictEqual(idKi, idApi, 'ki-search 与 api 的 docId 应不同');
-    assert.notStrictEqual(idApi, idAuth, 'api 与 auth 的 docId 应不同');
+    // 同一份内容只应有一条向量，多 tag 是这条向量的 tags 数组，而不是多条向量
+    assert.strictEqual(idKi, idApi, 'ki-search 与 api 应指向同一条向量');
+    assert.strictEqual(idApi, idAuth, 'api 与 auth 应指向同一条向量');
   });
 
   it('generateDocId：同内容同 tag 同 scope → 同 docId（幂等 upsert）', async () => {
@@ -353,9 +359,14 @@ describe('sync-relation 多 tag docId 唯一性（#M1）', () => {
     assert.strictEqual(generateDocId('内容', 'scope1', 'api'), generateDocId('内容', 'scope1', 'api'));
   });
 
-  it('generateDocId：tag 参与生成，与旧版（无 tag）docId 不同', async () => {
+  it('generateDocId：传不传 tag 结果相同（tag 参数已废弃）', async () => {
     const { generateDocId } = await import('../src/lib/vector-client.js');
-    assert.notStrictEqual(generateDocId('内容', 'scope1', 'ki-search'), generateDocId('内容', 'scope1'));
+    assert.strictEqual(generateDocId('内容', 'scope1', 'ki-search'), generateDocId('内容', 'scope1'));
+  });
+
+  it('generateDocId：不同 scope 的相同内容 → 不同 docId（隔离）', async () => {
+    const { generateDocId } = await import('../src/lib/vector-client.js');
+    assert.notStrictEqual(generateDocId('内容', 'scope1'), generateDocId('内容', 'scope2'));
   });
 });
 
@@ -532,7 +543,7 @@ describe('executeBulkSyncRelation 批量同步（非向量化）', () => {
         assert.strictEqual(result.results.length, 2);
         assert.strictEqual(result.vectorStored, false);
         // 非向量化时改写入 FTS-only Collection，仍有默认全文标签
-        assert.deepStrictEqual(result.results[0].contentTags, ['ki-search']);
+        assert.deepStrictEqual(result.results[0].contentTags, []);
         assert.strictEqual(result.results[0].fullTextStored, true);
       }
 
@@ -637,8 +648,8 @@ describe('executeBulkSyncRelation 批量同步（非向量化）', () => {
 
       assert.strictEqual(result.ok, true);
       if (result.ok) {
-        // 非向量化时 contentTags 表示 FTS-only 的全文标签，不再为空
-        assert.deepStrictEqual(result.results[0].contentTags, ['ki-search', 'api', 'auth']);
+        // contentTags 只透出用户自定义标签；内建 ki-search 已取消（797b56c）
+        assert.deepStrictEqual(result.results[0].contentTags, ['api', 'auth']);
         assert.strictEqual(result.results[0].fullTextStored, true);
       }
 

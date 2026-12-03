@@ -154,11 +154,13 @@ describe('group-delete：plan / execute', () => {
     assert.equal(r.deleted.tree, true);
     assert.equal(r.vectors.deleted, deleteCalls[0].ids.length);
     assert.ok(deleteCalls[0].ids.includes('m1') && deleteCalls[0].ids.includes('m2'));
-    const { generateDocId } = await import('../src/lib/vector-client.js');
-    for (const g of ['wiki', 'wiki/docs']) {
-      assert.ok(deleteCalls[0].ids.includes(generateDocId(buildGroupPathContent(g), s, 'ki-path')),
-        `应删除 ${g} 的 ki-path 路径向量`);
-    }
+    // 797b56c 取消 ki-path 组路径向量后，删除只针对内容向量，
+    // 不应再出现任何按组路径生成的 id（旧实现每个组各一条）。
+    assert.equal(
+      deleteCalls[0].ids.length,
+      2,
+      `只应删除 2 条内容向量（m1/m2），实际 ${deleteCalls[0].ids.length} 条：${deleteCalls[0].ids.join(',')}`,
+    );
 
     assert.equal(fs.existsSync(path.join(getKbDir(s), 'wiki')), false);
     assert.deepEqual(readTree(s), {});
@@ -338,7 +340,10 @@ describe('group-delete：plan / execute', () => {
     const r = await executeGroupDelete({ scope: s, path: 'A' });
     assert.equal(r.ok, true);
     assert.equal(r.vectors.sharedContentKept, 1);
-    assert.ok(!deleteCalls[0].ids.includes('shared-id'), '存活组仍在引用的内容向量不得删除');
+    // 唯一的内容向量仍被存活组 B 引用 → 不应发起任何向量删除（旧断言假设
+    // deleteCalls[0] 必然存在，但该场景下本就无需调用 vectorDelete）
+    const deletedIds = deleteCalls.flatMap((c) => c.ids);
+    assert.ok(!deletedIds.includes('shared-id'), '存活组仍在引用的内容向量不得删除');
   });
 
   it('legacy roots：预览与执行看到同一棵树，且预览零写入（K-03）', async () => {

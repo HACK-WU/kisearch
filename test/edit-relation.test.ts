@@ -268,13 +268,16 @@ describe('ki_edit_relation', () => {
       expectedRevision: created.revision as string, requestId: 'imported-fts' });
     await waitForStatus(scope, created.editId as string, 'published');
     assert.equal(ftsWrites.length, before + 1);
-    assert.ok(ftsWrites.at(-1)!.length > 2, '多个 chunk 各有默认与 api 全文索引');
+    // 797b56c 后一份内容一条向量/一条 FTS 序列，按 chunk 切分；
+    // 不再为每个 tag 各写一遍（旧实现在此会翻倍），故只校验 chunk 数 > 1。
+    assert.ok(ftsWrites.at(-1)!.length > 1, '多 chunk 内容应切成多条全文索引');
     const cache = store.readJson<any>(scopePath.getRelationsCachePath(scope))!;
     const rel = cache.groups.Docs.hot_relations.find((item: any) => item.text === 'Imported');
     assert.equal(rel.sourcePath, 'wiki/Imported.md');
     assert.deepEqual(rel.tags, ['api']);
-    assert.ok(rel.ftsIds.length > 2);
-    assert.ok(rel.ftsLocators.length > 0);
+    // 一份内容按 chunk 切分：2 chunk → 2 条 FTS id / 2 个 locator（不再按 tag 翻倍）
+    assert.ok(rel.ftsIds.length > 1, `ftsIds 应覆盖每个 chunk，实际 ${rel.ftsIds.length}`);
+    assert.strictEqual(rel.ftsIds.length, rel.ftsLocators.length, 'ftsIds 与 locators 应一一对应');
     assert.ok(rel.editChunkCount > 1);
   });
 
@@ -290,8 +293,15 @@ describe('ki_edit_relation', () => {
       expectedRevision: created.revision as string, requestId: 'imported-dense' });
     await waitForStatus(scope, created.editId as string, 'published');
     assert.equal(denseWrites.length, before + 1);
-    assert.ok(denseWrites.at(-1)!.entries.filter((item) => item.tags === 'ki-search').length > 1);
-    assert.ok(denseWrites.at(-1)!.entries.some((item) => item.tags === 'api'));
+    // 797b56c 后不再有内建 ki-search 标签：每个 chunk 一条向量，标签是用户标签数组
+    assert.ok(
+      denseWrites.at(-1)!.entries.length > 1,
+      `多 chunk 内容应写多条向量，实际 ${denseWrites.at(-1)!.entries.length} 条`,
+    );
+    assert.ok(
+      denseWrites.at(-1)!.entries.every((item) => Array.isArray(item.tags) && item.tags.includes('api')),
+      '每条 chunk 向量都应带用户标签 api',
+    );
     const cache = store.readJson<any>(scopePath.getRelationsCachePath(scope))!;
     const rel = cache.groups.Docs.hot_relations.find((item: any) => item.text === 'Chunked');
     assert.equal(rel.sourcePath, 'Chunked.md');

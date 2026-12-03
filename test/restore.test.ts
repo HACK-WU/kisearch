@@ -275,11 +275,15 @@ describe('NEG：--group/--tags 参数负向防护（不得静默降级为全量�
     assert.match(result.error, /--group 缺少值/);
   });
 
-  it('--rebuild-vector --tags 全为保留标签 → 拒绝执行', () => {
+  it('--rebuild-vector --tags 含曾用的内建名 → 按普通标签放行（不再当保留名拒绝）', () => {
     const { configPath, scope } = setupScope();
     const result = runRestore(configPath, [scope, '--rebuild-vector', '--tags', 'ki-search,ki-path']);
-    assert.strictEqual(result.ok, false);
-    assert.match(result.error, /--tags 缺少值或解析后无有效标签/);
+    // 797b56c 起 ki-search/ki-path 不再是系统保留名，参数校验应通过；
+    // 本次用例只断言「不再因保留名被拒」，后续失败（如 cache 缺失）与本断言无关。
+    assert.ok(
+      !/缺少值或解析后无有效标签/.test(result.error ?? ''),
+      `不应再因保留名拒绝，实际错误：${result.error}`,
+    );
   });
 
   it('--rebuild-vector --tags ,,, （全空白）→ 拒绝执行', () => {

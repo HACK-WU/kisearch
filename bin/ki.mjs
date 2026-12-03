@@ -15,6 +15,7 @@
 
 import { spawn } from 'child_process';
 import { readFileSync } from 'fs';
+import http from 'http';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { jitiCliPath } from '../src/lib/jiti-cli.mjs';
@@ -170,6 +171,41 @@ function argValue(args, name) {
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith('-') ? args[i + 1] : '';
 }
 
+/**
+ * 探测目标 host:port 是否为健康的 kisearch HTTP 实例。
+ *
+ * 为什么在 bin 里内联而不用 `src/lib/mcp-http.ts::fetchHealthz`：
+ * bin/ki.mjs 是**纯 Node ESM**（生产环境不加载 jiti，只负责 spawn），
+ * 直接 import `.ts` 会 ERR_MODULE_NOT_FOUND（实测：version-guard.js 解析失败）。
+ * 这里只需要「GET /healthz 是否 200 + JSON」，20 行足够，不引入依赖。
+ *
+ * 返回 true = 已监听且健康；false = 未就绪/非本服务/超时。
+ */
+function probeHealthz(host, port, timeoutMs = 800) {
+  const h = String(host).trim().toLowerCase();
+  const connectHost = (h === '0.0.0.0' || h === '::' || h === '' || h === 'localhost') ? '127.0.0.1' : host;
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: connectHost, port, path: '/healthz', timeout: timeoutMs },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf-8');
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => {
+          if (res.statusCode !== 200) return resolve(false);
+          try {
+            const parsed = JSON.parse(body);
+            // 端口上可能是**别的**服务：要求带 kisearch 的健康体特征
+            resolve(Boolean(parsed && typeof parsed === 'object' && ('ok' in parsed || 'version' in parsed)));
+          } catch { resolve(false); }
+        });
+      },
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+
 function renamedMessage(cmd, rest) {
   const scope = argValue(rest, '-s') || argValue(rest, '--scope');
   const scopeArg = scope ? ` --scope ${scope}` : '';
@@ -257,44 +293,63 @@ try {
   });
 
   if (isDaemon) {
-    // Windows cold starts can spend longer loading jiti before argument/config
-    // validation exits; a 3s probe reports success for failures that arrive just after it.
-    const startupFailureProbeMs = process.platform === 'win32' ? 10_000 : 3_000;
-    // 启动期存活探测（bug 修复）：token 缺失/参数非法/端口冲突等 fail-loud
-    // 发生在子进程启动早期（parseMcpArgs/预检阶段）。此前父进程 spawn 后
-    // 立即打印"已在后台启动"，子进程随后退出 → 假成功（实测：非回环无
-    // token 时子进程 exit(MCP_HTTP_TOKEN_REQUIRED)，父进程仍报成功）。
-    // 探测窗口内退出 → 真实失败暴露；存活 → 正常提示（慢启动容错：超时按
-    // 成功处理，残余失败由 ki mcp status 兜底，不会误报失败）。
-    const exited = await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        child.removeAllListeners('exit');
-        resolve(null);
-      }, startupFailureProbeMs);
-      child.on('exit', (code) => {
-        clearTimeout(timer);
-        resolve({ code });
-      });
-    });
-    // 预检窗口内 exit 0 不是失败：目标 host:port 已有健康实例时，子进程会复用它
-    // 并以 0 退出（startHttpMcpServer 的幂等单例语义）。只有非 0 退出/被信号杀死
-    // 才是真失败（token 缺失、参数非法、端口冲突等 fail-loud）。
-    if (exited && exited.code !== 0) {
+    // ── 启动期判定（bug 修复：假成功）──
+    //
+    // 历史实现用「固定 3s 窗口内子进程是否退出」推断成功/失败。但子进程是 jiti 拉起
+    // 的，冷启动要 4~5.3s 才走到参数/鉴权校验并退出（实测非回环无 token 时 exit 1
+    // 发生在 5284ms）。3s 窗口必然先超时，随后按「存活」处理 → 打印「已在后台启动」
+    // 并 exit 0，而子进程其实已经因 MCP_HTTP_TOKEN_REQUIRED 失败退出。
+    // 即「固定窗口猜结果」这个模型本身不成立：窗口调大只是把破点往后推。
+    //
+    // 改为按**事实验证**，直到拿到确定结论为止：
+    //   1) 子进程退出 → 退出码 0 = 复用了已有健康实例；非 0 = 真失败（立即暴露）
+    //   2) /healthz 可访问 → 确认已监听，真成功
+    //   3) 超时仍未退出且端口不可达 → 无法判定，按「未确认」处理并给出排查指引
+    //      （绝不谎报成功；旧实现在这一支同样会报成功）
+    const host = argValue(scriptArgs, '--host') || '127.0.0.1';
+    const port = Number(argValue(scriptArgs, '--port')) || 7423;
+    // 上限只用于「无限等下去」的兜底，不是判定依据：取 60s 远大于最慢冷启动。
+    const deadlineMs = Date.now() + 60_000;
+    const pollMs = 250;
+
+    let childExited = null;
+    child.on('exit', (code) => { childExited = { code }; });
+
+    let health = null;
+    while (Date.now() < deadlineMs) {
+      if (childExited) break;
+      health = await probeHealthz(host, port);
+      if (health) break;
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+
+    if (childExited) {
+      if (childExited.code === 0) {
+        // 目标 host:port 已有健康实例时子进程会复用它并以 0 退出（幂等单例语义）
+        console.log('kisearch MCP 服务已就绪（检测到已有健康实例，本次未重复启动）。');
+        console.log('查看状态：ki mcp status    |    关闭：ki mcp stop');
+        process.exit(0);
+      }
       const fgArgs = scriptArgs.filter((a) => a !== '--daemon' && a !== '-d').join(' ');
-      console.error(`错误：daemon 启动失败 —— 子进程在预检阶段退出（exit ${exited.code ?? 'signal'}）。`);
+      console.error(`错误：daemon 启动失败 —— 子进程在预检阶段退出（exit ${childExited.code ?? 'signal'}）。`);
       console.error('请前台运行同样命令（去掉 -d/--daemon）查看具体错误：');
       console.error(`  ki mcp ${fgArgs}`);
       process.exit(1);
     }
-    child.unref();
-    if (exited) {
-      console.log('kisearch MCP 服务已就绪（检测到已有健康实例，本次未重复启动）。');
-      console.log('查看状态：ki mcp status    |    关闭：ki mcp stop');
+
+    if (health) {
+      child.unref();
+      console.log('kisearch MCP 服务已在后台启动（daemon 模式）。');
+      console.log('查看状态：ki mcp status    |    关闭：ki mcp stop    |    重启：ki mcp restart');
       process.exit(0);
     }
-    console.log('kisearch MCP 服务已在后台启动（daemon 模式）。');
-    console.log('查看状态：ki mcp status    |    关闭：ki mcp stop    |    重启：ki mcp restart');
-    process.exit(0);
+
+    // 超时既未退出也未监听：不能断定成功。保留子进程（可能只是极慢），但如实告知。
+    child.unref();
+    console.error(`警告：daemon 启动结果未确认 —— ${60}s 内既未退出，也未在 ${host}:${port} 提供 /healthz。`);
+    console.error('请用以下命令确认实际状态：');
+    console.error(`  ki mcp status --port ${port}`);
+    process.exit(1);
   }
 
   // REQ-01 信号透传：父进程收到 SIGTERM/SIGINT → 转发给子进程（子进程的 handler 写中断标记/清理后退出）。

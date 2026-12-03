@@ -472,9 +472,9 @@ export async function planGroupDelete(
       kbDir,
       kbFiles: stats.files,
       assets: stats.assets,
-      // 与执行同口径：内容向量 + 组路径向量（ki-path）。
-      // 纯树 / FTS-only（无内容向量）时执行路径不会重算路径 id，故此处也不计入。
-      vectors: vectorIds.size > 0 ? vectorIds.size + resolved.groups.length : 0,
+      // 只统计内容向量：797b56c 取消了 ki-path 组路径向量（路径改本地二元组匹配），
+      // 不再为组路径额外生成向量，故这里不能加 resolved.groups.length。
+      vectors: vectorIds.size,
       ftsDocs,
       emptyParents: computeEmptyParents(scope, resolved.canonical, resolved.groups),
     },

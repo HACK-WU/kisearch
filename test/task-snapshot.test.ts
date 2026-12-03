@@ -61,10 +61,10 @@ test('toParamSnapshot：缺省口径与 handleDirectImport 一致', () => {
   assert.deepEqual(snapshot?.tags, ['产品', 'v2']);
 });
 
-test('toParamSnapshot：tags 与导入侧同源解析（小写 / 去重 / 过滤保留 tag）', () => {
-  // 该输入在 `parseContentTags` 下实际生效为 ['产品','v2']（ki-search 是内部保留 tag）
+test('toParamSnapshot：tags 与导入侧同源解析（小写 / 去重 / 不过滤保留 tag）', () => {
+  // 内建 tag 已取消（797b56c），`ki-search` 现在是普通用户标签，应被保留
   const snapshot = toParamSnapshot('import', { tags: ' 产品 , V2 , ki-search , 产品 ,, ' });
-  assert.deepEqual(snapshot?.tags, ['产品', 'v2']);
+  assert.deepEqual(snapshot?.tags, ['产品', 'v2', 'ki-search']);
 });
 
 test('toParamSnapshot：非 suffix 策略不保留后缀模板', () => {

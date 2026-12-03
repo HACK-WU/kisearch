@@ -2009,9 +2009,14 @@ describe('/api/tags', () => {
     assert.ok(Array.isArray(body.tags), 'tags 必须是数组');
     assert.equal(body.degraded, undefined, '未超时不得出现 degraded（真实失败也不得带 —— 只 timeout 才带）');
     if (body.ok) {
-      // 成功路径：内部保留 tag 必须被过滤（ki-search / ki-relation / ki-path）
-      const reserved = new Set(['ki-search', 'ki-relation', 'ki-path']);
-      for (const t of body.tags) assert.ok(!reserved.has(t.tag), `内部保留 tag 泄漏：${t.tag}`);
+      // 内建 tag 语义已删除（797b56c），ki-search/ki-relation/ki-path 不再被系统占用，
+      // 用户写入的同名标签应当照常出现在标签清单里（旧断言要求过滤，已过时）。
+      // 这里只校验结构：每一项都有非空 tag 与数字 count。
+      for (const t of body.tags) {
+        assert.equal(typeof t.tag, 'string');
+        assert.ok(t.tag.length > 0, '标签名不得为空');
+        assert.equal(typeof t.count, 'number');
+      }
     } else {
       // 失败路径（如"向量服务暂不可用"）：不得返回标签，且必须给 error 文案
       assert.deepEqual(body.tags, [], '失败时不得返回标签');

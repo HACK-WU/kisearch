@@ -1610,7 +1610,8 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
       }
     }
 
-    // 透出实际写入的内容标签：两种模式都写入 ki-search；差别仅在底层索引类型。
+    // 透出实际写入的内容标签：只有用户自定义标签（内建 ki-search/ki-relation 已随
+    // 797b56c 取消，一份内容一条向量，标签仅作 tags 数组存储，不再单独成条目）。
     const contentTags = customTags;
     const moduleInfoWarning = moduleInfoOverLimitNotice(moduleInfo.length);
 
