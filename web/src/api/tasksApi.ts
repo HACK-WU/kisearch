@@ -46,6 +46,11 @@ export interface TaskParamSnapshot {
   type?: 'directory' | 'git';
   /** 同步模式（datasource-sync） */
   mode?: 'incremental' | 'full';
+  /**
+   * REQ-20261204-001 · S-04：上传暂存目录 ID。
+   * 删除清理候选时要靠它重扫同一目录与导入同源重算；外部目录导入没有。
+   */
+  uploadId?: string;
 }
 
 /** 结果摘要（REQ-20261019-004 S-01）：结束时写入；旧记录缺失 */
@@ -95,6 +100,21 @@ export interface TaskResultSnapshot {
   modifiedTotal?: number;
   /** `modified` 是否被截断（旧记录不返回 = 未截断） */
   modifiedTruncated?: boolean;
+  /**
+   * REQ-20261204-001 · S-04：本次导入算出的清理候选（未执行）。
+   * 任务详情据此渲染「待删除」卡片；用户勾选确认后才真删（`/api/import/prune`）。
+   */
+  pendingDelete?: {
+    token: string;
+    computedAt: number;
+    total: number;
+    overLimit: boolean;
+    truncated: boolean;
+    /** `[group, relation]` 二元组（与 created/modified 同格式，省台账字节） */
+    items: [string, string][];
+    blocked: string | null;
+    skipDetail?: string;
+  };
   /** S-05：add-remote 成功后自动入队的首次同步任务 ID；null = 入队失败 */
   syncTaskId?: string | null;
   /** S-05：登记成功但只读未设置成功（需按提示补设） */

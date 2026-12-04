@@ -71,6 +71,16 @@ export interface TaskParamSnapshot {
   skipDuplicates?: boolean;
   chunkSize?: number;
   chunkOverlap?: number;
+  /**
+   * REQ-20261204-001 · S-04：上传通道的暂存目录 ID。
+   *
+   * 删除清理候选时**必须**用它重扫同一目录（`/api/import/prune` 的 uploadId 优先通道），
+   * 否则服务端无法与 run 时同源重算候选 → token 必然失配（409）。
+   * 不落台账的话，用户在任务详情看到候选却删不掉。
+   *
+   * 仅浏览器上传通道有；外部目录导入（CLI/daemon）为 undefined。
+   */
+  uploadId?: string;
 }
 
 /**
@@ -137,6 +147,28 @@ export interface TaskResultSnapshot {
   modified?: [string, string][];
   /** 本次变更文档总数（未被 modified 截断影响） */
   modifiedTotal?: number;
+  /**
+   * REQ-20261204-001 · S-04：本次导入算出的**清理候选**（库中有、目录已无），未执行。
+   *
+   * 与数据源 `lastSync.pendingDelete` 对称：候选在导入完成时就算好并落台账，
+   * 任务详情据此渲染「待删除」卡片；用户勾选确认后才真删（走 `/api/import/prune`）。
+   *
+   * ★ 不落台账的话，用户必须回到「同步清理」页面才知道有哪些候选，
+   *   而那个页面在删除后就不再显示——等于删完无法复核。
+   */
+  pendingDelete?: {
+    /** 候选指纹（computePruneToken）；删除请求必须带回来，失配即 409 */
+    token: string;
+    computedAt: number;
+    total: number;
+    /** 候选 > 单次上限，明细被截断 */
+    overLimit: boolean;
+    truncated: boolean;
+    items: [string, string][];
+    /** 不产候选的原因（EMPTY_SOURCE / GATE_COORD / GATE_SCALE / ERROR）；有值即无候选 */
+    blocked: string | null;
+    skipDetail?: string;
+  };
   /** `modified` 是否被截断 */
   modifiedTruncated?: boolean;
   /**
@@ -243,6 +275,8 @@ const MAX_TASK_FILES = 2_000;
 const MAX_SCAN_FILES = 10_000;
 const MAX_TASK_FILE_BYTES = 32 * 1024;
 const TASK_ID_RE = /^[A-Za-z0-9-]{1,128}$/;
+/** 上传目录 ID（与 `mcp-http-api` 的 `UPLOAD_ID_RE` 同口径：UUID 形态，防路径穿越） */
+const UUIDISH_RE = /^[0-9a-fA-F-]{8,64}$/;
 /** 台账文件名（`<id>.json`）：必须与 `TASK_ID_RE` 同源，改一处就要改另一处 */
 const TASK_FILE_RE = /^[A-Za-z0-9-]{1,128}\.json$/;
 
@@ -392,6 +426,8 @@ function normalizeParams(input: TaskParamSnapshot | undefined): TaskParamSnapsho
   if (typeof input.skipDuplicates === 'boolean') out.skipDuplicates = input.skipDuplicates;
   if (countish(input.chunkSize) !== undefined) out.chunkSize = countish(input.chunkSize);
   if (countish(input.chunkOverlap) !== undefined) out.chunkOverlap = countish(input.chunkOverlap);
+  // S-04：上传暂存目录 ID（删候选时要靠它重扫同源目录）
+  if (typeof input.uploadId === 'string' && UUIDISH_RE.test(input.uploadId)) out.uploadId = input.uploadId;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -492,6 +528,33 @@ function normalizeResult(input: TaskResultSnapshot | undefined): TaskResultSnaps
   if (countish(input.modifiedTotal) !== undefined) out.modifiedTotal = countish(input.modifiedTotal);
   if (input.modifiedTruncated === true) out.modifiedTruncated = true;
   if (input.truncated === true) out.truncated = true;
+  // S-04：清理候选（白名单校验，与 created/modified 同风格；读侧不认会把写入丢掉）
+  const pendingRaw = input.pendingDelete;
+  if (pendingRaw && typeof pendingRaw === 'object') {
+    const items = (Array.isArray(pendingRaw.items) ? pendingRaw.items : [])
+      .map((entry) => {
+        if (!Array.isArray(entry) || entry.length < 2) return null;
+        const group = safeRelPath(entry[0]);
+        const relation = sanitizedText(entry[1], MAX_SNAPSHOT_TEXT);
+        return group && relation ? [group, relation] as [string, string] : null;
+      })
+      .filter((entry): entry is [string, string] => entry !== null);
+    const total = countish(pendingRaw.total) ?? items.length;
+    if (typeof pendingRaw.token === 'string' && pendingRaw.token.length > 0) {
+      out.pendingDelete = {
+        token: pendingRaw.token,
+        computedAt: countish(pendingRaw.computedAt) ?? Date.now(),
+        total,
+        overLimit: pendingRaw.overLimit === true,
+        truncated: pendingRaw.truncated === true || items.length < total,
+        items,
+        blocked: typeof pendingRaw.blocked === 'string' ? pendingRaw.blocked : null,
+        ...(typeof pendingRaw.skipDetail === 'string'
+          ? { skipDetail: sanitizedText(pendingRaw.skipDetail, MAX_SNAPSHOT_TEXT) }
+          : {}),
+      };
+    }
+  }
   if (input.syncTaskId === null) out.syncTaskId = null;
   else if (typeof input.syncTaskId === 'string' && TASK_ID_RE.test(input.syncTaskId)) out.syncTaskId = input.syncTaskId;
   if (typeof input.errorCode === 'string' && ERROR_CODE_RE.test(input.errorCode)) out.errorCode = input.errorCode;

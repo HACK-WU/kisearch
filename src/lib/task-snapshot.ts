@@ -75,7 +75,14 @@ export function toParamSnapshot(
   const sourceDir = typeof args.sourceDir === 'string' ? args.sourceDir : '';
   // 来源形态决定「能否事后重试」：暂存目录会被 UPLOAD_IDLE_TTL_MS 清理，外部目录不会
   if (sourceDir) {
-    snapshot.sourceKind = uploadIdFromSourceDir(sourceDir, uploadsRoot) !== null ? 'upload' : 'external';
+    const uploadId = uploadIdFromSourceDir(sourceDir, uploadsRoot);
+    snapshot.sourceKind = uploadId !== null ? 'upload' : 'external';
+    /**
+     * S-04：把 uploadId 落进任务参数。
+     * 删除清理候选时要靠它重扫同一目录与 run 同源重算，否则 token 必然失配（409）。
+     * 外部目录导入没有 uploadId，删候选时走「页面重新导入一次」的路径。
+     */
+    if (uploadId !== null) snapshot.uploadId = uploadId;
   }
   if (args.type === 'git' || args.type === 'directory') snapshot.type = args.type;
   if (args.mode === 'incremental' || args.mode === 'full') snapshot.mode = args.mode;
@@ -146,6 +153,17 @@ interface ImportResultLike {
   modified?: Array<{ group?: string; relation?: string }>;
   modifiedTotal?: number;
   modifiedTruncated?: boolean;
+  /** S-04：清理候选（来自 ImportResult.prune，未执行） */
+  prune?: {
+    token?: string;
+    computedAt?: number;
+    total?: number;
+    overLimit?: boolean;
+    truncated?: boolean;
+    items?: Array<{ group?: string; relation?: string }>;
+    blocked?: string | null;
+    skipDetail?: string;
+  };
   groups?: string[];
 }
 
@@ -239,6 +257,36 @@ export function toResultSnapshot(operation: string, result: unknown): TaskResult
     truncated = true;
   }
   if (modified.length > 0) out.modified = modified.slice(0, MAX_SNAPSHOT_MODIFIED);
+
+  /**
+   * S-04：清理候选 → 台账。任务详情据此渲染「待删除」卡片。
+   *
+   * ★ 与 created/modified 同样用二元组压缩（32KB 台账预算）。
+   * ★ `blocked` 有值时也保留记录：卡片要显示「为什么没生成候选」，
+   *   而不是让用户以为「没有待删」。
+   */
+  const prune = value.prune;
+  if (prune && typeof prune === 'object' && typeof prune.token === 'string' && prune.token.length > 0) {
+    const items = (Array.isArray(prune.items) ? prune.items : [])
+      .filter((item) => typeof item?.group === 'string' && item.group.trim().length > 0
+        && typeof item?.relation === 'string' && item.relation.trim().length > 0)
+      .map((item) => [String(item.group).trim(), String(item.relation).trim()] as [string, string]);
+    const total = toCount(prune.total);
+    const limit = MAX_SNAPSHOT_CREATED; // 与 created 共用上限：同为文档二元组
+    const clipped = items.length > limit;
+    out.pendingDelete = {
+      token: prune.token,
+      computedAt: Number.isFinite(prune.computedAt) ? Math.max(0, Math.trunc(prune.computedAt as number)) : Date.now(),
+      total,
+      overLimit: prune.overLimit === true,
+      truncated: prune.truncated === true || clipped,
+      items: clipped ? items.slice(0, limit) : items,
+      blocked: typeof prune.blocked === 'string' ? prune.blocked : null,
+      ...(typeof prune.skipDetail === 'string'
+        ? { skipDetail: prune.skipDetail.slice(0, 200) }
+        : {}),
+    };
+  }
 
   if (truncated) out.truncated = true;
   return Object.keys(out).length > 0 ? out : undefined;

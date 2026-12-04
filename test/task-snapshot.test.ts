@@ -191,3 +191,76 @@ test('toResultSnapshot：非法新建条目被丢弃', () => {
   });
   assert.deepEqual(snapshot?.created, [['g', 'ok']]);
 });
+
+// ── REQ-20261204-001 · S-04：清理候选与 uploadId 落台账 ──────────────────
+
+test('S-04：pendingDelete 落台账，items 压成二元组', () => {
+  const snap = toResultSnapshot('import', {
+    ok: true,
+    action: 'import',
+    stats: { files: { scanned: 5, completed: 5, incomplete: 0, skipped: 0, unchanged: 0 } },
+    conflicts: [],
+    created: [],
+    prune: {
+      token: 'tok1234567890abc',
+      computedAt: 1_700_000_000_000,
+      total: 2,
+      overLimit: false,
+      truncated: false,
+      items: [{ group: 'A', relation: 'x' }, { group: 'B', relation: 'y' }],
+      blocked: null,
+    },
+  } as never);
+  assert.ok(snap?.pendingDelete, '应写入 pendingDelete');
+  assert.equal(snap!.pendingDelete!.token, 'tok1234567890abc');
+  assert.deepEqual(snap!.pendingDelete!.items, [['A', 'x'], ['B', 'y']]);
+  assert.equal(snap!.pendingDelete!.blocked, null);
+});
+
+test('S-04：prune.blocked 有值时也保留（卡片要显示"为什么没候选"）', () => {
+  const snap = toResultSnapshot('import', {
+    ok: true,
+    action: 'import',
+    stats: { files: { scanned: 0, completed: 0, incomplete: 0, skipped: 0, unchanged: 0 } },
+    conflicts: [],
+    created: [],
+    prune: {
+      token: 'tok-blocked-000001',
+      computedAt: 1_700_000_000_000,
+      total: 0,
+      overLimit: false,
+      truncated: false,
+      items: [],
+      blocked: 'EMPTY_SOURCE',
+      skipDetail: '源目录为空',
+    },
+  } as never);
+  assert.equal(snap?.pendingDelete?.blocked, 'EMPTY_SOURCE');
+  assert.equal(snap?.pendingDelete?.skipDetail, '源目录为空');
+});
+
+test('S-04：无 prune 时不写 pendingDelete（旧任务快照不受影响）', () => {
+  const snap = toResultSnapshot('import', {
+    ok: true,
+    action: 'import',
+    stats: { files: { scanned: 1, completed: 1, incomplete: 0, skipped: 0, unchanged: 0 } },
+    conflicts: [],
+    created: [],
+  } as never);
+  assert.equal(snap?.pendingDelete, undefined);
+});
+
+test('S-04：上传目录 → 参数快照带 uploadId（删候选要靠它同源重算）', () => {
+  const uploadsRoot = path.join(os.tmpdir(), `up-${Date.now()}`);
+  const uploadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const params = toParamSnapshot('import', { sourceDir: path.join(uploadsRoot, uploadId), group: 'G' } as never, uploadsRoot);
+  assert.equal(params?.uploadId, uploadId);
+  assert.equal(params?.sourceKind, 'upload');
+});
+
+test('S-04：外部目录 → 不写 uploadId', () => {
+  const uploadsRoot = path.join(os.tmpdir(), `up2-${Date.now()}`);
+  const params = toParamSnapshot('import', { sourceDir: path.join(os.tmpdir(), 'some-external-dir') } as never, uploadsRoot);
+  assert.equal(params?.uploadId, undefined);
+  assert.equal(params?.sourceKind, 'external');
+});

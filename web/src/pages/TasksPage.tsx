@@ -5,7 +5,7 @@ import {
   getTask, getTasks, getTaskLog, getImportIncomplete, retryImportIncomplete, activeImportCount,
   type TaskRecord, type ImportIncompleteStatus,
 } from '@/api/tasksApi';
-import { cancelImport, getDocContent, getDataSourceDetail } from '@/api/httpApi';
+import { cancelImport, getDocContent, getDataSourceDetail, pruneImport } from '@/api/httpApi';
 import { taskDetailActions, type TaskAction } from '@/lib/taskActions';
 import {
   buildLogSection, buildTaskDetail, operationLabel, sourceLabel, stateLabel,
@@ -78,6 +78,9 @@ function taskStatusTone(state: TaskRecord['state']): DetailStatusTone {
   }
 }
 
+/** 待删除候选的单条（`group` + `relation` 定位） */
+type PendingItem = { group: string; relation: string };
+
 /**
  * 任务详情抽屉（REQ-20261022-002）：与数据源详情共用 `.ki-detail*` 外壳与三材质分区。
  * ★ 所有判定在 `buildTaskDetail` / `taskActions` 里，组件只渲染。
@@ -123,6 +126,97 @@ function TaskDetailDrawer({ id, tasks, retainedForMs, onClose }: {
     retry: false,
   });
   const pending = dsQuery.data?.source.lastSync?.pendingDelete;
+
+  /**
+   * REQ-20261204-001 · S-04：导入任务的清理候选（来自任务台账 `result.pendingDelete`）。
+   * 与数据源 `pendingDelete` 是两件事：导入任务清理**会删 wiki 镜像**。
+   * ★ 台账里 `items` 是 `[group, relation]` 二元组（省字节），这里转成对象供树组件使用。
+   */
+  const importPendingRaw = task?.result?.pendingDelete;
+  /**
+   * 已删掉的候选键：服务端**不会**更新历史任务的 `pendingDelete`（台账是完成时的快照），
+   * 所以删除成功后靠这个集合在前端把它们摘掉 —— 否则卡片继续列着已删文档。
+   */
+  const [prunedKeys, setPrunedKeys] = useState<Set<string>>(new Set());
+  const importPendingItems = importPendingRaw
+    ? importPendingRaw.items.filter(([g, r]) => !prunedKeys.has(`${g}\u0000${r}`))
+    : [];
+  const importPending = importPendingRaw
+    ? { ...importPendingRaw, items: importPendingItems.map(([group, relation]) => ({ group, relation })) }
+    : undefined;
+  const queryClient = useQueryClient();
+  /**
+   * 能否在页面删候选：只有**上传通道**任务可以。
+   *
+   * 删除必须让服务端用 `uploadId` 重扫同一暂存目录与 run 同源重算候选，
+   * 否则 token 必然失配。外部目录导入（CLI / daemon）没有 uploadId，
+   * 服务端会直接返回 PRUNE_SOURCE_UNAVAILABLE —— 与其让用户点了才发现失败，
+   * 不如在卡片上就说清「请用 CLI 清理」。
+   */
+  const canPruneHere = Boolean(task?.params?.uploadId);
+  const [selectedPending, setSelectedPending] = useState<Set<string>>(new Set());
+  const [confirmPending, setConfirmPending] = useState(false);
+  const [importPruneBusy, setImportPruneBusy] = useState(false);
+  const [importPruneResult, setImportPruneResult] = useState<string | null>(null);
+  const pendingKey = (item: PendingItem): string => `${item.group}\u0000${item.relation}`;
+  const togglePending = (item: PendingItem): void => {
+    setSelectedPending((prev) => {
+      const next = new Set(prev);
+      const key = pendingKey(item);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const toggleAllPending = (): void => {
+    if (!importPending) return;
+    setSelectedPending((prev) => (prev.size === importPending.items.length
+      ? new Set()
+      : new Set(importPending.items.map(pendingKey))));
+  };
+  /** 切换任务时清空勾选、已删标记与回执，避免跨任务串台 */
+  useEffect(() => {
+    setSelectedPending(new Set());
+    setPrunedKeys(new Set());
+    setConfirmPending(false);
+    setImportPruneResult(null);
+  }, [task?.id]);
+
+  const runImportPrune = async (): Promise<void> => {
+    if (!task || !importPending) return;
+    setImportPruneBusy(true);
+    try {
+      const selected = importPending.items
+        .filter((item) => selectedPending.has(pendingKey(item)))
+        .map((item) => ({ group: item.group, relation: item.relation }));
+      const r = await pruneImport({
+        scope: task.scope,
+        ...(task.params?.group ? { group: task.params.group } : {}),
+        // 上传通道优先用 uploadId 重扫同一暂存目录（与 run 同源）；外部目录导入没有它
+        ...(task.params?.uploadId ? { uploadId: task.params.uploadId } : {}),
+        token: importPending.token,
+        selected,
+      });
+      if (r.ok) {
+        setImportPruneResult(`已删除 ${r.deleted ?? 0} 篇` + (r.failed?.length ? `，${r.failed.length} 篇失败` : ''));
+        // 台账不会自己更新：本地摘掉已删项，否则卡片继续列着它们
+        setPrunedKeys((prev) => {
+          const next = new Set(prev);
+          for (const item of selected) next.add(`${item.group}\u0000${item.relation}`);
+          return next;
+        });
+        setSelectedPending(new Set());
+        void queryClient.invalidateQueries({ queryKey: ['docList'] });
+      } else {
+        setImportPruneResult(`删除未完成：${r.code ?? '未知原因'}`);
+      }
+    } catch (err) {
+      setImportPruneResult(`删除失败：${(err as Error).message}`);
+    } finally {
+      setImportPruneBusy(false);
+      setConfirmPending(false);
+    }
+  };
 
   /**
    * S-04：运行日志独立拉取 —— 不塞进 `/api/tasks/:id`（列表每 3–15s 拉 200 条，
@@ -333,6 +427,113 @@ function TaskDetailDrawer({ id, tasks, retainedForMs, onClose }: {
                     />
                   </div>
                   <p className="ki-task-muted">本页只读；删除请在「数据源」页处理。</p>
+                </>
+              )}
+            </DetailSection>
+          ) : null}
+
+          {/*
+            REQ-20261204-001 · S-04：**导入任务**的清理候选（与上面数据源那张语义不同）。
+            数据源删候选**不动 wiki**；导入任务清理**会连 wiki .md 一起删**，所以卡片必须
+            常显 wiki 警示 —— 用户得先知道会删什么，再决定勾不勾。
+          */}
+          {importPending ? (
+            <DetailSection
+              material="action"
+              title={importPending.blocked
+                ? '待删除（未生成候选）'
+                : `待删除 ${importPending.total} 篇`}
+              hint={importPending.computedAt
+                ? `由 ${new Date(importPending.computedAt).toLocaleString('zh-CN')} 导入时算出`
+                : undefined}
+            >
+              {importPending.blocked ? (
+                <p className="ki-task-muted">
+                  {importPending.skipDetail ?? '未生成候选（目录为空 / 闸门未通过 / 扫描失败）。'}
+                </p>
+              ) : importPending.items.length === 0 ? (
+                <p className="ki-task-muted">当前没有待删除的文档：知识库与导入目录一致。</p>
+              ) : (
+                <>
+                  {importPruneResult ? (
+                    <p className="ki-task-muted" role="status">{importPruneResult}</p>
+                  ) : null}
+                  <div className="ki-ds-subcard">
+                    <ReadOnlyPathTree
+                      nodes={buildDataSourcePendingTree(importPending.items)}
+                      label="待删除文档"
+                      selectable={canPruneHere}
+                      selected={selectedPending}
+                      onToggleDoc={togglePending}
+                      onOpenDoc={(item) => setDocTarget({ scope: task.scope, group: item.group, relation: item.relation })}
+                    />
+                  </div>
+                  {canPruneHere ? (
+                    <>
+                      <div className="ki-ds-pending__head">
+                        <label className="ki-ds-pending__all">
+                          <input
+                            type="checkbox"
+                            checked={selectedPending.size > 0 && selectedPending.size === importPending.items.length}
+                            ref={(el) => {
+                              if (el) {
+                                el.indeterminate = selectedPending.size > 0
+                                  && selectedPending.size < importPending.items.length;
+                              }
+                            }}
+                            onChange={toggleAllPending}
+                            aria-label="全选待删候选"
+                          />
+                          全选（{importPending.items.length}）
+                        </label>
+                        <button
+                          type="button"
+                          className="ki-btn ki-btn--danger ki-btn--small"
+                          disabled={selectedPending.size === 0 || importPruneBusy}
+                          onClick={() => setConfirmPending(true)}
+                        >
+                          删除所选 {selectedPending.size} 篇…
+                        </button>
+                      </div>
+
+                      {/* 常显警示：不是"确认时才知道"，而是勾之前就该知道 */}
+                      <p className="ki-ds-pending__note">
+                        ⚠ 将同时物理删除 wiki 回写目录下的 .md 文件（可从回收站恢复，恢复时按知识库正文重写回 wiki）
+                      </p>
+                    </>
+                  ) : (
+                    <p className="ki-ds-pending__note">
+                      本任务来自外部目录导入，暂存目录已不可重算候选，本页无法直接删除。
+                      请在服务端主机执行
+                      <code> ki import --source &lt;同一目录&gt; --group {task.params?.group ?? '&lt;组&gt;'} --prune --yes </code>
+                      清理（同样会删除 wiki 镜像文件）。
+                    </p>
+                  )}
+                  {canPruneHere && importPending.items.length > 0 ? (
+                    <p className="ki-ds-pending__note">
+                      提示：一次删除会消耗候选快照，如需分批删除请重新导入一次后再操作。
+                    </p>
+                  ) : null}
+
+                  {confirmPending ? (
+                    <div className="ki-ds-confirm" role="alertdialog" aria-label="确认删除">
+                      <span>将删除 {selectedPending.size} 篇 · 同时删除 wiki 文件，不可恢复</span>
+                      <div className="ki-ds-confirm__acts">
+                        <button
+                          type="button"
+                          className="ki-btn ki-btn--small"
+                          disabled={importPruneBusy}
+                          onClick={() => setConfirmPending(false)}
+                        >取消</button>
+                        <button
+                          type="button"
+                          className="ki-btn ki-btn--danger ki-btn--small"
+                          disabled={importPruneBusy}
+                          onClick={() => void runImportPrune()}
+                        >{importPruneBusy ? '删除中…' : '确认删除'}</button>
+                      </div>
+                    </div>
+                  ) : null}
                 </>
               )}
             </DetailSection>

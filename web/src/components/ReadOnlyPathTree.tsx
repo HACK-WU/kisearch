@@ -27,11 +27,24 @@ export function ReadOnlyPathTree({
   nodes,
   label,
   onOpenDoc,
+  selectable,
+  selected,
+  onToggleDoc,
 }: {
   nodes: DataSourcePendingTreeNode[];
   label: string;
   /** 给了就点文件名打开正文（键盘 Enter/Space 同样可用） */
   onOpenDoc?: (item: { group: string; relation: string }) => void;
+  /**
+   * REQ-20261204-001 · S-04：勾选模式。给了 `selected` + `onToggleDoc` 才生效。
+   *
+   * ★ 用参数复用而不是新建组件：本组件与数据源「待删除」卡的目录形态 90% 相同，
+   *   另起一个组件意味着两套样式要各自维护，必然漂移（这正是本次需求要消除的问题）。
+   */
+  selectable?: boolean;
+  /** 已勾选的 `group\0relation` 键集合 */
+  selected?: Set<string>;
+  onToggleDoc?: (item: { group: string; relation: string }) => void;
 }): JSX.Element {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggle = (key: string): void => {
@@ -42,6 +55,7 @@ export function ReadOnlyPathTree({
       return next;
     });
   };
+  const canSelect = selectable === true && Boolean(selected) && Boolean(onToggleDoc);
 
   const renderNode = (node: DataSourcePendingTreeNode): JSX.Element => {
     if (node.kind === 'file') {
@@ -49,25 +63,39 @@ export function ReadOnlyPathTree({
       const open = (): void => {
         if (onOpenDoc && node.item) onOpenDoc({ group: node.item.group, relation: node.item.relation });
       };
-      return (
-        <div
-          key={node.path}
-          className={`ki-tree-doc ki-tree-doc--readonly${clickable ? ' ki-tree-doc--clickable' : ''}`}
-          role={clickable ? 'button' : undefined}
-          tabIndex={clickable ? 0 : undefined}
-          title={clickable ? '查看内容' : undefined}
-          onClick={clickable ? open : undefined}
-          onKeyDown={clickable ? (event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            open();
-          } : undefined}
-        >
-          <span className="ki-tree-arrow" aria-hidden="true" />
-          <Icon name="file" className="ki-icon ki-icon--sm" />
-          <span className="ki-tree-doc__name">{node.name}</span>
-        </div>
-      );
+const isChecked = canSelect && node.item
+      ? selected!.has(`${node.item.group}\u0000${node.item.relation}`)
+      : false;
+    return (
+      <div
+        key={node.path}
+        className={`ki-tree-doc ki-tree-doc--readonly${clickable ? ' ki-tree-doc--clickable' : ''}`}
+        role={clickable ? 'button' : undefined}
+        tabIndex={clickable ? 0 : undefined}
+        title={clickable ? '查看内容' : undefined}
+        onClick={clickable ? open : undefined}
+        onKeyDown={clickable ? (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          open();
+        } : undefined}
+      >
+        {/* 勾选框：阻止冒泡，否则点勾会同时触发「打开正文」 */}
+        {canSelect && node.item ? (
+          <input
+            type="checkbox"
+            className="ki-tree-doc__check"
+            checked={isChecked}
+            aria-label={`选择 ${node.name}`}
+            onClick={(event) => event.stopPropagation()}
+            onChange={() => onToggleDoc!({ group: node.item!.group, relation: node.item!.relation })}
+          />
+        ) : null}
+        <span className="ki-tree-arrow" aria-hidden="true" />
+        <Icon name="file" className="ki-icon ki-icon--sm" />
+        <span className="ki-tree-doc__name">{node.name}</span>
+      </div>
+    );
     }
     const open = !collapsed.has(node.path);
     return (

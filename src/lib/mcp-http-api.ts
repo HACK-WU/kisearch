@@ -3632,7 +3632,10 @@ async function handleImportPrune(
       return;
     }
 
-    const batch = await executeBatchDelete(scope, toDelete);
+    // S-04：显式声明会删 wiki 镜像文件 —— 从"隐式默认 true"变"代码里看得见"。
+    // 为什么删：镜像不删的话，下次 `ki import --source <wiki目录>` 会把文档原样导回来，
+    // 清理等于白做。用户在任务详情卡片上看到的 warning 与这里一致。
+    const batch = await executeBatchDelete(scope, toDelete, { wikiDelete: true });
     const failed = batch.results
       .filter((item) => !item.deleted)
       .map((item) => ({ group: item.group, relation: item.relation, reason: item.reason ?? '删除失败' }));
