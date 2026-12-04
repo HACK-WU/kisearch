@@ -35,6 +35,12 @@ import { changeLifecycle } from './relation-lifecycle.js';
 import { resolveLifecycle } from './lifecycle.js';
 import { resolveVisibilityOfRelation } from './visibility-index.js';
 import { readAllGroupCaches } from './group-cache.js';
+/*
+ * 时间窗与「新增/变更」判定的唯一出处（REQ-20261204-002）。
+ * 直接复用而不是在本文件内联：`since` 白名单、非法值抛错口径、60 秒分界都只有一份，
+ * 改这里等于同时改浏览页与分类页，不会出现「两个页面判定不一致」。
+ */
+import { SINCE_WINDOWS, changeKindOf, matchChange, type ChangeKind, type SinceKey } from './doc-filters.js';
 import { resolveGovernanceTargets } from './governance-scope.js';
 import {
   assertNotScopeView,
@@ -252,24 +258,68 @@ function fail(res: ServerResponse, err: unknown): void {
 }
 
 /**
+ * 按「相关时间」倒序排列文档条目（REQ-20261204-002）。
+ *
+ * 单库与视图**必须共用这一份**：
+ *  · 单库调它给自己的 items 排；
+ *  · 视图逐成员调用 `buildDocsPayload`（各自已排好库内序）后，拼接结果整体仍是无序的
+ *    —— A 库 1 小时前那条会排在 B 库 5 分钟前那条前面，所以要再对自己合并后的数组调一次。
+ * 两份实现必然漂移（改了一处忘了另一处，视图与单库顺序就不一致）。
+ *
+ * 时间取值口径：新增看 createdAt、变更看 updatedAt、仅限定时间窗（未指定 kind）看两者较晚者。
+ * 无时间的条目排最后（`-Infinity`），且**两条都无时间时 diff 是 NaN** ——
+ * 用 `Number.isFinite` 挡掉，回落到稳定排序，否则 sort 比较器返回 NaN 行为未定义。
+ */
+function sortItemsByDocTime(items: Record<string, unknown>[], change?: ChangeKind): void {
+  const timeOf = (item: Record<string, unknown>): number => {
+    const c = item.createdAt as number | undefined;
+    const u = item.updatedAt as number | undefined;
+    if (change === 'new') return c ?? Number.NEGATIVE_INFINITY;
+    if (change === 'updated') return u ?? Number.NEGATIVE_INFINITY;
+    if (typeof c === 'number' && typeof u === 'number') return Math.max(c, u);
+    return c ?? u ?? Number.NEGATIVE_INFINITY;
+  };
+  items.sort((a, b) => {
+    const diff = timeOf(b) - timeOf(a);
+    if (diff !== 0 && Number.isFinite(diff)) return diff;
+    // 同时间（含两条都无时间）：键要含 scope，否则视图下跨库同组同名会不稳定
+    const ka = `${a.scope as string}\u0000${a.group as string}\u0000${a.name as string}`;
+    const kb = `${b.scope as string}\u0000${b.group as string}\u0000${b.name as string}`;
+    return ka.localeCompare(kb);
+  });
+}
+
+/**
  * 单库的「文档 + 分类」列表（分类页数据源）。
  *
  * 视图模式下逐成员调用本函数再合并 —— 事件与阶段名是**库内**关系
  * （`rel.eventId` 只可能指向同库事件），所以每库各建一次索引即可，
  * 不存在「跨库合并事件」的问题。
  *
- * `lifecycleCounts` 与 `total` 统计的是**同一集合**（已应用 group / 关键字过滤）：
- * 分类页的 tab 计数必须随搜索变化，否则「搜出 3 篇、tab 仍写 128」。
+ * ═══ 三个数字的口径（REQ-20261204-002 之后**不再**是同一集合）═══
+ * 早期只有 group / 关键字两个条件时 `lifecycleCounts` 与 `total` 同集合；
+ * 加上 `since` / `change` 后必须区分三种：
+ *   · `total`            = **过滤后**（group + 关键字 + 时间窗 + 新增/变更）
+ *   · `lifecycleCounts`  = group + 关键字，**不受时间窗影响**
+ *   · `changeCounts`     = group + 关键字 + 时间窗，但**不受 change 影响**（它正是两个 tab 的计数）
+ * 分开的理由：`wiki/临时/事件` 三个 tab 是「新增/变更」的**替代视角**，它们描述整库，
+ * 若也随时间窗收窄，用户点过去会落到一个和标签数字对不上的列表（显示 wiki 3、进去 1161）。
+ * 反过来 `changeCounts` 若不受时间窗影响，切 1h→7d 时数字不动，用户会以为筛选没生效。
  */
 function buildDocsPayload(
   scope: string,
   groupFilter: string | undefined,
   keyword: string,
   now: number,
+  timeFilter?: { since?: { key: SinceKey; fromMs: number }; change?: ChangeKind },
 ): {
   total: number;
   items: Record<string, unknown>[];
   lifecycleCounts: { all: number; wiki: number; temp: number; event: number };
+  /** 当前时间窗内「新增 / 变更」各多少篇（不受 change 参数影响）；无 since 时为 undefined */
+  changeCounts?: { new: number; updated: number };
+  /** 本该命中、但因缺时间字段被时间窗排除的篇数（仅带 since 时统计） */
+  undatedExcluded?: number;
 } {
   // 事件与阶段名：列表要显示「#3 登录页白屏 · 排查中」，逐个查会变成 N+1
   const eventIndex = new Map(
@@ -280,18 +330,60 @@ function buildDocsPayload(
     for (const stage of type.stages) typeStageNames.set(`${type.id}\u0000${stage.key}`, stage.name);
   }
 
+  const since = timeFilter?.since;
+  const change = timeFilter?.change;
   const items: Record<string, unknown>[] = [];
   const lifecycleCounts: { all: number; wiki: number; temp: number; event: number } = {
     all: 0, wiki: 0, temp: 0, event: 0,
   };
+  let changeNew = 0;
+  let changeUpdated = 0;
+  let undatedExcluded = 0;
   for (const [group, doc] of readAllGroupCaches(scope)) {
     if (groupFilter && group !== groupFilter) continue;
     for (const rel of doc.hot_relations) {
       if (keyword && !rel.text.toLowerCase().includes(keyword)) continue;
       const lifecycle = resolveLifecycle(rel);
       const visibility = resolveVisibilityOfRelation(scope, rel).mode;
+      // lifecycleCounts 在时间窗之前统计（见上方口径说明）
       lifecycleCounts.all += 1;
       lifecycleCounts[lifecycle.kind as 'wiki' | 'temp' | 'event'] += 1;
+
+      /*
+       * 时间窗过滤。`rel` 已是 Relation，字段形状满足 FilterableDoc 所需的最小集
+       * （name/group 必有，createdAt/updatedAt 可选），故直接传入而不另造对象——
+       * 另造对象会诱使把判定逻辑也抄一份到这里，那就有了第二套口径。
+       */
+      const filterable = { name: rel.text, group, createdAt: rel.createdAt, updatedAt: rel.updatedAt };
+      /*
+       * ═══ 时间窗与「新增/变更」的两件事必须分开 ═══
+       *
+       * 旧实现把两件事混在一个 `if (since)` 里，先累加 counts 再判是否命中列表，结果：
+       * `changeCounts` **只按 kind 计数、完全不看时间窗** —— 切 1h→7d 数字不动，
+       * 且「新增 8」与列表 3 行对不上（8 是全部时间的新增，3 是窗口内的）。
+       *
+       * 现在的分工：
+       * · `since` 存在 → 只负责**统计**：窗口内新增/变更各多少、多少篇无时间记录被排除；
+       * · `change` 存在 → 只负责**过滤列表**（kind + 时间窗）。
+       * 于是「只传 since 不传 change」= 只要计数字、列表不按时间收窄（其他分类页正是这样取计数），
+       * 与「传了 change 才筛列表」这条语义自洽，也省掉一个只传计数的专用参数。
+       */
+      if (since) {
+        const kind = changeKindOf(filterable);
+        if (kind === undefined) {
+          // 无 updatedAt 的老文档：不可能命中任何时间窗，单独计数供 UI 提示「已排除 N 篇」
+          undatedExcluded += 1;
+        } else {
+          // ★ 必须在窗内才计入：这正是「数字不随时间档位变化」那个 bug 的修复点
+          const t = kind === 'new' ? rel.createdAt : rel.updatedAt;
+          if (typeof t === 'number' && t >= since.fromMs) {
+            if (kind === 'new') changeNew += 1; else changeUpdated += 1;
+          }
+        }
+      }
+      // 列表过滤只在真的选了「新增/变更」时生效（`change` 缺省 = 不过滤，只出计数）
+      if (change && !matchChange(filterable, change, since)) continue;
+
       items.push({
         /**
          * 条目所属物理库。**单库也带**：前端键统一为 `scope\0group\0name`，
@@ -308,6 +400,9 @@ function buildDocsPayload(
         visibility,
         imported: rel.isImported === true,
         lastUsedTime: rel.lastUsedTime ?? null,
+        // 时间字段缺省不写键（老数据不臆造时间；前端据此显示「—」并排除出时间筛选）
+        ...(typeof rel.createdAt === 'number' ? { createdAt: rel.createdAt } : {}),
+        ...(typeof rel.updatedAt === 'number' ? { updatedAt: rel.updatedAt } : {}),
         event: (() => {
           if (!rel.eventId) return null;
           const event = eventIndex.get(rel.eventId);
@@ -326,7 +421,16 @@ function buildDocsPayload(
       });
     }
   }
-  return { total: items.length, items, lifecycleCounts };
+
+  if (since || change) sortItemsByDocTime(items, change);
+
+  return {
+    total: items.length,
+    items,
+    lifecycleCounts,
+    ...(since ? { changeCounts: { new: changeNew, updated: changeUpdated } } : {}),
+    ...(since ? { undatedExcluded } : {}),
+  };
 }
 
 /** 入参兼容：`ttl_days` 与 `ttlDays` 都收（前端用 camel，脚本/MCP 风格用 snake） */
@@ -1832,6 +1936,40 @@ export async function handleGovernanceRoutes(
       const now = Date.now();
 
       /**
+       * 时间窗与「新增 / 变更」（REQ-20261204-002）。
+       *
+       * 解析放这里（视图分支之前）而不是各分支内：视图模式是对每个成员库用**同一组**
+       * 过滤条件各跑一次，参数解析必须只有一份，否则视图与单库会给出不同结果。
+       *
+       * ★ 非法值一律 400，不静默降级成"不过滤"——静默降级会让用户以为筛出了 3 篇，
+       *   实际是全库 1161 篇（浏览页 `parseDocFilters` 同一口径）。错误码沿用
+       *   `INVALID_SINCE`，`change` 用 `INVALID_CHANGE`（治理模块号段内）。
+       */
+      const sinceRaw = (str(q.get('since')) ?? '').trim();
+      let timeFilter: { since?: { key: SinceKey; fromMs: number }; change?: ChangeKind } | undefined;
+      if (sinceRaw) {
+        if (!(sinceRaw in SINCE_WINDOWS)) {
+          throw new GovernanceError(
+            'INVALID_SINCE',
+            `since 仅支持 ${Object.keys(SINCE_WINDOWS).join(' | ')}，收到 "${sinceRaw}"`,
+          );
+        }
+        const key = sinceRaw as SinceKey;
+        timeFilter = { since: { key, fromMs: now - SINCE_WINDOWS[key] } };
+      }
+      const changeRaw = (str(q.get('change')) ?? '').trim();
+      if (changeRaw) {
+        if (changeRaw !== 'new' && changeRaw !== 'updated') {
+          throw new GovernanceError(
+            'INVALID_CHANGE',
+            `change 仅支持 new | updated，收到 "${changeRaw}"`,
+          );
+        }
+        // 只给 change 不给 since 是合法用法（按全部时间筛选新增/变更），不强制成对
+        timeFilter = { ...(timeFilter ?? {}), change: changeRaw };
+      }
+
+      /**
        * 视图分支：逐成员读 → 合并 → 条目带 `scope`。
        *
        * 单成员失败只污染自己的桶（其余库照常返回）：一个库目录缺失
@@ -1841,10 +1979,16 @@ export async function handleGovernanceRoutes(
         const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
         const items: Record<string, unknown>[] = [];
         const lifecycleCounts = { all: 0, wiki: 0, temp: 0, event: 0 };
+        /*
+         * 时间维度计数必须**逐成员累加**。只取第一个库的值是这类改动最典型的错：
+         * 单库测试全绿，多库合并时数字只反映第一个库（甚至为 0）。
+         */
+        const changeCounts = { new: 0, updated: 0 };
+        let undatedExcluded = 0;
         let total = 0;
         for (const member of targets.members) {
           try {
-            const payload = buildDocsPayload(member, groupFilter, keyword, now);
+            const payload = buildDocsPayload(member, groupFilter, keyword, now, timeFilter);
             buckets.push({ scope: member, total: payload.total });
             /*
              * 每库各取 `limit` 条后直接拼接，**不再按总条数二次截断**。
@@ -1859,10 +2003,21 @@ export async function handleGovernanceRoutes(
             lifecycleCounts.wiki += payload.lifecycleCounts.wiki;
             lifecycleCounts.temp += payload.lifecycleCounts.temp;
             lifecycleCounts.event += payload.lifecycleCounts.event;
+            if (payload.changeCounts) {
+              changeCounts.new += payload.changeCounts.new;
+              changeCounts.updated += payload.changeCounts.updated;
+            }
+            undatedExcluded += payload.undatedExcluded ?? 0;
           } catch (err) {
             buckets.push({ scope: member, error: (err as Error).message });
           }
         }
+        /*
+         * 跨库重排（仅时间维度）：`buildDocsPayload` 只在单库内排好序，
+         * 逐成员拼接后整体不再有序 —— 必须用与单库**同一个**函数再排一次。
+         * 无时间窗时不排：既有视图顺序（成员库序 + 库内分片序）是有意的，不动它。
+         */
+        if (timeFilter?.since || timeFilter?.change) sortItemsByDocTime(items, timeFilter?.change);
         return sendJson(res, 200, {
           ok: true,
           scope: targets.requested,
@@ -1872,19 +2027,23 @@ export async function handleGovernanceRoutes(
           // 每库已各取 limit 条（见上面的注释）；视图下不支持跨库 offset 偏移
           items,
           lifecycleCounts,
+          // 时间维度按成员累加（无 since 时不发该键，保持与旧 daemon 响应同形）
+          ...(timeFilter?.since ? { changeCounts, undatedExcluded } : {}),
           buckets,
           ...(targets.skipped.length > 0 ? { skipped: targets.skipped } : {}),
           ...(targets.truncated ? { truncated: true } : {}),
         });
       }
 
-      const payload = buildDocsPayload(targets.members[0], groupFilter, keyword, now);
+      const payload = buildDocsPayload(targets.members[0], groupFilter, keyword, now, timeFilter);
       return sendJson(res, 200, {
         ok: true,
         scope: targets.requested,
         total: payload.total,
         items: payload.items.slice(offset, offset + limit),
         lifecycleCounts: payload.lifecycleCounts,
+        ...(payload.changeCounts ? { changeCounts: payload.changeCounts } : {}),
+        ...(payload.undatedExcluded !== undefined ? { undatedExcluded: payload.undatedExcluded } : {}),
       });
     }
 

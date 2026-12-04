@@ -24,8 +24,41 @@ import {
   govDocKey, govFailedMembers, govFailedNotice, govFailedTitle, govGroupLabel, isGovernanceView, VIEW_WRITE_HINT,
   type GovFailedMember,
 } from '@/lib/governanceView';
+/*
+ * 时间窗档位与「新增/变更」判定**复用浏览页那一份**（REQ-20261204-002）。
+ * 站点规则：涉及前端开发不要重复造轮子，抽象成公共组件/公共模块复用。
+ */
+import {
+  SINCE_OPTIONS, sinceLabel, docChangeKind, docLatestTime, type SinceKey,
+} from '@/lib/browseFilters';
 
-type Filter = 'all' | LifecycleKind;
+/**
+ * 筛选视角（REQ-20261204-002）。
+ *
+ * 前两个是**伪分类**：它们不是 `LifecycleKind`，从不写进文档，只切换「看哪一批」——
+ * 语义是「最近新增 / 最近变更」的时间视图，与 wiki/临时/事件这类**真实分类**互斥单选。
+ *
+ * ★ `'all'` 只作内部「不过滤」状态保留（批量操作刷新后等场景用得到），
+ *   界面上已移除「全部」tab（2026-12-04 用户反馈：它与 wiki 数字重复、点了没变化）。
+ * ★ 为什么做成互斥而不是叠加：叠加会产生组合爆炸，tab 条放不下（窄屏更糟），
+ *   而用户要的是"最近动过什么"这一个视图，不是分类矩阵。
+ * ★ 为什么不叫「最近」：`lastUsedTime`（最近被读取）与 `constants.ts recentHours=48`
+ *   的冷热分档已占用这个词，再叫「最近」会和「按最近活跃排序」混淆。
+ */
+type TimeFilter = 'new' | 'updated';
+type Filter = 'all' | LifecycleKind | TimeFilter;
+
+/** 伪分类集合（判断某个 filter 是否走时间维度） */
+const TIME_FILTERS: readonly Filter[] = ['new', 'updated'];
+function isTimeFilter(f: Filter): f is TimeFilter {
+  return TIME_FILTERS.includes(f);
+}
+
+/**
+ * 时间窗档位——**直接复用浏览页同一组枚举与文案**（`@/lib/browseFilters`）。
+ * 不在本页另写一份：两处口径必须一致，复制即漂移。
+ */
+const SINCE_DEFAULT: SinceKey = '24h';
 
 /**
  * 客户端分页（2026-11-16 用户确认）：默认 20，可选 20 / 50 / 100。
@@ -79,7 +112,13 @@ export function LifecyclePage(): JSX.Element {
   const scope = useScopeValue();
   const [group] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
+  // 默认停在 wiki：界面已无「全部」tab，若初值仍是 'all' 会出现"三个 tab 都没有选中"的空态
+  const [filter, setFilter] = useState<Filter>('wiki');
+  /**
+   * 时间窗档位（仅伪分类生效）。**默认 24 小时**（用户拍板）。
+   * 切回 wiki/临时/事件 时不清空：用户调过的档位是有意选择，来回切 tab 不该重置。
+   */
+  const [since, setSince] = useState<SinceKey>(SINCE_DEFAULT);
   const [sortByRemain, setSortByRemain] = useState(false);
   const [docs, setDocs] = useState<GovernanceDocItem[]>([]);
   /** 服务端返回的**过滤后全量篇数**：`docs` 一次只取前 200 篇，两者不等即被截断 */
@@ -98,6 +137,18 @@ export function LifecyclePage(): JSX.Element {
   } | null>(null);
   /** 服务端全量分档计数（旧 daemon 缺失时回退按已加载列表统计） */
   const [lifecycleCounts, setLifecycleCounts] = useState<GovernanceLifecycleCounts | null>(null);
+  /**
+   * 「新增 / 变更」两 tab 的计数（服务端算，时间窗内、不受当前 change 影响）。
+   * null = 当前不是伪分类视角 / 旧 daemon 无该字段 → 回退按已加载列表统计。
+   */
+  const [changeCounts, setChangeCounts] = useState<{ new: number; updated: number } | null>(null);
+  /** 被时间窗排除的「无时间记录」篇数（老数据）：不提示会被判成功能失效 */
+  const [undatedExcluded, setUndatedExcluded] = useState(0);
+  /**
+   * 后端是否支持按时间筛选（凭响应里有没有 `changeCounts` 判定）。
+   * 用于**禁用**时间档位按钮：不支持时让用户反复点档位、每次都弹同一句报错，是更糟的体验。
+   */
+  const [timeUnsupported, setTimeUnsupported] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_DEFAULT);
@@ -137,10 +188,63 @@ export function LifecyclePage(): JSX.Element {
 
   const load = useCallback(async () => {
     try {
+      /*
+       * 先清掉上一条提示。`load` 是"换视角/换条件"的统一入口，而 message 属于**上一次**
+       * 操作的结果：不清就会留下一条与当前列表无关的横幅 —— 最典型的是"旧后端不支持时间筛选"
+       * 的红色错误在切回 wiki tab 后还挂着，用户会以为 wiki 视图也坏了。
+       */
+      setMessage(null);
+      /*
+       * `since` **总是**下发，`change` 只在伪分类视角下发（用户反馈 #3 #4 的修复点）。
+       *
+       * 为什么 since 要常带：伪分类的「新增 8 / 变更 232」是**四个 tab 共用的时间范围**
+       * 下的一组计数，切到 wiki/临时/事件 时那两个数字不该消失（用户明确要求"切换分类时
+       * 统计不要消失"）。后端约定 `since` 存在 → 只负责统计、不筛列表，`change` 存在才筛列表，
+       * 所以常带 since 不会让 wiki 列表被时间窗收窄。
+       *
+       * ★ 列表过滤必须在**服务端**做：本页固定 `limit: 200`，前端过滤会把「没加载到的那部分」
+       *   错判成「没有」——一个 300 篇的库里最近 24h 的 5 篇可能压根没被取回。
+       */
+      const timeScoped = isTimeFilter(filter);
       const list = await listGovernanceDocs(scope, {
         ...(group ? { group } : {}), ...(keyword ? { q: keyword } : {}), limit: 200,
+        since,
+        ...(timeScoped ? { change: filter } : {}),
       });
       const view = isGovernanceView(list);
+      /*
+       * 旧 daemon 兼容闸门（challenger 抓到的静默错误）：
+       * 旧后端**不认识** `since` / `change`，会当没传、直接忽略。
+       *
+       * ★ 现在 `since` 总是下发，所以「响应缺 `changeCounts`」= 后端不认识时间参数，
+       *   一律认定不支持（用于禁用时间档位按钮）。
+       * ★ 但只有**伪分类视角**下这个不支持会造成错误结果：那时列表本该只含窗口内文档，
+       *   旧后端会给全库列表 —— 必须清空 + 报错。wiki/临时/事件 视角本来就是全库，
+       *   不受影响，不打扰用户。
+       */
+      const backendNoTime = !list.changeCounts;
+      setTimeUnsupported(backendNoTime);
+      if (backendNoTime && timeScoped) {
+        setDocs([]);
+        setTotal(0);
+        setChangeCounts(null);
+        setUndatedExcluded(0);
+        setMessage({
+          tone: 'err',
+          text: '当前后端版本不支持按时间筛选文档（缺少 changeCounts）；请升级 ki 后重试，或改用浏览页的「时间」条件。',
+        });
+      } else {
+        setDocs(list.items);
+        setTotal(list.total);
+        /*
+         * 计数**不再限定伪分类视角**：`since` 现在总是下发，服务端总返回 `changeCounts`，
+         * 于是切到 wiki/临时/事件 时「新增 / 变更」的数字仍然在（用户要求）。
+         * 后端不回该字段（旧 daemon）则为 null，标签退化为不显示数字。
+         */
+        setChangeCounts(list.changeCounts ?? null);
+        setUndatedExcluded(list.undatedExcluded ?? 0);
+      }
+      setLifecycleCounts(list.lifecycleCounts ?? null);
       /*
        * 视图下不拉事件类型：它只服务「改分类时绑定事件」的弹窗，而视图下编辑入口已禁用；
        * 且 `listTypes` 对不存在的库返回**内置类型**，容易被误认为真实配置。
@@ -148,9 +252,6 @@ export function LifecyclePage(): JSX.Element {
       const typeList = view
         ? { ok: true as const, scope, types: [] as EventTypeView[] }
         : await listEventTypes(scope).catch(() => ({ ok: true as const, scope, types: [] as EventTypeView[] }));
-      setDocs(list.items);
-      setTotal(list.total);
-      setLifecycleCounts(list.lifecycleCounts ?? null);
       setViewInfo(view
         ? {
           members: list.members ?? [],
@@ -164,7 +265,8 @@ export function LifecyclePage(): JSX.Element {
     } catch (err) {
       setMessage({ tone: 'err', text: (err as Error).message });
     }
-  }, [scope, group, keyword]);
+    // filter / since 是查询条件：变了必须重取，否则切 tab 后列表还是上一视角的数据
+  }, [scope, group, keyword, filter, since]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -182,7 +284,14 @@ export function LifecyclePage(): JSX.Element {
   }, [docs, lifecycleCounts]);
 
   const visible = useMemo(() => {
-    const list = filter === 'all' ? docs : docs.filter((d) => d.lifecycle === filter);
+    /*
+     * 伪分类视角下 `docs` **已经是**服务端过滤后的结果，不再前端筛一遍
+     * （否则会把"服务端漏给"的部分过滤成 0，且两次过滤的边界条件容易不一致）。
+     * 真分类仍在前端筛：服务端一次给全 200 条，切换 wiki/临时/事件 不必重新请求。
+     */
+    const list = filter === 'all' || isTimeFilter(filter)
+      ? docs
+      : docs.filter((d) => d.lifecycle === filter);
     if (!sortByRemain) return list;
     return [...list].sort((a, b) => {
       const av = a.remainDays ?? Number.POSITIVE_INFINITY;
@@ -190,6 +299,41 @@ export function LifecyclePage(): JSX.Element {
       return av - bv;
     });
   }, [docs, filter, sortByRemain]);
+
+  /**
+   * 伪分类计数：优先用服务端全量值（不受 200 条截断影响）。
+   *
+   * ★ **不再限定伪分类视角**（2026-12-04 用户反馈：切到 wiki 后「新增」的数字消失了）。
+   *   两个数字描述的是"当前时间范围内新增/变更了多少"，与当前看哪个分类无关，
+   *   切分类时它应当常驻。后端 `since` 现在总是下发，所以任意视角都能拿到 `changeCounts`。
+   *
+   * 旧 daemon 无 `changeCounts` 时回退按已加载列表统计——口径会随截断偏小，
+   * 但比显示 0 或整块报错好；`changeCounts === null` 即走这条回退。
+   */
+  const timeCounts = useMemo(() => {
+    if (changeCounts) return changeCounts;
+    /*
+     * 无服务端计数（旧 daemon）时的回退**只在伪分类视角成立**：
+     * 那时 `docs` 已经是服务端按时间窗过滤后的结果，统计它才有意义。
+     * wiki/临时/事件 视角下 `docs` 是全库，拿它当"窗口内计数"会算出一个假数字 ——
+     * 宁可不显示数字（标签退化为纯文字），也不显示错的。
+     */
+    if (!isTimeFilter(filter)) return null;
+    const base = { new: 0, updated: 0 };
+    for (const doc of docs) {
+      /*
+       * 回退路径（旧 daemon 无 `changeCounts`）。两点必须与后端一致：
+       * ① 60 秒分界复用 `docChangeKind`，不另写魔法数；
+       * ② **无时间记录的文档不计入任何一侧** —— `docChangeKind` 对"两个字段都缺"
+       *    会返回 `'updated'`（那是给徽标用的展示口径：不冒充"新增"），
+       *    若照抄进计数就会把老文档算成"变更"，与服务端的 `changeKindOf → undefined` 不一致。
+       *    实际上服务端不会把这类文档放进伪分类列表，但回退路径要能独立站得住。
+       */
+      if (typeof doc.createdAt !== 'number' && typeof doc.updatedAt !== 'number') continue;
+      base[docChangeKind(doc)] += 1;
+    }
+    return base;
+  }, [docs, filter, changeCounts]);
 
   /**
    * 客户端分页：**筛选 → 排序 → 切页**，三步顺序不可换。
@@ -304,28 +448,68 @@ export function LifecyclePage(): JSX.Element {
           {/* 切筛选同时清空已选：筛选是换视角（wiki / 临时 / 事件互斥），留着上一视角的勾选
               就会变成「已选 N 篇，当前页 0 篇」的闷改入口。搜索同样是改变结果集，已由 load 清空；
               只改顺序的「排序」不清空。跨页分批挑选（翻页）不受影响 —— 那是同一视角内的操作。 */}
-          {([
-            ['all', `全部 ${counts.all}`],
-            ['event', `事件 ${counts.event}`],
-            ['temp', `临时 ${counts.temp}`],
-            ['wiki', `wiki ${counts.wiki}`],
-          ] as Array<[Filter, string]>).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={filter === key}
-              onClick={() => {
-                // 只在**真的换了视角**时清空：重复点当前 tab 不该把辛苦勾好的选择清掉
-                if (filter !== key) {
-                  setFilter(key);
-                  setSelected(new Set());
-                }
-                setPage(1);
-              }}
-            >
-              {label}
-            </button>
-          ))}
+          {/*
+            第一组：伪分类（时间维度）。**不能并入下面那组** ——
+            它们语义完全不同（伪分类按时间取批、真分类按生命周期归属），
+            合并成一组会让人以为「新增」也是一种分类，进而去找怎么把文档标成「新增」。
+            两组各自是一个独立的 `gov-seg` 轨道，中间用竖线分隔，视觉上明确"这是两类东西"。
+          */}
+          <div className="gov-seg__group" role="group" aria-label="按时间筛选">
+            {/*
+              ★ 数字只在**伪分类视角**下渲染，不显示「—」。
+              非伪分类视角服务端不返回 `changeCounts`（不为此让每次列表请求都多扫一遍全库），
+              此时若占位成破折号，用户首屏（默认停在「全部」）看到的就是「新增 — 变更 —」，
+              第一反应会是"这功能坏了"。没有数字就不显示数字，比显示占位符诚实。
+            */}
+            {([
+              ['new', '新增'],
+              ['updated', '变更'],
+            ] as Array<[TimeFilter, string]>).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={filter === key}
+                title={key === 'new' ? '最近创建的文档' : '最近修改过正文的文档（不含刚创建未再改的）'}
+                onClick={() => {
+                  if (filter !== key) { setFilter(key); setSelected(new Set()); }
+                  setPage(1);
+                }}
+              >
+                {timeCounts ? `${label} ${timeCounts[key]}` : label}
+              </button>
+            ))}
+          </div>
+          {/* 两组之间竖线分隔：视觉上明确"这是两种不同的东西" */}
+          <span className="gov-seg__divider" aria-hidden="true" />
+          <div className="gov-seg__group" role="group" aria-label="按生命周期分类筛选">
+            {/*
+              已移除「全部」tab（2026-12-04 用户反馈 #1）：它与 wiki/临时/事件 之和重复，
+              且绝大多数库里「全部」的数字就等于「wiki」（临时/事件为 0），点了看不出任何变化。
+              默认视角改为 `wiki`（见 useState 初值），`'all'` 仅作为内部"不过滤"状态保留，
+              不再出现在界面上。
+            */}
+            {([
+              ['event', `事件 ${counts.event}`],
+              ['temp', `临时 ${counts.temp}`],
+              ['wiki', `wiki ${counts.wiki}`],
+            ] as Array<[Filter, string]>).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={filter === key}
+                onClick={() => {
+                  // 只在**真的换了视角**时清空：重复点当前 tab 不该把辛苦勾好的选择清掉
+                  if (filter !== key) {
+                    setFilter(key);
+                    setSelected(new Set());
+                  }
+                  setPage(1);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         <input
           className="gov-input"
@@ -339,9 +523,35 @@ export function LifecyclePage(): JSX.Element {
           onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
         />
         <span className="gov-toolbar__spacer" />
-        <button className="gov-btn gov-btn--sm" onClick={() => { setSortByRemain((v) => !v); setPage(1); }}>
-          {sortByRemain ? '按最近活跃排序' : '按剩余天数排序'}
-        </button>
+        {/*
+          时间选择器放在「按剩余天数排序」的位置（2026-12-04 用户要求）：
+          两者都是"当前列表怎么排/看哪一段"的控制项，同一位置最不占地方。
+          伪分类视角下**隐藏排序按钮**：时间维度自带"按变更时间倒序"的语义，
+          再挂一个"按剩余天数排序"会让两种排序打架（谁生效说不清）。
+        */}
+        {isTimeFilter(filter) ? (
+          <div className="gov-timebar" role="group" aria-label="时间范围">
+            <span className="gov-cell-muted">时间范围</span>
+            <div className="gov-seg gov-seg--vis">
+              {SINCE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  aria-pressed={since === opt.key}
+                  /* 后端不支持时间筛选时禁用，避免用户反复切换档位却只看到同一句报错 */
+                  disabled={timeUnsupported}
+                  onClick={() => { if (since !== opt.key) { setSince(opt.key); setPage(1); } }}
+                >
+                  {opt.label.replace(/^最近\s*/, '')}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <button className="gov-btn gov-btn--sm" onClick={() => { setSortByRemain((v) => !v); setPage(1); }}>
+            {sortByRemain ? '按最近活跃排序' : '按剩余天数排序'}
+          </button>
+        )}
         <button className="gov-btn gov-btn--sm" onClick={() => void load()}>刷新</button>
       </div>
 
@@ -373,6 +583,26 @@ export function LifecyclePage(): JSX.Element {
       ) : null}
       {showReadOnlyHint ? (
         <p className="gov-hint">当前账号为只读：可以查看分类与期限，编辑分类 / 新建分类入口已禁用。</p>
+      ) : null}
+      {/*
+        时间维度提示条：讲清三件用户看不出来的事 ——
+        ① 列表只含当前时间窗内的文档（total 是窗口内篇数，不是全库）；
+        ② 右侧真分类 tab 的数字是**整库**口径，与列表行数不同源（这是有意的，
+           点过去才会落到那个分类的全量视图）；不解释的话用户会认为计数错了；
+        ③ 老文档没有时间戳被排除（实测存量库 87% 如此），否则会被判成功能失效。
+      */}
+      {/*
+        时间维度提示条。**后端不支持时不渲染** —— 否则会与上方那条红色错误并列：
+        一边说「当前显示…共 0 篇」，一边说「后端不支持该筛选」，读起来自相矛盾。
+      */}
+      {isTimeFilter(filter) && !timeUnsupported ? (
+        <p className="gov-hint">
+          当前显示{sinceLabel(since)}内{filter === 'new' ? '新增' : '变更'}的 <strong>{total}</strong> 篇；
+          右侧 wiki / 临时 / 事件 的数字是<strong>整库</strong>口径，切换过去会看到该分类全部文档。
+          {undatedExcluded > 0
+            ? `另有 ${undatedExcluded} 篇历史文档没有时间记录，已排除（本次升级前写入的文档不参与时间筛选）。`
+            : ''}
+        </p>
       ) : null}
 
       {selectedDocs.length > 0 ? (
@@ -427,7 +657,9 @@ export function LifecyclePage(): JSX.Element {
               <th>Group</th>
               <th>分类</th>
               <th>期限 / 事件</th>
-              <th>最后活跃</th>
+              {/* 伪分类视角看的是"最近动过"，此时显示"最后一次被读取"毫无意义（用户看不出这行为什么在列表里），
+                  故改显示变更时间；真分类视角保持原语义不动 */}
+              <th>{isTimeFilter(filter) ? '变更时间' : '最后活跃'}</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -502,7 +734,25 @@ export function LifecyclePage(): JSX.Element {
                     <span className="gov-days gov-days--none">永久保留</span>
                   )}
                 </td>
-                <td><span className="gov-days gov-days--calm">{seenText(doc.lastUsedTime)}</span></td>
+                <td>
+                  {/*
+                    伪分类视角显示"变更时间"（新增看创建时间、变更看修改时间），
+                    并带「新增/更新」徽标与浏览页同款文案。缺时间显示「—」而不是「今天」——
+                    老数据没有时间戳被排除在外，不该假装有。
+                  */}
+                  {isTimeFilter(filter) ? (
+                    <span className="gov-term">
+                      <span className={`gov-badge ${docChangeKind(doc) === 'new' ? 'gov-badge--wiki' : 'gov-badge--temp'}`}>
+                        {docChangeKind(doc) === 'new' ? '新增' : '更新'}
+                      </span>
+                      <span className="gov-days gov-days--calm">
+                        {docLatestTime(doc) !== undefined ? seenText(docLatestTime(doc)) : '—'}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="gov-days gov-days--calm">{seenText(doc.lastUsedTime)}</span>
+                  )}
+                </td>
                 <td>
                   <button
                     className="gov-btn gov-btn--ghost gov-btn--sm"
@@ -530,7 +780,27 @@ export function LifecyclePage(): JSX.Element {
               </tr>
             ))}
             {visible.length === 0 ? (
-              <tr><td colSpan={7} className="gov-cell-muted" style={{ textAlign: 'center', padding: 24 }}>没有匹配的文档</td></tr>
+              <tr>
+                <td colSpan={7} className="gov-cell-muted" style={{ textAlign: 'center', padding: 24 }}>
+                  {/*
+                    空态必须分三种说法。全用「没有匹配的文档」的话：
+                    · 时间窗内确实没有 → 用户不知道是"窗口太窄"还是"功能坏了"
+                    · 全库无时间戳 → 最需要一句"这是存量数据限制，不是 bug"
+                    · 后端不支持 → 不能说"没有"，那是把"读不到"说成"不存在"
+                  */}
+                  {timeUnsupported
+                    ? '当前后端不支持按时间筛选，无法列出结果。'
+                    : isTimeFilter(filter) ? (
+                      <>
+                        {sinceLabel(since)}内没有{filter === 'new' ? '新增' : '变更'}的文档。
+                        {undatedExcluded > 0
+                          ? `另有 ${undatedExcluded} 篇历史文档无时间记录，已排除。`
+                          : ''}
+                        {' '}可放宽时间范围（如最近 7 天）后重试。
+                      </>
+                    ) : '没有匹配的文档'}
+                </td>
+              </tr>
             ) : null}
           </tbody>
         </table>

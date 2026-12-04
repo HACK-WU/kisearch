@@ -157,6 +157,8 @@
 /* 分类页选中态上方的批量操作条同属工具条一族，跟卡片贴紧 */
 .gov-toolbar + .gov-selbar { margin-top: calc(var(--ki-space-3) * -1); }
 .gov-selbar + .gov-card { margin-top: calc(var(--ki-space-3) * -1); }
+/* 时间条已并入工具条（2026-12-04 移至「按剩余天数排序」的位置），
+   不再插在工具条与卡片之间，故无需额外的相邻选择器补偿 */
 
 /* 分段控件（demo .seg）：浅灰轨道 + 选中白卡，无边框只靠阴影抬起 */
 .gov-seg {
@@ -192,6 +194,44 @@
   background: var(--ki-color-primary-soft);
   color: var(--ki-color-primary);
   box-shadow: none;
+}
+
+/*
+ * 两组 tab 的分隔（REQ-20261204-002：伪分类 新增/变更 在最左）。
+ *
+ * 外层 `.gov-seg` 是一条灰轨，内层 `__group` 必须自己横向排布 ——
+ * 否则它作为 block 会把两组竖着堆起来（`.gov-seg` 的 inline-flex 只管直接子元素）。
+ * 分隔线用 1px 竖线 + 上下留白，比给第二组加独立的灰轨更轻，也不会让
+ * 「两组其实是一排 tab」这个事实被读成两块互不相干的控件。
+ */
+.gov-seg__group {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+}
+.gov-seg__divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--ki-color-border);
+  flex: none;
+}
+
+/*
+ * 时间窗选择器（伪分类视角才出现），占据原「按剩余天数排序」按钮的位置。
+ * 作为工具条的横向成员参与 flex 排布：不换行、不占满行、不吃掉 spacer 的弹性。
+ * 不写 margin：它和旁边的按钮同级，靠工具条自身的 gap 控制间距。
+ */
+.gov-timebar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ki-space-2);
+  flex: none;
+  font-size: var(--ki-font-size-sm);
+}
+/* 窄屏下允许它整行折下去（工具条本身已是 flex-wrap）*/
+@media (max-width: 900px) {
+  .gov-timebar { width: 100%; justify-content: flex-start; }
 }
 
 /* ════════ 表单控件 ════════ */

@@ -157,6 +157,55 @@ export function matchQuery(doc: FilterableDoc, q: string): boolean {
   return !q || matchDocQuery(doc, q) !== null;
 }
 
+/**
+ * 「新增」与「变更」的分界：创建后 60 秒内算新建，超过算变更。
+ *
+ * 与前端 `web/src/lib/browseFilters.ts::docChangeKind` **同口径**（那边判徽标、这边判过滤）。
+ * 前端那两行判定无法跨端 import（web 与 src 是两套 tsconfig），所以本函数是服务端唯一出处：
+ * 改 60 秒这个数必须两边一起改，否则同一篇文档在浏览页与分类页会被归成不同类别。
+ *
+ * 返回 `undefined` = 无法判定（无 `updatedAt`），调用方一律不命中。
+ * 缺 `createdAt` 但有 `updatedAt` 时归 `updated`：没有创建时间就没有"刚建"的证据，
+ * 把老文档猜成"新增"会让新增 tab 凭空出现一批历史文档。
+ */
+export type ChangeKind = 'new' | 'updated';
+
+/** 创建后多久之内算「新建」而非「变更」（与前端 docChangeKind 的 60_000 必须一致） */
+export const NEW_DOC_WINDOW_MS = 60_000;
+
+export function changeKindOf(doc: FilterableDoc): ChangeKind | undefined {
+  const c = doc.createdAt;
+  const u = doc.updatedAt;
+  if (typeof u !== 'number') return undefined;
+  if (typeof c !== 'number') return 'updated';
+  return u - c < NEW_DOC_WINDOW_MS ? 'new' : 'updated';
+}
+
+/**
+ * 「新增 / 变更」伪分类匹配（分类页用）。
+ *
+ * ★ 两个 kind **互斥**：归属由 `changeKindOf` 单点判定，而不是各看各的字段。
+ *   若改成"新增只看 createdAt 在窗口、变更只看 updatedAt 在窗口"，那么一篇「10 分钟前创建、
+ *   5 分钟前又改过」的文档会同时出现在两个 tab 里，两个计数就不能相加，
+ *   用户看到的「新增 12 + 变更 34」也就不等于「最近动过的文档数」。
+ *
+ * ★ 时间窗校验用**该归属对应的时间**：新增看 `createdAt`、变更看 `updatedAt`。
+ *   这样「3 天前创建、1 小时前修改」只会出现在「变更」里，不会因为创建时间老而消失。
+ *
+ * ★ 缺时间字段一律不命中（老数据不臆造），由调用方单独计数提示。
+ */
+export function matchChange(
+  doc: FilterableDoc,
+  kind?: ChangeKind,
+  since?: DocFilters['since'],
+): boolean {
+  if (!kind) return true;
+  if (changeKindOf(doc) !== kind) return false;
+  if (!since) return true;
+  const t = kind === 'new' ? doc.createdAt : doc.updatedAt;
+  return typeof t === 'number' && t >= since.fromMs;
+}
+
 /** 按"最近新增/修改"倒序；时间相同按 group + name 稳定排序（无时间的排最后） */
 export function sortByRecent<T extends FilterableDoc>(docs: T[]): T[] {
   return [...docs].sort((a, b) => {

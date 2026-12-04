@@ -698,9 +698,35 @@ export interface GovernanceDocItem {
   lastUsedTime: number | null;
   /** 事件文档才有：绑定的事件与当前阶段（列表要显示「#3 标题 · 阶段」） */
   event: { id: string; shortId: number | null; title: string; stageName: string | null; closed?: boolean } | null;
+  /**
+   * 首次进入本库（毫秒）。老数据可能缺失（缺省不写键）= **未知**，
+   * 调用方不得兜底成 0 / now，也不得让它参与「新增」判定。
+   */
+  createdAt?: number;
+  /**
+   * 正文最近一次变更（毫秒）。**元数据变更不刷新**（改分类 / 绑事件 / 置顶）。
+   * 老数据可能缺失，口径同 `createdAt`。
+   */
+  updatedAt?: number;
 }
 
-/** 各档全量计数（与 `total` 同一集合，已应用 group / 关键字过滤） */
+/**
+ * 「新增 / 变更」两个 tab 的计数（REQ-20261204-002）。
+ *
+ * 口径与 `total` **不同**：它受时间窗约束、但**不受 `change` 参数约束**
+ * ——两个 tab 的数字要同时在，所以切换 tab 时它不该变，切换时间档位时才该变。
+ */
+export interface GovernanceChangeCounts {
+  new: number;
+  updated: number;
+}
+
+/**
+ * 各档全量计数（已应用 group / 关键字过滤）。
+ *
+ * ★ **不受时间窗影响**：伪分类视角下 `total` 是窗口内篇数，而这里的 wiki/temp/event
+ *   仍是整库口径 —— 点过去会落到该分类的全量视图，数字才对得上。
+ */
 export interface GovernanceLifecycleCounts {
   all: number;
   wiki: number;
@@ -715,17 +741,32 @@ export interface GovernanceDocsResponse extends GovernanceViewMeta {
   items: GovernanceDocItem[];
   /** 旧 daemon 缺失 → 前端回退按已加载列表统计 */
   lifecycleCounts?: GovernanceLifecycleCounts;
+  /** 「新增 / 变更」两 tab 计数；无 `since` 或旧 daemon 时缺失 */
+  changeCounts?: GovernanceChangeCounts;
+  /** 本该命中、但因缺时间字段被时间窗排除的篇数（仅带 `since` 时返回） */
+  undatedExcluded?: number;
 }
 
 export function listGovernanceDocs(
   scope: string,
-  opts: { group?: string; q?: string; limit?: number; offset?: number } = {},
+  opts: {
+    group?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+    /** 时间窗档位（分类页伪分类用）；与 `/api/doc/list` 同一组枚举 */
+    since?: '1h' | '6h' | '24h' | '7d';
+    /** 只看新增 / 只看变更；可与 since 组合，也可单独使用 */
+    change?: 'new' | 'updated';
+  } = {},
 ): Promise<GovernanceDocsResponse> {
   const params = new URLSearchParams({ scope });
   if (opts.group) params.set('group', opts.group);
   if (opts.q) params.set('q', opts.q);
   if (opts.limit) params.set('limit', String(opts.limit));
   if (opts.offset) params.set('offset', String(opts.offset));
+  if (opts.since) params.set('since', opts.since);
+  if (opts.change) params.set('change', opts.change);
   return req(`/api/governance/docs?${params.toString()}`);
 }
 

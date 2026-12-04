@@ -25,6 +25,16 @@ export const GOVERNANCE_CODE_NUMBERS = {
   LIFECYCLE_STATE_INVALID: 1010,
   /** 预设档位越界：`LifecyclePreset.kind` 只允许 wiki / temp（event 必须落到具体事件，预设表达不了） */
   PRESET_KIND_INVALID: 1011,
+  /**
+   * 分类页文档列表的时间窗参数非法（REQ-20261204-002）。
+   *
+   * 只支持 1h / 6h / 24h / 7d，**不认识就报错**而不是忽略：忽略会让用户以为筛出了
+   * 「最近 24 小时的 3 篇」，实际拿到整库 1161 篇 —— 与 `/api/doc/list` 的
+   * `BadFilterError('INVALID_SINCE')` 同一口径（那边抛自定义错，这边走治理错误码）。
+   */
+  INVALID_SINCE: 1012,
+  /** 分类页文档列表的「新增/变更」参数非法：只认 new / updated，其余一律 400 */
+  INVALID_CHANGE: 1013,
 
   // ── S-02 事件（1100-1199）──
   EVENT_NOT_FOUND: 1101,
