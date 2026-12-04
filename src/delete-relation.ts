@@ -41,7 +41,7 @@ import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
-import { resolveWikiRootDir } from './lib/wiki-sync.js';
+import { unlink, type WikiSkipReason } from './lib/wiki-sync.js';
 import { ftsDeleteByIds } from './lib/fts-client.js';
 import { activeDrafts } from './lib/relation-edit-draft.js';
 import { moveToTrash, purgeExpired } from './lib/trash-service.js';
@@ -87,7 +87,9 @@ export interface DeleteResult {
   cacheRemoved: boolean;
   kbRemoved: boolean;
   wikiRemoved: boolean;
-  wikiSkipReason?: 'not-configured' | 'file-not-found' | 'outside-source-dir' | 'source-mismatch' | 'wiki-delete-disabled';
+  /** 不删 wiki 的原因；取值来自 wiki-sync 的 WikiSkipReason（单一来源，避免两处枚举漂移） */
+  wikiSkipReason?: WikiSkipReason;
+  /** 恒为 'legacy-name'（归属按位置约定）；字段保留供既有消费方兼容 */
   wikiMatch?: 'sourcePath' | 'legacy-name';
   wikiError?: string;
   memRemoved: boolean;
@@ -328,58 +330,35 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       result.reason = `元数据删除失败: ${(err as Error).message}`;
     }
 
-    // 3. 硬删源 .md（D7）：归属校验 + realpath containment，不进回收站
+    // 3. 硬删源 .md（D7）：realpath containment，不进回收站
     try {
       const wikiDeleteDisabled = params.wikiDelete === false;
-      const root = wikiDeleteDisabled ? null : resolveWikiRootDir(scope);
-      const sourceDir = root?.dir ?? null;
-      // sourcePath 是导入时的真实相对路径（可能平铺在 sourceDir 根下），优先用它定位；
-      // 仅历史数据无 sourcePath 时才回退到 <sourceDir>/<group>/<relation>.md 约定。
-      //
-      // 删除目标**恒为命名约定路径** `<wiki>/<group>/<relation>.md`（writeBackToWiki 的镜像位置）：
-      // 2026-11-12 起 source 块退出写回定位，sourcePath 相对的是「导入时的源树」，
-      // 直接拿来拼 wiki 根会命中同名的别的文件（曾有手动 wiki 文档被误删的风险）。
-      //
-      // sourcePath 只用于**归属校验**：它与约定路径必须 realpath 相同；不一致、
-      // 或 sourcePath 文件不存在而约定文件在（归属存疑）→ 一律拒绝删除。
-      // 原则：硬删无回收站，宁可删不掉，也不误删同名文件。
-      const sourcePathFile = sourceDir && rel?.sourcePath
-        ? path.resolve(sourceDir, rel.sourcePath)
-        : null;
-      const wikiFile = findWikiFile(scope, resolvedGroup, relation);
+      /**
+       * REQ-20261204-001 · S-02：归属判据统一为「配置了 wiki 回写 + 路径命中」。
+       *
+       * 此前这里拿 `sourcePath`（语义是**相对导入源目录**）当「相对 wiki 根」解析，
+       * 再与约定路径做 realpath 比对；上传通道的导入源恒为 `import-uploads/<uuid>`
+       * 临时副本，必然不相等 → 一律 `source-mismatch` 拒删。
+       *
+       * 现在路径统一由 `resolveWikiDocPath` 推算（与预检 `doc-delete.ts` 的 inspect 同源），
+       * `sourcePath` 退出 wiki 定位与归属判断（字段仍保留：datasourceManagedFile 与
+       * duplicate-index 依赖它）。
+       *
+       * ★ 安全边界不削弱：目标越出 wiki 根（符号链接 / `..`）仍由 unlinkWithinRoot 的
+       *   realpath containment 拦下，返回 outside-source-dir。
+       * ★ 已确认接受的代价：位置命中的手写原稿（如 /root/learning/k8s 那批）也会被删。
+       */
       if (wikiDeleteDisabled) {
         result.wikiSkipReason = 'wiki-delete-disabled';
-      } else if (!sourceDir) {
-        result.wikiSkipReason = 'not-configured';
-      } else if (!wikiFile || !fs.existsSync(wikiFile)) {
-        result.wikiSkipReason = 'file-not-found';
       } else {
-        let mismatched = false;
-        if (sourcePathFile) {
-          let srcReal: string | null = null;
-          try { srcReal = fs.realpathSync(sourcePathFile); } catch { srcReal = null; }
-          try {
-            mismatched = srcReal === null || srcReal !== fs.realpathSync(wikiFile);
-          } catch {
-            mismatched = true;
-          }
-        }
-        if (mismatched) {
-          result.wikiSkipReason = 'source-mismatch';
-          result.reason = `${result.reason || ''} sourcePath 与命名约定路径不是同一个文件，拒绝删除: ${wikiFile}`.trim();
+        result.wikiMatch = 'legacy-name';
+        const outcome = unlink(scope, resolvedGroup, relation);
+        if (outcome.status === 'deleted') {
+          result.wikiRemoved = true;
+        } else if (outcome.status === 'io-error') {
+          result.wikiError = outcome.error;
         } else {
-          result.wikiMatch = sourcePathFile ? 'sourcePath' : 'legacy-name';
-          const outcome = unlinkWithinSourceDir(sourceDir, wikiFile);
-          if (outcome.status === 'deleted') {
-            result.wikiRemoved = true;
-            if (result.wikiMatch === 'legacy-name') {
-              result.reason = `${result.reason || ''} 历史 relation 无 sourcePath，按文件名删除`.trim();
-            }
-          } else if (outcome.status === 'io-error') {
-            result.wikiError = outcome.error;
-          } else {
-            result.wikiSkipReason = outcome.status;
-          }
+          result.wikiSkipReason = outcome.status;
         }
       }
     } catch (err) {
@@ -672,45 +651,10 @@ function summarizeRelationAssets(
 }
 
 /**
- * 在 sourceDir 内删除文件：realpath containment 校验，拒绝符号链接逃逸。
- * 仅用于 D7 的硬删路径；不创建回收站。
+ * 定位与删除的实现已下沉到 `wiki-sync.unlink` / `wiki-sync.inspect`（REQ-20261204-001 · S-01）。
+ * 原先这里的 `unlinkWithinSourceDir` 与 `findWikiFile` 是「删除侧自有的一套路径判据」，
+ * 与写回侧、预检侧、移动侧各不相同 —— 这正是删不掉 wiki 文件的根因。
  */
-function unlinkWithinSourceDir(
-  sourceDir: string,
-  filePath: string,
-): { status: 'deleted' } | { status: 'file-not-found' | 'outside-source-dir' } | { status: 'io-error'; error: string } {
-  try {
-    const sourceReal = fs.realpathSync(sourceDir);
-    const fileReal = fs.realpathSync(filePath);
-    if (fileReal !== sourceReal && !fileReal.startsWith(`${sourceReal}${path.sep}`)) {
-      return { status: 'outside-source-dir' };
-    }
-    fs.unlinkSync(fileReal);
-    return { status: 'deleted' };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'file-not-found' };
-    return { status: 'io-error', error: (err as Error).message };
-  }
-}
-
-/**
- * 根据 config.json 的 wikiSync 配置定位 wiki 文件路径
- * 优先级与 wiki-sync.ts 的 resolveWikiRootDir 一致（rootName 概念已移除）：
- *   1. group-index.json 的 source 块（source.dir，须为目录）
- *   2. config.json 中 scope 级 wikiSync.sourceDir
- */
-function findWikiFile(scope: string, group: string, relation: string): string | null {
-  const sourceDir = resolveWikiRootDir(scope).dir;
-  if (!sourceDir) return null;
-
-  // 计算文件路径（group 即完整相对路径，不做前缀剥离）
-  const filePath = group
-    ? path.join(sourceDir, group, `${relation}.md`)
-    : path.join(sourceDir, `${relation}.md`);
-
-  return fs.existsSync(filePath) ? filePath : null;
-}
-
 
 // ─── 批量删除 ───
 

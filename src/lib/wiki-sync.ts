@@ -24,6 +24,13 @@ import { getRelationsCachePath, getLocalKbDir, getKbDir } from './scope.js';
 import { readAllGroupCaches, hasShardedLayout, getRelationsManifestPath } from './group-cache.js';
 import { loadConfig, getScopeWikiSync } from './config.js';
 import { groupToRelDir, isSafeGroupPath } from './import-path.js';
+import {
+  resolveWikiDocPath,
+  resolveWikiRootDir,
+  isUnsafeRelationName,
+  noWikiRootReason,
+  type WikiRootResult,
+} from './wiki-doc-path.js';
 
 // ─── 类型 ───
 
@@ -36,48 +43,16 @@ export interface WikiWritebackResult {
 // ─── 核心函数 ───
 
 /**
- * relation 名合法性判定：relation 会直接作为 wiki 文件名（${relation}.md），
- * 含路径分隔符（"/"、"\\"）或 ".." 会破坏目录结构或造成路径穿越，视为非法。
- * sync_relation 入口据此直接拒绝；本文件及各文件名定位点复用同一判定避免漂移。
+ * 根目录解析与名称校验的实现已下沉到 `wiki-doc-path.ts`（路径层）——
+ * 两者互相需要，若留在这里会形成 `wiki-sync → wiki-doc-path → wiki-sync` 循环。
+ * 此处 re-export 保持既有导入方（delete-relation / doc-move / scope / mcp-tools 等）零改动。
  */
-export function isUnsafeRelationName(relation: string): boolean {
-  return /[\/\\]/.test(relation) || relation.includes('..');
-}
-
-export interface WikiRootResult {
-  /** 可用的 wiki 文档根目录（绝对路径）；null = 不可用 */
-  dir: string | null;
-  /** 根目录来源（`source` 自 2026-11-12 起不再可能返回，成员保留供旧调用方兼容） */
-  from: 'source' | 'wiki-sync' | null;
-  /** 保留字段：`source` 块不再参与定位，恒为 undefined */
-  sourceRejected?: string;
-}
-
-/**
- * 解析 wiki **文档根目录**：**只认** `wikiSync.sourceDir`。
- *
- * ★ 2026-11-12 用户裁定：`group-index.json` 的 `source` 块是**导入源目录**，上传方式导入时
- *   指向 `/root/.ki/import-uploads/<uuid>` 的临时副本；把它当写回目标会让「编辑保存 /
- *   sync_relation 写回 / 删除文档」全部作用在副本上，用户在 config 里显式配的
- *   `wikiSync.sourceDir` 被静默忽略 —— 界面显示保存成功、自己仓库里却没有任何变化。
- *
- * 未配置（或 `enabled: false`）→ `dir: null`，调用方按「不写回、不删文件」处理。
- */
-export function resolveWikiRootDir(scope: string): WikiRootResult {
-  const config = loadConfig();
-  // 开关口径与 writeBackToWiki / resolveWikiSyncTarget 统一：`enabled` 缺省视为 true，
-  // 只有显式 false 才算关闭。
-  const wikiSync = getScopeWikiSync(config, scope);
-  if (wikiSync?.enabled !== false && wikiSync?.sourceDir) {
-    return { dir: path.resolve(wikiSync.sourceDir), from: 'wiki-sync' };
-  }
-  return { dir: null, from: null };
-}
-
-/** 无可用目录时的 fail-loud 文案 */
-function noWikiRootReason(_root: WikiRootResult): string {
-  return '无可用 wiki 写回目录：未配置 wikiSync.sourceDir（或 wikiSync.enabled=false）';
-}
+export {
+  type WikiRootResult,
+  resolveWikiRootDir,
+  isUnsafeRelationName,
+  noWikiRootReason,
+};
 
 /**
  * 仅供 `wikiSync` 配置解析写回目标（不含 `source` 块）。
@@ -186,11 +161,16 @@ export function writeImportedDocsToWiki(
       result.skipped++;
       continue;
     }
-    // 根散文件（`__root__`）回写到 wiki 根目录，不额外套一层 `__root__/`
-    const itemRelDir = groupToRelDir(item.group);
-    const dest = itemRelDir
-      ? path.join(targetDir, itemRelDir, `${item.relation}.md`)
-      : path.join(targetDir, `${item.relation}.md`);
+    // 路径统一走 resolveWikiDocPath（REQ-20261204-001 · S-01）：
+    // 根散文件（`__root__`）落到 wiki 根目录，不额外套一层 `__root__/`
+    const docPath = resolveWikiDocPath(scope, item.group, item.relation);
+    if (!docPath.root) {
+      result.skipped++;
+      continue;
+    }
+    const dest = docPath.file;
+    // 越界兜底：resolveWikiDocPath 已用 isUnsafeRelationName 拦路径穿越，
+    // 这里再确认一次落点确实在 targetDir 内（防御 group 含 `..` 等历史脏数据）
     const rel = path.relative(targetDir, dest);
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
       result.skipped++;
@@ -285,25 +265,186 @@ function writeBackToWikiInner(
     return { synced: false, reason: `relation 含非法路径字符：${relation}` };
   }
 
-  // 构建文件路径（group 即完整相对路径，rootName 概念已移除，不做前缀剥离）
-  // 根散文件（`__root__`）落在 wiki 根目录
-  const fileName = `${relation}.md`;
-  const relDir = groupToRelDir(group);
-  const filePath = relDir
-    ? path.join(sourceDir, relDir, fileName)
-    : path.join(sourceDir, fileName);
+  // 路径计算统一走 resolveWikiDocPath（REQ-20261204-001 · S-01）：
+  // 根组 `__root__` 经 groupToRelDir 归零，落在 wiki 根目录
+  return writeFileAt(scope, group, relation, moduleInfo);
+}
 
+/**
+ * 覆盖写：单篇文档正文 → wiki 文件（不存在则创建，存在则整文件覆盖）。
+ *
+ * **唯一写入口之一**（另一个是 {@link writeNew}）。REQ-20261204-001 · S-01：
+ * 所有写回链路统一走这里，路径由 {@link resolveWikiDocPath} 计算，不再各自拼路径。
+ *
+ * ★ 与 `writeNew` 的区别（语义不同，不是参数开关）：
+ *   - `write`：覆盖写。用于 sync_relation / 编辑发布——KB 正文变了，文件必须跟着变
+ *   - `writeNew`：仅新建，已存在则跳过。用于导入 / backfill——避免覆盖用户手写内容
+ */
+export function write(
+  scope: string,
+  group: string,
+  relation: string,
+  moduleInfo: string,
+): WikiWritebackResult {
+  return writeBackToWiki(scope, group, relation, moduleInfo);
+}
+
+/**
+ * 仅新建：文档正文 → wiki 文件，**已存在则跳过**（幂等）。
+ *
+ * 用 `resolveWikiDocPath` 统一路径（REQ-20261204-001 · S-01）。
+ * 与导入写回 `writeImportedDocsToWiki` 同语义，但单篇、不涉及批量统计。
+ */
+export function writeNew(
+  scope: string,
+  group: string,
+  relation: string,
+  content: string,
+): WikiWritebackResult {
+  if (isUnsafeRelationName(relation)) {
+    return { synced: false, reason: `relation 含非法路径字符：${relation}` };
+  }
+  const docPath = resolveWikiDocPath(scope, group, relation);
+  if (!docPath.root) {
+    return {
+      synced: false,
+      reason: docPath.reason === 'not-configured'
+        ? '无可用 wiki 写回目录：未配置 wikiSync.sourceDir（或 wikiSync.enabled=false）'
+        : `relation 含非法路径字符：${relation}`,
+    };
+  }
   try {
-    // 确保目录存在
-    const dir = path.dirname(filePath);
-    fs.mkdirSync(dir, { recursive: true });
-
-    // 写回内容 = KB 正文原文（事件 #126）：直接写 moduleInfo，不生成 frontmatter、不剥离、不拆块
-    fs.writeFileSync(filePath, moduleInfo, 'utf-8');
-
-    return { synced: true, file: filePath };
+    if (fs.existsSync(docPath.file)) return { synced: false, reason: '目标文件已存在（writeNew 不覆盖）' };
+    fs.mkdirSync(path.dirname(docPath.file), { recursive: true });
+    fs.writeFileSync(docPath.file, content, 'utf-8');
+    return { synced: true, file: docPath.file };
   } catch (err) {
     return { synced: false, reason: `写回失败：${(err as Error).message}` };
+  }
+}
+
+/**
+ * 写文件到 `resolveWikiDocPath` 算出的位置（覆盖语义）。
+ * 调用方须已完成 enabled / root / relation 校验。
+ */
+function writeFileAt(
+  scope: string,
+  group: string,
+  relation: string,
+  content: string,
+): WikiWritebackResult {
+  const docPath = resolveWikiDocPath(scope, group, relation);
+  if (!docPath.root) {
+    return {
+      synced: false,
+      reason: docPath.reason === 'unsafe-relation'
+        ? `relation 含非法路径字符：${relation}`
+        : '无可用 wiki 写回目录：未配置 wikiSync.sourceDir（或 wikiSync.enabled=false）',
+    };
+  }
+  try {
+    fs.mkdirSync(path.dirname(docPath.file), { recursive: true });
+    // 写回内容 = KB 正文原文（事件 #126）：直接写 moduleInfo，不生成 frontmatter、不剥离、不拆块
+    fs.writeFileSync(docPath.file, content, 'utf-8');
+    return { synced: true, file: docPath.file };
+  } catch (err) {
+    return { synced: false, reason: `写回失败：${(err as Error).message}` };
+  }
+}
+
+// ─── 删除与预检（REQ-20261204-001 · S-01 接入点 4/5） ───
+
+export type WikiSkipReason =
+  | 'not-configured'
+  | 'file-not-found'
+  | 'outside-source-dir'
+  | 'wiki-delete-disabled';
+
+export type WikiInspectResult =
+  | { exists: true; file: string }
+  | { exists: false; reason: 'not-configured' | 'file-not-found' | 'outside-source-dir' };
+
+/**
+ * 预检：该文档的 wiki 文件是否存在且**可删**。
+ *
+ * ★ **必须与 {@link unlink} 结论一致**（R5）：预检与执行各算一次路径就会出现
+ *   「弹窗显示勾选框、勾了却删不掉」——这正是本次要修的 bug 的镜像。
+ *
+ * ★ 因此这里不能只判 `existsSync`：符号链接逃逸的文件在磁盘上"存在"，
+ *   但 `unlink` 会以 `outside-source-dir` 拒绝。预检必须提前给出同一结论，
+ *   否则弹窗会承诺一个做不到的操作。
+ */
+export function inspect(scope: string, group: string, relation: string): WikiInspectResult {
+  const docPath = resolveWikiDocPath(scope, group, relation);
+  if (!docPath.root) return { exists: false, reason: 'not-configured' };
+  if (!fs.existsSync(docPath.file)) return { exists: false, reason: 'file-not-found' };
+  // 与 unlink 共用同一 containment 判定（不实际删除）
+  return isWithinRoot(docPath.root, docPath.file)
+    ? { exists: true, file: docPath.file }
+    : { exists: false, reason: 'outside-source-dir' };
+}
+
+/**
+ * realpath containment：目标必须落在 root 内（符号链接归一到真实路径后比较）。
+ * `inspect` 与 `unlink` 共用，保证「能预告」与「能执行」同源。
+ */
+function isWithinRoot(root: string, filePath: string): boolean {
+  try {
+    const rootReal = fs.realpathSync(root);
+    const fileReal = fs.realpathSync(filePath);
+    return fileReal === rootReal || fileReal.startsWith(`${rootReal}${path.sep}`);
+  } catch {
+    // 解析失败（不存在 / 权限）→ 由调用方各自转成对应语义
+    return false;
+  }
+}
+
+export type WikiUnlinkResult =
+  | { status: 'deleted'; file: string }
+  | { status: 'file-not-found'; file: string }
+  | { status: 'outside-source-dir'; file: string }
+  | { status: 'not-configured' }
+  | { status: 'io-error'; file: string; error: string };
+
+/**
+ * 删除单篇文档的 wiki 文件（硬删，无回收站——回收站由调用方在删之前入站）。
+ *
+ * ★ `realpath` containment 保留：目标必须落在 wiki 根内，防符号链接逃逸。
+ *   这是去掉 `sourcePath` 归属校验后**唯一的安全边界**，不得削弱。
+ *
+ * ★ 路径由 {@link resolveWikiDocPath} 计算，与 {@link inspect} 同源。
+ */
+export function unlink(scope: string, group: string, relation: string): WikiUnlinkResult {
+  const docPath = resolveWikiDocPath(scope, group, relation);
+  if (!docPath.root) return { status: 'not-configured' };
+  return unlinkWithinRoot(docPath.root, docPath.file);
+}
+
+/**
+ * 在 root 内删除文件：containment 校验（与 inspect 共用 isWithinRoot），拒绝符号链接逃逸。
+ *
+ * ★ **不导出**（REQ-20261204-001 · S-01）：一旦外部可调，就能绕过
+ *   `resolveWikiDocPath` 自行拼路径删除——而那正是本次要消除的「多处判据」。
+ *   唯一合法调用方是 {@link unlink}。
+ */
+function unlinkWithinRoot(
+  root: string,
+  filePath: string,
+): WikiUnlinkResult {
+  if (!isWithinRoot(root, filePath)) {
+    // 区分「不存在」与「逃逸」：前者是正常业务状态，后者必须明确拒绝
+    return fs.existsSync(filePath)
+      ? { status: 'outside-source-dir', file: filePath }
+      : { status: 'file-not-found', file: filePath };
+  }
+  try {
+    fs.unlinkSync(fs.realpathSync(filePath));
+    return { status: 'deleted', file: filePath };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { status: 'file-not-found', file: filePath };
+    }
+    return { status: 'io-error', file: filePath, error: (err as Error).message };
   }
 }
 
@@ -419,12 +560,13 @@ export function backfillWiki(scope: string, opts: { force?: boolean } = {}): Wik
       }
 
       // 幂等（Q1）：缺省跳过已存在文件——只补缺不覆盖，避免重写用户手工维护的内容。
-      // 路径构造与 writeBackToWiki 一致（同规则同步维护）。
+      // ★ REQ-20261204-001 · S-01 接入点 3：路径必须走 resolveWikiDocPath。
+      //   此前这里用 `groupPath` 原值拼 `<targetDir>/<groupPath>/x.md`，而写回侧
+      //   走 groupToRelDir 把 `__root__` 归零 → 根组文件实际在 wiki 根、预检却在
+      //   `<wiki>/__root__/` 找，必然判"不存在"→ 每次都当新文件重写一遍。
       if (!opts.force) {
-        const destPath = groupPath
-          ? path.join(targetDir, groupPath, `${relationName}.md`)
-          : path.join(targetDir, `${relationName}.md`);
-        if (fs.existsSync(destPath)) {
+        const destPath = resolveWikiDocPath(scope, groupPath, relationName).file;
+        if (destPath && fs.existsSync(destPath)) {
           stats.existed++;
           continue;
         }

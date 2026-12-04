@@ -1,5 +1,5 @@
 /**
- * wiki-doc-path.ts — wiki 文档路径的**唯一计算入口**
+ * wiki-doc-path.ts — wiki 路径的**唯一口径**（根目录解析 + 文档路径计算）
  *
  * 为什么单独成文件（REQ-20261204-001 · S-01）：
  *   「这篇文档在 wiki 的哪个文件」此前被独立实现了四套判据（写回侧走 `groupToRelDir`、
@@ -7,9 +7,14 @@
  *   根组 `__root__` 在 5/7 处被拼成 `<wiki>/__root__/x.md` 而实际文件在 `<wiki>/x.md`。
  *   本文件把「路径怎么算」收敛成一处，其余模块只调它，不再各自拼路径。
  *
- * ★ 纯函数：不读文件系统、不抛业务异常。
- *   路径层与 I/O 层分开后，路径规则可以脱离磁盘单测（不需造临时目录），
- *   也让「哪些地方会碰磁盘」收敛为 wiki-sync.ts 的少数几个函数。
+ * ★ 纯函数：不碰文件系统、不抛业务异常。
+ *   路径层与 I/O 层分开后，路径规则可以脱离磁盘单测，也让「哪些地方会碰磁盘」
+ *   收敛为 wiki-sync.ts 的少数几个函数。
+ *
+ * ★ 为什么根目录解析与名称校验也放这里：它们与路径规则同属「定位」，
+ *   且 `wiki-sync.ts` 需要它们。若留在 wiki-sync，本文件就得反向 import，
+ *   形成 `wiki-sync → wiki-doc-path → wiki-sync` 循环。`wiki-sync.ts` 通过
+ *   re-export 保持既有导入方（`delete-relation` / `doc-move` / `scope` 等）零改动。
  *
  * 路径规则（唯一口径）：
  *   file = <root>/<groupToRelDir(group)>/<relation>.md
@@ -17,8 +22,58 @@
  */
 
 import path from 'path';
-import { resolveWikiRootDir, isUnsafeRelationName } from './wiki-sync.js';
+import { loadConfig, getScopeWikiSync } from './config.js';
 import { groupToRelDir } from './import-path.js';
+
+// ─── 根目录解析 ───
+
+export interface WikiRootResult {
+  /** 可用的 wiki 文档根目录（绝对路径）；null = 不可用 */
+  dir: string | null;
+  /** 根目录来源（`source` 自 2026-11-12 起不再可能返回，成员保留供旧调用方兼容） */
+  from: 'source' | 'wiki-sync' | null;
+  /** 保留字段：`source` 块不再参与定位，恒为 undefined */
+  sourceRejected?: string;
+}
+
+/**
+ * 解析 wiki **文档根目录**：**只认** `wikiSync.sourceDir`。
+ *
+ * ★ 2026-11-12 用户裁定：`group-index.json` 的 `source` 块是**导入源目录**，上传方式导入时
+ *   指向 `/root/.ki/import-uploads/<uuid>` 的临时副本；把它当写回目标会让「编辑保存 /
+ *   sync_relation 写回 / 删除文档」全部作用在副本上，用户在 config 里显式配的
+ *   `wikiSync.sourceDir` 被静默忽略 —— 界面显示保存成功、自己仓库里却没有任何变化。
+ *
+ * 未配置（或 `enabled: false`）→ `dir: null`，调用方按「不写回、不删文件」处理。
+ */
+export function resolveWikiRootDir(scope: string): WikiRootResult {
+  const config = loadConfig();
+  // 开关口径与 writeBackToWiki / resolveWikiSyncTarget 统一：`enabled` 缺省视为 true，
+  // 只有显式 false 才算关闭。
+  const wikiSync = getScopeWikiSync(config, scope);
+  if (wikiSync?.enabled !== false && wikiSync?.sourceDir) {
+    return { dir: path.resolve(wikiSync.sourceDir), from: 'wiki-sync' };
+  }
+  return { dir: null, from: null };
+}
+
+/** 无可用目录时的 fail-loud 文案 */
+export function noWikiRootReason(_root: WikiRootResult): string {
+  return '无可用 wiki 写回目录：未配置 wikiSync.sourceDir（或 wikiSync.enabled=false）';
+}
+
+// ─── 名称合法性 ───
+
+/**
+ * relation 名合法性判定：relation 会直接作为 wiki 文件名（`${relation}.md`），
+ * 含路径分隔符（"/"、"\\"）或 ".." 会破坏目录结构或造成路径穿越，视为非法。
+ * sync_relation 入口据此直接拒绝；本文件及各文件名定位点复用同一判定避免漂移。
+ */
+export function isUnsafeRelationName(relation: string): boolean {
+  return /[\/\\]/.test(relation) || relation.includes('..');
+}
+
+// ─── 文档路径 ───
 
 /** 路径不可用的原因 */
 export type WikiDocPathReason =

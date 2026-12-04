@@ -13,14 +13,11 @@
  * 真正的清除（KB 正文 / 元数据分片 / Group 树 / 向量 / FTS / wiki 源文件）全部复用
  * 已测链路 `executeBatchDelete(..., { wikiDelete })`，本模块不重复实现任何一步。
  */
-import fs from 'node:fs';
-import path from 'node:path';
-
 import { getLocalKbDir } from './scope.js';
 import { loadGroupCache } from './group-cache.js';
 import { readJson } from './store.js';
 import { activeDrafts } from './relation-edit-draft.js';
-import { resolveWikiRootDir } from './wiki-sync.js';
+import { inspect } from './wiki-sync.js';
 import { executeBatchDelete } from '../delete-relation.js';
 import type { TrashReason } from './trash-store.js';
 import { datasourceManagedFile, normalizeGroup, normalizeRelation, reject } from './doc-identity.js';
@@ -38,7 +35,7 @@ export interface DocDeleteInput {
 }
 
 /** wiki 源文件「不删」的原因（与 delete-relation 的 `wikiSkipReason` 同一套取值） */
-export type WikiDeleteSkipReason = 'not-configured' | 'file-not-found' | 'source-mismatch';
+export type WikiDeleteSkipReason = 'not-configured' | 'file-not-found' | 'outside-source-dir';
 
 export interface DocDeletePrecheck {
   ok: true;
@@ -95,35 +92,22 @@ interface ResolvedTarget {
 /**
  * wiki 源文件落点与「删得掉吗」。
  *
- * ★ 必须与 delete-relation.ts 的判据逐条对齐（那边是真正的执行者）：
- *   - 删除目标**恒为命名约定路径** `<wiki>/<group>/<relation>.md`；
- *   - `sourcePath` 只用于**归属校验**（realpath 必须相同），不一致一律拒绝删 ——
- *     硬删无回收站，宁可删不掉也不误删同名文件。
- * 这里算的是「预告」，真删时以执行者的结论为准（两者不一致时回执会以执行者为准）。
+ * ★ 必须与执行侧同源（REQ-20261204-001 · S-01 接入点 5 / R5）：
+ *   `delete-relation.ts` 是真正的执行者，它调 `wiki-sync.unlink`；
+ *   这里调同一个 `wiki-sync.inspect`，两者共用 `resolveWikiDocPath` →
+ *   「预告」与「执行」必然一致。此前两处各拼一次路径（且都没走 groupToRelDir），
+ *   才会出现「弹窗说能删、点了删不掉」。
  */
 function planWikiDelete(
   scope: string,
   group: string,
   relation: string,
-  record: { sourcePath?: string } | undefined,
 ): { file?: string; skipReason?: WikiDeleteSkipReason } {
-  const root = resolveWikiRootDir(scope).dir;
-  if (!root) return { skipReason: 'not-configured' };
-  const file = group ? path.join(root, group, `${relation}.md`) : path.join(root, `${relation}.md`);
+  const inspected = inspect(scope, group, relation);
+  if (inspected.exists) return { file: inspected.file };
   // 文件不存在就**不返回路径**：前端据此决定要不要显示「同时删除源文件」勾选框 ——
   // 摆一个勾选框、勾了却什么都不会发生，比不显示更糟
-  if (!fs.existsSync(file)) return { skipReason: 'file-not-found' };
-  const rel = String(record?.sourcePath ?? '').trim();
-  if (rel) {
-    let same = false;
-    try {
-      same = fs.realpathSync(path.resolve(root, rel)) === fs.realpathSync(file);
-    } catch {
-      same = false;
-    }
-    if (!same) return { file, skipReason: 'source-mismatch' };
-  }
-  return { file };
+  return { skipReason: inspected.reason };
 }
 
 function resolveTarget(input: DocDeleteInput): ResolvedTarget {
@@ -140,7 +124,7 @@ function resolveTarget(input: DocDeleteInput): ResolvedTarget {
   const pendingDrafts = activeDrafts(scope)
     .filter((draft) => draft.group === group && draft.relation === relation).length;
 
-  const wiki = planWikiDelete(scope, group, relation, record as { sourcePath?: string } | undefined);
+  const wiki = planWikiDelete(scope, group, relation);
   // 一次算好：两次调用会各走一遍 fs.statSync（且两次之间文件可能被删，结论互相矛盾）
   const managed = datasourceManagedFile(scope, (record as { sourcePath?: string } | undefined)?.sourcePath);
   return {
@@ -245,7 +229,7 @@ export async function deleteDocument(input: DocDeleteInput): Promise<DocDeleteRe
   }
   /*
    * 其余清理说明（历史 relation 按文件名删、向量清理失败等）来自 `DeleteResult.reason`。
-   * 已经由 wiki 分支说过的不再重复（source-mismatch 的 reason 里带绝对路径，重复会变成两行噪音）。
+   * 已经由 wiki 分支说过的不再重复，否则会变成两行噪音。
    */
   if (item.reason && !item.wikiError && !item.wikiSkipReason) {
     warnings.push(item.reason);
@@ -273,8 +257,8 @@ export function wikiSkipText(reason: string): string {
       return '该知识库未配置 wiki 源目录，没有文件需要删除';
     case 'file-not-found':
       return 'wiki 源文件本来就不在命名约定的位置，未删除任何文件';
-    case 'source-mismatch':
-      return 'wiki 源文件与文档记录的来源不是同一个文件，出于安全未删除';
+    case 'outside-source-dir':
+      return 'wiki 源文件的真实位置在 wiki 目录之外（可能是符号链接），出于安全未删除';
     case 'wiki-delete-disabled':
       return '按选择保留了 wiki 源文件';
     default:

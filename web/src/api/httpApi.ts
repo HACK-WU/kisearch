@@ -633,7 +633,7 @@ export interface DocDeletePrecheckResponse {
   /** 勾「同时删除源文件」时是否真的会删 */
   wikiWillDelete: boolean;
   /** wikiWillDelete=false 时的原因 */
-  wikiSkipReason?: 'not-configured' | 'file-not-found' | 'source-mismatch';
+  wikiSkipReason?: 'not-configured' | 'file-not-found' | 'outside-source-dir';
   /** 数据源管辖的实体文件：有值 ⇒ 删掉后下次同步仍会重新导入 */
   datasourceSource?: string;
 }

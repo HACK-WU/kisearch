@@ -63,10 +63,10 @@ function describeDeleteError(error: unknown): string {
 /** 源文件「不会删」的原因 → 一句人话 */
 function wikiSkipHint(reason: DocDeletePrecheckResponse['wikiSkipReason']): string {
   switch (reason) {
-    case 'source-mismatch':
-      return '该文件与文档记录的来源不是同一个文件，出于安全不会删除';
     case 'file-not-found':
       return '约定位置没有对应的源文件';
+    case 'outside-source-dir':
+      return '源文件真实位置在 wiki 目录之外（可能是符号链接），出于安全不会删除';
     case 'not-configured':
       return '该知识库未配置 wiki 源目录';
     default:

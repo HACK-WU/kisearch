@@ -127,6 +127,47 @@ describe('B. backfillWiki 历史补齐', () => {
     assert.equal(fs.existsSync(path.join(wikiDir, 'docs', 'unsafe')), false); // 无穿越产物
   });
 
+  /**
+   * REQ-20261204-001 · S-01 接入点 3 回归：根组的幂等预检必须走 resolveWikiDocPath。
+   * 修复前预检用 `groupPath` 原值拼 `<wiki>/__root__/x.md`，而写回侧把 `__root__` 归零
+   * 落到 wiki 根 → 预检恒为「不存在」→ 每次 backfill 都把根组文件当新文件重写一遍。
+   *
+   * ★ 用独立 scope：本用例要往 relations-cache 加 `__root__` 组，若复用共享 scope
+   *   会改变后续用例的 total/written 计数（已实测污染）。
+   */
+  it('根组 __root__：幂等预检命中 wiki 根文件，不重复重写', () => {
+    const rootScope = `${scope}-root`;
+    const rootWiki = path.join(tmpHome, 'wiki-root');
+    registerTestScope(rootScope);
+    ensureScopeDir(rootScope);
+    const base = JSON.parse(fs.readFileSync(testConfigPath, 'utf-8'));
+    base.scopes[rootScope] = { ...(base.scopes[rootScope] ?? {}), wikiSync: { enabled: true, sourceDir: rootWiki } };
+    fs.writeFileSync(testConfigPath, JSON.stringify(base), 'utf-8');
+    resetConfigCache();
+
+    // 造一条根组记录
+    const rootCachePath = getRelationsCachePath(rootScope);
+    fs.mkdirSync(path.dirname(rootCachePath), { recursive: true });
+    fs.writeFileSync(rootCachePath, JSON.stringify({
+      groups: { '__root__': { hot_relations: [{ text: 'archive', score: 1 }], keywords: [] } },
+      updatedAt: null,
+    }));
+    fs.mkdirSync(path.dirname(getLocalKbDir(rootScope, '__root__')), { recursive: true });
+    fs.writeFileSync(getLocalKbDir(rootScope, '__root__'), JSON.stringify({ archive: '根组正文' }));
+
+    // 首次：写到 wiki 根（不是 <wiki>/__root__/）
+    const first = backfillWiki(rootScope);
+    assert.equal(first.ok, true);
+    assert.equal(fs.existsSync(path.join(rootWiki, 'archive.md')), true, '应落在 wiki 根');
+    assert.equal(fs.existsSync(path.join(rootWiki, '__root__')), false, '不得出现 __root__ 目录');
+
+    // 二次：应被判为 existed 跳过，而不是重写
+    const second = backfillWiki(rootScope);
+    assert.equal(second.ok, true);
+    assert.equal(second.stats.existed, 1, '二次执行须命中已存在（修复前恒为 0）');
+    assert.equal(second.stats.written, 0, '二次执行不得重写根组文件');
+  });
+
   it('幂等：重复执行已存在文件跳过（内容不变）', () => {
     const target = path.join(wikiDir, 'docs', 'api-design.md');
     const before = fs.readFileSync(target, 'utf-8');
