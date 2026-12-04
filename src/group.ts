@@ -121,7 +121,7 @@ program
 
 program
   .command('delete')
-  .description('删除整个 Group（默认只预览，追加 --yes 才执行；不触碰 source.dir）')
+  .description('删除整个 Group（默认只预览，追加 --yes 才执行；wiki 目录会一并删除；根组不允许整组删除）')
   .argument('<path>', '组路径，如 "工具库/Redis"')
   .option('--yes', '确认执行（缺省则仅预览，零写入）', false)
   .option('-s, --scope <scope>', '项目隔离标识（default 模式可省略）')

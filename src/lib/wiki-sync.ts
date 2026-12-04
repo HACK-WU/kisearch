@@ -26,6 +26,7 @@ import { loadConfig, getScopeWikiSync } from './config.js';
 import { groupToRelDir, isSafeGroupPath } from './import-path.js';
 import {
   resolveWikiDocPath,
+  resolveWikiGroupPath,
   resolveWikiRootDir,
   isUnsafeRelationName,
   noWikiRootReason,
@@ -446,6 +447,67 @@ function unlinkWithinRoot(
     }
     return { status: 'io-error', file: filePath, error: (err as Error).message };
   }
+}
+
+// ─── 整组删除（S-03） ───
+
+export type WikiUnlinkDirResult =
+  | { status: 'deleted'; dir: string; files: number }
+  | { status: 'dir-not-found'; dir: string }
+  | { status: 'root-group-rejected' }
+  | { status: 'not-configured' }
+  | { status: 'io-error'; dir: string; error: string };
+
+/**
+ * 删除整组的 wiki 目录（组级删除用，REQ-20261204-001 · S-03）。
+ *
+ * ★ **根组必须拒绝**：`groupToRelDir('__root__') === ''`，若照常计算，dir 就是
+ *   wiki 根本身，`rmSync(recursive)` 会把**整个 wiki 仓库删光**
+ *   （`k8s` 正是「根组 + wiki 根 = 学习仓库」这种配置）。
+ *   用户裁定：根组整组删除直接拒绝，提示逐篇删除 —— 不是"跳过 wiki 删除"，
+ *   而是**整组删除操作本身不可用**。
+ */
+export function unlinkDir(scope: string, group: string): WikiUnlinkDirResult {
+  const groupPath = resolveWikiGroupPath(scope, group);
+  if (!groupPath.root) return { status: 'not-configured' };
+  if (groupPath.isRootGroup) return { status: 'root-group-rejected' };
+
+  const dir = groupPath.dir;
+  if (!fs.existsSync(dir)) return { status: 'dir-not-found', dir };
+  try {
+    // containment：dir 必须是 root 的真子路径（isRootGroup 已拦掉 root 本身，
+    // 这里再防 `group` 里混入 `..` 之类的历史脏数据）
+    const rootReal = fs.realpathSync(groupPath.root);
+    const dirReal = fs.realpathSync(dir);
+    if (dirReal === rootReal || !dirReal.startsWith(`${rootReal}${path.sep}`)) {
+      return { status: 'root-group-rejected' };
+    }
+    const files = countMdFilesInDir(dirReal);
+    fs.rmSync(dirReal, { recursive: true, force: true });
+    return { status: 'deleted', dir, files };
+  } catch (err) {
+    return { status: 'io-error', dir, error: (err as Error).message };
+  }
+}
+
+/** 统计目录下 .md 数量（预览用；失败返回 0，不影响删除） */
+export function countMdFilesInDir(dir: string): number {
+  let n = 0;
+  const walk = (d: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.md')) n++;
+    }
+  };
+  walk(dir);
+  return n;
 }
 
 // ─── 历史补齐（backfill） ──────────────────────────────

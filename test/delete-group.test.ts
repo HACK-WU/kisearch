@@ -118,7 +118,9 @@ describe('group-delete：plan / execute', () => {
     assert.ok(plan.willDelete.groups.includes('wiki/docs'));
     // 2026-11-12：wiki 根只认 wikiSync.sourceDir。本 scope 只登记了导入源（source 块），
     // 预览因此显示「没有 wiki 目录会被清理」——不再把用户导入源目录当删除目标。
-    assert.equal(plan.willKeep.wikiDir, null);
+    // REQ-20261204-001 · S-03：`willKeep` 已改为 `willDelete`（组级删除现在**真删** wiki 目录）
+    assert.equal(plan.willDelete.wikiDir, null);
+    assert.equal(plan.willDelete.wikiFiles, null);
 
     assert.equal(fs.existsSync(path.join(getKbDir(s), 'wiki')), true);
     assert.equal(fs.existsSync(path.join(getKbDir(s), 'relations-cache.json')), true);

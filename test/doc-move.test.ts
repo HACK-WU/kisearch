@@ -27,11 +27,28 @@ const scopes = CASES.map((name) => `move-${name}`);
 const sourceDirs: Record<string, string> = {};
 for (const name of scopes) sourceDirs[name] = path.join(fixture, `source-${name}`);
 
+/**
+ * 「数据源管辖」用例专用的 scope 索引（对应 move-f）。
+ *
+ * REQ-20261204-001 · S-05 起，wikiSync 与数据源登记**双向互斥**（同一 wiki 目录
+ * 两套处置规则相反：同步清理删镜像、数据源 prune 强制不删）。该用例要写
+ * `datasource.json`，若该 scope 同时配了 wikiSync，会在 loadConfig 阶段就
+ * CONFIG_FIELD_INVALID，测不到本用例要验的 DATASOURCE_BLOCKED。
+ *
+ * 故 move-f 不配 wikiSync（其余 scope 照旧配，供搬文件的用例使用）；
+ * 它仍需要 sourceDirs 供 seed() 写 wiki 源文件。
+ */
+const DATASOURCE_CASE_INDEX = 5;
+
 fs.writeFileSync(configPath, JSON.stringify({
   dataDir,
   vectorDir,
   scopeMode: 'default',
-  scopes: Object.fromEntries(scopes.map((name) => [name, { wikiSync: { enabled: true, sourceDir: sourceDirs[name] } }])),
+  scopes: Object.fromEntries(scopes.map((name, i) => [
+    name,
+    // move-f 留给「数据源管辖」用例：不配 wikiSync
+    i === DATASOURCE_CASE_INDEX ? {} : { wikiSync: { enabled: true, sourceDir: sourceDirs[name] } },
+  ])),
 }));
 process.env.KI_CONFIG_PATH = configPath;
 

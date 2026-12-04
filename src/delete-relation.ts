@@ -41,13 +41,13 @@ import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
-import { unlink, type WikiSkipReason } from './lib/wiki-sync.js';
+import { unlink, inspect, type WikiSkipReason } from './lib/wiki-sync.js';
 import { ftsDeleteByIds } from './lib/fts-client.js';
 import { activeDrafts } from './lib/relation-edit-draft.js';
 import { moveToTrash, purgeExpired } from './lib/trash-service.js';
 // 附件引用统计（#102）：删除时算「哪些图只有这篇引用」并只备份这些图
 import { collectGroupAssetRefs, listAssetFiles } from './lib/asset-orphan.js';
-import type { TrashReason } from './lib/trash-store.js';
+import { updateTrashItemMeta, type TrashReason } from './lib/trash-store.js';
 import type { Relation } from './lib/scoring.js';
 
 // ─── 类型 ───
@@ -158,6 +158,8 @@ export type DeleteRelationOutcome =
   | { ok: false; error: string };
 
 async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise<DeleteRelationOutcome> {
+  /** S-03：入站时记录的 wiki 文件探测结果，删完用于回填 `removed` */
+  let wikiProbe: ReturnType<typeof inspect> | undefined;
   try {
     const { group, relation } = params;
     // scope 护栏：default 模式下缺省回退 default，strict 模式下强制显式且须注册
@@ -253,6 +255,13 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       && params.skipDenseDelete !== true
       && params.wikiDelete !== false;
     if (trashEnabled) {
+      /**
+       * REQ-20261204-001 · S-03：入站时顺手记下 wiki 文件坐标（存在与否、路径）。
+       * **只算坐标不删文件**——删除发生在后面「硬删源 .md」那步，顺序不能反：
+       * 先入站再删，入站失败则整体中止。
+       * 删除结果在下方用同一个 `wikiProbe` 回填 `removed`。
+       */
+      wikiProbe = inspect(scope, resolvedGroup, relation);
       const trashed = moveToTrash({
         scope,
         group: resolvedGroup,
@@ -265,6 +274,12 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
          * （其余原图从未被删，仍在 assets 目录里）。
          */
         assetRels: assetInfo.assetRels,
+        wikiSnapshot: {
+          file: wikiProbe.exists ? wikiProbe.file : '',
+          existed: wikiProbe.exists,
+          deletedAt: Date.now(),
+          removed: false,
+        },
       });
       if (!trashed.ok) {
         return { ok: false, error: `${trashed.code}: ${trashed.error}（未删除任何数据）` };
@@ -363,6 +378,27 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       }
     } catch (err) {
       result.wikiError = (err as Error).message;
+    }
+
+    /**
+     * 3.5 回填 wiki 快照的删除结果（REQ-20261204-001 · S-03）。
+     *
+     * 入站时只记坐标（`removed: false`），真实删除发生在上一步。结果写回回收站条目，
+     * 恢复时据此判断「这个文件当时是否真被删过」——没删过的不该在恢复时凭空创建。
+     */
+    if (trashEnabled && result.trash && wikiProbe) {
+      try {
+        updateTrashItemMeta(scope, resolvedGroup, result.trash.dirName, {
+          wikiSnapshot: {
+            file: wikiProbe.exists ? wikiProbe.file : '',
+            existed: wikiProbe.exists,
+            deletedAt: Date.now(),
+            removed: result.wikiRemoved,
+          },
+        } as never);
+      } catch {
+        // 回填失败不影响删除本身：恢复时退化为「旧条目无快照」语义（不重写 wiki）
+      }
     }
 
     // 4. 删除向量记忆（rel 可能为 undefined；按 memoryIds 精确删除内容向量，

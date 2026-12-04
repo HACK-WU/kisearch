@@ -23,7 +23,8 @@ import {
   migrateGroupIndex,
 } from '../lib/scope.js';
 import { loadConfig, resolveScope } from '../lib/config.js';
-import { resolveWikiRootDir } from './wiki-sync.js';
+import { resolveWikiGroupPath } from './wiki-doc-path.js';
+import { unlinkDir, countMdFilesInDir } from './wiki-sync.js';
 import { withScopeWriteLock } from '../lib/scope-write-lock.js';
 import {
   assertNoPendingVectorMigration,
@@ -43,7 +44,7 @@ import {
 import type { Relation } from './scoring.js';
 import { callDaemon, shouldUseDaemonClient } from '../lib/daemon-client.js';
 import { moveGroupToTrash } from './trash-service.js';
-import { removeTrashItem, type TrashReason } from './trash-store.js';
+import { removeTrashItem, readTrashItem, updateTrashItemMeta, type TrashReason } from './trash-store.js';
 
 export interface GroupDeleteOptions {
   scope?: string;
@@ -66,6 +67,10 @@ export interface GroupDeleteTargets {
   vectors: number;
   ftsDocs: number;
   emptyParents: string[];
+  /** S-03：将被删除的 wiki 目录（null = 未配置 wiki 回写） */
+  wikiDir: string | null;
+  /** S-03：该目录下 .md 数量（null = 未配置） */
+  wikiFiles: number | null;
 }
 
 export interface GroupDeletePlan {
@@ -74,7 +79,6 @@ export interface GroupDeletePlan {
   path: string;
   exists: true;
   willDelete: GroupDeleteTargets;
-  willKeep: { wikiDir: string | null };
   hint: string;
 }
 
@@ -84,6 +88,8 @@ export type GroupDeleteErrorCode =
   | 'SCOPE_NOT_INITIALIZED'
   | 'GROUP_NOT_EMPTY'
   | 'DRAFT_IN_PROGRESS'
+  /** S-03：根组整组删除被拒（wiki 目录 == wiki 根，会清空整个仓库） */
+  | 'GROUP_ROOT_NOT_DELETABLE'
   | 'SCOPE_OPERATION_BUSY'
   | 'VECTOR_MIGRATION_PENDING'
   /** 回收站入站失败：组快照写不出来，整组删除已中止（未删除任何数据） */
@@ -108,7 +114,13 @@ export interface GroupDeleteResult {
     relations: number;
     kbDir: boolean;
     tree: boolean;
+    /** S-03：wiki 目录是否已删除（true 含「本来就不存在」） */
+    wikiDir?: boolean;
+    /** S-03：本次删掉的 .md 数量 */
+    wikiFiles?: number;
   };
+  /** S-03：wiki 删除的非致命问题（失败只降级不回滚，KB 已删） */
+  wikiWarning?: string;
   vectors: {
     deleted: number;
     failed: number;
@@ -385,12 +397,11 @@ function collectSurvivingReferences(
   return { names, ids, degraded: false };
 }
 
-function resolveWikiSourceDir(scope: string): string | null {
-  // 与写回同口径（wiki-sync.ts::resolveWikiRootDir）：source 块须是目录才算数，
-  // 单文件导入时它是文件路径，否则 willKeep.wikiDir 会报出 `file/group` 这种假路径。
-  // 注意 D3/D4：组级删除只**报告** wiki 目录（willKeep），从不删除它。
-  return resolveWikiRootDir(scope).dir;
-}
+/**
+ * S-03：wiki 目录的定位与删除已统一到 `wiki-doc-path.resolveWikiGroupPath`
+ * 与 `wiki-sync.unlinkDir`（含根组拒绝与 containment）。
+ * 原先这里的 `resolveWikiSourceDir` 只用于「报告」目录，现已无调用方。
+ */
 
 function computeEmptyParents(scope: string, target: string, groups: string[]): string[] {
   const segs = target.split('/').filter(Boolean);
@@ -459,7 +470,25 @@ export async function planGroupDelete(
 
   const kbDir = path.dirname(getLocalKbDir(scope, resolved.canonical));
   const stats = fs.existsSync(kbDir) ? countFiles(kbDir) : { files: 0, assets: 0 };
-  const wikiSource = resolveWikiSourceDir(scope);
+  const wikiGroup = resolveWikiGroupPath(scope, resolved.canonical);
+
+  /**
+   * REQ-20261204-001 · S-03：根组整组删除**整体拒绝**（用户裁定）。
+   *
+   * 根组经 `groupToRelDir` 归零后 wiki 目录就是 wiki 根本身，
+   * `rmSync(recursive)` 会把整个仓库删光（k8s 就是这种配置）。
+   * 不是"跳过 wiki 删除"，而是这个操作本身不成立 —— 必须在 plan 阶段就拦，
+   * 不能等执行时才失败（那时 KB 已经删了）。
+   */
+  if (wikiGroup.root && wikiGroup.isRootGroup) {
+    return errResult(
+      scope,
+      resolved.canonical,
+      'GROUP_ROOT_NOT_DELETABLE',
+      '根组不允许整组删除：它的 wiki 目录就是 wiki 根目录本身，整组删除会清空整个 wiki 仓库。'
+        + '请逐篇删除根组下的文档。',
+    );
+  }
 
   return {
     ok: true,
@@ -477,14 +506,21 @@ export async function planGroupDelete(
       vectors: vectorIds.size,
       ftsDocs,
       emptyParents: computeEmptyParents(scope, resolved.canonical, resolved.groups),
-    },
-    willKeep: {
-      wikiDir: wikiSource ? path.join(wikiSource, resolved.canonical) : null,
+      /** S-03：wiki 目录（null = 未配置 wiki 回写） */
+      wikiDir: wikiGroup.root ? wikiGroup.dir : null,
+      /** S-03：该目录下 .md 数量（预览用；null = 未配置） */
+      wikiFiles: wikiGroup.root ? countWikiMdFiles(wikiGroup.dir) : null,
     },
     // 跨组共享的 docId 会被保留，因此实际删除数可能少于预览值
     hint: '确认无误后追加 --yes 执行（删除前会先把整组移入回收站，可在 Web 回收站恢复；'
+      + 'wiki 目录会一并删除；'
       + '跨组共享的同内容向量会保留，实际删除数可能少于预览）',
   };
+}
+
+/** 统计 wiki 目录下的 .md 数量（预览用）—— 与 wiki-sync 的计数同实现，避免两份漂移 */
+function countWikiMdFiles(dir: string): number {
+  return countMdFilesInDir(dir);
 }
 
 function removeTreeNode(groups: TreeGroups, target: string): boolean {
@@ -771,6 +807,42 @@ async function executeLocal(scope: string, opts: GroupDeleteOptions): Promise<Gr
   } catch (err) {
     keepTrash();
     return { ...result, error: `KB 目录删除失败（树节点保留，可重跑）: ${(err as Error).message}` };
+  }
+
+  /**
+   * ── 窗口外：删除 wiki 目录（REQ-20261204-001 · S-03）──
+   *
+   * 与 KB 目录删除对称（镜像原则：KB 删了 wiki 也删）。
+   * ★ **失败只降级不回滚**：KB 已删，回滚 wiki 反而制造「KB 没了 wiki 还在」的不一致。
+   * ★ 根组在 plan 阶段已被拒（`GROUP_ROOT_NOT_DELETABLE`），此处不会再遇到。
+   */
+  try {
+    const wiki = unlinkDir(scope, plan.path);
+    if (wiki.status === 'deleted') {
+      result.deleted.wikiDir = true;
+      result.deleted.wikiFiles = wiki.files;
+      // 回填回收站条目：恢复时据此决定是否重建 wiki（缺省/旧条目 = 不重建）
+      if (trashReceipt?.dirName) {
+        try {
+          const existing = readTrashItem(scope, target, trashReceipt.dirName);
+          if (existing) {
+            updateTrashItemMeta(scope, target, trashReceipt.dirName, {
+              groupSnapshot: { ...(existing.item.groupSnapshot ?? { version: 1, path: target, groups: [], docCount: 0, assets: [] }), wikiDirRemoved: true },
+            } as never);
+          }
+        } catch { /* 回填失败：恢复时退化为「旧条目不重建」，不影响删除 */ }
+      }
+    } else if (wiki.status === 'dir-not-found') {
+      result.deleted.wikiDir = true; // 本来就没有目录，等价于已完成
+    } else if (wiki.status === 'root-group-rejected') {
+      // plan 阶段应已拦下；走到这里说明调用方绕过了 plan，保守跳过并留痕
+      result.wikiWarning = '根组不允许整组删除 wiki 目录，已跳过（KB 已删除）';
+    } else if (wiki.status === 'io-error') {
+      result.wikiWarning = `wiki 目录删除失败（KB 已删除、不回滚）：${wiki.error}`;
+    }
+    // not-configured：未配置 wiki 回写，零副作用
+  } catch (err) {
+    result.wikiWarning = `wiki 目录删除异常（KB 已删除、不回滚）：${(err as Error).message}`;
   }
 
   // ── 窗口 2：删除树节点 + 清理确认为空的父节点 ──

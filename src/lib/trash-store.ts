@@ -73,6 +73,25 @@ export interface TrashItem {
   relationSnapshot?: Omit<Relation, SnapshotOmit>;
   /** 仅 group：组快照统计；每篇的明细在 `docs/NNNN/doc.json` */
   groupSnapshot?: GroupSnapshot;
+  /**
+   * REQ-20261204-001 · S-03：删除时的 wiki 文件坐标。
+   *
+   * **只记坐标，不存正文** —— 正文就是站内的 `content.md`，重复存储会让条目体积翻倍
+   * 且可能与 KB 不一致（恢复时一律以 KB 正文为准）。
+   * 旧条目无此字段 = 未记录，恢复时不重写，回执如实说明。
+   */
+  wikiSnapshot?: WikiSnapshot;
+}
+
+/** 删除时记录的 wiki 文件坐标（REQ-20261204-001 · S-03） */
+export interface WikiSnapshot {
+  /** 删除时的绝对路径；**仅作诊断**，恢复时按 resolveWikiDocPath 重算（配置可能已变） */
+  file: string;
+  /** 删除时文件是否存在（false = 本来就没写回成功，恢复不凭空创建） */
+  existed: boolean;
+  deletedAt: number;
+  /** 是否真的删掉了（outside-source-dir / io-error 时为 false） */
+  removed: boolean;
 }
 
 /** 组条目的组级统计（明细不在此，避免 list 时读大文件） */
@@ -86,6 +105,12 @@ export interface GroupSnapshot {
   docCount: number;
   /** 附件清单：每个有附件的 group 一条，dir 是 assets/ 下的序号目录 */
   assets: Array<{ group: string; dir: string }>;
+  /**
+   * REQ-20261204-001 · S-03：组删除时是否删掉了 wiki 目录。
+   * 恢复时据此决定是否重建 wiki 文件（true 才需要重建）。
+   * 缺省 = 旧条目（未删过 wiki），不重建。
+   */
+  wikiDirRemoved?: boolean;
 }
 
 /**
@@ -211,6 +236,8 @@ export interface WriteTrashArgs {
   relationSnapshot?: Relation;
   keepDays: number;
   restoreCount?: number;
+  /** REQ-20261204-001 · S-03：删除时的 wiki 文件坐标（不存正文，恢复时按 KB 重算路径重写） */
+  wikiSnapshot?: WikiSnapshot;
 }
 
 function dirSizeBytes(dir: string): number {
@@ -309,6 +336,8 @@ export function writeTrashItem(args: WriteTrashArgs): TrashItem {
     hasAssets,
     sizeBytes: dirSizeBytes(target),
     ...(snapshot ? { relationSnapshot: snapshot } : {}),
+    // S-03：wiki 文件坐标（不存正文）。缺省不写 = 旧条目语义，恢复时不重写
+    ...(args.wikiSnapshot ? { wikiSnapshot: args.wikiSnapshot } : {}),
   };
 
   writeJson(path.join(target, 'meta.json'), item as unknown as Record<string, unknown>);

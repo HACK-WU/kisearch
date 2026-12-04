@@ -29,6 +29,8 @@ import {
 import { readJson, writeJson, readGroupIndex } from './store.js';
 import { loadGroupCache, writeGroupCache, type GroupCacheDoc } from './group-cache.js';
 import { FALLBACK_TTL_DAYS, type LifecycleKind } from './lifecycle.js';
+import { resolveWikiDocPath } from './wiki-doc-path.js';
+import { write } from './wiki-sync.js';
 import {
   writeTrashItem,
   writeGroupTrashItem,
@@ -68,6 +70,8 @@ export interface MoveToTrashArgs {
    * 删一篇就把同组图片整体复制一份，条目录占用与组内图片总量成正比。
    */
   assetRels?: string[];
+  /** REQ-20261204-001 · S-03：wiki 文件坐标（不存正文，恢复时按 KB 重写） */
+  wikiSnapshot?: import('./trash-store.js').WikiSnapshot;
 }
 
 export type MoveToTrashOutcome =
@@ -110,6 +114,7 @@ export function moveToTrash(args: MoveToTrashArgs): MoveToTrashOutcome {
       relationSnapshot: args.relationSnapshot,
       keepDays: settings.keepDays,
       restoreCount: args.relationSnapshot?.restoreCount ?? 0,
+      ...(args.wikiSnapshot ? { wikiSnapshot: args.wikiSnapshot } : {}),
     });
     return { ok: true, item };
   } catch (err) {
@@ -205,7 +210,9 @@ export function moveGroupToTrash(args: MoveGroupToTrashArgs): MoveGroupToTrashOu
       kbByGroup.set(group, kb ?? {});
     }
 
-    const fromShard = new Map(args.relations.map((r) => [`${r.group}\u0000${r.name}`, r] as const));
+    const fromShard = new Map<string, (typeof args.relations)[number]>(
+      args.relations.map((r) => [`${r.group}\u0000${r.name}`, r] as const),
+    );
     const keys = new Set<string>(fromShard.keys());
     for (const [group, kb] of kbByGroup) {
       for (const [name, value] of Object.entries(kb)) {
@@ -400,6 +407,20 @@ export function restoreFromTrash(args: RestoreArgs): RestoreOutcome {
   if (restoreCount >= 3) hints.push('这份文档反复过期，建议改为长期保留或调长有效期');
   if (rebuild === 'pending') hints.push('索引重建中（数秒），期间检索暂时看不到');
 
+  /**
+   * REQ-20261204-001 · S-03：按 KB 正文把 wiki 文件重写回去。
+   *
+   * 三态回执（都必须**如实说明**，不能静默）：
+   *   ① 旧条目无 `wikiSnapshot` → 未记录过，不重写
+   *   ② `existed === false` → 当年就没写回成功，不凭空创建
+   *   ③ 有记录且当初存在 → 按当前配置重算路径后 `write()`；失败也要说明
+   *
+   * ★ 用**重算路径**而不是 snapshot.file：`wikiSync.sourceDir` 可能已经改过，
+   *   写到旧路径等于把文件放到用户不再同步的地方。
+   */
+  const wikiHint = restoreWikiAfterTrash(args.scope, item, content);
+  if (wikiHint) hints.push(wikiHint);
+
   return {
     ok: true,
     restored: { group: item.group, name: item.name },
@@ -411,6 +432,40 @@ export function restoreFromTrash(args: RestoreArgs): RestoreOutcome {
     restoreCount,
     ...(hints.length > 0 ? { hint: hints.join('；') } : {}),
   };
+}
+
+/**
+ * 恢复后按 KB 正文重写 wiki 文件（S-03）。返回一句回执（无则 undefined）。
+ *
+ * 放在 `trash-service` 是为了让**单篇恢复**与**整组恢复**共用同一实现——
+ * 两处各写一遍必然分叉，正是本次要消除的问题。
+ */
+export function restoreWikiAfterTrash(
+  scope: string,
+  item: TrashItem,
+  kbContent: string,
+): string | undefined {
+  const snap = item.wikiSnapshot;
+  if (!snap) {
+    // 旧条目：没记录过，不猜、不重写
+    return '该条目未记录 wiki 文件，未写回';
+  }
+  if (!snap.existed) {
+    // 当年就没写回成功（如导入时目标已存在被跳过），恢复也不该凭空创建
+    return undefined;
+  }
+  if (!snap.removed) {
+    // 当时没删掉（file-not-found / 越界 / 未配置），文件状态未变，不必重写
+    return undefined;
+  }
+  const docPath = resolveWikiDocPath(scope, item.group, item.name);
+  if (!docPath.root) {
+    return 'KB 已恢复；该库已关闭 wiki 回写，未写回文件';
+  }
+  const r = write(scope, item.group, item.name, kbContent);
+  return r.synced
+    ? `wiki 文件已按知识库正文重写（${r.file}）`
+    : `KB 已恢复，但 wiki 重写失败：${r.reason ?? '未知原因'}`;
 }
 
 // ─── 组条目恢复（REQ-20261123-005 · S04）─────────────────────────────────
@@ -581,6 +636,8 @@ export function restoreGroupFromTrash(args: RestoreGroupArgs): RestoreGroupOutco
   }
 
   const rebuildEntries: Array<{ group: string; name: string }> = [];
+  /** S-03：本次恢复的正文（KB 落盘后据此重建 wiki 文件） */
+  const restoredContents: Array<{ group: string; name: string; content: string }> = [];
   /** 已写进内存、但**尚未落盘**的篇目：落盘成功后才能删它们的快照 */
   const restoredEntries: GroupSnapshotDocEntry[] = [];
   let restoredDocs = 0;
@@ -684,6 +741,8 @@ export function restoreGroupFromTrash(args: RestoreGroupArgs): RestoreGroupOutco
       restoredDocs++;
       rebuildEntries.push({ group: groupPath, name: doc.name });
       restoredEntries.push(entry);
+      // S-03：记录正文，供落盘后重建 wiki 文件（组删除已 rmSync 整个 wiki 目录）
+      restoredContents.push({ group: groupPath, name: doc.name, content: entry.content ?? '' });
     }
 
     /*
@@ -734,6 +793,37 @@ export function restoreGroupFromTrash(args: RestoreGroupArgs): RestoreGroupOutco
   const rebuild = rebuildEntries.length > 0 ? enqueueRebuildMany(args.scope, rebuildEntries, now) : 'done';
   const restoreCount = (item.restoreCount ?? 0) + 1;
 
+  /**
+   * S-03：整组恢复时逐篇重建 wiki 文件。
+   *
+   * ★ 前提是**组删除时确实删了 wiki 目录**（`groupSnapshot.wikiDirRemoved`）。
+   *   旧条目（S-03 之前创建的）该字段缺省 → 当时根本没删 wiki，恢复时**不得**凭空创建
+   *   —— 否则在一次「先删组、后给 scope 配 wikiSync、再恢复」的操作里会多出一批
+   *   谁都没写过的文件。
+   *
+   * ★ 删除发生时是整个目录 `rmSync`，所以重建必须是**全量**（不能只补「曾单独删过的」）。
+   *
+   * ★ 单篇失败不中断整组恢复（KB 已回来了，wiki 可以再补），汇总进 hints。
+   */
+  const wikiWarnings: string[] = [];
+  if (snapshot.wikiDirRemoved === true && restoredContents.length > 0) {
+    let written = 0;
+    let failedCount = 0;
+    for (const doc of restoredContents) {
+      const r = write(args.scope, doc.group, doc.name, doc.content);
+      if (r.synced) written++;
+      else failedCount++;
+    }
+    if (failedCount > 0) {
+      wikiWarnings.push(`wiki 文件重建 ${written} 篇成功、${failedCount} 篇失败（KB 已恢复，可手工补跑）`);
+    } else if (written > 0) {
+      wikiWarnings.push(`wiki 文件已按知识库正文重建 ${written} 篇`);
+    }
+  } else if (snapshot.wikiDirRemoved !== true && restoredContents.length > 0) {
+    // 旧条目：当年没删过 wiki 目录，KB 回来就够了
+    wikiWarnings.push('该组条目创建于 wiki 删除功能之前，未重建 wiki 文件');
+  }
+
   /*
    * 出站判定按**磁盘实况**（不按计数推断）：
    * 正文与附件**都**清空才能删条目；只恢复了一半的条目必须留着，否则失败项再也没机会重试。
@@ -758,6 +848,8 @@ export function restoreGroupFromTrash(args: RestoreGroupArgs): RestoreGroupOutco
   if (minimalRecords > 0) hints.push(`${minimalRecords} 篇缺元数据，已按最小记录恢复`);
   if (eventDowngraded > 0) hints.push(`${eventDowngraded} 篇的原事件已删除，已按长期保留恢复`);
   if (rebuild === 'pending') hints.push('索引重建中（数秒），期间检索暂时看不到');
+  // S-03：wiki 文件重建结果（失败也要如实说明，不静默）
+  hints.push(...wikiWarnings);
 
   return {
     ok: true,
