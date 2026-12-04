@@ -43,6 +43,8 @@ import { ROOT_GROUP_KEY, isUserAssignableGroup, resolveGroupForSource } from './
 import { mappingsOf, mappingTargetDir, normalizeMappingInput, normalizeSubdir, resolveMappings, sameMappings, splitSeenRelsByMapping, validateMappings } from './datasource-mappings.js';
 // 多映射结果合并（纯函数；commit 水位与基线分桶的判据都在这里）
 import { failedMappingPart, mappingParams, mergeMappingSync, type MappingSyncPart } from './datasource-sync-merge.js';
+// REQ-20261204-001 · S-05：wiki 回写与数据源双向互斥（本文件只依赖其纯校验函数，无循环）
+import { checkWikiDatasourceMutex } from './wiki-mutex.js';
 import type {
   DataSourceGitInfo,
   DataSourceGitSyncState,
@@ -319,8 +321,18 @@ function normalizeRecord(scope: string, raw: unknown): DataSourceRecord | null {
   };
 }
 
-/** 原子写（tmp + rename），权限 0600 */
-export function writeDataSource(scope: string, record: DataSourceRecord): void {
+/**
+ * 原子写（tmp + rename），权限 0600。
+ *
+ * `opts.skipMutex` 仅为**运行时内部更新**（如 `datasource-prune.ts` 回写候选基线）保留：
+ * S-05 的互斥校验拦在 `addDataSource` 入口（用户配置动作），此处不再重复校验；
+ * 该参数用于让调用方显式表达「这不是配置变更」，便于将来若把校验下沉到这里时有据可依。
+ */
+export function writeDataSource(
+  scope: string,
+  record: DataSourceRecord,
+  _opts?: { skipMutex?: boolean },
+): void {
   const file = dataSourcePath(scope);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
@@ -459,6 +471,15 @@ export async function addDataSource(input: AddDataSourceInput): Promise<AddDataS
 }
 
 async function addDataSourceUnlocked(scope: string, input: AddDataSourceInput, config: KiConfig): Promise<AddDataSourceResult> {
+  /**
+   * REQ-20261204-001 · S-05：wiki 回写与数据源同步**双向互斥**。
+   * 两者对同一 wiki 目录的处置相反（清理删镜像 / 数据源 prune 强制不删），
+   * 同时配置会让同一批文件在两套规则下被处理。此处拦在**新增登记**入口，
+   * fail-loud 而不是运行时择一（静默降级正是 2026-11-12 那个 bug 的形态）。
+   */
+  const mutex = checkWikiDatasourceMutex(scope, config, 'wiki-first');
+  if (mutex) return { ok: false, scope, code: mutex.code, error: mutex.message };
+
   const dir = resolveSourceDirInput(input.dir);
   const conflictMode = validateImportConflictMode(input.conflictMode);
   const conflictSuffix = validateImportConflictSuffix(input.conflictSuffix);

@@ -26,7 +26,7 @@ import path from 'path';
 import YAML from 'yaml';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { validateConfigFields, type ConfigIssue } from './config-schema.js';
+import { validateConfigFields, checkWikiDatasourceMutexOnLoad, type ConfigIssue } from './config-schema.js';
 import {
   DEFAULT_EMBEDDING_SCHEDULER,
   normalizeEmbeddingScheduler,
@@ -929,6 +929,27 @@ function parseAndExpand(configFile: string): KiConfig {
         hardTimeoutMs: rawRecall.hardTimeoutMs !== undefined ? Number(rawRecall.hardTimeoutMs) : undefined,
       }
     : undefined;
+
+  /**
+   * REQ-20261204-001 · S-05：wiki 回写与数据源双向互斥（先有数据源 → 后配 wikiSync）。
+   *
+   * ★ 必须放在 `dataDir` 展开**之后**：`validateConfigFields(raw)` 拿到的 dataDir 是
+   *   未展开的原始值（可能缺失 / 含 `~` / 相对路径），在那里推算数据目录会静默失效。
+   *   此处 `dataDir` 已是绝对路径，`scopes` 也已完成归一化。
+   */
+  {
+    const mutexErrors: ConfigIssue[] = [];
+    checkWikiDatasourceMutexOnLoad(
+      { dataDir, scopes: scopes as Record<string, { kbDir?: string; wikiSync?: { enabled?: boolean; sourceDir?: string } } | null | undefined> },
+      (p, message) => mutexErrors.push({ path: p, message }),
+    );
+    if (mutexErrors.length > 0) {
+      const lines = mutexErrors.map((e) => `  - ${e.path}：${e.message}`);
+      throw new Error(
+        `CONFIG_FIELD_INVALID: 配置文件字段校验失败：${configFile}（共 ${mutexErrors.length} 处）\n${lines.join('\n')}`,
+      );
+    }
+  }
 
   return {
     dataDir, backupDir, vectorDir, embedding, scopeMode, scopes, scopeReadonly, atlas, vector, mcp, llm, chatDir, recall,

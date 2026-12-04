@@ -14,7 +14,8 @@
  *   - 收集全部问题后一次性报告，避免用户「改一个报一个」挤牙膏
  */
 
-import { isAbsolute } from 'path';
+import fs from 'fs';
+import path, { isAbsolute } from 'path';
 
 import { validateQueryTimeoutMs } from './query-timeout.js';
 import { MAX_UPLOAD_MAX_BYTES } from './open-api/constants.js';
@@ -663,4 +664,46 @@ export function validateConfigFields(raw: unknown): { errors: ConfigIssue[]; war
   }
   walkValue(raw, CONFIG_SCHEMA, '', add, (issue) => warns.push(issue));
   return { errors, warns };
+}
+
+/**
+ * REQ-20261204-001 · S-05：**跨节点**互斥校验（先有数据源 → 后配 wikiSync）。
+ *
+ * ★ 为什么不在 `validateConfigFields` 里做：那里拿到的 `raw` 是**未展开**的原始配置——
+ *   `dataDir` 可能缺失（用默认值）、含 `~`/`$HOME`、相对路径。此时推算出的数据目录
+ *   往往是错的（甚至直接跳过），会让互斥校验在**最常见的无 dataDir 配置下静默失效**。
+ *   故本函数在 `parseAndExpand` 里、`dataDir` 展开之后调用（见 config.ts）。
+ *
+ * 校验口径与运行时一致（`hasUsableWikiSync`）：`enabled !== false` 且 `sourceDir` 非空
+ * 才算「配了 wiki 回写」——`enabled: false` 或空 sourceDir 不构成冲突。
+ */
+export function checkWikiDatasourceMutexOnLoad(
+  config: {
+    dataDir: string;
+    scopes: Record<string, { kbDir?: string; wikiSync?: { enabled?: boolean; sourceDir?: string } } | null | undefined>;
+  },
+  add: AddFn,
+): void {
+  for (const [scope, entry] of Object.entries(config.scopes ?? {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    const ws = entry.wikiSync;
+    if (!ws || typeof ws !== 'object') continue;
+    if (ws.enabled === false) continue;
+    if (typeof ws.sourceDir !== 'string' || ws.sourceDir.trim() === '') continue;
+    // 与 config.ts::getScopeDataDir 同口径（此时 dataDir 已展开为绝对路径）
+    const scopeDir = entry.kbDir ? path.join(entry.kbDir, 'kb', scope) : path.join(config.dataDir, scope);
+    // 数据源登记在 `<数据目录>/datasource.json`（见 datasource.ts::dataSourcePath）。
+    // 读不到（权限/不存在）一律按「无数据源」处理：宁可漏拦一次，也不冤枉一个正常 scope。
+    let hasDatasource = false;
+    try {
+      hasDatasource = fs.existsSync(path.join(scopeDir, 'datasource.json'));
+    } catch {
+      continue;
+    }
+    if (!hasDatasource) continue;
+    add(
+      `scopes.${scope}.wikiSync`,
+      '与数据源同步不能同时配置：该知识库已配置数据源。请先删除数据源配置后再开启 wiki 回写。',
+    );
+  }
 }

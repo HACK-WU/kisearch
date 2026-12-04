@@ -324,11 +324,13 @@ export async function executeDatasourcePrune(input: ExecuteDatasourcePruneInput)
       pendingDelete = { ...pendingDelete, candidateSourcePaths: after.plan.allCandidateSourcePaths };
     }
     if (latest.record.lastSync) {
+      // ★ 运行时内部更新（回写候选基线），不是用户配置动作 → 跳过互斥校验。
+      //   此处在 `datasource-prune` 流程内必然发生，若被 S-05 的 wiki-first 校验拦下会中断清理。
       writeDataSource(scope, {
         ...latest.record,
         updatedAt: Date.now(),
         lastSync: { ...latest.record.lastSync, pendingDelete },
-      });
+      }, { skipMutex: true });
     }
   } else {
     pendingDelete = latest.ok && latest.record.lastSync
