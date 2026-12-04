@@ -1826,8 +1826,18 @@ a:hover { text-decoration: underline; }
 .ki-tree-meta strong { color: var(--ki-color-text); font-weight: 650; }
 .ki-browse-reader__body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ki-browse-reader__body > .ki-drawer--inline { flex: 1; min-height: 0; }
-/* 正文宽度：默认铺满；「居中」时限制阅读轴 770px（对齐 demo） */
-.ki-browse-reader__body:not(.ki-browse-reader__body--wide) .ki-markdown--drawer { max-width: 770px; margin: 0 auto; }
+/* 正文宽度：默认铺满；「居中」时把 770px 阅读轴**下放到文本块**（对齐 demo）。
+   ⚠️ 不能再用 `.ki-markdown--drawer { max-width: 770px }` 收窄整篇文章：图表块是它的后代，
+   祖先上的宽度上限**无法被后代突破**（2026-12-04 实测：`100cqw` 与负 margin 均失败，
+   见 temp/probe-diagram-fullbleed*.mjs），于是图只能等比缩到 770 内、字变得很小。
+   改为「文本块限宽居中、其余块（图表 / 表格 / 代码块 / 图片）用满整行」——与聊天页
+   铺满模式的白名单口径一致（见 `.ki-chat-panel--page[data-width="full"]`）。
+   已知取舍（同聊天页）：`ul`/`ol` 在白名单内，列表里嵌套的代码块会随列表限到 770。 */
+.ki-browse-reader__body:not(.ki-browse-reader__body--wide) .ki-markdown--drawer { max-width: none; margin: 0; }
+.ki-browse-reader__body:not(.ki-browse-reader__body--wide) .ki-markdown--drawer .ki-markdown
+  > :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol) {
+  max-width: 770px; margin-left: auto; margin-right: auto;
+}
 /* 宽度切换仅 ≥1480px 提供（对齐 demo） */
 /* 搜索页：检索模式分段控件（搜索栏内，不随参数行换行） */
 .ki-search-mode { flex: none; }
@@ -2632,8 +2642,13 @@ a:hover { text-decoration: underline; }
 /* 全屏正文：上留白 32 → 22px（用户 2026-10-16：「全屏下路径显示离文档内容区也太远」）。
    head 底 14px + 22px = 36px 起正文（原 46px）；左右 48px 与底部 32px 保持不动（阅读轴与呼吸感）。 */
 .ki-drawer--fullscreen .ki-drawer__body { padding: 22px 48px 32px; }
-/* 全屏正文宽度：默认铺满；动作区切「居中」时收窄到 770px 阅读轴（demo .reader-article 同款） */
-.ki-drawer--fullscreen .ki-drawer__body--narrow .ki-markdown--drawer { max-width: 770px; margin: 0 auto; }
+/* 全屏正文宽度：默认铺满；动作区切「居中」时收窄到 770px 阅读轴（demo .reader-article 同款）。
+   ⚠️ 与浏览页同一口径：770px 下放到文本块，图表 / 表格 / 代码块 / 图片保持满行（理由见上）。 */
+.ki-drawer--fullscreen .ki-drawer__body--narrow .ki-markdown--drawer { max-width: none; margin: 0; }
+.ki-drawer--fullscreen .ki-drawer__body--narrow .ki-markdown--drawer .ki-markdown
+  > :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol) {
+  max-width: 770px; margin-left: auto; margin-right: auto;
+}
 
 /* 阅读器右上角的大纲：普通态与全屏态共用半透明浮层，覆盖正文不收窄布局。 */
 .ki-document-outline {
@@ -3084,9 +3099,12 @@ a:hover { text-decoration: underline; }
    骨架直接复用 code-group 的标签组与面板（.ki-code-tabs / .ki-code-tab / .ki-code-panel），
    这里只补两块专属样式：加载占位、图表容器；不新增任何颜色令牌。 */
 .ki-diagram__pending { display: block; padding: 12px; font-size: 12px; color: var(--ki-color-text-subtle); }
-/* 图宽按容器等比缩放（与官方渲染一致：宽图缩小而不是横向滚动）；
-   高度上限 600px、内部纵向滚动，避免一张大图把整篇文档推出屏外。 */
-.ki-diagram__figure { padding: 12px; overflow: auto; max-height: 600px; }
+/* 图宽按容器等比缩放（与官方渲染一致：宽图缩小而不是横向滚动）。
+   ⚠️ 2026-12-04 起**取消 600px 高度上限**（用户需求：图要一次看全，允许多图/长图把文档拉长）。
+   只删 `max-height`、保留 `overflow: auto`：盒高由内容撑开 → 不会出现内部纵向滚动条，
+   横向仍留兜底（引擎产出无 viewBox 的固定宽度 SVG 时可横滑，正常路径走下一条的
+   `max-width: 100%` 等比收窄，不产生横滑）。已确认取舍：不设兜底上限。 */
+.ki-diagram__figure { padding: 12px; overflow: auto; }
 .ki-diagram__figure > svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
 /* mermaid 图额外带 `.ki-mermaid`（兼容既有选择器与走查脚本），把该类的卡片样式在此归零：
    否则容器里会再套一层边框/外边距（与 code-group 面板内是同一个坑）。内边距仍由外层 figure 给。 */
