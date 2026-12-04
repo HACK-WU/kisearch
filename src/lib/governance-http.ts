@@ -526,7 +526,10 @@ async function uploadEventRefDocs(args: {
         group,
         // D4：同名默认不覆盖；被 skip 的文档若已在库中，仍然是可引用的目标（下方按库内实际存在判）
         conflictMode: 'skip',
-        // D3：事件页上传是「补证据」，不得在用户 wiki 目录凭空生成文件
+        // ★ 镜像原则的**显式例外**（REQ-20261204-001 · S-02）：事件页上传是「补证据」，
+        //   文档来自用户已有的文件；配了 wikiSync 的 scope 下该文件往往已在 wiki 里，
+        //   再写一遍会造成自我复制（同类问题见事件 #125）。
+        //   它不是「KB 新增」，而是对已有文件的引用 —— 故不适用镜像原则。
         wikiWriteback: false,
       }, requestConfig);
     } catch (err) {

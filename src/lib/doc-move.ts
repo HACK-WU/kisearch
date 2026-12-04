@@ -28,6 +28,7 @@ import { activeDrafts, contentRevision } from './relation-edit-draft.js';
 import { relationIndexMode } from './relation-edit-live.js';
 import type { Relation } from './scoring.js';
 import { resolveWikiRootDir } from './wiki-sync.js';
+import { resolveWikiDocPath } from './wiki-doc-path.js';
 import { groupToRelDir, isRootGroup } from './import-path.js';
 import { datasourceManagedFile, normalizeGroup, normalizeRelation, reject } from './doc-identity.js';
 import { executeSyncRelation } from '../sync-relation.js';
@@ -78,19 +79,22 @@ export interface MoveDocumentResult {
   warnings: string[];
 }
 
-/** 解析并校验「源文件 → 目标路径」；只读，任何一条不满足都降级为「不搬文件」而不是抛错 */
+/**
+ * 解析并校验「源文件 → 目标路径」；只读，任何一条不满足都降级为「不搬文件」而不是抛错。
+ *
+ * ★ REQ-20261204-001 · S-01 接入点 6：源与目标都改由 `resolveWikiDocPath` 推算。
+ *   此前源侧把 `sourcePath` 当「相对 wiki 根」解析，但它实际语义是**相对导入源目录**
+ *   （上传通道恒为 import-uploads 临时副本）→ `from` 不存在 → 走「源文件已不存在」
+ *   分支，文件永远搬不动（B-4）。且那句文案本身误导：文件在，只是 ki 找错了地方。
+ */
 function planSourceMove(
   scope: string,
-  record: { sourcePath?: string },
+  from: { group: string; relation: string },
   targetGroup: string,
   targetRelation: string,
 ): SourceMovePlan {
   const root = resolveWikiRootDir(scope).dir;
   if (!root) return { configured: false, moved: false, reason: '未配置 wikiSync.sourceDir：只更新 KB，不写任何文件' };
-  const rel = String(record.sourcePath ?? '').replace(/\\/g, '/');
-  if (!rel || path.posix.isAbsolute(rel) || rel.split('/').some((part) => !part || part === '.' || part === '..')) {
-    return { configured: true, moved: false, reason: '文档缺少可唯一定位的 wiki 回写目标路径：只更新 KB，不搬文件' };
-  }
   let rootStat: fs.Stats;
   try {
     rootStat = fs.statSync(root);
@@ -102,23 +106,39 @@ function planSourceMove(
     // 单文件导入：sourceDir 指向一个文件，没有可搬的目录结构
     return { configured: true, moved: false, reason: '单文件导入的 wiki 目标不参与移动：只更新 KB，不搬文件' };
   }
-  const from = path.resolve(root, rel);
-  if (!from.startsWith(`${path.resolve(root)}${path.sep}`)) {
+
+  const srcDoc = resolveWikiDocPath(scope, from.group, from.relation);
+  const dstDoc = resolveWikiDocPath(scope, targetGroup, targetRelation);
+  if (!srcDoc.root || !dstDoc.root) {
+    return {
+      configured: true,
+      moved: false,
+      reason: '文档缺少可唯一定位的 wiki 回写目标路径：只更新 KB，不搬文件',
+    };
+  }
+  const rootResolved = path.resolve(root);
+  const fromPath = srcDoc.file;
+  const to = dstDoc.file;
+  if (!fromPath.startsWith(`${rootResolved}${path.sep}`)) {
     return { configured: true, moved: false, reason: 'wiki 回写目标越出配置目录：只更新 KB，不搬文件' };
   }
-  if (!fs.existsSync(from)) {
-    return { configured: true, moved: false, reason: 'wiki 源文件已不存在：只更新 KB，不搬文件' };
-  }
-  const relDir = groupToRelDir(targetGroup);
-  const to = relDir ? path.join(root, relDir, `${targetRelation}.md`) : path.join(root, `${targetRelation}.md`);
-  if (!to.startsWith(`${path.resolve(root)}${path.sep}`)) {
+  if (!to.startsWith(`${rootResolved}${path.sep}`)) {
     return { configured: true, moved: false, reason: '目标路径越出配置目录：只更新 KB，不搬文件' };
   }
-  if (fs.existsSync(to) && path.resolve(to) !== path.resolve(from)) {
+  if (!fs.existsSync(fromPath)) {
+    // 文案必须如实：不是"源文件已不存在"，而是"未在约定位置找到"
+    return {
+      configured: true,
+      moved: false,
+      reason: `未在约定位置找到该文档的 wiki 文件（${fromPath}）：只更新 KB，未搬文件`,
+    };
+  }
+  // fromPath 与 to 都由 resolveWikiDocPath 产出，已是绝对路径，无需再 path.resolve
+  if (fs.existsSync(to) && to !== fromPath) {
     // 目标文件已存在：绝不覆盖用户文件
     reject(409, 'SOURCE_EXISTS', `目标位置已存在同名文件：${to}；请先处理该文件或换一个名称`, { target: to });
   }
-  return { configured: true, moved: false, from, to };
+  return { configured: true, moved: false, from: fromPath, to };
 }
 
 /** 跨设备（EXDEV）退化：copy + unlink；同盘走 rename（原子） */
@@ -195,7 +215,12 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
   }
 
   const warnings: string[] = [];
-  const planned = planSourceMove(scope, record as { sourcePath?: string }, targetGroup, targetRelation);
+  const planned = planSourceMove(
+    scope,
+    { group, relation },
+    targetGroup,
+    targetRelation,
+  );
   const source: SourceMovePlan = { ...planned };
 
   // ─── 第 1 步：搬源文件（唯一的仓库外副作用，最先做）───

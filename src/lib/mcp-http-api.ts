@@ -4879,6 +4879,9 @@ async function handleImportRetryIncomplete(
     conflictSuffix: record.params.conflictSuffix,
     onlyRelPaths,
     budget: undefined,
+    // 镜像原则（REQ-20261204-001 · S-02）：配了 wiki 回写的 scope，KB 新增了 wiki 也要新增。
+    // 此前未传 → 缺省为假 → 重试补导的文档「KB 有、wiki 没有」，与其他导入通道行为不一致。
+    wikiWriteback: true,
   }, requestConfig);
 
   sendJson(res, 202, {

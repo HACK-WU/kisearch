@@ -4,13 +4,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { loadConfig, getScopeWikiSync } from './config.js';
 import { getKbDir, getLocalKbDir } from './scope.js';
-import { loadGroupCache, readAllGroupCaches } from './group-cache.js';
+import { loadGroupCache } from './group-cache.js';
 import { readJson, writeJson } from './store.js';
 import { contentRevision, createDraft, loadDraft, saveDraft, type RelationEditDraft } from './relation-edit-draft.js';
 import { readLiveRelation, relationIndexMode } from './relation-edit-live.js';
 import type { Relation } from './scoring.js';
 import { discardUnpublishedIndex, finishRelationEditNow } from './relation-edit-publish.js';
 import { assertNoPendingVectorMigration } from './vector-client.js';
+import { resolveWikiDocPath } from './wiki-doc-path.js';
 
 interface RelationRecord {
   text: string;
@@ -89,36 +90,43 @@ function configuredSourceDir(scope: string): string | undefined {
   return config?.enabled !== false && config?.sourceDir ? config.sourceDir : undefined;
 }
 
-function resolveSource(identity: DocumentIdentity, relation: RelationRecord): string | undefined {
+/**
+ * 定位该文档的 wiki 回写目标。
+ *
+ * ★ REQ-20261204-001 · S-01 接入点 7 / S-02：改由 `resolveWikiDocPath` 推算，
+ *   与写回（write）、删除（unlink）、预检（inspect）、移动（move）同一口径。
+ *
+ * 删除的校验（及原因）：
+ *   - `sourcePath` 必须非空 / 不含 `#` / 非绝对路径 → 随「按位置约定定位」而废弃
+ *     （无 sourcePath 的 440 篇文档此前直接 409，编辑器对它们完全不可用）
+ *   - owner 唯一性（全库枚举）→ 废弃：位置约定下同一路径必然对应唯一 group+relation
+ *   - 文件名 / 子路径与 group、relation 一致 → 废弃：这些要求本质是在校验 sourcePath
+ *
+ * 保留的校验：路径在 root 内、目标存在、是文件、可读写 —— 均与 I/O 层同源。
+ */
+function resolveSource(identity: DocumentIdentity): string | undefined {
   const root = configuredSourceDir(identity.scope);
   if (!root) return undefined;
-  const rel = relation.sourcePath?.replace(/\\/g, '/');
-  if (!rel || rel.includes('#') || path.posix.isAbsolute(rel)
-    || rel.split('/').some((part) => !part || part === '.' || part === '..')) {
+
+  const docPath = resolveWikiDocPath(identity.scope, identity.group, identity.relation);
+  if (!docPath.root) {
+    // 未配置（root 已判过）或 relation 非法
     reject(409, 'SOURCE_MISMATCH', '文档缺少可唯一定位的 wiki 回写目标路径');
   }
-  // 批次 2（W6）：全量读双轨（sourcePath owner 唯一性判定需枚举全部 relation）
-  const owners = [...readAllGroupCaches(identity.scope).values()].flatMap((entry) => entry.hot_relations)
-    .filter((item) => item.sourcePath?.replace(/\\/g, '/') === rel);
-  if (owners.length !== 1) reject(409, 'SOURCE_MISMATCH', `wiki 回写目标被 ${owners.length} 个 KB 文档引用，不能唯一写回`);
-  const stem = path.posix.basename(rel).replace(/\.(?:md|markdown)$/i, '');
-  if (stem === path.posix.basename(rel) || stem !== identity.relation) {
-    reject(409, 'SOURCE_MISMATCH', `wiki 回写目标文件名与 KB 文档名不一致：${rel} ↔ ${identity.relation}`);
-  }
-  const relativeDir = path.posix.dirname(rel);
-  if (relativeDir !== '.' && identity.group !== relativeDir && !identity.group.endsWith(`/${relativeDir}`)) {
-    reject(409, 'SOURCE_MISMATCH', `wiki 回写目标子路径与 KB Group 不一致：${rel} ↔ ${identity.group}`);
-  }
+
   let rootReal: string;
   let fileReal: string;
   try {
     rootReal = fs.realpathSync(root);
     const rootStat = fs.statSync(rootReal);
     if (rootStat.isFile()) {
-      if (rel !== path.basename(rootReal)) reject(409, 'SOURCE_MISMATCH', '单文件导入的 sourcePath 与配置的 wiki 回写目标不一致');
+      // 单文件导入：wiki 根就是一个文件，文档必须是它本身
+      if (path.basename(rootReal) !== `${identity.relation}.md`) {
+        reject(409, 'SOURCE_MISMATCH', '单文件导入的 wiki 回写目标与当前文档不一致');
+      }
       fileReal = rootReal;
     } else {
-      fileReal = fs.realpathSync(path.resolve(rootReal, rel));
+      fileReal = fs.realpathSync(docPath.file);
     }
   } catch (error) {
     if (error instanceof DocumentEditError) throw error;
@@ -168,7 +176,7 @@ export function readDocumentForEdit(identity: DocumentIdentity) {
   let sourceFile: string | undefined;
   if (sourceConfigured) {
     try {
-      const file = resolveSource(identity, doc.relation)!;
+      const file = resolveSource(identity)!;
       const sourceContent = fs.readFileSync(file, 'utf8');
       if (sourceContent !== doc.content) {
         // 主语必须是「wiki 回写目标」而不是「源文件」：后者会被读成数据源/导入源那份文档，
@@ -252,7 +260,7 @@ export async function saveDocumentEdit(input: EditDocumentInput) {
     && draft.publishedRevision === targetRevision
     && docRevision === draft.publishedRevision);
 
-  const file = resolveSource(input, doc.relation);
+  const file = resolveSource(input);
   let sourceContent: string | undefined;
   if (file) {
     try {

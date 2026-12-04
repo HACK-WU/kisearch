@@ -81,21 +81,59 @@ describe('document editor', () => {
     assert.equal(readJson<Record<string, string>>(kbPath)?.[relation], external);
   });
 
-  it('rejects stale revisions and a configured source file with a mismatched name', async () => {
+  /**
+   * REQ-20261204-001 · S-02（用户已授权改此断言）：
+   * 旧行为「sourcePath 的文件名与 KB relation 不一致 → SOURCE_MISMATCH」随
+   * 「按位置约定定位」而废弃 —— 现在定位只看 `<wiki>/<group>/<relation>.md`，
+   * sourcePath 存什么值都不影响写回目标。
+   *
+   * 因此本条拆成两半：① 陈旧 revision 仍必须拒（安全底线，保留）；
+   * ② sourcePath 乱填不再导致定位失败，而是照常写回约定路径。
+   */
+  it('rejects stale revisions；sourcePath 乱填不再影响定位', async () => {
     const loaded = readDocumentForEdit(identity);
     await assert.rejects(
       saveDocumentEdit({ ...identity, content: `${loaded.content}\nX`, expectedRevision: contentRevision('old'), expectedSourceRevision: loaded.sourceRevision }),
       (error: any) => error.code === 'DOC_EDIT_CONFLICT',
     );
+    // 让 wiki 文件与 KB 正文一致
+    const wikiFile = path.join(sourceDir, group, `${relation}.md`);
+    fs.mkdirSync(path.dirname(wikiFile), { recursive: true });
+    fs.writeFileSync(wikiFile, readJson<Record<string, string>>(kbPath)?.[relation] ?? original, 'utf8');
+    // 把 sourcePath 改成任意不相关路径：定位应按约定路径照常成功
     const badCache = readJson<any>(cachePath)!;
     badCache.groups[group].hot_relations[0].sourcePath = 'guide/other.md';
     writeJson(cachePath, badCache);
-    const bad = readDocumentForEdit(identity);
-    assert.match(bad.sourceError ?? '', /文件名.*不一致/);
-    await assert.rejects(
-      saveDocumentEdit({ ...identity, content: `${loaded.content}\nX`, expectedRevision: loaded.revision, expectedSourceRevision: loaded.sourceRevision }),
-      (error: any) => error.code === 'SOURCE_MISMATCH',
-    );
+    const after = readDocumentForEdit(identity);
+    assert.equal(after.sourceError, undefined, 'sourcePath 不再参与定位，不应报错');
+    // sourceRevision 有值即证明定位成功（sourceFile 只在内容分叉时返回）
+    assert.ok(after.sourceRevision, '应能读到约定路径的文件内容');
+  });
+
+  it('无 sourcePath 的文档也能定位并写回（原报 SOURCE_MISMATCH）', async () => {
+    // 约定路径：<wikiSync.sourceDir>/<group>/<relation>.md
+    const wikiFile = path.join(sourceDir, group, `${relation}.md`);
+    fs.mkdirSync(path.dirname(wikiFile), { recursive: true });
+    // 让 wiki 文件与 KB 正文一致（否则会走 CONTENT_DIVERGED 分支，与本用例要验证的
+    // 「无 sourcePath 能否定位」无关）
+    const kbContent = readJson<Record<string, string>>(kbPath)?.[relation] ?? original;
+    fs.writeFileSync(wikiFile, kbContent, 'utf8');
+
+    const cache0 = readJson<any>(cachePath)!;
+    delete cache0.groups[group].hot_relations[0].sourcePath;
+    writeJson(cachePath, cache0);
+    resetConfigCache();
+    const loaded = readDocumentForEdit(identity);
+    assert.equal(loaded.sourceConfigured, true);
+    assert.equal(loaded.sourceError, undefined, '无 sourcePath 不应再报定位失败');
+    // sourceRevision 有值即证明定位成功并读到了约定路径的文件（sourceFile 只在分叉时返回）
+    assert.ok(loaded.sourceRevision, '应能读到约定路径的文件内容');
+    const next = `${kbContent}\n\n无 sourcePath 也能保存`;
+    const saved = await saveDocumentEdit({
+      ...identity, content: next, expectedRevision: loaded.revision, expectedSourceRevision: loaded.sourceRevision,
+    });
+    assert.equal(saved.sourceWritten, true);
+    assert.equal(fs.readFileSync(wikiFile, 'utf8'), next);
   });
 
   it('checks scope authorization on both read and write HTTP endpoints', async () => {
@@ -187,22 +225,29 @@ describe('document editor', () => {
     assert.equal(fs.readFileSync(sourceFile, 'utf8'), next);
   });
 
-  it('强制覆盖不能绕过源文件定位错误（SOURCE_MISMATCH）', async () => {
-    const badCache = readJson<any>(cachePath)!;
-    badCache.groups[group].hot_relations[0].sourcePath = 'guide/other.md';
-    writeJson(cachePath, badCache);
+  /**
+   * REQ-20261204-001 · S-02（用户已授权改此断言）：
+   * 原用例验证「sourcePath 文件名不一致 → 强制覆盖也绕不过定位错误」。
+   * 归属改为位置约定后，该场景本身不再构成定位错误。
+   *
+   * 但「强制覆盖不能绕过定位/权限错误」这个**安全意图必须保留** ——
+   * 改为用「wiki 目标文件不存在」来验证：定位失败时 force 也不得凭空创建文件。
+   */
+  it('强制覆盖不能绕过源文件定位错误（目标不存在）', async () => {
+    const victim = path.join(sourceDir, group, `${relation}.md`);
+    fs.mkdirSync(path.dirname(victim), { recursive: true });
+    if (!fs.existsSync(victim)) fs.writeFileSync(victim, original, 'utf8');
+    fs.rmSync(victim);
     try {
       const bad = readDocumentForEdit(identity);
-      assert.equal(bad.sourceErrorCode, 'SOURCE_MISMATCH');
-      assert.match(bad.sourceError ?? '', /文件名.*不一致/);
+      assert.equal(bad.sourceErrorCode, 'SOURCE_UNAVAILABLE');
       await assert.rejects(
         saveDocumentEdit({ ...identity, content: `${bad.content}\nX`, expectedRevision: bad.revision, force: true }),
-        (error: any) => error.code === 'SOURCE_MISMATCH',
+        (error: any) => error.code === 'SOURCE_UNAVAILABLE',
       );
+      assert.equal(fs.existsSync(victim), false, '强制覆盖也不得凭空创建文件');
     } finally {
-      const restore = readJson<any>(cachePath)!;
-      restore.groups[group].hot_relations[0].sourcePath = 'guide/intro.md';
-      writeJson(cachePath, restore);
+      fs.writeFileSync(victim, readJson<Record<string, string>>(kbPath)?.[relation] ?? original, 'utf8');
     }
   });
 

@@ -2681,8 +2681,14 @@ function phase4WriteRelations(
   // 文件级 relation 聚合：同 group 下相同 relation 名（文件级，basename 去扩展名）→ 一条记录
   const fileRelMap = new Map<string, { groupPath: string; relation: string; sourcePath: string }>();
   for (const e of ctx.entries) {
-    // 从 entry.path（文件#N）还原文件路径
-    const fileKey = e.path.includes('#') ? e.path.split('#')[0] : e.path;
+    // 从 entry.path（`文件路径#chunk序号`）还原文件路径。
+    // ★ REQ-20261204-001 · S-02（修 B-3）：必须剥**尾部**的 `#数字`，不能 `split('#')[0]`。
+    //   原先按第一个 `#` 切，文件名本身含 `#` 时会被一起截掉 ——
+    //   实测 `检索对不存在的库名静默返回空（#111 已修）.md#1` 被截成
+    //   `检索对不存在的库名静默返回空（`，sourcePath 残缺。
+    //   `entry.path` 恒由 `deriveChunkSourcePath(fileKey, index)` 构造，序号恒在末尾，
+    //   故贪婪匹配最后一段是安全的（`方案#2.md#1` → `方案#2.md`）。
+    const fileKey = /^(.*)#\d+$/.exec(e.path)?.[1] ?? e.path;
     // 文件级 relation 优先取 entry 携带的逻辑名称；自动后缀时它可能不同于
     // sourcePath 的 basename。旧/rebuild 条目没有该字段时回退到 basename。
     const fileRelation = e.fileRelation ?? deriveRelationText(fileKey);
