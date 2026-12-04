@@ -419,8 +419,9 @@ export const RELATION_MODULE_INFO_WARN_CHARS = 4000;
 export function moduleInfoOverLimitNotice(length: number): string | undefined {
   if (length <= RELATION_MODULE_INFO_WARN_CHARS) return undefined;
   return `正文 ${length} 字符，超过建议上限 ${RELATION_MODULE_INFO_WARN_CHARS}。`
-    + '超长内容会让单条向量语义被稀释、检索命中变粗：建议拆成多条 Relation，'
-    + '或改用 ki import --source <dir> / ki-client upload 上传整篇文档。';
+    + '超长内容会让单条向量语义被稀释、检索命中变粗：建议把细节外置成详细文档'
+    + '（ki import --source <dir> / ki-client upload），本条只留结论与指向；'
+    + '仅当内容确实分属不同主题时才拆成多条 Relation（同一主题不要拆，拆了会变成两份互不相认的记忆）。';
 }
 
 export interface SyncRelationParams {
