@@ -28,12 +28,33 @@ export type ClientErrorCode =
 export class ClientError extends Error {
   readonly code: ClientErrorCode;
   readonly hint?: string;
+  /**
+   * 服务端返回的 `OPEN_API_*` 码（本地判定错误为 undefined）。
+   *
+   * 为什么单独立字段而不是塞进 message：契约要求「程序按 code 分支、不匹配文案」。
+   * 例如 `events` 查一个不存在的事件时，要能区分 `OPEN_API_EVENT_NOT_FOUND`（打印可用清单）
+   * 与别的 404（直接失败），不能靠 `message.includes(...)`。
+   */
+  readonly serverCode?: string;
+  /**
+   * 服务端错误响应里除 `ok` / `code` / `error` / `hint` 之外的附加字段。
+   *
+   * 典型是事件不存在时的 `available`（可用事件清单）——它本身就是要给用户看的出路。
+   */
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: ClientErrorCode, message: string, hint?: string) {
+  constructor(
+    code: ClientErrorCode,
+    message: string,
+    hint?: string,
+    extra?: { serverCode?: string; details?: Record<string, unknown> },
+  ) {
     super(message);
     this.name = 'ClientError';
     this.code = code;
     if (hint !== undefined) this.hint = hint;
+    if (extra?.serverCode !== undefined) this.serverCode = extra.serverCode;
+    if (extra?.details !== undefined) this.details = extra.details;
   }
 }
 

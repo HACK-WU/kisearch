@@ -15,7 +15,7 @@ import { CHAT_SKILLS_MAX, type PromptSkill } from '@/api/chatContract';
 
 /**
  * skill 名 / id 允许的字符（与后端 `SKILL_NAME_RE` 同源：字母开头、字母数字与连字符）。
- * 用它界定 token 的右边界 —— `/ki-uploadx` 整体成词，不会误命中 `/ki-upload`。
+ * 用它界定 token 的右边界 —— `/ki-clientx` 整体成词，不会误命中 `/ki-client`。
  */
 const TOKEN_BODY = '[A-Za-z0-9][A-Za-z0-9_-]*';
 const NAME_CHAR = /[A-Za-z0-9_-]/;
@@ -61,7 +61,7 @@ export function filterSkills(skills: readonly PromptSkill[], query: string): Pro
 /**
  * 把触发中的 `/过滤词` 替换成 `/名称 `（光标落到名称之后）。
  *
- * 尾部空格：后面已有空白就不补，避免用户看到 `/ki-upload  ` 两个空格。
+ * 尾部空格：后面已有空白就不补，避免用户看到 `/ki-client  ` 两个空格。
  */
 export function applySkillToken(
   text: string,

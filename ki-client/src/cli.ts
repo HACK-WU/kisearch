@@ -16,6 +16,7 @@ import { runPing } from './commands/ping.js';
 import { runRemote } from './commands/remote.js';
 import { runAsset } from './commands/asset.js';
 import { runDoc } from './commands/doc.js';
+import { runEvents } from './commands/events.js';
 import { runUpload } from './commands/upload.js';
 import { runAtlas } from './commands/atlas.js';
 import { getJson } from './http.js';
@@ -53,6 +54,11 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            把知识地图 md+图片拉到 <项目根>/.ki-atlas/<库>/
                            （mdDigest 一致则跳过；--force 强制重下）
   status --task <id>       查看一次导入进度
+  events --scope <库> --event <#N|evt_…>
+                           查单个事件：存在 / 是否收口 / 阶段可见性 / 收口动作
+                           upload --lifecycle event 之前先查它，别等整包传完被拒
+  events --scope <库> [--status open|closed|all] [--q <关键词>] [--limit 1~50]
+                           列事件（默认只列未收口），用于「该挂哪个」
 
 全局参数：
   --remote <名字>          指定用哪个源（配置多个源时必须给）
@@ -120,6 +126,11 @@ async function main(argv: string[]): Promise<number> {
     case 'doc': {
       const remote = resolveRemote(readConfig(configPath), args.string('remote'));
       return runDoc(subArgs, remote);
+    }
+
+    case 'events': {
+      const remote = resolveRemote(readConfig(configPath), args.string('remote'));
+      return runEvents(subArgs, remote);
     }
 
     case 'upload':

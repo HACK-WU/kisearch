@@ -43,7 +43,7 @@ after(async () => {
 
 const SKILLS = [
   { id: 'builtin-retrieval', name: 'knowledge-retrieval', description: '内置：知识库检索（语义+全文）', enabled: true },
-  { id: 's-upload', name: 'ki-upload', description: '上传本地文档到远端 ki', enabled: true },
+  { id: 's-upload', name: 'ki-client', description: '上传本地文档到远端 ki', enabled: true },
   { id: 's-agents', name: 'agents-md-init', description: '初始化 / 刷新 AGENTS.md', enabled: true },
 ];
 
@@ -83,7 +83,7 @@ describe('filterSkills —— 名称与描述都参与匹配', () => {
   });
 
   it('按名称过滤（大小写不敏感）', () => {
-    assert.deepEqual(filterSkills(SKILLS, 'UP').map((s) => s.id), ['s-upload']);
+    assert.deepEqual(filterSkills(SKILLS, 'CLI').map((s) => s.id), ['s-upload']);
   });
 
   it('按描述过滤（中文描述也能搜到）', () => {
@@ -97,36 +97,36 @@ describe('filterSkills —— 名称与描述都参与匹配', () => {
 
 describe('applySkillToken —— 选中后替换成 `/名称 `', () => {
   it('替换触发中的片段，光标落在名称之后', () => {
-    const out = applySkillToken('/up', { start: 0, query: 'up' }, 3, 'ki-upload');
-    assert.equal(out.text, '/ki-upload ');
-    assert.equal(out.caret, '/ki-upload '.length);
+    const out = applySkillToken('/up', { start: 0, query: 'up' }, 3, 'ki-client');
+    assert.equal(out.text, '/ki-client ');
+    assert.equal(out.caret, '/ki-client '.length);
   });
 
   it('后面已有空白时不补第二个空格', () => {
-    const out = applySkillToken('/up 后面的字', { start: 0, query: 'up' }, 3, 'ki-upload');
-    assert.equal(out.text, '/ki-upload 后面的字', '尾部原有空格被保留，不再补一个');
+    const out = applySkillToken('/up 后面的字', { start: 0, query: 'up' }, 3, 'ki-client');
+    assert.equal(out.text, '/ki-client 后面的字', '尾部原有空格被保留，不再补一个');
     // 光标紧贴名称之后（后面的空格原本就在，不算新插入）
-    assert.equal(out.caret, '/ki-upload'.length);
+    assert.equal(out.caret, '/ki-client'.length);
   });
 
   it('插入点之前的文本原样保留', () => {
-    const out = applySkillToken('前半 /up', { start: 3, query: 'up' }, 6, 'ki-upload');
-    assert.equal(out.text, '前半 /ki-upload ');
-    assert.equal(out.caret, '前半 /ki-upload '.length);
+    const out = applySkillToken('前半 /up', { start: 3, query: 'up' }, 6, 'ki-client');
+    assert.equal(out.text, '前半 /ki-client ');
+    assert.equal(out.caret, '前半 /ki-client '.length);
   });
 });
 
 describe('parseSkillTokenIds —— 文本即凭证', () => {
   it('按名称解析出 id（大小写不敏感）', () => {
-    assert.deepEqual(parseSkillTokenIds('/ki-upload 上传这个目录', SKILLS), ['s-upload']);
+    assert.deepEqual(parseSkillTokenIds('/ki-client 上传这个目录', SKILLS), ['s-upload']);
   });
 
   it('按 id 也能解析（用户手打 id 同样生效）', () => {
     assert.deepEqual(parseSkillTokenIds('/s-upload 上传', SKILLS), ['s-upload']);
   });
 
-  it('必须独立成词：`/ki-uploadx` 不命中 `ki-upload`', () => {
-    assert.deepEqual(parseSkillTokenIds('/ki-uploadx 上传', SKILLS), []);
+  it('必须独立成词：`/ki-clientx` 不命中 `ki-client`', () => {
+    assert.deepEqual(parseSkillTokenIds('/ki-clientx 上传', SKILLS), []);
   });
 
   it('路径里的 `/` 不被误判（`src/lib` 前面不是空白 / 行首）', () => {
@@ -134,7 +134,7 @@ describe('parseSkillTokenIds —— 文本即凭证', () => {
   });
 
   it('去重保序，且受 CHAT_SKILLS_MAX 限制', () => {
-    assert.deepEqual(parseSkillTokenIds('/ki-upload /s-upload /ki-upload', SKILLS), ['s-upload']);
+    assert.deepEqual(parseSkillTokenIds('/ki-client /s-upload /ki-client', SKILLS), ['s-upload']);
   });
 
   it('解析不到的 token 视为普通文本（不报错、不阻断发送）', () => {
@@ -142,7 +142,7 @@ describe('parseSkillTokenIds —— 文本即凭证', () => {
   });
 
   it('hasSlashToken 是廉价预判（命中不代表可解析）', () => {
-    assert.equal(hasSlashToken('/ki-upload'), true);
+    assert.equal(hasSlashToken('/ki-client'), true);
     assert.equal(hasSlashToken('看看 /api/chat'), true);
     assert.equal(hasSlashToken('没有斜杠'), false);
     assert.equal(hasSlashToken('a/b'), false);
@@ -151,9 +151,9 @@ describe('parseSkillTokenIds —— 文本即凭证', () => {
 
 describe('findSkillTokens / splitSkillSegments —— 高亮层与解析共用同一份规则', () => {
   it('返回 `/名称` 的确切区间（含 `/`，不含其后空白）', () => {
-    const hits = findSkillTokens('请用 /ki-upload 上传', SKILLS);
+    const hits = findSkillTokens('请用 /ki-client 上传', SKILLS);
     assert.equal(hits.length, 1);
-    assert.equal('请用 /ki-upload 上传'.slice(hits[0].start, hits[0].end), '/ki-upload');
+    assert.equal('请用 /ki-client 上传'.slice(hits[0].start, hits[0].end), '/ki-client');
     assert.equal(hits[0].skill.id, 's-upload');
   });
 
@@ -167,20 +167,20 @@ describe('findSkillTokens / splitSkillSegments —— 高亮层与解析共用�
   });
 
   it('有 token → 文本 / token / 文本 交替，拼回去等于原文', () => {
-    const text = '请用 /ki-upload 上传，再用 /agents-md-init 收尾';
+    const text = '请用 /ki-client 上传，再用 /agents-md-init 收尾';
     const segs = splitSkillSegments(text, SKILLS);
     assert.deepEqual(segs.map((s) => s.kind), ['text', 'skill', 'text', 'skill', 'text']);
     assert.equal(segs.map((s) => s.text).join(''), text, '分段必须无损（丢一个字就会与 textarea 错位）');
-    assert.deepEqual(segs.filter((s) => s.kind === 'skill').map((s) => s.text), ['/ki-upload', '/agents-md-init']);
+    assert.deepEqual(segs.filter((s) => s.kind === 'skill').map((s) => s.text), ['/ki-client', '/agents-md-init']);
   });
 
   it('token 在开头 / 结尾都能切分', () => {
-    assert.deepEqual(splitSkillSegments('/ki-upload 上传', SKILLS).map((s) => s.kind), ['skill', 'text']);
-    assert.deepEqual(splitSkillSegments('用 /ki-upload', SKILLS).map((s) => s.kind), ['text', 'skill']);
+    assert.deepEqual(splitSkillSegments('/ki-client 上传', SKILLS).map((s) => s.kind), ['skill', 'text']);
+    assert.deepEqual(splitSkillSegments('用 /ki-client', SKILLS).map((s) => s.kind), ['text', 'skill']);
   });
 
   it('与 parseSkillTokenIds 口径一致（同一文本，段里的 skill 就是会被发送的）', () => {
-    const text = '/ki-upload 处理，另外 /ki-upload 再来一次';
+    const text = '/ki-client 处理，另外 /ki-client 再来一次';
     const fromSegs = splitSkillSegments(text, SKILLS).filter((s) => s.kind === 'skill').map((s) => s.skill.id);
     assert.deepEqual([...new Set(fromSegs)], parseSkillTokenIds(text, SKILLS));
   });

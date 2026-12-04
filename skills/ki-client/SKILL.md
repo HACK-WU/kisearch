@@ -9,7 +9,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 
 **目的**：本仓 **MCP 工具面不提供取图工具**（2026-11-25 移除了 `ki_get_image`）——`ki_get_module_info` 只回答「这篇文档有哪些图、`ref` 是什么」，**字节要靠 HTTP 取**。`ki-client` 就是这条通道的命令行封装：一次命令把字节落到本地，打印**绝对路径 + sha256**，再交给读图能力或编辑器。
 
-**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`atlas upload` / `atlas status`（图集远程部署）、`atlas get`（知识地图 md 下载到本地副本）。
+**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`events`（挂事件前查状态）、`atlas upload` / `atlas status`（图集远程部署）、`atlas get`（知识地图 md 下载到本地副本）。
 
 **使用场景**：
 - 要看知识库里某张图的**像素内容**（MCP 只给清单，看不到图）
@@ -27,24 +27,30 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 | 只想知道有哪些图、ref 是什么 | MCP `ki_get_module_info`（看返回体 `images[]`） |
 | 要**图的内容** | `ki-client asset get --scope --group --refs --out` |
 | 要整篇正文 + 图 | `ki-client doc get --scope --group --relation --out` |
+| 挂事件前确认能不能挂 | `ki-client events --scope <库> --event '#N'` |
+| 不知道挂哪个事件 | `ki-client events --scope <库> --q <关键词>` |
 | 传单/多篇 markdown | `ki-client upload --scope <库> <文件...>` |
 | 传整个目录 | `ki-client upload-dir --scope <库> <目录>` |
 | 部署知识地图图集 | `ki-client atlas upload --scope <库> --file <zip>` |
 | 下载知识地图 md 到本地 | `ki-client atlas get --scope <图集库>` |
 | 不知道远端支持什么 | `ki-client ping --remote <源>` |
 
-## 与 `ki-upload` 的分工（同一件事两条路，别随机选）
+## 上传通道选择（本机文件 → 远端 ki）
 
-「本地文件 → 远端 ki」有两条 skill 通道，**都能干成，前提不同**：
+**本仓只有这一条上传 skill 通道**（2026-12-04 删除了 `ki-upload`，其能力已全部由本 skill 的 `upload` / `upload-dir` 承接）：
 
-| | 本 skill（`ki-client`） | `use_skill("ki-upload")` |
+| 情形 | 通道 | 说明 |
 |---|---|---|
-| 运行时 | Node ≥ 18，需 `npm i -g .` 安装子包 | Python + `httpflex`，**不需要装 ki** |
-| 凭据 | 配置文件里的源（或 `KI_URL` + `KI_TOKEN`） | 环境变量 `KI_URL` + `KI_TOKEN` |
-| 独有能力 | 取件 / 取正文 / 部署图集 / **文件级增量** / 自动分批 | 极简脚本化，只做上传 |
-| 选它的时候 | 同一台机器既要上传又要取件，或要反复重跑增量 | 只上传，且不想为一个客户端装 Node 包（CI / 临时机器） |
+| 本机文档 / 目录 → 远端 ki（**默认**） | `ki-client upload` / `upload-dir` | 跨机可用；文件级增量、自动分批、保留目录结构、收图 |
+| 正文已在上下文里且很短（一段结论） | MCP `ki_sync_relation` | 逐条写；**不做 chunk 切分，长文档别用**（>4000 字符会告警） |
+| 文件与 ki 同机 | `ki import --source <dir>` | 最快，但要求同一台机器 |
+| 人在浏览器前 | Web 导入页 | 需要人工操作，不可自动化 |
 
-> 两条路的服务端接口是同一套 `/open/v1`，产物一致；差异只在客户端形态。
+> 判定口诀：**文件在不在你手上、ki 在不在同一台机器**。文件在远端机器上而你在本机 → 只能走 `ki-client` 的上传接口。
+
+**分类与事件**：`upload` / `upload-dir` 都支持 `--lifecycle` —— 不传 = 长期保留；`--lifecycle temp --ttl-days <n>` 到期进回收站；`--lifecycle event --event '#N'` 上传即挂成该事件的 `docs`（分类随阶段变化）。
+
+> **挂事件前先 `events --event '#N'` 预检**：确认存在、未收口、当前阶段与可见性、收口动作（`keep` 收口后转长期保留 / `trash` **文档进回收站**，后者要先跟用户确认）。`upload` 自己**不查**事件状态，填错或已收口只会等整包传完被拒。判据见 `use_skill("event-report")` §5。
 
 ## 前置自检（三步，别跳）
 
@@ -128,6 +134,7 @@ ki-client atlas get --remote prod --scope kb-atlas        # 默认落 <项目根
 | `FILE_EXISTS` | 加 `--overwrite` |
 | `CONFIG_INVALID` | 配置文件形状不对，按提示改；未知配置项不会被静默忽略 |
 | `OPEN_API_SCOPE_FORBIDDEN` | Token 未授权该库。**最常见成因是根本没传 `--scope`**（服务端缺省判 `default` 库）→ 显式补 `--scope <已授权库>` 再试。403 响应刻意不回显授权清单（防跨租户枚举库名），要看清单只能靠 ping 成功时的「授权库」行，或去 ki 所在机器跑 `ki mcp token list` |
+| `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在。`events` 会直接打出可挂的未收口清单并返回退出码 1（**不是故障**）→ 改用清单里的编号，或核对 `--scope` |
 | `OPEN_API_NOT_FOUND` | 取件：`group` + `relation` 与库内落点不一致（`relation` = 落库文件名去 `.md`，不是标题；撞名可能带后缀）；上传：路径/端点不对，或接口被关闭 |
 | `OPEN_API_TOKEN_READONLY` | 只读 Token 不能上传 → 换读写 Token 或 `ki mcp token update <id> --read-write` |
 | `OPEN_API_SCOPE_READONLY` | 目标库被设为只读 → `ki scope readonly <库名> --off` |

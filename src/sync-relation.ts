@@ -420,7 +420,7 @@ export function moduleInfoOverLimitNotice(length: number): string | undefined {
   if (length <= RELATION_MODULE_INFO_WARN_CHARS) return undefined;
   return `正文 ${length} 字符，超过建议上限 ${RELATION_MODULE_INFO_WARN_CHARS}。`
     + '超长内容会让单条向量语义被稀释、检索命中变粗：建议拆成多条 Relation，'
-    + '或改用 ki import --source <dir> / ki-upload 上传整篇文档。';
+    + '或改用 ki import --source <dir> / ki-client upload 上传整篇文档。';
 }
 
 export interface SyncRelationParams {

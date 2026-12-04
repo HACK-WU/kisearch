@@ -162,7 +162,7 @@ ki-client upload-dir --scope kb ./docs --group wiki           # 整个目录，�
 | `--group` | 落点 Group，不存在时自动创建 |
 | `--tags` | 逗号分隔的标签 |
 | `--lifecycle` / `--ttl-days` | 文档分类与保留期 |
-| `--event` | 把上传的文档挂到某个事件上 |
+| `--event` | 把上传的文档挂到某个事件上（**先 `ki-client events --event '#N'` 确认能挂**） |
 | `--wait` | 传完等导入跑完再返回（并据此判断成功与否） |
 | `--batch-bytes` | 每批上限，默认 64MB（单批超 32MB 时改用打包通道） |
 | `--archive` | 强制走打包通道 |
@@ -191,6 +191,50 @@ ki-client upload-dir --scope kb ./docs --group wiki --prune
 - **危险情况不会给候选**：一次会删掉库里八成以上的文档、或者你给的路径与库里现有文档重合不到八成时，它只说明原因、不给清单——通常意味着目录选错了一层。
 - **怎么删**：到 Web「写入 → 同步清理」勾选确认；或在远端那台机器上执行 `ki import --source <同一目录> --group <组> --prune --yes`（不带 `--yes` 只预览）。
 - 服务端太旧（不支持这个查询）会报 `CONTRACT_TOO_OLD`，不会甩一个 404 让你猜。
+
+---
+
+## 事件：events
+
+挂产物到事件（`upload --lifecycle event --event '#N'`）之前，先确认这个事件能不能挂：
+
+```bash
+# 查单个：存在 / 是否收口 / 阶段与可见性 / 收口时文档去留
+ki-client events --scope kb --event '#3'
+
+# 还不知道该挂哪个：列出未收口事件（默认 open，可 closed / all）
+ki-client events --scope kb --q 登录 --limit 10
+```
+
+单个事件回显：
+
+```
+事件：    #3 登录页白屏
+id：      evt_...
+类型：    bug 排查
+状态：    未收口（可以挂）
+阶段：    已定位（可见性 fts-only：只能全文搜到，语义检索搜不到）
+收口动作：keep —— 收口后文档转长期保留，继续可检索
+```
+
+三件事必须看：
+
+- **状态**：已收口的事件挂不了文档（服务端返回 `OPEN_API_EVENT_CLOSED`）。查询本身不拒绝已收口事件——它只是如实回显，否则你分不清「不存在」和「收口了」。
+- **阶段可见性**：`hidden` = 语义与全文都搜不到、`fts-only` = 只能全文搜到、`full` = 都能搜到。挂上去之后这批文档立刻是这个档位，首阶段通常是 `hidden`。
+- **收口动作**：`keep` = 收口后文档转长期保留；`trash` = **文档进回收站**（如「性能优化」类事件）。后者挂之前先跟用户确认一句。
+
+事件不存在时不是报错中断，而是打出可用的未收口清单并返回退出码 1：
+
+```
+事件「#99」在 scope=kb 里不存在。
+可挂的未收口事件：
+  #3  登录页白屏
+```
+
+列表参数：`--status`（open / closed / all，默认 open）、`--q`（按标题或 `#编号` 模糊匹配）、`--limit`（1–50，默认 20）。加 `--json` 拿机器可读结果。
+
+> 这条命令**只读**：`--event` 仍要单独传给 `upload`，查询不会把文档挂上去。
+> 服务端没这个端点（太旧）时会明确报服务端错误，不会被当成「事件不存在」而给出空清单。
 
 ---
 
@@ -254,7 +298,8 @@ remotes:
 | `FILE_EXISTS` | 目标文件已存在 → 加 `--overwrite` |
 | `CONFIG_INVALID` | 配置文件解析或结构不对 → 按提示修正；未知配置项不会被静默忽略 |
 | `OPEN_API_SCOPE_FORBIDDEN` | Token 未被授权访问这个库。**最常见的原因是命令里根本没带 `--scope`**（服务端按 `default` 库判断权限）→ 补上 `--scope <你的库>` 重试；403 时的响应不含授权清单，要看清单得在 ki 所在机器执行 `ki mcp token list` |
-| `OPEN_API_NOT_FOUND` | 取件时 `--group` / `--relation` 与库里的落点对不上（`--relation` 是文档名，不是正文标题）；上传时路径或接口不对 |
+| `OPEN_API_NOT_FOUND` | 取件时 `--group` / `--relation` 与库里的落点对不上（`--relation` 是文档名，不是正文标题）；上传时路径或接口不对；`events` 时说明服务端没有该端点（太旧），不是事件不存在 |
+| `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在 → 输出里已附可用未收口清单；确认 `--scope` 传对，或改用清单里的编号 |
 | `OPEN_API_TOKEN_READONLY` | 用的是只读 Token，不能上传 → 换读写 Token，或让管理员执行 `ki mcp token update <id> --read-write` |
 | `OPEN_API_SCOPE_READONLY` | 目标库被设成只读 → 让管理员执行 `ki scope readonly <库名> --off` |
 | `SERVER_ERROR` | 服务端返回非 2xx → 输出里带具体错误码与出路 |

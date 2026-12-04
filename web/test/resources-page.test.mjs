@@ -52,7 +52,7 @@ const {
   KI_CLIENT_WHY,
   kiClientDocUrl,
   kiClientQuickStart,
-  KI_UPLOAD_TRIGGER,
+  KI_CLIENT_TRIGGER,
   MCP_CLIENT_HINT,
   MCP_TOOL_COUNT,
   MCP_TOOLS,
@@ -310,7 +310,7 @@ describe('取件客户端（接入组第 5 项）', () => {
       KI_CLIENT_COMMANDS.map((group) => group.label),
       ['源管理', '取回', '上传与部署'],
     );
-    const verbs = new Set(['remote', 'ping', 'asset', 'doc', 'upload', 'upload-dir', 'atlas', 'status']);
+    const verbs = new Set(['remote', 'ping', 'asset', 'doc', 'upload', 'upload-dir', 'atlas', 'status', 'events']);
     for (const group of KI_CLIENT_COMMANDS) {
       assert.ok(group.items.length >= 2, `${group.label} 组条目太少`);
     }
@@ -469,8 +469,8 @@ describe('Open API 功能项（第三方上传通道）', () => {
   it('配套 Skill 指向 Agent Skill 清单里真实存在的那一项', () => {
     const companion = findOpenApi().companionSkill;
     assert.ok(companion, 'openApi 缺配套 Skill');
-    assert.equal(companion.name, 'ki-upload');
-    assert.ok(companion.note.includes(KI_UPLOAD_TRIGGER), '说明里要给出触发话术');
+    assert.equal(companion.name, 'ki-client');
+    assert.ok(companion.note.includes(KI_CLIENT_TRIGGER), '说明里要给出触发话术');
     // 交叉断言：任何配套 Skill 都必须真能在页面上装到，防指向不存在的技能
     for (const topic of RESOURCE_TOPICS) {
       if (!topic.companionSkill) continue;
@@ -796,9 +796,9 @@ describe('describeWikiWriteback（状态表四列）', () => {
 });
 
 describe('Agent Skill 说明', () => {
-  it('列出仓库内的 3 个 Skill，且 agents-md-init / ki-upload 标为手动触发', () => {
-    assert.deepEqual(SKILL_ITEMS.map((s) => s.name), ['ki-search', 'agents-md-init', 'ki-upload']);
-    for (const name of ['agents-md-init', 'ki-upload']) {
+  it('列出仓库内的 3 个 Skill，且 agents-md-init / ki-client 标为手动触发', () => {
+    assert.deepEqual(SKILL_ITEMS.map((s) => s.name), ['ki-search', 'agents-md-init', 'ki-client']);
+    for (const name of ['agents-md-init', 'ki-client']) {
       const item = SKILL_ITEMS.find((s) => s.name === name);
       assert.equal(item.activation, 'manual', name);
       assert.equal(item.activationLabel, '需手动触发', name);
@@ -812,9 +812,9 @@ describe('Agent Skill 说明', () => {
       assert.ok(item.note.length > 0, item.name);
     }
     assert.ok(SKILL_ITEMS.find((s) => s.name === 'agents-md-init').note.includes(AGENTS_MD_TRIGGER));
-    assert.ok(SKILL_ITEMS.find((s) => s.name === 'ki-upload').note.includes(KI_UPLOAD_TRIGGER));
-    // 反向守一条：ki-upload 的说明不能复述 agents-md-init 的话术（旧实现按 activation 硬编码过）
-    assert.ok(!SKILL_ITEMS.find((s) => s.name === 'ki-upload').note.includes(AGENTS_MD_TRIGGER));
+    assert.ok(SKILL_ITEMS.find((s) => s.name === 'ki-client').note.includes(KI_CLIENT_TRIGGER));
+    // 反向守一条：ki-client 的说明不能复述 agents-md-init 的话术（旧实现按 activation 硬编码过）
+    assert.ok(!SKILL_ITEMS.find((s) => s.name === 'ki-client').note.includes(AGENTS_MD_TRIGGER));
   });
 
   it('说明行的轻标记成对（未闭合会被当普通字符渲染，页面静默显示反引号 / 星号）', () => {

@@ -58,6 +58,20 @@ describe('parseArgs：值型 / 布尔 / 未知', () => {
     expectCode(() => parseArgs(['--scope']), 'USAGE');
     expectCode(() => parseArgs(['--scope', '--json']), 'USAGE');
   });
+
+  it('--status 是值型 flag，但 `status` 子命令名仍是位置参数（同名不冲突）', () => {
+    // 回归：登记 --status 后，`status --task <id>` 不能被当成 flag 吞掉
+    const statusCmd = parseArgs(['status', '--task', 't1']);
+    assert.deepEqual(statusCmd.positionals, ['status']);
+    assert.equal(statusCmd.string('task'), 't1');
+
+    const eventsCmd = parseArgs(['events', '--status', 'all', '--q', 'x']);
+    assert.deepEqual(eventsCmd.positionals, ['events']);
+    assert.equal(eventsCmd.string('status'), 'all');
+    assert.equal(eventsCmd.string('q'), 'x');
+    // --status 不带值时要按缺值报错，不能静默吃掉后面的 --json
+    expectCode(() => parseArgs(['events', '--status', '--json']), 'USAGE');
+  });
 });
 
 describe('joinUrl：基地址与编码', () => {

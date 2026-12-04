@@ -24,6 +24,8 @@ const VALUE_FLAGS = new Set([
   'batch-bytes', 'batchBytes',
   // 图集远程部署（2026-11-25）
   'file', 'title',
+  // 事件查询（2026-12-04）：与 `status` 子命令同名，但这里说的是 `--status` 这个值型 flag
+  'status', 'q', 'limit',
 ]);
 
 /** 纯布尔 flag */

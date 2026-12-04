@@ -25,7 +25,7 @@ description: 把越界发现、bug 与新增需求上报为 ki 事件并推进�
 - 任务做完，回看过程中"应该有人跟"的事没做
 - 用户说"这个记一下"、"上报一下"、"别等我提醒"
 - 接手某模块，想知道有哪些未收口事件在跟
-- 不适用：只是写一条结论 / 知识（走 `use_skill("ki-search")` 的 MCP 写入）；多步骤任务的执行台账（走 `plan-track`）；把文档绑到已存在的事件上（`use_skill("ki-upload")` 的 `--event`）
+- 不适用：只是写一条结论 / 知识（走 `use_skill("ki-search")` 的 MCP 写入）；多步骤任务的执行台账（走 `plan-track`）；把文档绑到已存在的事件上（`use_skill("ki-client")` 的 `upload --lifecycle event --event '#N'`，或 MCP `ki_event_edit(action="members")` 事后补挂）
 
 ---
 
@@ -172,10 +172,12 @@ ki_event_edit(event: "#N", action: "description",   description: "<新描述>")
 
 `ki_event_edit(action=references, docAction=add|remove)` 会拒与关联文档冲突的项（`REF_ALREADY_ASSOCIATED`）。要升级（refs → docs）就先 `ki_event_edit(action="references", docAction="remove")`，再 `ki_event_edit(action="members", docAction="add")`。
 
-### 成篇的产物文档走 `ki-upload`
+### 成篇的产物文档走 `ki-client` 上传
 
-产物文档通常几百行，不要塞进 `ki_sync_relation`：用 `use_skill("ki-upload")` 的
-`upload <文件> --scope <库> --group <组> --lifecycle event --event '#N'`。它会在上传前自动查一次事件状态（存在性 / 是否收口 / 阶段），返回里带 `event` 字段。
+产物文档通常几百行，不要塞进 `ki_sync_relation`：用 `use_skill("ki-client")` 的
+`ki-client upload <文件> --scope <库> --group <组> --lifecycle event --event '#N'`。它绑定的是 `docs`（归属），不是 `refs`（引用）。
+
+> **事件预检自己先做**：`ki-client upload` 上传前不查事件状态，所以挂事件前先 `ki-client events --scope <库> --event '#N'`（或用 MCP `ki_event_get`）确认**存在 / 未收口 / 当前阶段 / 收口动作**，再上传。已收口的事件挂不了文档（`EVENT_CLOSED`）。
 
 ---
 
@@ -290,8 +292,8 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 | 对象 | 关系 |
 |---|---|
 | `agents-md-init` | 它负责把**触发约定**写进 AGENTS.md（第二原则）与模板；本 skill 负责**执行**。判据真源在本 skill §1，AGENTS.md 只留指针 |
-| `agents-md-init` skill（记忆口径） | 分流表里"结论 / 知识"分支由它执行（`ki_sync_relation` / `ki-upload`，见其 §2.5 / §2.6）；本 skill 只管"一件事"分支 |
-| `ki-upload` | **成篇的产物文档走它**：`upload --lifecycle event --event '#N'`，上传前会自动查事件状态（存在 / 收口 / 阶段）。它绑定的是 `docs`（归属），不是 `refs`（引用）—— 选哪个看 §5 |
+| `agents-md-init` skill（记忆口径） | 分流表里"结论 / 知识"分支由它执行（`ki_sync_relation` / `ki-client`，见其 §2.5 / §2.6）；本 skill 只管"一件事"分支 |
+| `ki-client` | **成篇的产物文档走它**：`upload --lifecycle event --event '#N'`。它**不做事件预检**——先用 `ki-client events --event '#N'`（或 `ki_event_get`）确认存在 / 未收口 / 收口动作。它绑定的是 `docs`（归属），不是 `refs`（引用）—— 选哪个看 §5 |
 | `code-review` / `debug` / `design-craft` / `auto-review` | 它们的收尾出口检测到越界发现时，调 `use_skill("event-report")` 继续；不复制判据 |
 | `ki_event_list` / `ki_event_get` | **list 用来找**（模糊 + 摘要），**get 用来读**（全文 + 按需裁剪）；判断结论 / 未确认点一律用 get |
 | `plan-track` | 台账记"这件事怎么做"；事件记"这件事有没有收口"。互不替代 |

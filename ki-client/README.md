@@ -99,6 +99,8 @@ remotes:
 | `atlas upload --scope <库> --file <zip>` | 把图集包装进远端库（`--title` 补标题 / `--force` 强制重传 / `--json`） |
 | `atlas status --scope <库>` | 核对已部署图集的基线、体积、包指纹 |
 | `status --task <id>` | 查一次导入进度（`upload --wait` 会自动轮询到终态） |
+| `events --scope <库> --event <#N\|evt_…>` | 查单个事件：存在 / 是否收口 / 阶段可见性 / 收口动作（挂产物前必查） |
+| `events --scope <库> [--status] [--q] [--limit]` | 列事件（默认只列未收口），用于「该挂哪个」 |
 
 ### 上传：两条通道、分批、增量
 
@@ -173,6 +175,30 @@ via remote=prod (http://10.0.0.7:7423)
 - **回滚**：重新上传上一版包即可（服务端保留一版在 `archive/`）。取回上一版包的能力尚未提供。
 - 服务端太旧（不支持图集远程部署）会报 `CONTRACT_TOO_OLD` 并指向升级，不会抛一个 404 让你猜。
 
+## 事件查询（挂产物前先查）
+
+`upload --lifecycle event --event '#N'` 要挂事件。传之前先确认它能不能挂 —— 填错编号或事件已收口时，
+服务端只会在整包传完之后拒绝，而 4xx 的响应体在部分客户端库里拿不到「可用事件清单」。所以查询单独成一条命令：
+
+```bash
+ki-client events --scope kb --event '#3'      # 单个：存在 / 收口 / 阶段可见性 / 收口动作
+ki-client events --scope kb --q 登录           # 不知道挂哪个时列出未收口事件
+```
+
+看三件事：
+
+- **状态**：已收口的事件挂不了文档（服务端 `EVENT_CLOSED`）。查询不替上传做判断，只如实回显 ——
+  否则你分不清「不存在」和「收口了」。
+- **阶段可见性**：`hidden` / `fts-only` / `full` 决定挂上去之后这批文档能不能被搜到。
+- **收口动作**：`keep` = 收口时转长期保留；`trash` = 文档进回收站（挂之前先跟用户确认）。
+
+事件不存在**不是故障**：客户端打出服务端随 404 给的 `available` 清单，返回退出码 1。
+服务端太旧（整条端点不存在）则原样报服务端错误，不会被当成「事件不存在」给出空清单 —— 这两种
+404 靠 `OPEN_API_EVENT_NOT_FOUND` 与 `OPEN_API_NOT_FOUND` 区分，不匹配文案。
+
+列表参数 `--status`（默认 `open`）/ `--q` / `--limit`（1–50，默认 20）在**客户端**先校验，
+非法值不会白跑一次请求。
+
 ## 错误码
 
 | code | 含义与出路 |
@@ -184,7 +210,7 @@ via remote=prod (http://10.0.0.7:7423)
 | `CONTRACT_TOO_OLD` | 服务端缺能力：没有取件接口（或 `downloadApi` 关闭）、`uploadApi` 关闭、或不支持图集远程部署 → 升级服务端 / 请运维开启 |
 | `FILE_EXISTS` | 目标文件已存在 → 加 `--overwrite` |
 | `CONFIG_INVALID` | 配置文件解析或形状不对 → 按提示修正；未知配置项不会被静默忽略 |
-| `SERVER_ERROR` | 服务端非 2xx，输出里带 `OPEN_API_*` 码与出路 |
+| `SERVER_ERROR` | 服务端非 2xx，输出里带 `OPEN_API_*` 码与出路；`err.serverCode` 是那枚码（如 `OPEN_API_EVENT_NOT_FOUND`） |
 
 ## 开发
 
@@ -192,9 +218,9 @@ via remote=prod (http://10.0.0.7:7423)
 npm install
 npm run build       # tsc → dist/
 npm run typecheck
-npm test            # 先 build，再跑 node:test（92 例：参数解析 / URL 拼接 / 文件名净化 /
+npm test            # 先 build，再跑 node:test（116 例：参数解析 / URL 拼接 / 文件名净化 /
                     #   配置读写 / 源解析 / ustar 打包（含真 tar 解包校验）/ HTTP 层 /
-                    #   分批与通道选择 / md+附件分组 / 图集远程部署）
+                    #   分批与通道选择 / md+附件分组 / 图集远程部署 / 事件查询）
 node dist/cli.js --help
 ```
 

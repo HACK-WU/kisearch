@@ -105,11 +105,18 @@ async function raiseForError(res: Response, remote: ResolvedRemote): Promise<nev
   let code = '';
   let message = '';
   let hint = '';
+  let details: Record<string, unknown> | undefined;
   try {
-    const body = (await res.json()) as { code?: unknown; error?: unknown; hint?: unknown };
+    const body = (await res.json()) as Record<string, unknown>;
     if (typeof body.code === 'string') code = body.code;
     if (typeof body.error === 'string') message = body.error;
     if (typeof body.hint === 'string') hint = body.hint;
+    // 附加字段（如事件不存在时的 available 清单）要原样带给调用方 —— 它本身就是出路，
+    // 拼进 message 会迫使调用方去匹配文案。
+    const extra = Object.fromEntries(
+      Object.entries(body).filter(([key]) => !['ok', 'code', 'error', 'hint'].includes(key)),
+    );
+    if (Object.keys(extra).length > 0) details = extra;
   } catch {
     // 非 JSON（如 404 被反代拦截返回 HTML）：保持空，用状态码兜底
   }
@@ -120,6 +127,7 @@ async function raiseForError(res: Response, remote: ResolvedRemote): Promise<nev
     'SERVER_ERROR',
     `${remote.name} 返回 ${res.status}（${detail}）`,
     hint || defaultHintFor(res.status),
+    { ...(code ? { serverCode: code } : {}), ...(details ? { details } : {}) },
   );
 }
 

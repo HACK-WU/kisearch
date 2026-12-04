@@ -12,7 +12,7 @@ description: 把 project-atlas 生成的图集包部署进 kisearch：校验压�
 - **目的**：补上「图集画完了怎么装进 kisearch」这一步，避免 agent 自己拼命令、漏校验、装完不验。
 - **功能**：包形状校验（唯一 html / baked / 无外链 / 体积）→ 本地副本落 `<项目根>/.ki-atlas/<图集库>/`（导出或 `ki-client atlas get`）→ `ki atlas upload` 装机到**图集库** → 把本地 md 导入图集库的「知识地图」group → `ki atlas link` 把图集库加入主库所在视图并补授权 → 写主库永久规则（`permanent: true`）+ 刷 AGENTS.md 大纲 → 四步验证 → 按错误码排障 → 红线清单。
 - **使用场景**：本地或远端 agent 拿到 `project-atlas` 产物后要上架；**要让 AI 也能检索图集内容**；图集装不上要定位；回滚上一版。
-- **不适用**：普通文档上传（用 `ki-upload`）、图集怎么画（用 `project-atlas`）。
+- **不适用**：普通文档上传（用 `ki-client` 的 `upload` / `upload-dir`）、图集怎么画（用 `project-atlas`）。
 
 ## 核心约定：主库 ↔ 图集库（2026-11-27）
 
@@ -435,7 +435,7 @@ ki view audit-grants
 ```
 project-atlas  → 画什么、怎么讲（生成侧，本仓外）
 atlas-deploy   → 装哪个库、怎么验、为什么装不上（本 skill）
-ki-upload      → 普通文档上传进 KB；图集的 md 副本也能用它传，但 group 落点按 §3.2
+ki-client      → 普通文档上传进 KB（upload / upload-dir，同一套 /open/v1 接口）；图集的 md 副本也能用它传，但 group 落点按 §3.2
 module-teach   → 讲一个模块怎么实现（长文，不是图集）
 ```
 

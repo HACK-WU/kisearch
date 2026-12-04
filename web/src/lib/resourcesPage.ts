@@ -57,8 +57,8 @@ export const GENERIC_INSTALL_COMMAND =
  * 而 `const` 有 TDZ —— 声明在后面的会被判 ReferenceError。
  */
 export const AGENTS_MD_TRIGGER = '初始化 AGENTS.md';
-/** `ki-upload` 的触发话术（同上：不说这句，AI 不会主动上传） */
-export const KI_UPLOAD_TRIGGER = '把这个目录传到 ki';
+/** `ki-client` 的触发话术（同上：不说这句，AI 不会主动上传 / 取件） */
+export const KI_CLIENT_TRIGGER = '传到远端 ki';
 
 // ─── 文档外链（页面内**唯一**允许的 GitHub 链接，见设计稿 §1） ───────────────
 
@@ -335,10 +335,10 @@ export const RESOURCE_TOPICS: ResourceTopic[] = [
       { flag: 'chunkOverlap', desc: '切分重叠 0–500，且必须小于 chunkSize' },
     ],
     companionSkill: {
-      name: 'ki-upload',
-      note: '这套调用已封装成 skill（Python + httpflex：上传前自检、上传后自动轮询导入进度，'
-        + '并按 import.state 判成功）。不想手写 curl 时，说一句「' + KI_UPLOAD_TRIGGER + '」让 AI 走它即可；'
-        + '补依赖与 Token 的步骤见左栏「Agent Skill」。',
+      name: 'ki-client',
+      note: '这套调用已封装成 skill（`ki-client upload` / `upload-dir`：上传前自检、'
+        + '按文件增量、自动分批，`--wait` 会轮询到导入终态）。不想手写 curl 时，说一句「' + KI_CLIENT_TRIGGER + '」让 AI 走它即可；'
+        + '装客户端与配源的步骤见左栏「Agent Skill」。',
     },
   },
   {
@@ -742,6 +742,10 @@ export const KI_CLIENT_COMMANDS: KiClientCommandGroup[] = [
         command: 'status --task <id>',
         purpose: '查一次导入进度（upload --wait 会自己轮询到终态）',
       },
+      {
+        command: 'events --scope <库>',
+        purpose: '查事件状态：另需 --event <#N>；或 --status / --q / --limit 列事件（挂产物前必查）',
+      },
     ],
   },
 ];
@@ -776,8 +780,8 @@ export interface SkillItem {
  * 三者生效方式与前置条件都不同，页面必须逐项写清，否则用户装完会以为已经能用：
  * - `ki-search`：装完即生效，规则直接约束 AI 的检索行为；
  * - `agents-md-init`：**手动触发**（其 SKILL.md 明写），不说触发话术就不会生成 AGENTS.md；
- * - `ki-upload`：**手动触发 + 另有环境前置**（`httpflex`、`KI_URL` / `KI_TOKEN`），
- *   只装 skill 不配依赖，一遇到上传需求就失败。
+ * - `ki-client`：**手动触发 + 另有安装前置**（Node ≥ 18、`npm i -g` 装子包、配好源或 `KI_URL` / `KI_TOKEN`），
+ *   只装 skill 不装客户端，一遇到上传 / 取件需求就失败。
  *
  * 安装命令 `npx skills add HACK-WU/kisearch -a <agent>` 不带 `--skill` 过滤，
  * 装的本来就是仓库 `skills/` 下全部 Skill —— 新增条目只是补上页面展示，安装侧无需同步改。
@@ -798,11 +802,11 @@ export const SKILL_ITEMS: SkillItem[] = [
     note: `装完**不会自动生成**AGENTS.md：对 AI 说一句\`${AGENTS_MD_TRIGGER}\`（或「刷新索引缓存」）才会执行。`,
   },
   {
-    name: 'ki-upload',
-    purpose: '把本地文档或整个目录上传到远端 ki，等导入完成再返回结果',
+    name: 'ki-client',
+    purpose: '跨机取回图片附件与文档正文、上传文档 / 整个目录、部署知识地图图集',
     activation: 'manual',
     activationLabel: '需手动触发',
-    note: `装完**不会自动上传**：对 AI 说一句\`${KI_UPLOAD_TRIGGER}\`才会执行；需先装\`httpflex\`（非 PyPI）、配好\`KI_URL\`/\`KI_TOKEN\`。`,
+    note: `装完**不会自动上传或取件**：对 AI 说一句\`${KI_CLIENT_TRIGGER}\`才会执行；需先用\`npm i -g\`装 ki-client 子包并配好源（或\`KI_URL\`/\`KI_TOKEN\`）。`,
   },
 ];
 
