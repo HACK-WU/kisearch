@@ -1064,7 +1064,7 @@ ki group delete "<group>" --yes   # 缺省只预览，--yes 才执行
 `delete-relation` **不再支持**"只传 `--group` 删整组"——会直接报错并提示改用 `ki group delete`。
 组级删除只清 relations 分片 / `kb/{scope}/{group}/` / group-index 树节点 / 向量 / FTS，**不触碰 `source.dir` 下的 wiki 文件**；语义与安全约束见 [group.md](group.md)。
 
-> **安全约束**：不可逆的破坏性操作。可通过三条通路触达：① CLI（本文档）；② MCP 工具 `ki_delete_relation` **仅支持文档级单条删除**（`relation` 必填）；③ Web 导入页的「目录同步清理」（`POST /api/import/prune`，**需开关开启 + 逐条勾选 + token 校验**，单次上限 500 篇，见 [mcp-http.md](mcp-http.md)）。
+> **安全约束**：不可逆的破坏性操作。可通过三条通路触达：① CLI（本文档）；② MCP 工具 `ki_delete_relation` **仅支持文档级单条删除**（`relation` 必填）；③ Web 导入页的「同步清理」（`POST /api/import/prune`，**需开关开启 + 逐条勾选 + token 校验**，单次上限 500 篇，见 [mcp-http.md](mcp-http.md)）。
 
 ---
 

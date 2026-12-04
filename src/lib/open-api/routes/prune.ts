@@ -1,8 +1,8 @@
 /**
- * `POST /open/v1/import/prune` —— 目录同步清理的**只读**候选查询（2026-11-26 · 事件 #105 批 2）。
+ * `POST /open/v1/import/prune` —— 同步清理的**只读**候选查询（2026-11-26 · 事件 #105 批 2）。
  *
  * ═══ 为什么只有「算」，没有「删」═══
- * 用户拍板：token 通道不提供删除权限。删除落在两处——页面「目录同步清理」勾选，或服务端主机
+ * 用户拍板：token 通道不提供删除权限。删除落在两处——页面「同步清理」勾选，或服务端主机
  * 上 `ki import --source <同一目录> --group <组> --prune --yes`。本端点因此是纯读：
  * 不写 KB、不动向量、不删任何文件，响应里也刻意剥离 `token`（候选指纹）与
  * `allCandidateSourcePaths`，避免调用方误以为「拿到就能删」。
@@ -171,7 +171,7 @@ export async function handleOpenApiImportPrune(input: RouteInput): Promise<void>
       plan: toReadonlyPlan(plan),
       /** 恒定 false：本通道没有删除权（能力位之外的第二道明示，防调用方按字段猜） */
       deletable: false,
-      hint: '本通道只读：删除请到 Web「目录同步清理」勾选，或在服务端主机执行 ki import --source <同一目录> --group <组> --prune --yes',
+      hint: '本通道只读：删除请到 Web「同步清理」勾选，或在服务端主机执行 ki import --source <同一目录> --group <组> --prune --yes',
     });
   } catch (err) {
     // `planImportPrune` 内部已 fail-soft（计算异常 → skipReason=ERROR），走到这里说明是更外层的问题

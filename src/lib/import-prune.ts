@@ -173,7 +173,9 @@ export function computePruneToken(candidates: PruneCandidateItem[]): string {
  * 关闭开关 → 非目录模式 → 子集重试 → 上传不完整 → 空源。
  */
 export function resolvePrunePrecheck(input: PrunePrecheckInput): { reason: PruneSkipReason; detail: string } | null {
-  if (!input.pruneStale) return { reason: 'DISABLED', detail: '未开启「导入后提示清理」' };
+  // detail 只写原因、不重复开关名：页面外层已有「已关闭「…」：」前缀，两边都带名会读成
+  // 一句话里两个叫法（前缀写开关名、detail 又写一遍）。
+  if (!input.pruneStale) return { reason: 'DISABLED', detail: '开关未开启' };
   if (input.pickMode !== 'dir') {
     return {
       reason: 'NOT_DIR_MODE',

@@ -397,10 +397,10 @@ function reportPrune(result: PruneResponse): void {
     return;
   }
   if (plan.skipReason) {
-    console.log(`\n目录同步清理：已跳过（${plan.skipReason}）——${plan.skipDetail ?? ''}`);
+    console.log(`\n同步清理：已跳过（${plan.skipReason}）——${plan.skipDetail ?? ''}`);
     return;
   }
-  console.log(`\n目录同步清理：本次目录 ${plan.scanned} 篇 / 库内可判定 ${plan.eligibleCount} 篇 / 候选 ${plan.total} 篇（占 ${Math.round(plan.deleteRatio * 100)}%）`);
+  console.log(`\n同步清理：本次目录 ${plan.scanned} 篇 / 库内可判定 ${plan.eligibleCount} 篇 / 候选 ${plan.total} 篇（占 ${Math.round(plan.deleteRatio * 100)}%）`);
   if (plan.unableCount > 0) {
     console.log(`  另有 ${plan.unableCount} 篇没有来源记录（sourcePath 为空），不参与判定`);
   }
@@ -437,7 +437,7 @@ function reportPrune(result: PruneResponse): void {
     }
   }
   console.log('\n本通道只读（Token 无删除权限）。删除二选一：');
-  console.log('  ① Web → 写入 → 目录同步清理 → 勾选后删除');
+  console.log('  ① Web → 写入 → 同步清理 → 勾选后删除');
   console.log(`  ② 服务端主机执行：ki import --source <同一目录> --group ${result.group ?? '<组>'} --prune --yes`);
 }
 
@@ -447,7 +447,7 @@ function mdRelPaths(files: Array<{ rel: string }>): string[] {
 }
 
 /**
- * 目录同步清理候选：把**本次目录全量** md 路径交给远端算差集（只读，不删）。
+ * 同步清理候选：把**本次目录全量** md 路径交给远端算差集（只读，不删）。
  *
  * 三条硬约束（对应服务端 `routes/prune.ts` 文件头）：
  *  1. 必须交全量：上传是增量的，服务端只看得到变化的文件；
@@ -722,7 +722,7 @@ export async function runUpload(args: ParsedArgs, remote: ResolvedRemote): Promi
     }
   }
 
-  // ── 目录同步清理候选（只读：本通道没有删除权）──
+  // ── 同步清理候选（只读：本通道没有删除权）──
   // 必须在**所有批次尝试之后**调用一次：某批失败时那些文件仍在本地，全量清单要含它们，
   // 否则「本批失败」在清单里消失 → 被服务端算成「本地已删」。
   let prune: PruneOutcome | undefined;

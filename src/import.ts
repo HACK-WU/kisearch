@@ -62,7 +62,7 @@ interface PruneDeleteReceipt {
 }
 
 /**
- * 目录同步清理：候选清单的人类可读摘要。
+ * 同步清理：候选清单的人类可读摘要。
  *
  * ★ 一律走 **stderr**：stdout 是机器可读契约（`output()` 整体打印 result），人读信息混进去
  *   会让调用方的 `JSON.parse` 直接失败——与文件内既有 ✅/⚠️ 进度同口径。
@@ -72,10 +72,10 @@ interface PruneDeleteReceipt {
 function reportPrunePlan(plan: ImportPrunePlan): void {
   const w = (line = ''): void => { process.stderr.write(`${line}\n`); };
   if (plan.skipReason) {
-    w(`\n目录同步清理：已跳过（${plan.skipReason}）——${plan.skipDetail ?? ''}`);
+    w(`\n同步清理：已跳过（${plan.skipReason}）——${plan.skipDetail ?? ''}`);
     return;
   }
-  w(`\n目录同步清理：本次目录 ${plan.scanned} 篇 / 库内可判定 ${plan.eligibleCount} 篇 / 候选 ${plan.total} 篇（占 ${Math.round(plan.deleteRatio * 100)}%）`);
+  w(`\n同步清理：本次目录 ${plan.scanned} 篇 / 库内可判定 ${plan.eligibleCount} 篇 / 候选 ${plan.total} 篇（占 ${Math.round(plan.deleteRatio * 100)}%）`);
   if (plan.unableCount > 0) {
     w(`  另有 ${plan.unableCount} 篇没有来源记录（sourcePath 为空），不参与判定`);
   }
@@ -172,8 +172,8 @@ program
   .option('--max-batch-bytes <n>', '整批最大总字节数（S0-3 预算；默认 4GiB，≤0 显式关闭该项限制）')
   .option('--max-batch-chunks <n>', '整批最大预计 chunk 数（S0-3 预算；默认 300000，≤0 显式关闭该项限制）')
   .option('--retry-incomplete', 'R2：只重试上次未完成的文件（读 <scope>/.ki-import-incomplete.json；可省略 --source，沿用那次导入的源目录与参数）')
-  // ── 目录同步清理（REQ-20261019-001 · CLI 通道，2026-11-26）──
-  // 与页面「目录同步清理」同源：默认不算、算完不删、删除要显式确认。
+  // ── 同步清理（REQ-20261019-001 · CLI 通道，2026-11-26）──
+  // 与页面「同步清理」同源：默认不算、算完不删、删除要显式确认。
   .option('--prune', '目录导入后计算「库中存在、本次目录已没有」的候选（只打印，不删除；加 --yes 才执行）')
   .option('--yes', '与 --prune 同用：确认执行删除（无 --yes 只预览候选清单）')
   .option('--no-wiki-delete', '与 --prune --yes 同用：只删知识库记录，保留 wiki 镜像文件（默认一并删除）')
@@ -218,7 +218,7 @@ program
       const sourceOpt = opts.source ? String(opts.source)
         : (retryRecord!.sourceDir ?? '');
       const sourceDir = path.resolve(sourceOpt);
-      // ── 目录同步清理（REQ-20261019-001 · CLI 通道）：参数组合一律 fail-loud ──
+      // ── 同步清理（REQ-20261019-001 · CLI 通道）：参数组合一律 fail-loud ──
       // 这几种组合都不报错却让「清理」看起来跑过（候选恒 0），静默比报错更难查。
       if (opts.prune) {
         let isDir = false;
@@ -298,7 +298,7 @@ program
         wikiWriteback: true,
         // R2：只重试未完成子集（名单外的文件本轮不处理）
         ...(retryRecord ? { onlyRelPaths: retryRecord.items.map((item) => item.path) } : {}),
-        // 目录同步清理（REQ-20261019-001）：CLI 的 --source 恒为目录 ⇒ pickMode 固定 'dir'。
+        // 同步清理（REQ-20261019-001）：CLI 的 --source 恒为目录 ⇒ pickMode 固定 'dir'。
         // 不传这两项时内核走 graceful 分支（不产候选、不报错），既有行为零变化。
         ...(opts.prune ? { pickMode: 'dir' as const, pruneStale: true } : {}),
       };
@@ -433,14 +433,14 @@ program
       } finally {
         if (useDaemon) process.removeListener('SIGINT', onDaemonSignal);
       }
-      // ── 目录同步清理（REQ-20261019-001 · CLI 通道）：打印候选 →（--yes）删除 ──
+      // ── 同步清理（REQ-20261019-001 · CLI 通道）：打印候选 →（--yes）删除 ──
       // 必须在 closeEngine() 之前：删除要写 KB + 删向量。直连路径引擎仍持有；daemon 路径走 RPC。
       if (opts.prune) {
         try {
           const plan = (result as { prune?: ImportPrunePlan }).prune;
           if (!plan) {
             // 内核没产出候选（参数未生效或计算异常被 fail-soft 吞掉）：说清，别假装「无差异」
-            process.stderr.write('\n⚠️  目录同步清理：本次未产出候选清单（内核未返回 prune 字段），请核对导入是否完整\n');
+            process.stderr.write('\n⚠️  同步清理：本次未产出候选清单（内核未返回 prune 字段），请核对导入是否完整\n');
           } else {
             reportPrunePlan(plan);
             // 未指定 --group 时判定作用域是**整库**：候选里可能混入页面 / 数据源等其他来源的文档

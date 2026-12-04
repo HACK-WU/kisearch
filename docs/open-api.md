@@ -195,7 +195,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" -H 'Content-Type: application/json'
     "untouchedGroups": []
   },
   "deletable": false,
-  "hint": "本通道只读：删除请到 Web「目录同步清理」勾选，或在服务端主机执行 ki import --prune --yes"
+  "hint": "本通道只读：删除请到 Web「同步清理」勾选，或在服务端主机执行 ki import --prune --yes"
 }
 ```
 
@@ -210,7 +210,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" -H 'Content-Type: application/json'
 | `EMPTY_SOURCE` | 这次没扫到任何文档 |
 | `EMPTY_LIBRARY` | 库里没有可判断来源的文档，无需清理 |
 
-**这个接口不能删**：Token 通道没有删除权限，响应里 `deletable` 恒为 `false`。删除请到 Web「写入 → 目录同步清理」勾选，或在 ki 所在机器上执行 `ki import --source <同一目录> --group <组> --prune --yes`（不带 `--yes` 只预览）。
+**这个接口不能删**：Token 通道没有删除权限，响应里 `deletable` 恒为 `false`。删除请到 Web「写入 → 同步清理」勾选，或在 ki 所在机器上执行 `ki import --source <同一目录> --group <组> --prune --yes`（不带 `--yes` 只预览）。
 
 > 本端点和上传一样，需要**可写 Token**：它用 `POST` 收清单，而只读 Token 按 HTTP 方法一律被拦（返回 `OPEN_API_TOKEN_READONLY`）。服务端关闭上传接口（`uploadApi: false`）时，它同样返回 404。
 
@@ -497,7 +497,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
 | 400 | `OPEN_API_ARCHIVE_BROKEN` | 归档损坏或无法读取（重新打包再传） |
 | 500 | `OPEN_API_STORAGE_FAILED` / `OPEN_API_INTERNAL` | 服务端磁盘/权限或未预期错误，详情只在服务端日志（不向调用方回显内部路径） |
 
-> 本接口**不提供**「清理库中已删除文档」的能力（那需要前端导入页或 `ki` 侧的目录同步清理）。重复上传只会覆盖同名文档，不会删除其它文档。
+> 本接口**不提供**「清理库中已删除文档」的能力（那需要前端导入页或 `ki` 侧的同步清理）。重复上传只会覆盖同名文档，不会删除其它文档。
 ## 相关文档
 
 - [CLI 参考 · `mcp token`](./cli.md) — 签发 / 查看 / 改权限 / 删除 Token

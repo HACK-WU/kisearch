@@ -532,7 +532,7 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
   const effectiveVector = vector && vectorAvailable;
   const [group, setGroup] = useState('');
   const [conflictMode, setConflictMode] = useState<ImportConflictMode>(DEFAULT_CONFLICT_MODE);
-  // REQ-20261019-001：目录同步清理（默认关；仅目录导入可用）
+  // REQ-20261019-001：同步清理（默认关；仅目录导入可用）
   const [pruneSyncEnabled, setPruneSyncEnabled] = useState(false);
   /**
    * 当前生效的候选清单。初值来自 run 结果（`job.result.prune`），删除后用 `dryRun` 重算覆盖。
@@ -1662,7 +1662,7 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
         /** REQ-20261019-002：跳过明细（最多 500 条） */
         duplicatesSkipped?: { path: string; existingGroup: string; existingRelation: string }[];
         duplicatesSkippedTruncated?: boolean;
-        /** REQ-20261019-001：清理候选（仅开启「目录同步清理」时出现） */
+        /** REQ-20261019-001：清理候选（仅开启「同步清理」时出现） */
         prune?: ImportPrunePlan;
         errors?: { path?: string; error?: string }[];
         conflicts?: {
@@ -2459,9 +2459,9 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
 
           {/* 高级选项：切分参数折叠行（2026-10-20 改版）
               原先是 12px 纯文字按钮 —— 实测命中区 96×17px、无边框无底色、hover 前后样式逐项相同、
-              展开后标题文字也不变；又被上方的 tags 提示与下方的「目录同步清理」卡片夹着，
+              展开后标题文字也不变；又被上方的 tags 提示与下方的「同步清理」卡片夹着，
               用户反馈"看上去就不是能点的"。
-              现改为与「目录同步清理 / 向量化」同构的卡片行：整行可点（卡片总高 48px，与同级同像素）、
+              现改为与「同步清理 / 向量化」同构的卡片行：整行可点（卡片总高 48px，与同级同像素）、
               右端常显当前值 + ▾/▴、展开体与卡片连体（用分隔线，不再叠第二层描边）。
               ★ 折叠态也显示当前值是有意的：用户不必展开就能发现「值被改过」。 */}
           <div
@@ -2535,13 +2535,13 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
             )}
           </div>
 
-          {/* REQ-20261019-001：目录同步清理开关（默认关；不改既有导入行为）
+          {/* REQ-20261019-001：同步清理开关（默认关；不改既有导入行为）
               位置：紧贴「向量化」上方 —— 两个都是「本次导入的策略开关」，同一视觉组里更易对比。
               样式复用「向量化」的卡片式开关（ki-vec-switch + ki-switch）：左侧标题/说明、右侧拨杆；
               不可用时置灰并就地说明原因，不用禁用态 checkbox（辨识度低）。 */}
           <div className="ki-vec-switch" style={{ marginTop: 12 }}>
             <div className="ki-vec-switch__label">
-              <span className="ki-vec-switch__title">目录同步清理</span>
+              <span className="ki-vec-switch__title">同步清理</span>
               <span className="ki-vec-switch__desc">
                 导入后提示「库中存在、本次目录已没有」的文档；不会自动删除，需再次确认
                 {!canPruneSync && `（${pickModeHint}）`}
@@ -2552,7 +2552,7 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
               role="switch"
               aria-checked={pruneSyncEnabled && canPruneSync}
               aria-disabled={!canPruneSync || busyPhase}
-              aria-label="目录同步清理"
+              aria-label="同步清理"
               title={canPruneSync ? undefined : pickModeHint}
               onClick={() => {
                 if (!canPruneSync || busyPhase) return;
@@ -2899,13 +2899,13 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
                 ? `　文件级：扫描 ${partialFiles.scanned}（完成 ${partialFiles.completed ?? 0} / 未完成 ${partialFiles.incomplete ?? 0} / 跳过 ${partialFiles.skipped ?? 0}${partialFiles.unchanged ? ` / 其中未变跳过重算 ${partialFiles.unchanged}` : ''}）`
                 : ''}
             </p>
-            {/* REQ-20261019-001：目录同步清理候选（只在开启开关且为目录导入时由服务端给出） */}
+            {/* REQ-20261019-001：同步清理候选（只在开启开关且为目录导入时由服务端给出） */}
             {activePrune && (
               <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--ki-color-border, #ddd)' }}>
                 {activePrune.skipReason ? (
                   <>
                     <div className="ki-cell-sub" style={{ color: 'var(--ki-color-warning)' }}>
-                      已关闭「清理本地已不存在的文档」：{activePrune.skipDetail ?? activePrune.skipReason}
+                      已关闭「同步清理」：{activePrune.skipDetail ?? activePrune.skipReason}
                     </div>
                     <div className="ki-cell-sub" style={{ marginTop: 4 }}>
                       如需强制清理：ki delete-relation -g &lt;组&gt; -r &lt;文档&gt;
@@ -2961,7 +2961,7 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
                         ki delete-relation -s {activePrune.scope} -g &lt;组&gt; -r &lt;文档&gt;
                       </code>
                       <div>
-                        ③ <strong>分批导入</strong>：每次只选一部分子目录重新导入并开启「目录同步清理」，
+                        ③ <strong>分批导入</strong>：每次只选一部分子目录重新导入并开启「同步清理」，
                         让候选降到 500 以内后回到本页逐条核对删除
                       </div>
                     </div>

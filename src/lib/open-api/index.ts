@@ -24,7 +24,7 @@ import { sendOpenApiError } from './respond.js';
 import { handleOpenApiPing } from './routes/ping.js';
 import { handleOpenApiImportStatus, handleOpenApiImportUpload } from './routes/import.js';
 /**
- * 目录同步清理的**只读**候选查询（2026-11-26 · 事件 #105 批 2）。
+ * 同步清理的**只读**候选查询（2026-11-26 · 事件 #105 批 2）。
  *
  * 与 `import/status` 同侧（上传流程的一部分），因此路径放在 `OPEN_API_UPLOAD_PATH` 前缀下，
  * 自动受 `uploadApi` 开关与 daemon 漂移守卫覆盖。**没有删除端点**——token 通道不提供删除权。
