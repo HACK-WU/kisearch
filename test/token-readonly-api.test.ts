@@ -241,6 +241,49 @@ describe('只读 Token × /api 写接口', () => {
   });
 });
 
+describe('只读身份的 scope 越权（跨库读）', () => {
+  /**
+   * 为什么单独一条：上面的 `WRITE_SAMPLES` 只覆盖**写**路由，而「带 scope 参数的 GET 接口」
+   * 若漏进 `mcp-http-api.ts` 的越权白名单，表现是**跨库信息泄露**（能读别库的正文 / 路径 /
+   * 文件大小 / 草稿数），却是 200 而不是 403 —— 只读门禁与写门禁都抓不到。
+   *
+   * 2026-12-07 实测发生过一次：新增 `GET /doc/wiki-writeback` 时漏登记，本条即为回归锚点。
+   * 用源码解析而非手工清单：手工清单的下场就是下一个新接口继续漏。
+   */
+  it('读 query scope 的 GET 路由：必须进越权白名单，或在 handler 内自查', () => {
+    const api = fs.readFileSync(path.join(process.cwd(), 'src/lib/mcp-http-api.ts'), 'utf8');
+    // 白名单块：全局兜底的那段（新增只读接口必须往这里加）
+    const block = /req\.method === 'GET'[\s\S]{0,400}?\)\) \{/.exec(api)?.[0] ?? '';
+    const whitelisted = new Set([...block.matchAll(/p === '([^']+)'/g)].map((m) => m[1]));
+    assert.ok(whitelisted.size >= 8, `白名单解析异常（${whitelisted.size} 条）`);
+
+    /*
+     * 逐路由切片判定（不是全局清单）：只有「从 query 读 scope」的路由才有越权面。
+     * 而其中一部分在 handler 内部自己调了 `scopeAllowed`（如 /import/status、/datasource/list），
+     * 那些同样安全 —— 所以判据是「进白名单 **或** 切片里出现 scopeAllowed」，二者之一即可。
+     * 这样既不会把已自查的路由误报，也不会因为新增一个例外就把守卫削成摆设。
+     */
+    /*
+     * 切片的**边界必须是下一条任意方法的路由**，不能只找下一条 GET ——
+     * `GET /doc/wiki-writeback` 的下一条正是 `POST` 同路径（里面有 scopeAllowed），
+     * 只按 GET 切片会把 POST 的自查算进 GET 的账上，守卫就变成假保护（变异测试已验证过）。
+     */
+    const markers = [...api.matchAll(/if \(p === '([^']+)' && req\.method === '(GET|POST|PUT|PATCH|DELETE)'\)/g)];
+    const unprotected: string[] = [];
+    for (let i = 0; i < markers.length; i++) {
+      const route = markers[i][1];
+      if (markers[i][2] !== 'GET') continue;
+      if (whitelisted.has(route)) continue;
+      const seg = api.slice(markers[i].index, markers[i + 1]?.index ?? api.length);
+      if (!seg.includes("searchParams.get('scope')")) continue; // 不吃 query scope → 无越权面
+      if (seg.includes('scopeAllowed')) continue; // handler 内自查
+      unprotected.push(route);
+    }
+    assert.deepEqual(unprotected, [],
+      `以下只读路由读了 query scope 却既未进白名单、也未在 handler 自查（跨库可读）：${unprotected.join(', ')}`);
+  });
+});
+
 describe('只读身份的能力集收窄（chat 通道）', () => {
   it('withoutWriteCapabilities 剔净写能力，读与提问保留', () => {
     const narrowed = withoutWriteCapabilities(TOKEN_CAPABILITIES);

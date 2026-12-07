@@ -56,8 +56,8 @@ test('ModuleDrawer：写入口（编辑/添加链接/移动/删除）必须用�
   assert.match(src, /docScope=\{docScope\}/, '添加链接：加载/保存当前这篇必须走真实库');
   assert.equal(
     (src.match(/scope=\{docScope\}/g) ?? []).length,
-    2,
-    '移动与删除弹窗都必须拿真实库（视图名会让预检返回 exists:false 假回执）',
+    3,
+    '移动 / 删除 / 回写 Wiki 三个弹窗都必须拿真实库（视图名会让预检返回 exists:false 假回执）',
   );
 
   const tagOf = (name) => {
@@ -65,8 +65,8 @@ test('ModuleDrawer：写入口（编辑/添加链接/移动/删除）必须用�
     assert.ok(matched, `找不到 <${name}' 标签`);
     return matched[0];
   };
-  // 反向锁：这两个弹窗没有「跨库搜索」语义，吃到导航 scope 就是回归
-  for (const name of ['DocMoveDialog', 'DocDeleteDialog']) {
+  // 反向锁：这三个弹窗没有「跨库搜索」语义，吃到导航 scope 就是回归
+  for (const name of ['DocMoveDialog', 'DocDeleteDialog', 'WikiWritebackDialog']) {
     assert.ok(!/scope=\{scope\}/.test(tagOf(name)), `<${name}> 不得再吃导航 scope（视图下会写错库）`);
   }
 });

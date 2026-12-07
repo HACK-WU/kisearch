@@ -291,6 +291,35 @@ export function write(
 }
 
 /**
+ * 手动整篇覆盖写（浏览页「回写 Wiki」按钮，2026-12-07）。
+ *
+ * ★ 与 {@link write} 的**唯一**差别：**不触发 autoBackfill**。
+ *   `write` 走 `writeBackToWikiInner(..., allowAutoBackfill=true)` —— wiki 目录不存在或为空时，
+ *   它会先把**整个库的历史关系**补齐，再写本次这一篇。按钮的语义是「就刷这一篇」，一次点击
+ *   凭空写出上百个文件完全违背用户预期（且耗时不可控、失败面更大），所以必须有这条不带补齐的入口。
+ *
+ * 其余判据全部与 `write` 同源（不新增第二套）：`enabled` 门禁、根目录解析、relation 名称合法性、
+ * 路径计算（{@link resolveWikiDocPath}）、落盘方式（mkdir + writeFileSync）都复用同一批函数。
+ */
+export function overwrite(
+  scope: string,
+  group: string,
+  relation: string,
+  content: string,
+): WikiWritebackResult {
+  // 门禁与 writeBackToWikiInner 同口径：显式 enabled=false 一律拒绝
+  if (getScopeWikiSync(loadConfig(), scope)?.enabled === false) {
+    return { synced: false, reason: 'wikiSync.enabled=false 已禁用 wiki 写回' };
+  }
+  const root = resolveWikiRootDir(scope);
+  if (!root.dir) return { synced: false, reason: noWikiRootReason(root) };
+  if (isUnsafeRelationName(relation)) {
+    return { synced: false, reason: `relation 含非法路径字符：${relation}` };
+  }
+  return writeFileAt(scope, group, relation, content);
+}
+
+/**
  * 仅新建：文档正文 → wiki 文件，**已存在则跳过**（幂等）。
  *
  * 用 `resolveWikiDocPath` 统一路径（REQ-20261204-001 · S-01）。

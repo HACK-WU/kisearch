@@ -94,9 +94,11 @@ test('「同时删除源文件」勾选只在源文件真的存在时出现（�
 
 test('Esc 让给弹窗；删除成功后页面跟着收起并给回执', () => {
   assert.ok(dialog.includes("addEventListener('keydown', onKeyDown, true)"), '弹窗必须在捕获阶段接住 Esc');
+  // 判据只看「deleteOpen 出现在守卫条件里」，不抄整串清单 ——
+  // 每加一个弹窗都要改死正则的话，这条守卫迟早会被顺手删掉（2026-12-07 加「回写 Wiki」）。
   assert.match(
     drawer,
-    /editor\.isOpen \|\| readerLinkComposerOpen \|\| moveOpen \|\| deleteOpen\) return;/,
+    /if \(e\.key !== 'Escape'\) return;\s*\n\s*if \([^)]*deleteOpen[^)]*\) return;/,
     '弹窗打开时阅读器的 Esc 必须先退出，否则一次 Esc 关掉整个阅读器',
   );
   assert.ok(browse.includes('onDeleted={asDrawer ? undefined : handleDocDeleted}'), '页内阅读态必须接住删除结果');
@@ -129,8 +131,8 @@ test('前后端契约登记齐全（路由 / 权限 / 只读门禁 / 写锁 / �
 
 test('样式：危险动作靠文字色区分，且窄屏收起集合包含它', () => {
   assert.ok(css.includes('.ki-drawer__copy--danger'), '缺少危险按钮样式');
-  const current = css.indexOf('@container reader-drawer (max-width: 880px)');
-  assert.ok(current > 0, '窄屏收起阈值块必须存在（当前 880）');
-  assert.ok(css.slice(current, current + 1200).includes('ki-drawer__copy--danger'), '「删除」要一起收进 ⋯，否则窄窗会折行');
+  const current = css.indexOf('@container reader-drawer (max-width: 980px)');
+  assert.ok(current > 0, '窄屏收起阈值块必须存在（当前 980）');
+  assert.ok(css.slice(current, current + 1400).includes('ki-drawer__copy--danger'), '「删除」要一起收进 ⋯，否则窄窗会折行');
   assert.ok(css.includes('.ki-doc-del'), '缺少删除弹窗样式');
 });

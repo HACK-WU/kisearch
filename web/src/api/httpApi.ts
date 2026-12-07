@@ -492,6 +492,19 @@ export interface DocContentResponse {
    */
   code?: string;
   trash?: DocTrashHit;
+  /**
+   * 回写 Wiki 的可用性（2026-12-07，「回写 Wiki」按钮的显隐判据）。
+   *
+   * ★ 后端按文档**真实所属库**算（视图分支已回填 `member`）：不能拿 `scopeList.wikiSync` 判断 ——
+   *   视图下 `scope` 是视图名，而 `scopes[]` 按 Token 授权过滤，成员库通常不在里面。
+   * ★ 旧 daemon 不返回该字段 ⇒ 前端一律不显示按钮（宁缺功能，不给点了会报错的入口）。
+   */
+  wiki?: {
+    /** 该库是否配置了 wiki 回写（= resolveWikiDocPath 能算出路径） */
+    configured: boolean;
+    /** 目标文件绝对路径；`configured=false` 时不出现 */
+    file?: string;
+  };
 }
 
 /**
@@ -692,6 +705,72 @@ export async function deleteDocument(args: {
   wikiDelete?: boolean;
 }): Promise<DeleteDocumentResponse> {
   return req<DeleteDocumentResponse>('/api/doc/delete', { method: 'POST', body: JSON.stringify(args) });
+}
+
+// ─── 回写 Wiki（2026-12-07）──────────────────────────────
+
+/**
+ * 预检结果（`GET /api/doc/wiki-writeback`）：只读，不产生任何写入。
+ *
+ * 为什么要预检而不是「点了就写」：覆盖会丢弃 wiki 侧手写内容，确认弹窗必须在用户按下
+ * 之前说清「写到哪个文件」「现在一致不一致」——后者决定了这次点击到底有没有内容损失。
+ */
+export interface WikiWritebackPrecheckResponse {
+  ok: true;
+  scope: string;
+  group: string;
+  relation: string;
+  /** 目标文件的绝对路径（直接展示给用户） */
+  file: string;
+  /** 目标文件当前是否存在（false = 本次会新建） */
+  exists: boolean;
+  /**
+   * 已存在且与 KB 正文不同（false 时回写幂等，没有内容损失）。
+   *
+   * ★ `null` = 文件存在但**比对不了**（权限 / 竞态删除）。必须单列一支文案，
+   *   不得落进「已一致」分支 —— 那是对用户的假承诺（实际可能整篇分叉）。
+   */
+  diverged: boolean | null;
+  kbBytes: number;
+  fileBytes?: number;
+  /** > 0 时执行会被 409 拒绝（草稿未收口，KB 正文不是用户眼前那份） */
+  pendingDrafts: number;
+}
+
+export interface WikiWritebackResponse {
+  ok: true;
+  scope: string;
+  group: string;
+  relation: string;
+  written: boolean;
+  file: string;
+}
+
+/** 预检：问「写到哪 / 现在一致不一致 / 有没有草稿挡着」（不写盘） */
+export async function precheckWikiWriteback(args: {
+  scope: string;
+  group: string;
+  relation: string;
+}): Promise<WikiWritebackPrecheckResponse> {
+  const params = new URLSearchParams({
+    scope: args.scope, group: args.group, relation: args.relation,
+  });
+  return req<WikiWritebackPrecheckResponse>(`/api/doc/wiki-writeback?${params.toString()}`);
+}
+
+/**
+ * 用 KB 正文覆盖该文档在 wiki 仓库里的文件（不存在则创建）。
+ *
+ * 纯单向导出：不写索引、不动关系元数据。错误由 `req` 抛出，带 `status` 与 `body.code`：
+ * `WIKI_NOT_CONFIGURED`（没配 sourceDir / enabled=false）/ `DOC_EDIT_IN_PROGRESS`（草稿）/
+ * `DOC_NOT_FOUND` / `SCOPE_READONLY` / `WIKI_WRITE_FAILED`（权限、磁盘等）。
+ */
+export async function writebackWiki(args: {
+  scope: string;
+  group: string;
+  relation: string;
+}): Promise<WikiWritebackResponse> {
+  return req<WikiWritebackResponse>('/api/doc/wiki-writeback', { method: 'POST', body: JSON.stringify(args) });
 }
 
 export async function getImportConfig(scope: string): Promise<ImportConfigResponse> {

@@ -83,6 +83,8 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   'doc-move-write',
   // 文档删除（2026-11-13）：只读库同样不许删 —— 删除比移动更不可逆
   'doc-relation-delete',
+  // 回写 Wiki（2026-12-07）：覆盖 wiki 仓库里的文件，是"改库内容"的写操作，只读库一律拦
+  'doc-wiki-writeback',
   // 知识治理（REQ-20261113-004）：只读库不许改治理状态与文档生命周期
   'event-create',
   'event-update',

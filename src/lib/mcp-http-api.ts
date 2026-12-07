@@ -166,6 +166,10 @@ import { DocumentEditError, readDocumentForEdit, saveDocumentEdit } from './docu
 import { moveDocument } from './doc-move.js';
 // 文档删除（2026-11-13）：预检（源文件落点 / 草稿 / 数据源归属）+ 复用 batch-delete 执行
 import { deleteDocument, precheckDocDelete } from './doc-delete.js';
+// 回写 Wiki（2026-12-07）：把这一篇的 KB 正文覆盖到 wiki 仓库的同名文件（纯单向导出，不动索引）
+import { precheckDocWikiWriteback, writebackDocToWiki } from './doc-wiki-writeback.js';
+// 正文响应里的 `wiki` 判定（按钮显隐）：纯路径函数，不产生 fs IO
+import { resolveWikiDocPath } from './wiki-doc-path.js';
 // 读详情（浏览页正文）：noVectorFallback 精确读，使 /api/doc/get 可安全走 read 通道
 import { executeGetModuleInfoLocal } from '../get-module-info.js';
 import { createTaskReporter, getTaskRecord, listTaskRecords, TASK_TTL_MS, type TaskParamSnapshot, type TaskReporter, type TaskResultSnapshot } from './task-registry.js';
@@ -1214,7 +1218,7 @@ export async function handleApiRequest(
   // effective scope = query scope 或 'default'（与工具缺省值一致，防止缺省时绕过授权）
   // 新增带 scope 参数的只读接口时必须同步加入本列表，否则该接口不受越权拦截
   if (authScopes !== null && req.method === 'GET'
-    && (p === '/tags' || p === '/doc/list' || p === '/doc/get' || p === '/doc/edit' || p === '/asset' || p === '/import/config' || p === '/import/incomplete' || p === '/vector/status' || p === '/atlas/status' || p === '/atlas/view')) {
+    && (p === '/tags' || p === '/doc/list' || p === '/doc/get' || p === '/doc/edit' || p === '/doc/wiki-writeback' || p === '/asset' || p === '/import/config' || p === '/import/incomplete' || p === '/vector/status' || p === '/atlas/status' || p === '/atlas/view')) {
     const queryScope = url.searchParams.get('scope');
     const effectiveScope = queryScope && queryScope.trim() ? queryScope.trim() : 'default';
     if (!scopeAllowed(authScopes, effectiveScope)) {
@@ -1836,6 +1840,57 @@ export async function handleApiRequest(
             sendJson(res, 200, result);
           } catch (error) {
             docListCache.delete(scope);
+            sendDocEditError(res, error);
+          }
+        })),
+        [scope],
+      );
+      return;
+    }
+    if (p === '/doc/wiki-writeback' && req.method === 'GET') {
+      // 预检（2026-12-07）：弹窗打开时回答「写到哪 / 现在一致不一致 / 有没有草稿挡着」。
+      // 走 read 通道 —— 只读、不写盘，导入进行中也该秒回（与 doc/delete 的 dryRun 同口径）。
+      const scope = resolveScope(requestConfig, url.searchParams.get('scope') ?? '');
+      if (rejectIfScopeView(res, scope, 'doc-wiki-writeback-precheck', requestConfig)) return;
+      const group = url.searchParams.get('group') ?? '';
+      const relation = url.searchParams.get('relation') ?? '';
+      await getSharedOperationCoordinator().submit(
+        { operation: 'doc-wiki-writeback-read', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, () => {
+          try {
+            sendJson(res, 200, precheckDocWikiWriteback({ scope, group, relation }));
+          } catch (error) {
+            sendDocEditError(res, error);
+          }
+        }),
+        [scope],
+        'read',
+      );
+      return;
+    }
+    if (p === '/doc/wiki-writeback' && req.method === 'POST') {
+      // 执行（2026-12-07）：用 KB 正文覆盖这一篇的 wiki 文件。纯单向导出，
+      // 不写索引、不动关系元数据 —— 写锁只为串行化同 scope 的文件写入。
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'doc-wiki-writeback', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/doc/wiki-writeback')) return;
+      await getSharedOperationCoordinator().submit(
+        { operation: 'doc-wiki-writeback', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, () => withScopeWriteLock(scope, 'doc-wiki-writeback', async () => {
+          try {
+            if (typeof body?.group !== 'string' || typeof body.relation !== 'string') {
+              sendJson(res, 400, {
+                ok: false, code: 'DOC_ID_INVALID', error: '缺少回写参数（group / relation）',
+              });
+              return;
+            }
+            sendJson(res, 200, writebackDocToWiki({ scope, group: body.group, relation: body.relation }));
+          } catch (error) {
             sendDocEditError(res, error);
           }
         })),
@@ -2557,6 +2612,40 @@ async function handleAsset(res: http.ServerResponse, url: URL): Promise<void> {
  *   - 未命中时 fail-loud 返回 404 + hint（沿用读详情既有文案），不静默回退。
  * 评分回写（recordUse）与 MCP 路径同源：仍在 `withMetadataCommitSync` 窗口内。
  */
+/**
+ * 正文读取时顺带给出「这篇能不能回写 wiki」（浏览页「回写 Wiki」按钮的显隐判据）。
+ *
+ * ★ 为什么不复用 `scopeList.wikiSync`：视图下 `scope` 是视图名，而 `scopes[]` 是按 Token 授权
+ *   过滤过的、成员库通常不在里面（`useViewMemberReadonly` 注释记录过同一坑）。正文响应天生长在
+ *   **真实库**上（视图分支已回填 `member`），是唯一不会判错库的来源。
+ *
+ * ★ 纯路径计算（`resolveWikiDocPath` 是纯函数，不碰磁盘）：正文读取走 `read` 通道，
+ *   这里不能再引入 fs IO，否则预检语义就变了。文件在不在由按钮的预检接口回答。
+ */
+function wikiWritebackHint(scope: string, group: string, relation: string): {
+  configured: boolean;
+  file?: string;
+} {
+  try {
+    const docPath = resolveWikiDocPath(scope, group, relation);
+    if (!docPath.root) return { configured: false };
+    return { configured: true, file: docPath.file };
+  } catch (err) {
+    /*
+     * 路径计算按设计是纯函数、不该抛（`resolveWikiDocPath` 内部只读配置 + 拼路径）。
+     * 真抛了（典型：`loadConfig` 读配置失败）也**不能让读正文失败** —— 一个 wiki 配置问题
+     * 不该让用户连文档都看不了，所以照旧降级成「按钮不显示」。
+     *
+     * ★ 但必须**留痕**：静默降级的后果是"按钮凭空消失、没有任何解释"，排障时无从下手
+     *   （本仓明令禁止静默失败）。这里写 stderr，与 `ensureWikiGroupDir` 的越界告警同款。
+     */
+    process.stderr.write(
+      `警告：计算 wiki 回写判定失败，本次按「未配置」处理（按钮不显示）：${scope}/${group}/${relation} — ${(err as Error).message}\n`,
+    );
+    return { configured: false };
+  }
+}
+
 async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
   const scopeRaw = url.searchParams.get('scope') ?? '';
   const group = url.searchParams.get('group') ?? '';
@@ -2619,7 +2708,13 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
     }
     if (hits.length === 1) {
       const only = hits[0];
-      sendJson(res, 200, { ...(only.result as Record<string, unknown>), scope: only.scope, member: only.scope });
+      sendJson(res, 200, {
+        ...(only.result as Record<string, unknown>),
+        scope: only.scope,
+        member: only.scope,
+        // 回写判定必须落在**真实库**上（only.scope），视图名不算
+        wiki: wikiWritebackHint(only.scope, group, relation),
+      });
       return;
     }
     // 未命中 / 多命中都要带上 skipped：strict 下被跳过的成员不列出来，
@@ -2671,7 +2766,8 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
   const scope = resolveScope(config, scopeRaw);
   const result = await executeGetModuleInfoLocal({ scope, group, relation }, { noVectorFallback: true });
   if (result.ok) {
-    sendJson(res, 200, result);
+    // 单库模式：`scope` 自己就是真实库
+    sendJson(res, 200, { ...result, wiki: wikiWritebackHint(scope, group, relation) });
     return;
   }
   /*

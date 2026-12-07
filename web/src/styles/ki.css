@@ -2207,10 +2207,12 @@ a:hover { text-decoration: underline; }
    700 → 820（2026-11-13）：又加一枚「删除」。
    820 → 880（2026-11-13）：再加一枚「下载」。**阈值单调上调**：
    早收起只是多一次点击，晚收起会把这排折成两行
-   —— 那两个方向的手感差距，错误库「AI 面板挤压下头部工具栏折两行」有实测记录。 */
-@container reader-drawer (max-width: 880px) {
+   —— 那两个方向的手感差距，错误库「AI 面板挤压下头部工具栏折两行」有实测记录。
+   880 → 980（2026-12-07）：加「回写 Wiki」（约 +92px，四字标签比两字按钮宽）。 */
+@container reader-drawer (max-width: 980px) {
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--link,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--edit,
+  .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--wiki,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--move,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--download,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--danger,
@@ -2605,6 +2607,25 @@ a:hover { text-decoration: underline; }
   border: 1px solid rgba(217, 48, 37, 0.25);
   border-radius: var(--ki-radius-sm);
   font-size: 12px;
+}
+/**
+ * 成功态提示（2026-12-07 用户反馈）。
+ *
+ * 这条悬浮条原本只有"失败"一种配色（红底红字），而 `savedNotice` 复用它来报**成功**
+ *（文档已保存 / 跳转链接已保存 / 回写 wiki 成功）—— 用户看到绿字操作后弹出一条红条，
+ * 第一反应是"刚才是报错了吗"。所以按语义补一个成功修饰类，而不是另起一套定位规则：
+ * 位置、阴影、圆角、字号全部继承基类，只换配色。
+ */
+.ki-drawer__copy-failed--ok {
+  /*
+   * 背景用 mix 而不是现成的 `--ki-color-primary-soft`（#e8f3ed）：那个值 G−R 只有 11，
+   * 白底上几乎读成中性灰 —— 用户实测「看不出来是成功」。25% 混出来 G−R ≈ 21，
+   * 明确是绿底又不刺眼（提示条只有 3.5s，色相要一眼可辨）。
+   * 文字用 success（比 primary 深一档，保证在绿底上对比度足够）。
+   */
+  background: color-mix(in srgb, var(--ki-color-success) 25%, var(--ki-color-surface));
+  color: var(--ki-color-success);
+  border-color: color-mix(in srgb, var(--ki-color-success) 40%, transparent);
 }
 /* 常驻状态说明（回收站「这是删除时快照」）：与上面的一次性提示不同 —— 不悬浮、不遮正文、
    不自动消失，因为它说明的是「你正在看什么」，整个阅读期间都得在。 */

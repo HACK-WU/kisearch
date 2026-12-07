@@ -69,9 +69,9 @@ test('objectURL 必须释放（延迟一拍，避免 Safari 拿不到内容）',
 });
 
 test('窄屏收起集合包含下载，阈值已随之上调', () => {
-  const current = css.indexOf('@container reader-drawer (max-width: 880px)');
-  assert.ok(current > 0, '窄屏收起阈值块必须存在（当前 880）');
-  assert.ok(css.slice(current, current + 1200).includes('ki-drawer__copy--download'), '「下载」要一起收进 ⋯，否则窄窗会折行');
+  const current = css.indexOf('@container reader-drawer (max-width: 980px)');
+  assert.ok(current > 0, '窄屏收起阈值块必须存在（当前 980）');
+  assert.ok(css.slice(current, current + 1400).includes('ki-drawer__copy--download'), '「下载」要一起收进 ⋯，否则窄窗会折行');
 });
 
 test('失败要有可见反馈，不能静默', () => {

@@ -19,6 +19,7 @@ import { MarkdownPreview } from '@/components/MarkdownPreview';
 import { ReaderLinkComposer, type ReaderLinkSelection } from '@/components/ReaderLinkComposer';
 import { DocMoveDialog } from '@/components/DocMoveDialog';
 import { DocDeleteDialog } from '@/components/DocDeleteDialog';
+import { WikiWritebackDialog } from '@/components/WikiWritebackDialog';
 import type { DeleteDocumentResponse, DocTrashHit, MoveDocumentResponse } from '@/api/httpApi';
 import { anchorBlock, findAnchorBlocks } from '@/lib/kiLinks';
 // 根散文件的 group 是内部保留键（`__root__`）：路径段位置整段省略（连分隔符一起）
@@ -143,6 +144,20 @@ const ICON_OUTLINE_EXPAND = (
 );
 
 const DOC_HIGHLIGHT_CLASS = 'ki-doc-highlight';
+/**
+ * 成功回执的停留时长（2026-12-07 用户拍板 2s，原 3.5s「太久了」）。
+ *
+ * 放模块级常量而不是内联字面量：三条回执（文档已保存 / 跳转链接已保存 / 回写成功）
+ * 共用 `showSavedNotice`，改时长时只该改这一处，也不易被误改回旧值。
+ */
+const SAVED_NOTICE_MS = 2000;
+/**
+ * 选区提示的停留时长（2026-12-07 用户要求「选区告警也一起收短」，原 3s → 2s）。
+ *
+ * 与 {@link SAVED_NOTICE_MS} **刻意分开**：一个是「动作成功回执」，一个是「接下来该怎么操作」的
+ * 引导，两者将来可能各自调整；合成一个常量会让人不敢单独改。
+ */
+const SELECTION_WARNING_MS = 2000;
 const DOC_HIGHLIGHT_ACTIVE_CLASS = 'ki-doc-highlight--active';
 
 /**
@@ -370,8 +385,17 @@ interface ModuleDrawerProps {
   /**
    * 正文读取函数。`scope` 回填**来源库**（`doc/get` 视图分支唯一命中时下发）——
    * 深链没带 `member` 时，写路径（编辑/移动/删除）靠它找回真实库。
+   *
+   * `wiki` 是「能不能回写 wiki」的判定（2026-12-07）：由后端按**真实库**算好，
+   * 视图模式下不能拿视图名现算。旧 daemon 不返回 ⇒ 按钮不显示。
    */
-  fetcher?: (scope: string, group: string, relation: string, member?: string) => Promise<{ content?: string; scope?: string; error?: string; hint?: string }>;
+  fetcher?: (scope: string, group: string, relation: string, member?: string) => Promise<{
+    content?: string;
+    scope?: string;
+    error?: string;
+    hint?: string;
+    wiki?: { configured: boolean; file?: string };
+  }>;
   /**
    * 正文重载信号（浏览页「刷新」按钮递增）。值变化时重新拉取一次正文，用于刷新目录时同步刷新当前文档。
    * 用递增序号而非布尔量：连续刷新每次都要触发；不传则不启用，其它调用方行为不变。
@@ -571,6 +595,14 @@ export function ModuleDrawer({
    */
   const [resolvedScope, setResolvedScope] = useState<string | null>(null);
   /**
+   * 该文档能否回写 wiki（2026-12-07）：由正文接口按**真实库**算好下发。
+   *
+   * `null` = 还不知道（首屏 / 旧 daemon 不返回）⇒ 不渲染按钮。
+   * 不做前端兜底推算：视图下拿视图名算出来的结论必然错（`scopes[]` 按 Token 授权过滤，
+   * 成员库通常不在里面），宁可不显示也不要给一个点了就 404 的入口。
+   */
+  const [wikiHint, setWikiHint] = useState<{ configured: boolean; file?: string } | null>(null);
+  /**
    * 写路径（编辑/移动/删除/添加链接）唯一认的真实库。
    *
    * ★ 用 `||` 而非 `??`：`member` 可能来自 URL（`&member=` 空值解析成 `''`），
@@ -602,6 +634,8 @@ export function ModuleDrawer({
   const [moveOpen, setMoveOpen] = useState(false);
   /** 「删除文档」确认弹窗（2026-11-13）：比移动更不可逆，同样与「编辑文档」共用写门禁 */
   const [deleteOpen, setDeleteOpen] = useState(false);
+  /** 「回写 Wiki」确认弹窗（2026-12-07）：覆盖会丢弃 wiki 侧手写内容，必须先确认 */
+  const [wikiWritebackOpen, setWikiWritebackOpen] = useState(false);
   /** 「添加链接」待选模式：点按钮后等待用户在正文中选中片段，选中即自动弹面板（用户要求的新顺序） */
   const [linkArmed, setLinkArmed] = useState(false);
   /**
@@ -664,8 +698,11 @@ export function ModuleDrawer({
   const savedScrollRef = useRef<number | null>(null);
 
   /**
-   * 保存成功提示：3.5s 后自动消失。
+   * 保存成功提示：**2s** 后自动消失（2026-12-07 用户拍板，原 3.5s「太久了」）。
    * 原先各处只 setSavedNotice、从不清除 → 提示会一直挂在正文上方（用户反馈「显示时间太长了，并不会自动消失」）。
+   *
+   * 时长由常量统一给，便于将来按需调整；2s 的依据是「确认收到」而非「读完内容」——
+   * 这些回执都是短句（✓ 回写成功 / 文档已保存），用户只需要瞥一眼确认动作生效。
    */
   const showSavedNotice = useCallback((message: string): void => {
     window.clearTimeout(savedNoticeTimer.current);
@@ -673,7 +710,7 @@ export function ModuleDrawer({
     savedNoticeTimer.current = window.setTimeout(() => {
       setSavedNotice('');
       savedNoticeTimer.current = undefined;
-    }, 3500);
+    }, SAVED_NOTICE_MS);
   }, []);
 
   const clearSelectionWarning = useCallback((): void => {
@@ -682,13 +719,20 @@ export function ModuleDrawer({
     setSelectionWarning('');
   }, []);
 
+  /**
+   * 选区提示（"请先选中文字" / "已进入添加链接模式"）：**2s** 后消失。
+   *
+   * 与 `SAVED_NOTICE_MS` 对齐（2026-12-07 用户要求「选区告警也一起收短」，原 3s）。
+   * 不复用同一个常量而单列：两者语义不同（一个是动作成功回执、一个是操作引导），
+   * 将来若只调其中一类，共用常量会逼着人拆开；名字把「哪个更短」的理由也讲清楚。
+   */
   const showSelectionWarning = useCallback((message: string): void => {
     window.clearTimeout(selectionWarningTimer.current);
     setSelectionWarning(message);
     selectionWarningTimer.current = window.setTimeout(() => {
       setSelectionWarning('');
       selectionWarningTimer.current = undefined;
-    }, 3000);
+    }, SELECTION_WARNING_MS);
   }, []);
 
   // 页面移交的「一次性回执」（移动文档后本组件会重挂载，见 initialNotice 注释）
@@ -879,6 +923,7 @@ export function ModuleDrawer({
     setReaderLinkComposerOpen(false);
     setMoveOpen(false);
     setDeleteOpen(false);
+    setWikiWritebackOpen(false);
     if (controlledFullscreen === undefined) setInternalFullscreen(next);
     updateOutlineCollapsed(!next);
     onFullscreenChange?.(next);
@@ -902,6 +947,8 @@ export function ModuleDrawer({
          * 告诉过我们这篇在哪个库，丢掉它等于让用户先切库再重开文档。
          */
         if (res.scope && res.scope !== scope) setResolvedScope(res.scope);
+        // 回写判定随正文一起回来（后端按真实库算）；字段缺失 = 旧 daemon ⇒ 保持 null
+        setWikiHint(res.wiki ?? null);
         if (res.content) setContent(res.content);
         else {
           const details = [res.error, res.hint]
@@ -1360,7 +1407,7 @@ export function ModuleDrawer({
     document.body.style.overflow = 'hidden';
     const handler = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return;
-      if (editor.isOpen || readerLinkComposerOpen || moveOpen || deleteOpen) return;
+      if (editor.isOpen || readerLinkComposerOpen || moveOpen || deleteOpen || wikiWritebackOpen) return;
       // 浮层最先关（⋯ 菜单排在查找栏之前）：否则一次 Esc 会连抽屉一起收掉
       if (overflowOpen) { setOverflowOpen(false); return; }
       // 查找栏优先：Esc 只关查找栏，再按一次才退全屏 / 关抽屉（Q3：三个 Esc 语义不能撞车）
@@ -1375,7 +1422,7 @@ export function ModuleDrawer({
       document.body.style.overflow = prev;
       window.removeEventListener('keydown', handler);
     };
-  }, [clearSelectionWarning, closeFindBar, deleteOpen, editor.isOpen, findOpen, fullscreen, linkArmed, moveOpen, onClose, overflowOpen, readerLinkComposerOpen, updateFullscreen]);
+  }, [clearSelectionWarning, closeFindBar, deleteOpen, editor.isOpen, findOpen, fullscreen, linkArmed, moveOpen, onClose, overflowOpen, readerLinkComposerOpen, updateFullscreen, wikiWritebackOpen]);
 
   /** 「⋯」菜单：点面板外关闭（与 ScopeSelect 同款做法；ESC 由上面的统一链处理） */
   useEffect(() => {
@@ -1513,6 +1560,22 @@ export function ModuleDrawer({
    * 作用范围仅「添加链接 / 编辑文档」（宽工具条 + 窄屏「⋯」菜单两版节点）。
    */
   const docWriteDisabled = docActionsDisabled || scopeReadonly;
+  /**
+   * 「回写 Wiki」按钮的可见性与可用性（2026-12-07）。
+   *
+   * - **可见**：该文档所属真实库配了 wiki 回写（`wiki.configured`，后端按真实库算）。
+   *   未配置的库**根本不显示** —— 这不是权限问题，摆一个永远失败的按钮只会制造困惑。
+   * - **禁用**：只读库 / 有草稿 / 结果态（正文不是这篇）—— 与「编辑文档」同一套 `docWriteDisabled`，
+   *   另加 `editor.isOpen`（草稿未收口时 KB 正文不是用户眼前那份，回写会刷旧内容）。
+   */
+  const wikiWritebackAvailable = wikiHint?.configured === true;
+  const wikiWritebackDisabled = docWriteDisabled || editor.isOpen;
+  const wikiWritebackTitle = (): string => {
+    if (scopeReadonly) return SCOPE_READONLY_BLOCKED_HINT;
+    if (docActionsDisabled) return '当前显示的是检索结果，没有可回写的正文';
+    if (editor.isOpen) return '请先关闭编辑器再回写：编辑器里未保存的改动不会被写入 wiki';
+    return '用知识库正文覆盖 wiki 里对应的 .md 文件（会丢弃 wiki 侧的手写内容）';
+  };
 
   const body = (
     <div
@@ -1524,7 +1587,9 @@ export function ModuleDrawer({
         <>
       {/* 常驻状态说明（如「这是回收站快照」）：占文档流、不遮挡正文，也不随时间消失 */}
       {notice ? <div className="ki-drawer__notice" role="note">{notice}</div> : null}
-      {savedNotice && <div className="ki-drawer__copy-failed" role="status">{savedNotice}</div>}
+      {/* 回执与警告分色（2026-12-07）：`savedNotice` 是**成功**回执（文档已保存 / 回写 wiki 等），
+          套失败条的红色会让用户以为刚才那步报错了；其余三条仍是真错误，保持红色。 */}
+      {savedNotice && <div className="ki-drawer__copy-failed ki-drawer__copy-failed--ok" role="status">{savedNotice}</div>}
       {selectionWarning && <div className="ki-drawer__copy-failed" role="status">{selectionWarning}</div>}
       {anchorWarning && <div className="ki-drawer__copy-failed" role="status">{anchorWarning}。文档已打开，请重新选择位置。</div>}
       {copyFailed && (
@@ -1888,6 +1953,20 @@ export function ModuleDrawer({
                 onClick={openEditor}
               >编辑文档</button>
             )}
+            {/* 回写 Wiki（2026-12-07）：把这一篇的 KB 正文覆盖到 wiki 仓库的同名文件。
+                ★ 只在**该库配了 wiki 回写**时渲染（未配置的库不该看到永远失败的按钮）；
+                  与「编辑文档」共用写门禁，另加一条「编辑器开着时不许回写」——
+                  那时 KB 正文 ≠ 用户眼前那份，写出去等于把旧内容刷进 wiki。 */}
+            {wikiWritebackAvailable && group && content !== null && (
+              <button
+                className="ki-drawer__copy ki-drawer__copy--wiki"
+                type="button"
+                disabled={wikiWritebackDisabled}
+                aria-disabled={wikiWritebackDisabled}
+                title={wikiWritebackTitle()}
+                onClick={() => setWikiWritebackOpen(true)}
+              >回写 Wiki</button>
+            )}
             {/* 移动文档（REQ-20261112-002）：与「编辑文档」同一门禁 —— 都是改归属/改内容的写操作。
                 没有 onMoved 的调用方（如 AI 引用预览）不渲染入口：移动后没人负责跟进导航。 */}
             {editable && group && content !== null && onMoved && (
@@ -1976,6 +2055,19 @@ export function ModuleDrawer({
                       className="ki-drawer__overflow-item"
                       onClick={() => { setOverflowOpen(false); openEditor(); }}
                     >编辑文档</button>
+                  )}
+                  {/* 窄屏同款入口：与宽工具条是**同一批节点渲染两版**，条件必须完全一致
+                      （只改一处的表现是"窄屏根本点不到这个功能"） */}
+                  {wikiWritebackAvailable && group && content !== null && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={wikiWritebackDisabled}
+                      aria-disabled={wikiWritebackDisabled}
+                      className="ki-drawer__overflow-item"
+                      title={wikiWritebackTitle()}
+                      onClick={() => { setOverflowOpen(false); setWikiWritebackOpen(true); }}
+                    >回写 Wiki</button>
                   )}
                   {editable && group && content !== null && onMoved && (
                     <button
@@ -2113,6 +2205,21 @@ export function ModuleDrawer({
           relation={module}
           onClose={() => setMoveOpen(false)}
           onMoved={onMoved}
+        />
+      )}
+      {/* 回写 Wiki（2026-12-07）：回执由本组件给（不重挂载，正文不变），
+          文案点明写到哪 —— "成功"而不说落点的回执，用户没法自己核对。 */}
+      {wikiWritebackOpen && group && content !== null && (
+        <WikiWritebackDialog
+          scope={docScope}
+          group={group}
+          relation={module}
+          onClose={() => setWikiWritebackOpen(false)}
+          /* 文案只说结果（用户要求）：完整落点已在确认弹窗里给出，
+             回执再贴一遍长路径既啰嗦、又会把提示条撑到两行。
+             `✓` 前缀与全站成功态一致（GroupPathSelect / TasksPage / ImportPage 同款）——
+             淡绿底在白底上不抢眼，靠符号把语义从配色里解耦出来。 */
+          onWritten={() => { showSavedNotice('✓ 回写成功'); }}
         />
       )}
       {/* 删除文档（2026-11-13）：成功与否都由页面接手 —— 删除成功会连这篇一起从列表消失，

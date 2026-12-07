@@ -105,6 +105,10 @@ const RULES: Rule[] = [
   // 文档删除（2026-11-13）：写操作，与写入/移动同级。预检也走同一路由（body.dryRun），
   // 因为它读的是「这篇文档的当前状态」，与 `knowledge.read` 的语义不同（且调用方一定有写权限）。
   exact('POST', '/doc/delete', 'permission', 'knowledge.write'),
+  // 回写 Wiki（2026-12-07）：预检只读（不写盘），执行是覆盖写 → knowledge.write。
+  // ⚠ 两条都要登记：未登记的路由默认 404，漏一条的表现是「按钮永远弹不出预检」。
+  exact('GET', '/doc/wiki-writeback', 'permission', 'knowledge.read'),
+  exact('POST', '/doc/wiki-writeback', 'permission', 'knowledge.write'),
   // 图集（REQ-20261120-003 S-06）：分片上传与卸载都属写入；scope 判定在 handler 内按 body/query 做
   exact('POST', '/atlas/package', 'permission', 'knowledge.write'),
   exact('DELETE', '/atlas/package', 'permission', 'knowledge.write'),

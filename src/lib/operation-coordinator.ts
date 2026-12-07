@@ -54,6 +54,8 @@ const READ_OPERATIONS = new Set<string>([
   'doc-list-api',
   'doc-get-api',
   'doc-edit-read',
+  // 回写 Wiki 的预检（2026-12-07）：只算路径 + 比一次文件内容，不写任何东西 ⇒ read 通道
+  'doc-wiki-writeback-read',
   'asset-read-api',
   // 图集只读端点（REQ-20261120-003）：只 stat/读 .atlas/ 下的文件，不打开引擎，
   // 导入期间也应能打开页面看图集。
