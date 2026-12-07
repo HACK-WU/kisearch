@@ -73,7 +73,7 @@ describe('请求参数：since 常带、change 只在伪分类下发', () => {
 
   it('change 只在伪分类视角下发（否则 wiki 列表会被时间窗收窄）', () => {
     assert.match(lifecycle, /const timeScoped = isTimeFilter\(filter\)/);
-    assert.match(lifecycle, /\.\.\.\(timeScoped \? \{ change: filter \} : \{\}\)/);
+    assert.match(lifecycle, /\.\.\.\(timeScoped\s*\n?\s*\? \{ change: filter \}/);
   });
 
   it('load 的依赖包含 filter 与 since（否则切 tab 不重取）', () => {
@@ -120,10 +120,71 @@ describe('tab 条：已移除「全部」，默认停在「新增」', () => {
   });
 });
 
-describe('过滤归属：服务端过滤后不再前端二次筛', () => {
-  it('伪分类视角直接取 docs，不再 filter(lifecycle)', () => {
-    assert.match(lifecycle, /filter === 'all' \|\| isTimeFilter\(filter\)/);
-    assert.match(lifecycle, /\? docs\s*\n\s*: docs\.filter\(\(d\) => d\.lifecycle === filter\)/);
+describe('过滤归属：真分类也走服务端，前端不再二次筛', () => {
+  it('伪分类与主路径都直接取 docs，不做二次筛', () => {
+    assert.match(lifecycle, /const list = lifecycleUnsupported/);
+    assert.ok(
+      !/\? docs\s*\n\s*: docs\.filter\(\(d\) => d\.lifecycle === filter\)/.test(lifecycle),
+      '主路径不得再在前端 filter：服务端只回前 200 条，会把没加载到的分类筛成 0',
+    );
+  });
+
+  it('真分类下下发 `lifecycle` 参数，伪分类下下发 `change`（两者互斥）', () => {
+    // 缺陷现场（2026-12-07 真机）：库里事件 7 篇、时间戳比大量 wiki 旧，
+    // 带 since 时服务端按时间倒序切片，事件全被挤出前 200 条 → tab 写 7、列表 0 条。
+    assert.match(lifecycle, /listGovernanceDocs\(scope, \{/);
+    assert.match(lifecycle, /\.\.\.\(timeScoped\s*\n?\s*\? \{ change: filter \}/);
+    assert.match(lifecycle, /filter === 'all' \? \{\} : \{ lifecycle: filter \}/);
+    assert.ok(
+      !/\{ lifecycle: filter as /.test(lifecycle),
+      '`all` 是内部状态，不能强转后下发给服务端',
+    );
+  });
+
+  it('前端接口声明并拼进 query', () => {
+    assert.match(api, /lifecycle\?: 'wiki' \| 'temp' \| 'event'/);
+    assert.match(api, /params\.set\('lifecycle', opts\.lifecycle\)/);
+  });
+
+  /*
+   * 旧 daemon 防护（2026-12-07 审查发现的自引入缺陷）。
+   *
+   * 第一版修复只删掉了前端筛选、没管旧后端：而旧后端不认识 `lifecycle` 会静默忽略，
+   * 返回**整库**列表 —— 于是点「事件」会列出全库所有文档（类别都不对）。
+   * 这比修复前「筛出 0 条」更糟。现在必须有 `lifecycleUnsupported` 兜底分支。
+   */
+  it('旧后端不认识 lifecycle → 退回前端筛，不得把整库当成事件列表', () => {
+    assert.match(lifecycle, /const \[lifecycleUnsupported, setLifecycleUnsupported\] = useState\(false\)/);
+    assert.match(lifecycle, /setLifecycleUnsupported\(backendNoLifecycle\)/);
+    // 兜底分支必须真的按分类筛（且只在旧后端 + 真分类时才走）
+    assert.match(
+      lifecycle,
+      /lifecycleUnsupported && filter !== 'all' && !isTimeFilter\(filter\)\s*\n\s*\? docs\.filter\(\(d\) => d\.lifecycle === filter\)/,
+      '旧后端下必须前端兜底筛，否则会把整库文档列在「事件」tab 下',
+    );
+    // sortByRemain 之后仍要能重新触发（依赖数组不能漏 lifecycleUnsupported）
+    assert.match(lifecycle, /\}, \[docs, filter, sortByRemain, lifecycleUnsupported\]\)/);
+  });
+
+  it('截断提示不再说「未加载的部分不参与筛选」（分类已由服务端筛完）', () => {
+    // 旧文案会让人以为 tab 上的分类判定不可信；实际只有"只渲染前 N 篇"这一层限制
+    assert.ok(
+      !lifecycle.includes('未加载的部分不参与下面的筛选与搜索'),
+      '分类筛选已下沉到服务端，旧文案与事实不符',
+    );
+    assert.match(lifecycle, /分类计数按整库统计，不受此限制/);
+  });
+
+  it('底部说明块截断分支用 docs.length，不能混用整库口径的 counts.all', () => {
+    // total 自本次起是「当前分类」口径，counts.all 是整库口径；
+    // 混用会写出「已加载 247 篇（共 300 篇）」甚至 247 > 300 的矛盾
+    const notice = lifecycle.slice(lifecycle.indexOf('<div className="gov-notice">'));
+    const truncatedBranch = notice.slice(0, notice.indexOf(') : ('));
+    assert.match(truncatedBranch, /本视角已加载 <strong>\{docs\.length\}<\/strong> 篇（共 \{total\} 篇）/);
+    assert.ok(
+      !/已加载 <strong>\{counts\.all\}<\/strong> 篇（共 \{total\} 篇）/.test(notice),
+      '不得把整库口径 counts.all 与分类口径 total 拼在同一句里',
+    );
   });
 
   it('计数优先用服务端全量值，缺失才回退按已加载统计', () => {

@@ -299,12 +299,20 @@ function sortItemsByDocTime(items: Record<string, unknown>[], change?: ChangeKin
  * ═══ 三个数字的口径（REQ-20261204-002 之后**不再**是同一集合）═══
  * 早期只有 group / 关键字两个条件时 `lifecycleCounts` 与 `total` 同集合；
  * 加上 `since` / `change` 后必须区分三种：
- *   · `total`            = **过滤后**（group + 关键字 + 时间窗 + 新增/变更）
- *   · `lifecycleCounts`  = group + 关键字，**不受时间窗影响**
+ *   · `total`            = **过滤后**（group + 关键字 + 时间窗 + 新增/变更 + 分类）
+ *   · `lifecycleCounts`  = group + 关键字，**不受时间窗 / 分类影响**
  *   · `changeCounts`     = group + 关键字 + 时间窗，但**不受 change 影响**（它正是两个 tab 的计数）
  * 分开的理由：`wiki/临时/事件` 三个 tab 是「新增/变更」的**替代视角**，它们描述整库，
  * 若也随时间窗收窄，用户点过去会落到一个和标签数字对不上的列表（显示 wiki 3、进去 1161）。
  * 反过来 `changeCounts` 若不受时间窗影响，切 1h→7d 时数字不动，用户会以为筛选没生效。
+ *
+ * ═══ `lifecycle` 过滤为什么必须在这里而不是前端 ═══
+ * 分类页固定 `limit: 200`，前端只在取回的那 200 条里按 `lifecycle` 筛。而带 `since`
+ * 时服务端会**按时间倒序排**再切片（`sortItemsByDocTime`），于是一个 1170 篇的库里
+ * 「事件 7 篇」若时间戳比大量 wiki 更旧（或老数据没有时间戳而被排到末尾），
+ * 它们**全部落在第 200 条之后** → 前端筛出 0 条、tab 却显示 7（2026-12-07 真机报障）。
+ * 计数一直是整库口径（`lifecycleCounts` 不受 limit 影响），列表若仍只看前 200 条，
+ * 两者永远没有一致性保证。故筛分类必须像 `change` 一样在服务端、在切片之前做。
  */
 function buildDocsPayload(
   scope: string,
@@ -312,6 +320,8 @@ function buildDocsPayload(
   keyword: string,
   now: number,
   timeFilter?: { since?: { key: SinceKey; fromMs: number }; change?: ChangeKind },
+  /** 只看某个生命周期分类（wiki / temp / event）；缺省 = 全部分类 */
+  lifecycleFilter?: 'wiki' | 'temp' | 'event',
 ): {
   total: number;
   items: Record<string, unknown>[];
@@ -418,6 +428,11 @@ function buildDocsPayload(
       }
       // 列表过滤只在真的选了「新增/变更」时生效（`change` 缺省 = 不过滤，只出计数）
       if (change && !matchChange(filterable, change, since)) continue;
+      /*
+       * 分类过滤：同样**只影响列表**，不影响 `lifecycleCounts`（那是整库口径，tab 上的数字）。
+       * 放在 `lifecycleCounts` 累加之后 —— 移上去会让被选中的分类数字变成"当前页有几篇"。
+       */
+      if (lifecycleFilter && lifecycle.kind !== lifecycleFilter) continue;
 
       items.push({
         /**
@@ -2039,6 +2054,26 @@ export async function handleGovernanceRoutes(
         // 只给 change 不给 since 是合法用法（按全部时间筛选新增/变更），不强制成对
         timeFilter = { ...(timeFilter ?? {}), change: changeRaw };
       }
+      /*
+       * 分类过滤（2026-12-07）：分类页点 wiki/临时/事件 tab 时下发。
+       *
+       * ★ 必须在服务端做：前端只在取回的 200 条里筛，而带 `since` 时服务端按时间倒序
+       *   再切片 —— 时间戳较旧的事件文档会被挤出前 200 条，造成「tab 显示事件 7、
+       *   列表 0 条」（真机报障根因）。详见 `buildDocsPayload` 头注释。
+       * ★ 与 `change` 互斥使用（前端两个 tab 组各自下发其一），同时给也只按 AND 生效。
+       * ★ 非法值 400 而非静默忽略：忽略会让用户以为点的是事件、看到的却是整库。
+       */
+      const lifecycleRaw = (str(q.get('lifecycle')) ?? '').trim();
+      let lifecycleFilter: 'wiki' | 'temp' | 'event' | undefined;
+      if (lifecycleRaw) {
+        if (lifecycleRaw !== 'wiki' && lifecycleRaw !== 'temp' && lifecycleRaw !== 'event') {
+          throw new GovernanceError(
+            'INVALID_LIFECYCLE',
+            `lifecycle 仅支持 wiki | temp | event，收到 "${lifecycleRaw}"`,
+          );
+        }
+        lifecycleFilter = lifecycleRaw;
+      }
 
       /**
        * 视图分支：逐成员读 → 合并 → 条目带 `scope`。
@@ -2065,7 +2100,7 @@ export async function handleGovernanceRoutes(
         let docsMaxUpdatedAt = 0;
         for (const member of targets.members) {
           try {
-            const payload = buildDocsPayload(member, groupFilter, keyword, now, timeFilter);
+            const payload = buildDocsPayload(member, groupFilter, keyword, now, timeFilter, lifecycleFilter);
             buckets.push({ scope: member, total: payload.total });
             /*
              * 每库各取 `limit` 条后直接拼接，**不再按总条数二次截断**。
@@ -2121,7 +2156,7 @@ export async function handleGovernanceRoutes(
         });
       }
 
-      const payload = buildDocsPayload(targets.members[0], groupFilter, keyword, now, timeFilter);
+      const payload = buildDocsPayload(targets.members[0], groupFilter, keyword, now, timeFilter, lifecycleFilter);
       return sendJson(res, 200, {
         ok: true,
         scope: targets.requested,

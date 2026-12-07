@@ -173,6 +173,16 @@ export function LifecyclePage(): JSX.Element {
    */
   const [timeUnsupported, setTimeUnsupported] = useState(false);
   /**
+   * 后端是否支持服务端的分类过滤（`lifecycle` 参数，2026-12-07）。
+   *
+   * 旧 daemon 不认识该参数会静默忽略、返回整库列表 —— 此时前端必须退回二次筛，
+   * 否则点「事件」会列出全库所有文档（类别都不对，比空表更误导）。
+   * 判据与 `timeUnsupported` 同源（响应缺 `changeCounts` 即旧后端），但不合并成
+   * 同一个 state：一个是「时间档位能不能用」，一个是「列表要不要前端兜底筛」，
+   * 将来任一能力单独变化时不该牵连另一个。
+   */
+  const [lifecycleUnsupported, setLifecycleUnsupported] = useState(false);
+  /**
    * 全库「最近新增 / 最近变更」时间戳（2026-12-07）：服务端下发的**不受时间窗约束**的值，
    * 用来算两个 tab 上要不要挂"有新东西"的点。
    *
@@ -239,10 +249,23 @@ export function LifecyclePage(): JSX.Element {
        *   错判成「没有」——一个 300 篇的库里最近 24h 的 5 篇可能压根没被取回。
        */
       const timeScoped = isTimeFilter(filter);
+      /*
+       * 真分类（wiki / 临时 / 事件）在**服务端**筛（2026-12-07）。
+       *
+       * 原先前端在已加载的 200 条里 `docs.filter(d => d.lifecycle === filter)`，
+       * 而带 `since` 时服务端按时间倒序再切片 —— 时间戳较旧的事件文档被挤出前 200 条，
+       * 于是 tab 上「事件 7」、列表却「没有匹配的文档」（真机报障）。
+       * 计数是整库口径，列表若只看前 200 条，两者永远没有一致性保证。
+       *
+       * ★ `'all'` 是内部「不过滤」状态（界面已无「全部」tab），不能当下发值传给服务端。
+       * ★ 与伪分类互斥：两组 tab 各下发其一的过滤参数，不同时给。
+       */
       const list = await listGovernanceDocs(scope, {
         ...(group ? { group } : {}), ...(keyword ? { q: keyword } : {}), limit: 200,
         since,
-        ...(timeScoped ? { change: filter } : {}),
+        ...(timeScoped
+          ? { change: filter }
+          : filter === 'all' ? {} : { lifecycle: filter }),
       });
       const view = isGovernanceView(list);
       /*
@@ -257,6 +280,16 @@ export function LifecyclePage(): JSX.Element {
        */
       const backendNoTime = !list.changeCounts;
       setTimeUnsupported(backendNoTime);
+      /*
+       * 旧 daemon **也不认识 `lifecycle`**（2026-12-07 引入该参数时的新闸门）：
+       * 它会当没传、返回整库列表。此时若前端也不再二次筛，点「事件」会看到全库所有文档
+       * —— 比原来「筛出 0 条」更糟（至少那个是诚实的空表）。
+       *
+       * 判据沿用同一套能力探测思路：新版响应必带 `changeCounts`（`since` 总是下发），
+       * 缺它即旧后端。旧后端下退回**前端筛**（只能筛前 200 条，会不准，但不至于错到类别之外）。
+       */
+      const backendNoLifecycle = backendNoTime;
+      setLifecycleUnsupported(backendNoLifecycle);
       if (backendNoTime && timeScoped) {
         /*
          * 旧 daemon：伪分类视角自动**回落 wiki**（2026-12-07 用户拍板），不再一进页面就红字报错。
@@ -382,20 +415,28 @@ export function LifecyclePage(): JSX.Element {
 
   const visible = useMemo(() => {
     /*
-     * 伪分类视角下 `docs` **已经是**服务端过滤后的结果，不再前端筛一遍
-     * （否则会把"服务端漏给"的部分过滤成 0，且两次过滤的边界条件容易不一致）。
-     * 真分类仍在前端筛：服务端一次给全 200 条，切换 wiki/临时/事件 不必重新请求。
+     * `docs` **已经是**服务端按当前视角过滤后的结果，不再前端筛一遍（2026-12-07）。
+     *
+     * 旧实现在这里对真分类再做 `docs.filter(d => d.lifecycle === filter)`：那时服务端
+     * 返回的是整库前 200 条，前端筛。问题是带 `since` 时服务端会按时间倒序再切片，
+     * 事件这类少量且时间戳较旧的文档会被挤出前 200 条 —— tab 写「事件 7」、列表 0 条。
+     * 现在真分类也由服务端筛（`lifecycle` 参数，在切片之前），列表与计数同源，
+     * 这里再筛一遍只会引入第二套边界口径（筛选条件两处各写一份必然漂移）。
+     *
+     * ★ 唯一例外：**旧 daemon 不认识 `lifecycle`**（`lifecycleUnsupported`）时它返回整库
+     *   列表，这里必须退回前端筛兜底 —— 虽然只能筛前 200 条（结果可能偏少），
+     *   但总好过把整库文档都列在「事件」tab 下（类别都不对）。
      */
-    const list = filter === 'all' || isTimeFilter(filter)
-      ? docs
-      : docs.filter((d) => d.lifecycle === filter);
+    const list = lifecycleUnsupported && filter !== 'all' && !isTimeFilter(filter)
+      ? docs.filter((d) => d.lifecycle === filter)
+      : docs;
     if (!sortByRemain) return list;
     return [...list].sort((a, b) => {
       const av = a.remainDays ?? Number.POSITIVE_INFINITY;
       const bv = b.remainDays ?? Number.POSITIVE_INFINITY;
       return av - bv;
     });
-  }, [docs, filter, sortByRemain]);
+  }, [docs, filter, sortByRemain, lifecycleUnsupported]);
 
   /**
    * 伪分类计数：优先用服务端全量值（不受 200 条截断影响）。
@@ -696,7 +737,13 @@ export function LifecyclePage(): JSX.Element {
         <p className="gov-hint">
           {isView ? '视图合并后仅加载前 ' : '列表仅加载前 '}
           <strong>{docs.length}</strong> 篇（共 {total} 篇）——
-          未加载的部分不参与下面的筛选与搜索，请先用搜索词缩小范围再判断分类。
+          {/*
+            分类筛选已在**服务端**完成（`lifecycle` 参数，2026-12-07），所以 tab 上的数字
+            与这里的列表是同一批数据，不再存在"未加载的部分被漏筛"的问题。
+            仍会受截断影响的只剩搜索：本页 `q` 也由服务端处理，`total` 已是搜索后的全量，
+            故提示改为只陈述"只渲染了前 N 篇"，不再让用户以为分类判定不可信。
+          */}
+          分页与下方表格只渲染前 {docs.length} 篇，翻页可看其余；分类计数按整库统计，不受此限制。
         </p>
       ) : null}
       {showReadOnlyHint ? (
@@ -1000,11 +1047,14 @@ export function LifecyclePage(): JSX.Element {
         <strong>事件</strong> 由事件阶段决定去留。缺省是 wiki —— 判错两个方向代价不对称：
         临时标成 wiki 只是脏一点，wiki 标成临时会把有用知识删掉。
         {/* 计数口径随截断切换：否则页面写「共 200 篇」而侧栏 badge 写 350，用户只会觉得数字在飘。
-            指引文案不在这里重复 —— 上方截断提示条已经说过怎么缩小范围。 */}
+            指引文案不在这里重复 —— 上方截断提示条已经说过怎么缩小范围。
+            ★ 截断分支必须用 `docs.length` 而不是 `counts.all`：`total` 自 2026-12-07 起是
+              **当前分类**口径（`lifecycle` 由服务端筛），而 `counts.all` 是整库口径 ——
+              混用会写出「已加载 247 篇（共 300 篇）」这种前后矛盾（247 > 300 也会出现）。 */}
         {truncated ? (
-          <>{isView ? `当前视图（${viewInfo.members.length} 个库）` : '当前 scope'}已加载 <strong>{counts.all}</strong> 篇（共 {total} 篇）</>
+          <>{isView ? `当前视图（${viewInfo.members.length} 个库）` : '当前 scope'}本视角已加载 <strong>{docs.length}</strong> 篇（共 {total} 篇）</>
         ) : (
-          <>{isView ? `当前视图（${viewInfo.members.length} 个库）` : '当前 scope'}共 <strong>{counts.all}</strong> 篇</>
+          <>{isView ? `当前视图（${viewInfo.members.length} 个库）` : `当前 scope`}共 <strong>{counts.all}</strong> 篇</>
         )}
         （临时 {counts.temp} / 事件 {counts.event} / wiki {counts.wiki}）。
       </div>

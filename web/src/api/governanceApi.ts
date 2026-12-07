@@ -775,6 +775,13 @@ export function listGovernanceDocs(
     since?: '1h' | '6h' | '24h' | '7d';
     /** 只看新增 / 只看变更；可与 since 组合，也可单独使用 */
     change?: 'new' | 'updated';
+    /**
+     * 只看某个生命周期分类（2026-12-07）。
+     *
+     * 由服务端在切片前筛：分类页固定 `limit: 200`，前端在已加载的部分里筛会把
+     * 「没加载到的」错判成「没有」—— 实测事件篇数少且时间戳较旧时全部落在 200 条之外。
+     */
+    lifecycle?: 'wiki' | 'temp' | 'event';
   } = {},
 ): Promise<GovernanceDocsResponse> {
   const params = new URLSearchParams({ scope });
@@ -784,6 +791,7 @@ export function listGovernanceDocs(
   if (opts.offset) params.set('offset', String(opts.offset));
   if (opts.since) params.set('since', opts.since);
   if (opts.change) params.set('change', opts.change);
+  if (opts.lifecycle) params.set('lifecycle', opts.lifecycle);
   return req(`/api/governance/docs?${params.toString()}`);
 }
 

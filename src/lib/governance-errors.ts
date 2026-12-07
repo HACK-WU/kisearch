@@ -35,6 +35,13 @@ export const GOVERNANCE_CODE_NUMBERS = {
   INVALID_SINCE: 1012,
   /** 分类页文档列表的「新增/变更」参数非法：只认 new / updated，其余一律 400 */
   INVALID_CHANGE: 1013,
+  /**
+   * 分类页文档列表的「分类」参数非法：只认 wiki / temp / event，其余一律 400。
+   *
+   * 与 `INVALID_CHANGE` 同为「不静默降级」：把非法值当"不过滤"会让用户以为点的是事件
+   * 却看到整库列表，比直接报错更难察觉。
+   */
+  INVALID_LIFECYCLE: 1014,
 
   // ── S-02 事件（1100-1199）──
   EVENT_NOT_FOUND: 1101,
