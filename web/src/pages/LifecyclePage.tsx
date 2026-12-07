@@ -29,8 +29,22 @@ import {
  * 站点规则：涉及前端开发不要重复造轮子，抽象成公共组件/公共模块复用。
  */
 import {
-  SINCE_OPTIONS, sinceLabel, docChangeKind, docLatestTime, type SinceKey,
+  SINCE_OPTIONS, sinceLabel, docChangeKind, type SinceKey,
 } from '@/lib/browseFilters';
+/*
+ * 绝对日期时间格式复用数据源页那一份（`YYYY-MM-DD HH:mm`）。
+ * 不在本页另写一份：站内规则是"涉及前端开发不要重复造轮子"，
+ * 而且这一列已经去掉了相对时间（"3 天前"答不了"具体哪一刻变的"）。
+ */
+import { formatDateTime } from '@/lib/datasourceSchedule';
+/*
+ * 分类红点的已读水位（2026-12-07）：与侧栏共用同一份判据与存储键。
+ * 本页负责「写水位 + 广播」，侧栏负责「读水位 + 亮红点」。
+ */
+import {
+  ensureDocsFloor, isDocsKindUnread, markDocsKindSeen, notifyDocsReadChanged,
+  readDocsFloor, readDocsSeenNew, readDocsSeenUpdated,
+} from '@/lib/docsNotice';
 
 /**
  * 筛选视角（REQ-20261204-002）。
@@ -112,8 +126,17 @@ export function LifecyclePage(): JSX.Element {
   const scope = useScopeValue();
   const [group] = useState('');
   const [keyword, setKeyword] = useState('');
-  // 默认停在 wiki：界面已无「全部」tab，若初值仍是 'all' 会出现"三个 tab 都没有选中"的空态
-  const [filter, setFilter] = useState<Filter>('wiki');
+  /**
+   * 默认停在「新增」—— tab 条的**第一个**（2026-12-07 用户要求）。
+   *
+   * 进页面第一眼要回答的是"最近新增了什么"，而不是一张把全库摊平的 wiki 列表。
+   * 选中伪分类会连带三件事：列表按 `since` + `change=new` 在服务端过滤、表头「最后活跃」
+   * 变「变更时间」、工具条的「按剩余天数排序」换成时间档位 —— 这些是「新增」这个视角
+   * 本来的形态，不是副作用。
+   *
+   * ★ 不可退回 `'all'`：界面已无「全部」tab，`'all'` 会让六个 tab 全都不选中（空态）。
+   */
+  const [filter, setFilter] = useState<Filter>('new');
   /**
    * 时间窗档位（仅伪分类生效）。**默认 24 小时**（用户拍板）。
    * 切回 wiki/临时/事件 时不清空：用户调过的档位是有意选择，来回切 tab 不该重置。
@@ -149,6 +172,16 @@ export function LifecyclePage(): JSX.Element {
    * 用于**禁用**时间档位按钮：不支持时让用户反复点档位、每次都弹同一句报错，是更糟的体验。
    */
   const [timeUnsupported, setTimeUnsupported] = useState(false);
+  /**
+   * 全库「最近新增 / 最近变更」时间戳（2026-12-07）：服务端下发的**不受时间窗约束**的值，
+   * 用来算两个 tab 上要不要挂"有新东西"的点。
+   *
+   * ★ 不能用 `changeCounts` 判：那是窗口内的计数，用户把档位调到 1h 看到 0
+   *   就会以为"没有新的"，而实际上只是窗口太窄。
+   */
+  const [docsTime, setDocsTime] = useState<{ maxCreatedAt: number; maxUpdatedAt: number }>({ maxCreatedAt: 0, maxUpdatedAt: 0 });
+  /** 两个 tab 各自的未读态（侧栏红点与它们共用 `hasDocsNotice` 同一套判据） */
+  const [tabUnread, setTabUnread] = useState<{ new: boolean; updated: boolean }>({ new: false, updated: false });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_DEFAULT);
@@ -219,20 +252,36 @@ export function LifecyclePage(): JSX.Element {
        * ★ 现在 `since` 总是下发，所以「响应缺 `changeCounts`」= 后端不认识时间参数，
        *   一律认定不支持（用于禁用时间档位按钮）。
        * ★ 但只有**伪分类视角**下这个不支持会造成错误结果：那时列表本该只含窗口内文档，
-       *   旧后端会给全库列表 —— 必须清空 + 报错。wiki/临时/事件 视角本来就是全库，
-       *   不受影响，不打扰用户。
+       *   旧后端会给全库列表 —— 必须回落 wiki（见下方分支）。wiki/临时/事件 视角本来就是
+       *   全库，不受影响，不打扰用户。
        */
       const backendNoTime = !list.changeCounts;
       setTimeUnsupported(backendNoTime);
       if (backendNoTime && timeScoped) {
-        setDocs([]);
-        setTotal(0);
+        /*
+         * 旧 daemon：伪分类视角自动**回落 wiki**（2026-12-07 用户拍板），不再一进页面就红字报错。
+         *
+         * 为什么必须回落而不是留在伪分类：默认 tab 现在就是「新增」，闸门若不回落，
+         * 每次进分类页（以及刷新、切 scope）都是一张空表 + 一条红色错误 —— 兼容问题
+         * 变成默认体验，比功能少一点严重得多。
+         *
+         * ★ 提示**不走 `message`**：`setFilter('wiki')` 会立刻触发下一次 load，而 load 开头
+         *   就 `setMessage(null)` —— 提示会自己把自已擦掉。改用派生状态（`timeUnsupported`）
+         *   在结果区常驻渲染一句说明，刷新、切 scope 后依旧在，且不会随操作消失。
+         *
+         * 不会成环：`setFilter('wiki')` 触发下一次 load，那时 `timeScoped` 为 false，
+         * 闸门不再命中（依赖是 [scope, group, keyword, filter, since]，没有别的东西再改 filter）。
+         */
         setChangeCounts(null);
         setUndatedExcluded(0);
-        setMessage({
-          tone: 'err',
-          text: '当前后端版本不支持按时间筛选文档（缺少 changeCounts）；请升级 ki 后重试，或改用浏览页的「时间」条件。',
-        });
+        /*
+         * 顺手把这次响应直接当 wiki 列表用：旧后端忽略了 `since`/`change`，返回的
+         * **就是**全库列表（与 wiki 视角同一份数据）。先填上再重取，避免回落瞬间
+         * 闪一帧空表；随后的重取只会把同一份数据再确认一次。
+         */
+        setDocs(list.items);
+        setTotal(list.total);
+        setFilter('wiki');
       } else {
         setDocs(list.items);
         setTotal(list.total);
@@ -245,6 +294,14 @@ export function LifecyclePage(): JSX.Element {
         setUndatedExcluded(list.undatedExcluded ?? 0);
       }
       setLifecycleCounts(list.lifecycleCounts ?? null);
+      /*
+       * 两个全库时间戳（侧栏红点 / tab 提示的判据）。**无条件下发**，
+       * 所以这里不判 whether 视角；旧 daemon 没有该字段时归 0（按"无动态"处理）。
+       */
+      setDocsTime({
+        maxCreatedAt: typeof list.docsMaxCreatedAt === 'number' ? list.docsMaxCreatedAt : 0,
+        maxUpdatedAt: typeof list.docsMaxUpdatedAt === 'number' ? list.docsMaxUpdatedAt : 0,
+      });
       /*
        * 视图下不拉事件类型：它只服务「改分类时绑定事件」的弹窗，而视图下编辑入口已禁用；
        * 且 `listTypes` 对不存在的库返回**内置类型**，容易被误认为真实配置。
@@ -269,6 +326,46 @@ export function LifecyclePage(): JSX.Element {
   }, [scope, group, keyword, filter, since]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /**
+   * 「新增 / 变更」两个 tab 的未读提示（2026-12-07）。
+   *
+   * 三件事按顺序做，顺序不能换：
+   *   ① `ensureDocsFloor` 确立首访基线（否则全新浏览器把整库历史算成未读）；
+   *   ② 算两个 tab 的未读态（判据与侧栏红点共用 `hasDocsNotice` 的底层函数）；
+   *   ③ 用户**当前正看着哪一类**就把它标为已读 —— 看到即灭（用户 2026-12-07 拍板）。
+   *
+   * ★ 只清当前 tab 那一路：默认落在「新增」时不该顺手把「变更」的未读一起清掉，
+   *   否则用户永远不知道自己错过了几篇变更。
+   * ★ 依赖 `filter` 是必须的：切到「变更」时要立刻把它清掉。
+   * ★ `docsTime` 全 0（旧 daemon）时 `ensureDocsFloor` 不建基线、两个 tab 都不亮。
+   */
+  useEffect(() => {
+    if (docsTime.maxCreatedAt <= 0 && docsTime.maxUpdatedAt <= 0) {
+      setTabUnread({ new: false, updated: false });
+      return;
+    }
+    ensureDocsFloor(scope, { new: docsTime.maxCreatedAt, updated: docsTime.maxUpdatedAt });
+    const floor = readDocsFloor(scope);
+    const unread = {
+      new: isDocsKindUnread(docsTime.maxCreatedAt, floor.new, readDocsSeenNew(scope)),
+      updated: isDocsKindUnread(docsTime.maxUpdatedAt, floor.updated, readDocsSeenUpdated(scope)),
+    };
+    setTabUnread(unread);
+    /*
+     * 看到即灭：仅当**当前停留的视角**就是那一类才推水位。
+     * 推完广播，侧栏立即重算（不靠 30s 轮询），红点在该灭的时候实时熄灭。
+     */
+    if (filter === 'new' && unread.new) {
+      markDocsKindSeen(scope, 'new', { maxCreatedAt: docsTime.maxCreatedAt });
+      notifyDocsReadChanged(scope);
+      setTabUnread((prev) => ({ ...prev, new: false }));
+    } else if (filter === 'updated' && unread.updated) {
+      markDocsKindSeen(scope, 'updated', { maxUpdatedAt: docsTime.maxUpdatedAt });
+      notifyDocsReadChanged(scope);
+      setTabUnread((prev) => ({ ...prev, updated: false }));
+    }
+  }, [scope, filter, docsTime.maxCreatedAt, docsTime.maxUpdatedAt]);
 
   /**
    * 分档计数：**优先用服务端全量统计**。
@@ -458,7 +555,7 @@ export function LifecyclePage(): JSX.Element {
             {/*
               ★ 数字只在**伪分类视角**下渲染，不显示「—」。
               非伪分类视角服务端不返回 `changeCounts`（不为此让每次列表请求都多扫一遍全库），
-              此时若占位成破折号，用户首屏（默认停在「全部」）看到的就是「新增 — 变更 —」，
+              此时若占位成破折号，用户切到 wiki/临时/事件 后看到的就是「新增 — 变更 —」，
               第一反应会是"这功能坏了"。没有数字就不显示数字，比显示占位符诚实。
             */}
             {([
@@ -469,12 +566,32 @@ export function LifecyclePage(): JSX.Element {
                 key={key}
                 type="button"
                 aria-pressed={filter === key}
-                title={key === 'new' ? '最近创建的文档' : '最近修改过正文的文档（不含刚创建未再改的）'}
+                /* 后端不支持时间参数时禁用：这两个 tab 现在**是默认视角**，可点却点不动
+                   （点了会被兼容闸门弹回 wiki）比直接禁用更让人困惑。 */
+                disabled={timeUnsupported}
+                title={timeUnsupported
+                  ? '当前后端版本不支持按时间筛选文档，升级 ki 后可用'
+                  : tabUnread[key]
+                    ? `有未看过的${label}文档，点开查看`
+                    : key === 'new' ? '最近创建的文档' : '最近修改过正文的文档（不含刚创建未再改的）'}
                 onClick={() => {
                   if (filter !== key) { setFilter(key); setSelected(new Set()); }
                   setPage(1);
                 }}
               >
+                {/*
+                  未读标识（2026-12-07）：与侧栏「分类」红点同源，同一套水位。
+                  ★ 用**独立的点**而不是给文字染色：数字本身已经承担"有多少篇"，
+                    染色会让用户以为数字在报警；点的语义只有"你没看过这一类"。
+                  ★ `aria-label` 必须带上"未读"：圆点是纯视觉，读屏用户只能靠这里知道。
+                */}
+                {tabUnread[key] ? (
+                  <span
+                    className="gov-tab-dot"
+                    role="img"
+                    aria-label={`有未看过的${label}文档`}
+                  />
+                ) : null}
                 {timeCounts ? `${label} ${timeCounts[key]}` : label}
               </button>
             ))}
@@ -485,7 +602,8 @@ export function LifecyclePage(): JSX.Element {
             {/*
               已移除「全部」tab（2026-12-04 用户反馈 #1）：它与 wiki/临时/事件 之和重复，
               且绝大多数库里「全部」的数字就等于「wiki」（临时/事件为 0），点了看不出任何变化。
-              默认视角改为 `wiki`（见 useState 初值），`'all'` 仅作为内部"不过滤"状态保留，
+              默认视角现为**「新增」**（2026-12-07 用户要求，见 useState 初值）——它是 tab 条的
+              第一个，进页面第一眼看到"最近新增了什么"。`'all'` 仅作为内部"不过滤"状态保留，
               不再出现在界面上。
             */}
             {([
@@ -592,8 +710,8 @@ export function LifecyclePage(): JSX.Element {
         ③ 老文档没有时间戳被排除（实测存量库 87% 如此），否则会被判成功能失效。
       */}
       {/*
-        时间维度提示条。**后端不支持时不渲染** —— 否则会与上方那条红色错误并列：
-        一边说「当前显示…共 0 篇」，一边说「后端不支持该筛选」，读起来自相矛盾。
+        时间维度提示条。**后端不支持时不渲染**这条 —— 它与那条「后端不支持」说明会互相矛盾：
+        一边说「当前显示…共 N 篇」，一边说「该筛选不可用」。
       */}
       {isTimeFilter(filter) && !timeUnsupported ? (
         <p className="gov-hint">
@@ -602,6 +720,18 @@ export function LifecyclePage(): JSX.Element {
           {undatedExcluded > 0
             ? `另有 ${undatedExcluded} 篇历史文档没有时间记录，已排除（本次升级前写入的文档不参与时间筛选）。`
             : ''}
+        </p>
+      ) : null}
+      {/*
+        旧 daemon 回落说明（2026-12-07）。默认 tab 已是「新增」，回落会让 tab 自己跳回 wiki ——
+        不解释的话用户会以为点击没生效或页面坏了。
+        必须**常驻在结果区**而不是走 `message` 横幅：load 每次开头都清 message，
+        切 tab / 刷新 / 切 scope 后那句解释就没了，而"为什么没有新增视图"是长期状态。
+      */}
+      {timeUnsupported ? (
+        <p className="gov-hint">
+          当前后端版本不支持按时间筛选文档，「新增 / 变更」两个视图暂不可用，
+          已显示 <strong>wiki 全量列表</strong>；升级 ki 后即可使用。
         </p>
       ) : null}
 
@@ -659,7 +789,13 @@ export function LifecyclePage(): JSX.Element {
               <th>期限 / 事件</th>
               {/* 伪分类视角看的是"最近动过"，此时显示"最后一次被读取"毫无意义（用户看不出这行为什么在列表里），
                   故改显示变更时间；真分类视角保持原语义不动 */}
-              <th>{isTimeFilter(filter) ? '变更时间' : '最后活跃'}</th>
+              {/*
+                表头跟当前伪分类走（2026-12-07 用户要求）：
+                新增 tab 显示「新增时间」（那列填的是 createdAt）、变更 tab 显示「变更时间」
+                （填 updatedAt）。原先两处都写死「变更时间」，在「新增」视角下会让人
+                以为看到的是修改时间 —— 那是错的，新增视角列的是创建时间。
+              */}
+              <th>{isTimeFilter(filter) ? (filter === 'new' ? '新增时间' : '变更时间') : '最后活跃'}</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -736,18 +872,20 @@ export function LifecyclePage(): JSX.Element {
                 </td>
                 <td>
                   {/*
-                    伪分类视角显示"变更时间"（新增看创建时间、变更看修改时间），
-                    并带「新增/更新」徽标与浏览页同款文案。缺时间显示「—」而不是「今天」——
+                    伪分类视角显示**绝对时间**，取哪个字段**跟着 tab 变**（2026-12-07 用户要求）：
+                    · 「新增」tab → `createdAt`（这一列的入列判据就是 createdAt）
+                    · 「变更」tab → `updatedAt`（同理）
+                    不能恒定取 `max(createdAt, updatedAt)`：那会显示一个与本 tab 筛选窗口
+                    无关的时间 —— 一篇"10 天前建、1 小时前改"的文档在「新增」里根本不会出现，
+                    在「变更」里应当显示 1 小时前那个时刻，而不是更晚的创建时间。
+
+                    不再带「新增/更新」徽标：表头已经说明这是哪一类时间，徽标只是把列名
+                    重复一遍（用户 2026-12-07 要求去掉）。缺时间显示「—」而不是「今天」——
                     老数据没有时间戳被排除在外，不该假装有。
                   */}
                   {isTimeFilter(filter) ? (
-                    <span className="gov-term">
-                      <span className={`gov-badge ${docChangeKind(doc) === 'new' ? 'gov-badge--wiki' : 'gov-badge--temp'}`}>
-                        {docChangeKind(doc) === 'new' ? '新增' : '更新'}
-                      </span>
-                      <span className="gov-days gov-days--calm">
-                        {docLatestTime(doc) !== undefined ? seenText(docLatestTime(doc)) : '—'}
-                      </span>
+                    <span className="gov-days gov-days--calm">
+                      {formatDateTime(filter === 'new' ? doc.createdAt : doc.updatedAt)}
                     </span>
                   ) : (
                     <span className="gov-days gov-days--calm">{seenText(doc.lastUsedTime)}</span>
@@ -787,9 +925,13 @@ export function LifecyclePage(): JSX.Element {
                     · 时间窗内确实没有 → 用户不知道是"窗口太窄"还是"功能坏了"
                     · 全库无时间戳 → 最需要一句"这是存量数据限制，不是 bug"
                     · 后端不支持 → 不能说"没有"，那是把"读不到"说成"不存在"
+
+                    ★ 回落 wiki 之后（2026-12-07）`timeUnsupported` 为真时 filter 已不是伪分类，
+                      正常情况下走不到第一支；保留它是为了覆盖「回落那次重取还在路上」的一帧。
+                      文案不能说成「读不到所以列不出」——那时页面马上就会显示全库列表。
                   */}
                   {timeUnsupported
-                    ? '当前后端不支持按时间筛选，无法列出结果。'
+                    ? '当前后端不支持按时间筛选，已切换为 wiki 全量列表。'
                     : isTimeFilter(filter) ? (
                       <>
                         {sinceLabel(since)}内没有{filter === 'new' ? '新增' : '变更'}的文档。

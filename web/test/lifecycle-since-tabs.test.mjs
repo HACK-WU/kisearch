@@ -93,7 +93,7 @@ describe('请求参数：since 常带、change 只在伪分类下发', () => {
   });
 });
 
-describe('tab 条：已移除「全部」，默认停在 wiki', () => {
+describe('tab 条：已移除「全部」，默认停在「新增」', () => {
   it('不再渲染「全部」tab', () => {
     assert.ok(
       !/\['all', `全部 \$\{counts\.all\}`\]/.test(lifecycle),
@@ -101,8 +101,16 @@ describe('tab 条：已移除「全部」，默认停在 wiki', () => {
     );
   });
 
-  it('默认 filter 为 wiki（否则三个 tab 都没选中）', () => {
-    assert.match(lifecycle, /useState<Filter>\('wiki'\)/);
+  it('默认 filter 为「新增」（tab 条第一个，2026-12-07 用户要求）', () => {
+    // 曾经是 'wiki'（移除「全部」后的补位）。改回 'wiki' 会让页面一进来就摊开全库，
+    // 改回 'all' 则六个 tab 全不选中 —— 两个方向都锁住。
+    assert.match(lifecycle, /useState<Filter>\('new'\)/);
+    assert.ok(!/useState<Filter>\('wiki'\)/.test(lifecycle), '默认不得退回 wiki');
+    assert.ok(!/useState<Filter>\('all'\)/.test(lifecycle), '默认不得退回 all（会出现六个 tab 都不选中）');
+  });
+
+  it('默认时间窗仍是 24h（与默认视角配套）', () => {
+    assert.match(lifecycle, /SINCE_DEFAULT: SinceKey = '24h'/);
   });
 
   it('三个真分类 tab 仍在', () => {
@@ -140,22 +148,45 @@ describe('不可赋值：伪分类不进分类入口', () => {
   });
 });
 
-describe('旧 daemon 兼容：不支持时不得把全库列表当成筛选结果', () => {
+describe('旧 daemon 兼容：伪分类视角自动回落 wiki，不把全库当成筛选结果', () => {
   it('响应无 changeCounts 即认定后端不支持时间参数', () => {
     assert.match(lifecycle, /const backendNoTime = !list\.changeCounts/);
-    assert.match(lifecycle, /if \(backendNoTime && timeScoped\) \{[\s\S]{0,200}?setDocs\(\[\]\)/,
-      '旧后端会静默忽略 since，伪分类视角下必须清空列表而不是展示全库');
-    assert.match(lifecycle, /当前后端版本不支持按时间筛选文档/);
-  });
-
-  it('wiki/临时/事件 视角不因后端不支持而清空（那些视角本来就是全库）', () => {
-    // 闸门条件是 backendNoTime && timeScoped，缺了 timeScoped 会把正常视角也清空
     assert.match(lifecycle, /backendNoTime && timeScoped/);
   });
 
-  it('不支持时禁用时间档位按钮（避免反复点击只弹同一句报错）', () => {
+  it('伪分类视角下回落 wiki（2026-12-07 拍板：默认 tab 就是新增，不能一进页面就报错）', () => {
+    const branch = lifecycle.slice(
+      lifecycle.indexOf('if (backendNoTime && timeScoped) {'),
+      lifecycle.indexOf('} else {', lifecycle.indexOf('if (backendNoTime && timeScoped) {')),
+    );
+    assert.ok(branch.length > 0, '应存在「旧后端 + 伪分类」分支');
+    assert.match(branch, /setFilter\('wiki'\)/, '旧后端下必须回落 wiki，而不是留在伪分类');
+    // 不能退回「清空列表 + 红字报错」的老形态：默认视角下它等于每次进页都是空表
+    assert.ok(!branch.includes('setDocs([])'), '不得再清空列表（回落时该响应就是全库列表）');
+    assert.ok(!/tone: 'err'/.test(branch), '回落是能力降级不是故障，不该用红色错误横幅');
+    // 回落瞬间先把本次响应当 wiki 列表用，避免闪一帧空表
+    assert.match(branch, /setDocs\(list\.items\)/);
+  });
+
+  it('wiki/临时/事件 视角不因后端不支持而回落（那些视角本来就是全库）', () => {
+    // 闸门条件是 backendNoTime && timeScoped，缺了 timeScoped 会把正常视角也切走
+    assert.match(lifecycle, /backendNoTime && timeScoped/);
+  });
+
+  it('不支持时禁用时间档位与两个伪分类 tab（避免点了被弹回）', () => {
     assert.match(lifecycle, /const \[timeUnsupported, setTimeUnsupported\] = useState\(false\)/);
-    assert.match(lifecycle, /disabled=\{timeUnsupported\}/);
+    /*
+     * 两处都要禁用，但两处**不能写同一个断言**：原实现两条都写
+     * `/disabled=\{timeUnsupported\}/`，等于只校验了"至少有一处"，
+     * 删掉伪分类 tab 的禁用也照样绿。这里按位置分别锚定。
+     */
+    const tabGroup = lifecycle.slice(
+      lifecycle.indexOf('aria-label="按时间筛选"'),
+      lifecycle.indexOf('aria-label="按生命周期分类筛选"'),
+    );
+    assert.match(tabGroup, /disabled=\{timeUnsupported\}/, '伪分类 tab 自身要禁用（默认视角，可点却点不动比禁用更困惑）');
+    const timebar = lifecycle.slice(lifecycle.indexOf('className="gov-timebar"'), lifecycle.indexOf('刷新</button>'));
+    assert.match(timebar, /disabled=\{timeUnsupported\}/, '时间档位按钮要禁用');
   });
 
   it('load 开头清掉上一条提示（否则旧报错会挂在新视角上）', () => {
@@ -163,13 +194,27 @@ describe('旧 daemon 兼容：不支持时不得把全库列表当成筛选结�
       '换视角时必须先清 message');
   });
 
-  it('后端不支持时，提示条与空态不得出现"共 0 篇 / 没有"这类矛盾说法', () => {
-    // 提示条：不支持时整条不渲染
+  it('后端不支持时，时间窗提示条不渲染（否则与回落说明互相矛盾）', () => {
     assert.match(lifecycle, /isTimeFilter\(filter\) && !timeUnsupported \?/,
-      '不支持时提示条应整条隐藏，否则与红色错误并列互相矛盾');
-    // 空态：不支持时改口为"无法列出结果"
-    assert.match(lifecycle, /timeUnsupported\s*\n?\s*\? '当前后端不支持按时间筛选，无法列出结果。'/,
-      '空态不能把"读不到"说成"没有"');
+      '不支持时时间窗提示条应整条隐藏');
+  });
+
+  it('回落说明走常驻提示，不走 message（message 每次 load 开头都会被清）', () => {
+    // 原因：setFilter('wiki') 立刻触发下一次 load，而 load 第一句就是 setMessage(null)
+    assert.match(
+      lifecycle,
+      /\{timeUnsupported \? \(\s*\n\s*<p className="gov-hint">/,
+      '回落说明必须是派生状态的常驻块，否则会把自己擦掉',
+    );
+    assert.match(lifecycle, /已显示 <strong>wiki 全量列表<\/strong>/);
+  });
+
+  it('空态不得把"读不到"说成"没有"，也不能再说"无法列出结果"（回落会马上出列表）', () => {
+    assert.match(lifecycle, /'当前后端不支持按时间筛选，已切换为 wiki 全量列表。'/);
+    assert.ok(
+      !lifecycle.includes('无法列出结果'),
+      '回落模式下这句话与事实相反（列表马上就有）',
+    );
   });
 
   it('回退计数排除无时间记录的文档（与后端 undefined 口径一致）', () => {
@@ -232,8 +277,29 @@ describe('时间选择器位置：占用排序按钮的位置，伪分类下隐�
 });
 
 describe('呈现：表头与提示', () => {
-  it('伪分类视角表头改为「变更时间」', () => {
-    assert.match(lifecycle, /isTimeFilter\(filter\) \? '变更时间' : '最后活跃'/);
+  it('表头跟着伪分类走：新增 →「新增时间」、变更 →「变更时间」（2026-12-07 用户要求）', () => {
+    // 原先两处都写死「变更时间」，在「新增」视角下列的其实是 createdAt —— 文案与事实不符
+    assert.match(lifecycle, /isTimeFilter\(filter\) \? \(filter === 'new' \? '新增时间' : '变更时间'\) : '最后活跃'/);
+  });
+
+  it('真分类视角仍是「最后活跃」（本次未动）', () => {
+    assert.match(lifecycle, /: '最后活跃'/);
+  });
+
+  it('时间格显示绝对日期时间，取哪个字段跟着 tab 变', () => {
+    // 新增看 createdAt、变更看 updatedAt —— 不能用 max()：
+    // 那会显示一个与本 tab 筛选窗口无关的时间
+    assert.match(lifecycle, /formatDateTime\(filter === 'new' \? doc\.createdAt : doc\.updatedAt\)/);
+  });
+
+  it('时间格不再带「新增 / 更新」徽标（表头已说明是哪类时间，徽标只是重复列名）', () => {
+    const cell = lifecycle.slice(
+      lifecycle.indexOf('{isTimeFilter(filter) ? (\n                    <span className="gov-days'),
+      lifecycle.indexOf('<td>\n                  <button\n                    className="gov-btn gov-btn--ghost'),
+    );
+    assert.ok(cell.length > 0, '应能截出时间格');
+    assert.ok(!cell.includes('docChangeKind(doc)'), '时间格不得再用 docChangeKind 渲染徽标');
+    assert.ok(!cell.includes("'更新'"), '时间格不得再出现「更新」文字');
   });
 
   it('无时间记录提示存在（存量 87% 老文档的真实兜底）', () => {

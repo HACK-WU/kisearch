@@ -603,6 +603,15 @@ export interface GovernanceCounts extends GovernanceViewMeta {
    * 也不要在升级不同步的窗口期误亮）。视图下是各成员的最大值。
    */
   eventsMaxUpdatedAt?: number;
+  /**
+   * 全库最近一篇「新增」/「变更」的时间戳（2026-12-07）：侧栏「分类」红点的判据。
+   *
+   * 与 `changeCounts` 不同，**不受时间窗约束**（不随 1h/6h/24h/7d 变化）——
+   * "有没有新东西"是是非判断，不该随用户选的档位变化。
+   * 可选：旧 daemon 不返回，前端按「无动态」处理。
+   */
+  docsMaxCreatedAt?: number;
+  docsMaxUpdatedAt?: number;
 }
 
 /**
@@ -745,6 +754,14 @@ export interface GovernanceDocsResponse extends GovernanceViewMeta {
   changeCounts?: GovernanceChangeCounts;
   /** 本该命中、但因缺时间字段被时间窗排除的篇数（仅带 `since` 时返回） */
   undatedExcluded?: number;
+  /**
+   * 全库最近一篇「新增」/「变更」的时间戳（2026-12-07）：分类页 tab 未读点与侧栏红点的判据。
+   *
+   * **不受时间窗约束** —— 与 `changeCounts` 不同，它不随 1h/6h/24h/7d 变化。
+   * 可选：旧 daemon 不返回，前端按「无动态」处理。
+   */
+  docsMaxCreatedAt?: number;
+  docsMaxUpdatedAt?: number;
 }
 
 export function listGovernanceDocs(

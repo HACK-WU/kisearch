@@ -197,15 +197,20 @@ describe('存储键与常量', () => {
 });
 
 describe('侧栏接线（AppShell）', () => {
-  it('红点只在「事件」项上渲染，且无文字无数字', () => {
+  it('事件红点无文字无数字，且无障碍标签说明有新动态', () => {
     assert.match(
       shellSrc,
       /item\.to === '\/governance\/events' && eventNotice/,
-      '红点必须只挂在事件项（其它两项与「事件」含义不同）',
+      '事件红点仍按自己的判据渲染',
     );
+    /*
+     * 2026-12-07 起「分类」也挂红点（同一种标记，不同判据），aria-label 因此从字面量
+     * 改成分支表达式。这里锁两件事：事件那支的文案仍要说明"有新动态"、红点内不得出数字。
+     */
     const block = shellSrc.slice(shellSrc.indexOf('ki-nav-item__notice'), shellSrc.indexOf('ki-nav-item__count'));
-    assert.ok(block.includes('aria-label="事件有新的动态"'), '无障碍标签要说明有新动态');
+    assert.match(block, /item\.to === '\/governance\/events' \? '事件有新的动态'/, '事件那支的无障碍标签要说明有新动态');
     assert.ok(!/\{eventNotice\s*\?/.test(block), '红点内不得输出文字 / 计数');
+    assert.ok(!/\{docsNotice\s*\?/.test(block), '分类红点同样不得输出文字 / 计数');
   });
 
   it('判据与轮询来自 lib，且逐条已读靠广播即时重算', () => {

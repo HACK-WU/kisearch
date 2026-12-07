@@ -320,6 +320,19 @@ function buildDocsPayload(
   changeCounts?: { new: number; updated: number };
   /** 本该命中、但因缺时间字段被时间窗排除的篇数（仅带 since 时统计） */
   undatedExcluded?: number;
+  /**
+   * 全库范围内「最近一篇新增」/「最近一篇变更」的时间戳（2026-12-07）。
+   *
+   * 与 `changeCounts` 的区别：后者**受时间窗约束**（1h/6h/24h/7d 内各几篇），
+   * 这两个是**不受窗口约束的最大值**，专供侧栏「分类」红点与时间窗档位无关地判未读
+   * —— 用户选 1h 还是 7d 不该影响"有没有新东西"这个是非判断。
+   *
+   * 口径与 `changeKindOf` 严格一致：新增看 `createdAt`、变更看 `updatedAt`，
+   * 且**互斥归属**（刚创建未再改的算新增，不会再被算成变更）。
+   * 空库 / 全库无时间记录时为 0。
+   */
+  docsMaxCreatedAt: number;
+  docsMaxUpdatedAt: number;
 } {
   // 事件与阶段名：列表要显示「#3 登录页白屏 · 排查中」，逐个查会变成 N+1
   const eventIndex = new Map(
@@ -339,6 +352,12 @@ function buildDocsPayload(
   let changeNew = 0;
   let changeUpdated = 0;
   let undatedExcluded = 0;
+  /**
+   * 全库范围的两个最大值（不受时间窗影响）：侧栏「分类」红点的判据。
+   * 与 `changeCounts` 分开累计 —— 后者在 `if (since)` 内，有窗口才有值。
+   */
+  let docsMaxCreatedAt = 0;
+  let docsMaxUpdatedAt = 0;
   for (const [group, doc] of readAllGroupCaches(scope)) {
     if (groupFilter && group !== groupFilter) continue;
     for (const rel of doc.hot_relations) {
@@ -380,6 +399,22 @@ function buildDocsPayload(
             if (kind === 'new') changeNew += 1; else changeUpdated += 1;
           }
         }
+      }
+      /*
+       * 全库最大值（**不受 since 约束**，故写在 if (since) 之外）：侧栏红点判据。
+       *
+       * ★ 必须复用 `changeKindOf` 的**互斥归属**，不能各看各的字段：
+       *   一篇"刚创建、没再改"的文档 `createdAt == updatedAt`，若两个 max 各扫各的字段，
+       *   它会同时把「新增」和「变更」顶上去 —— 侧栏于是两个都亮，但它其实只属于新增。
+       *   走同一个 kind 判定，才能保证「红点亮的那个 tab」和「点进去能看到的文档」一致。
+       */
+      const docKind = changeKindOf(filterable);
+      if (docKind === 'new') {
+        const c = rel.createdAt;
+        if (typeof c === 'number' && c > docsMaxCreatedAt) docsMaxCreatedAt = c;
+      } else if (docKind === 'updated') {
+        const u = rel.updatedAt;
+        if (typeof u === 'number' && u > docsMaxUpdatedAt) docsMaxUpdatedAt = u;
       }
       // 列表过滤只在真的选了「新增/变更」时生效（`change` 缺省 = 不过滤，只出计数）
       if (change && !matchChange(filterable, change, since)) continue;
@@ -430,6 +465,8 @@ function buildDocsPayload(
     lifecycleCounts,
     ...(since ? { changeCounts: { new: changeNew, updated: changeUpdated } } : {}),
     ...(since ? { undatedExcluded } : {}),
+    docsMaxCreatedAt,
+    docsMaxUpdatedAt,
   };
 }
 
@@ -458,6 +495,40 @@ function maxUpdatedAt(events: ReadonlyArray<{ updatedAt: number }>): number {
   let max = 0;
   for (const e of events) if (e.updatedAt > max) max = e.updatedAt;
   return max;
+}
+
+/**
+ * 一个库的「文档数 + 最近新增 / 最近变更时间戳」，**单次遍历**。
+ *
+ * 供侧栏「分类」红点用（`/api/governance/counts`）。抽成函数而不是在调用处再写一遍
+ * 遍历，是因为三件事必须同口径：`docs` 是计数、两个 max 是未读判据，任何一处
+ * 用另一套 kind 判定都会出现「红点亮了但点进去找不到那篇」。
+ *
+ * ★ 归属复用 `changeKindOf`（新增 = 刚创建未再改；变更 = 创建后改过 ≥60s），
+ *   两个 max **互斥**，一篇文档只会顶其中一个。
+ * ★ `max` 不受时间窗影响：「有没有新东西」是是非判断，不该随用户选的 1h/7d 变化。
+ * ★ 老数据（两个时间字段都缺）既不计入 max，也仍计入 `docs`（它确实是库里的文档）。
+ */
+export function summarizeDocsTime(scope: string): {
+  docs: number;
+  maxCreatedAt: number;
+  maxUpdatedAt: number;
+} {
+  let docs = 0;
+  let maxCreatedAt = 0;
+  let maxUpdatedAt = 0;
+  for (const [group, cache] of readAllGroupCaches(scope)) {
+    for (const rel of cache.hot_relations) {
+      docs += 1;
+      const kind = changeKindOf({ name: rel.text, group, createdAt: rel.createdAt, updatedAt: rel.updatedAt });
+      if (kind === 'new') {
+        if (typeof rel.createdAt === 'number' && rel.createdAt > maxCreatedAt) maxCreatedAt = rel.createdAt;
+      } else if (kind === 'updated') {
+        if (typeof rel.updatedAt === 'number' && rel.updatedAt > maxUpdatedAt) maxUpdatedAt = rel.updatedAt;
+      }
+    }
+  }
+  return { docs, maxCreatedAt, maxUpdatedAt };
 }
 
 // ─── 参考文档上传（REQ-20261118-001）────────────────────
@@ -1986,6 +2057,12 @@ export async function handleGovernanceRoutes(
         const changeCounts = { new: 0, updated: 0 };
         let undatedExcluded = 0;
         let total = 0;
+        /*
+         * 全库最大值逐成员取 max（**不是求和**）：与 `eventsMaxUpdatedAt` 同一条道理 ——
+         * 「有没有新东西」是聚合问题，把时间戳相加得到的数无法与任何时间点比较。
+         */
+        let docsMaxCreatedAt = 0;
+        let docsMaxUpdatedAt = 0;
         for (const member of targets.members) {
           try {
             const payload = buildDocsPayload(member, groupFilter, keyword, now, timeFilter);
@@ -2008,6 +2085,8 @@ export async function handleGovernanceRoutes(
               changeCounts.updated += payload.changeCounts.updated;
             }
             undatedExcluded += payload.undatedExcluded ?? 0;
+            docsMaxCreatedAt = Math.max(docsMaxCreatedAt, payload.docsMaxCreatedAt);
+            docsMaxUpdatedAt = Math.max(docsMaxUpdatedAt, payload.docsMaxUpdatedAt);
           } catch (err) {
             buckets.push({ scope: member, error: (err as Error).message });
           }
@@ -2029,6 +2108,13 @@ export async function handleGovernanceRoutes(
           lifecycleCounts,
           // 时间维度按成员累加（无 since 时不发该键，保持与旧 daemon 响应同形）
           ...(timeFilter?.since ? { changeCounts, undatedExcluded } : {}),
+          /*
+           * 全库最大值（逐成员取 max）。**无条件下发**（不像 changeCounts 只在带 since 时给）：
+           * 侧栏红点不依赖时间窗参数，且页面首屏没带 since 时也该能判未读。
+           * 旧 daemon 无这两个字段 → 前端按「无动态」处理（宁可少提示，不误亮）。
+           */
+          docsMaxCreatedAt,
+          docsMaxUpdatedAt,
           buckets,
           ...(targets.skipped.length > 0 ? { skipped: targets.skipped } : {}),
           ...(targets.truncated ? { truncated: true } : {}),
@@ -2044,6 +2130,9 @@ export async function handleGovernanceRoutes(
         lifecycleCounts: payload.lifecycleCounts,
         ...(payload.changeCounts ? { changeCounts: payload.changeCounts } : {}),
         ...(payload.undatedExcluded !== undefined ? { undatedExcluded: payload.undatedExcluded } : {}),
+        // 与视图分支同口径：无条件下发（侧栏红点不依赖时间窗参数）
+        docsMaxCreatedAt: payload.docsMaxCreatedAt,
+        docsMaxUpdatedAt: payload.docsMaxUpdatedAt,
       });
     }
 
@@ -2387,19 +2476,26 @@ export async function handleGovernanceRoutes(
 
     if (segs[0] === 'counts' && method === 'GET') {
       const targets = readTargets(str(q.get('scope')));
-      const sum = { docs: 0, eventsOpen: 0, eventsClosed: 0, trash: 0, pendingIndex: 0, eventsMaxUpdatedAt: 0 };
+      const sum = {
+        docs: 0, eventsOpen: 0, eventsClosed: 0, trash: 0, pendingIndex: 0, eventsMaxUpdatedAt: 0,
+        docsMaxCreatedAt: 0, docsMaxUpdatedAt: 0,
+      };
 
       // 视图分支：逐成员累加。侧栏 badge 与分类页头部同源，两处口径不能各算一套。
       if (targets.view) {
         const buckets: Array<Record<string, unknown>> = [];
         for (const member of targets.members) {
           try {
-            let docs = 0;
-            for (const [, doc] of readAllGroupCaches(member)) docs += doc.hot_relations.length;
+            /*
+             * 文档数 + 两个时间戳一次遍历算出（`summarizeDocsTime`）。
+             * ★ 与分类页列表共用同一个 `changeKindOf` 判定 —— 红点亮的 tab 与
+             *   点进去能看到的文档必须是同一批，两套口径会立刻出现"亮了但找不到"。
+             */
+            const docStats = summarizeDocsTime(member);
             const events = readAllEvents(member);
             const row = {
               scope: member,
-              docs,
+              docs: docStats.docs,
               eventsOpen: events.filter((e) => e.closedAt === null).length,
               eventsClosed: events.filter((e) => e.closedAt !== null).length,
               /**
@@ -2408,6 +2504,8 @@ export async function handleGovernanceRoutes(
                * 视图取各成员最大值 —— 「有没有新动态」是聚合问题，求和没有意义。
                */
               eventsMaxUpdatedAt: maxUpdatedAt(events),
+              docsMaxCreatedAt: docStats.maxCreatedAt,
+              docsMaxUpdatedAt: docStats.maxUpdatedAt,
               trash: listTrash(member).total,
               pendingIndex: pendingCount(member),
             };
@@ -2416,6 +2514,8 @@ export async function handleGovernanceRoutes(
             sum.eventsOpen += row.eventsOpen;
             sum.eventsClosed += row.eventsClosed;
             sum.eventsMaxUpdatedAt = Math.max(sum.eventsMaxUpdatedAt, row.eventsMaxUpdatedAt);
+            sum.docsMaxCreatedAt = Math.max(sum.docsMaxCreatedAt, row.docsMaxCreatedAt);
+            sum.docsMaxUpdatedAt = Math.max(sum.docsMaxUpdatedAt, row.docsMaxUpdatedAt);
             sum.trash += row.trash;
             sum.pendingIndex += row.pendingIndex;
           } catch (err) {
@@ -2436,17 +2536,19 @@ export async function handleGovernanceRoutes(
       }
 
       const scope = targets.members[0];
-      let docs = 0;
-      for (const [, doc] of readAllGroupCaches(scope)) docs += doc.hot_relations.length;
+      // 文档数 + 两个时间戳一次遍历（与视图分支同一个函数，口径不会分叉）
+      const docStats = summarizeDocsTime(scope);
       const events = readAllEvents(scope);
       return sendJson(res, 200, {
         ok: true,
         scope: targets.requested,
-        docs,
+        docs: docStats.docs,
         eventsOpen: events.filter((e) => e.closedAt === null).length,
         eventsClosed: events.filter((e) => e.closedAt !== null).length,
         // 与视图分支同口径（见上方注释）：侧栏红点判据，业务上「最近改动」
         eventsMaxUpdatedAt: maxUpdatedAt(events),
+        docsMaxCreatedAt: docStats.maxCreatedAt,
+        docsMaxUpdatedAt: docStats.maxUpdatedAt,
         trash: listTrash(scope).total,
         pendingIndex: pendingCount(scope),
       });

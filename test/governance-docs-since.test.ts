@@ -182,3 +182,61 @@ describe('错误码登记（非法 since / change → 400）', () => {
     assert.equal(httpStatusFor(new GovernanceError('INVALID_CHANGE', 'x')), 400);
   });
 });
+
+/**
+ * 全库最大时间戳（2026-12-07）：侧栏「分类」红点与 tab 未读点的判据。
+ *
+ * 复演 `summarizeDocsTime` 的归属判定。与上面 `countInWindow` 的关键差别是
+ * **不受时间窗约束** —— 红点要回答"库里有没有新东西"，不该随用户选的 1h/7d 变化。
+ */
+describe('全库最大值：不属于任何窗口，归属必须互斥', () => {
+  const maxByKind = (
+    docs: Array<{ name: string; group: string; createdAt?: number; updatedAt?: number }>,
+  ): { createdAt: number; updatedAt: number } => {
+    let maxCreated = 0;
+    let maxUpdated = 0;
+    for (const d of docs) {
+      const kind = changeKindOf(d);
+      if (kind === 'new') {
+        if (typeof d.createdAt === 'number' && d.createdAt > maxCreated) maxCreated = d.createdAt;
+      } else if (kind === 'updated') {
+        if (typeof d.updatedAt === 'number' && d.updatedAt > maxUpdated) maxUpdated = d.updatedAt;
+      }
+    }
+    return { createdAt: maxCreated, updatedAt: maxUpdated };
+  };
+
+  it('刚建未再改的文档只顶「新增」，不会同时顶「变更」', () => {
+    // 若两个 max 各扫各的字段，这里 createdAt == updatedAt 会让两侧都亮 —— 但它只属于新增
+    const only = [{ name: 'a', group: 'g', createdAt: NOW, updatedAt: NOW }];
+    assert.deepEqual(maxByKind(only), { createdAt: NOW, updatedAt: 0 });
+  });
+
+  it('创建后改过的文档只顶「变更」', () => {
+    const edited = [{ name: 'a', group: 'g', createdAt: NOW - 3 * 24 * HOUR, updatedAt: NOW }];
+    assert.deepEqual(maxByKind(edited), { createdAt: 0, updatedAt: NOW });
+  });
+
+  it('取各自的最大值，而非最后一条', () => {
+    const mixed = [
+      { name: 'a', group: 'g', createdAt: NOW - 10 * HOUR, updatedAt: NOW - 10 * HOUR }, // new
+      { name: 'b', group: 'g', createdAt: NOW - 2 * HOUR, updatedAt: NOW - 2 * HOUR },   // new（更新）
+      { name: 'c', group: 'g', createdAt: NOW - 50 * HOUR, updatedAt: NOW - 5 * HOUR },  // updated
+      { name: 'd', group: 'g', createdAt: NOW - 80 * HOUR, updatedAt: NOW - 1 * HOUR },  // updated（更新）
+    ];
+    assert.deepEqual(maxByKind(mixed), { createdAt: NOW - 2 * HOUR, updatedAt: NOW - 1 * HOUR });
+  });
+
+  it('无时间记录的老文档不进任何一侧（不臆造时间）', () => {
+    assert.deepEqual(maxByKind([{ name: 'a', group: 'g' }]), { createdAt: 0, updatedAt: 0 });
+  });
+
+  it('与窗口无关：10 天前新增的文档仍顶「新增」最大值（窗口内计数为 0）', () => {
+    const old = [{ name: 'a', group: 'g', createdAt: NOW - 240 * HOUR, updatedAt: NOW - 240 * HOUR }];
+    // 窗口内计数：10 天前不在 1h 窗口里
+    assert.equal(matchChange(old[0], 'new', { key: '1h', fromMs: NOW - HOUR }), false,
+      '1h 窗口内确实是 0 篇');
+    assert.deepEqual(maxByKind(old), { createdAt: NOW - 240 * HOUR, updatedAt: 0 },
+      '但全库最大值仍是它 —— 红点必须据此判断，不能用窗口计数');
+  });
+});

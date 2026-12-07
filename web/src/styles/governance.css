@@ -181,12 +181,41 @@
   transition: background var(--ki-motion-fast), color var(--ki-motion-fast);
 }
 .gov-seg button:hover { color: var(--ki-color-text); }
+/*
+ * 禁用态（2026-12-07）：伪分类 tab「新增 / 变更」在后端不支持时间筛选时会被禁用。
+ * 之前无样式时它们与可点态**完全一样**——点了没反应（实际被兼容闸门弹回 wiki），
+ * 用户只会判定"按钮坏了"。cursor + 降透明 + 去掉 hover 变色，三件一起才看得出"不可用"。
+ */
+.gov-seg button:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
+.gov-seg button:disabled:hover { color: var(--ki-color-text-muted); }
 .gov-seg button[aria-pressed='true'] {
   background: var(--ki-color-surface);
   color: var(--ki-color-text);
   font-weight: 600;
   box-shadow: var(--ki-shadow-1);
 }
+/*
+ * tab 上的未读圆点（2026-12-07）：与侧栏「分类」红点同源、同一套已读水位。
+ *
+ * 为什么是点而不是给标签染色/加粗：数字已经表达"有多少篇"，染色会被读成"数字异常"；
+ * 点的语义只有"这一类有你没看过的"。位置紧跟标签末尾，与侧栏红点在数字前的排布区分开。
+ * 颜色取 danger 与侧栏一致 —— 同一件事在两处必须是同一种标记，否则用户要学两套。
+ */
+.gov-tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ki-color-danger);
+  vertical-align: 1px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+/* 选中态本身是白底，点仍要看得清；禁用态（旧 daemon）下点不该还亮着 */
+.gov-seg button:disabled .gov-tab-dot { opacity: .45; }
 /* 阶段检索可见性三档：白卡在灰轨里对比不足，选中态补主色淡底 + 主色字（demo .seg--vis） */
 .gov-seg--vis { gap: 1px; }
 .gov-seg--vis button { height: 24px; padding: 0 8px; font-size: var(--ki-font-size-xs); }
@@ -353,29 +382,95 @@
  *      文档名按比例，其余按内容需要定宽，**内容最长的事件列吃剩余**；
  *   3. `text-align` 写在 `<col>` 上无效（col 只认 width/background/border），末列右对齐靠
  *      `.gov-tbl td:last-child` 那条规则。
+ *
+ * ★ 2026-12-07 改为**全列百分比**（用户反馈「中间三列挤在一起、左右各一个大洞」）。
+ *
+ * 为什么必须走百分比：表格是 `width: 100%`（1440 宽下 1210px），而全表内容加起来只有
+ * 466px —— 空白总量 744px **去不掉**，只能决定"分到哪"。旧写法给文档名 34%、期限列
+ * "吃剩余"，等于把 539px 空白全塞进这两列（实测 280 + 259），中间三列各只剩 45~47px，
+ * 于是视觉上中间挤成一团、两侧各一个洞。
+ *
+ * ★ 最终口径（2026-12-07，经四轮实测收敛）：**内容固定的窄列用像素、内容长度差异大的列用百分比**。
+ *
+ *   前几轮全用百分比踩到两个坑：
+ *   ① 「勾选」列内容只有 13px，给 6%(73px) 等于凭空多出 60px —— 复选框与「文档名」之间
+ *      出现一条 72px 的空带（用户截图指出「文档名要紧靠左边」）；
+ *   ② 百分比合计不足 100% 时，浏览器会按各列内容再分配一次，等于在声明之外叠了
+ *      一层不可控的分配（实测让「操作」列意外变宽、空隙涨到 191~227px）。
+ *
+ *   现在：勾选 / 操作 / 时间 / 期限这类**内容长度可预期**的列用 px 锁死，
+ *   文档名与 Group 用百分比吃掉剩余（它们的内容差异最大，需要弹性）。
+ *
+ *   「每列留白相等」刻意不做：全表内容从 13px 到 380px 差异极大，744px 空白是零和的，
+ *   反复调只会让洞从左边搬到右边（实测过 147→111 但另一侧 111→182）。
  */
-.gov-col-check { width: 40px; }
-/* 文档名按比例：它是唯一「内容长度差异极大」的列（archive 8 字 vs 长文档名 40+ 字） */
-.gov-col-name { width: 34%; }
-/* 148px 含左右 padding 24px，内容区 124px ≈ 10 个字（专题记忆/A/对话链路） */
-.gov-col-group { width: 148px; }
-.gov-col-cat { width: 80px; }
-/* 期限/事件列**不设宽度**：它是全表内容最长的一列（#36 + 事件标题 + 阶段），
-   固定值无论给多少都会截断，交给「剩余空间」随窗口宽度伸缩。 */
-/* 92px 含 padding → 装得下最长的「1 个月前」 */
-.gov-col-seen { width: 92px; }
-/* 92px 含 padding → 按钮 42px，居中后左右各留约 13px，不贴列边 */
-.gov-col-act { width: 92px; }
+/*
+ * 32px：复选框 13px + 左 6 + 右 4 + 边框余量 ≈ 24px，留 8px 呼吸。
+ * （曾写 40px，实测渲染成 52px —— 勾选列是 `table-layout: fixed` 下的定宽列，
+ *   多出的宽度全堆在复选框右侧，正是「复选框到文档名之间一条空带」的来源。）
+ */
+.gov-col-check { width: 32px; }
+/*
+ * 前两列的特殊 padding（2026-12-07 用户要求「文档名要紧靠左边」）。
+ *
+ * 全局 `.gov-tbl td` 左右各 12px padding，让「复选框右沿 → 文档名文字」≈ 39px，
+ * 视觉上像一条空带。勾选列贴表格左沿、格内只有一个小方块；文档名列左邻就是复选框，
+ * 也不需要 12px 呼吸位 —— 两处一起压到 4~6px，文档名就真正靠左了。
+ *
+ * ⚠️ 必须选 `td` 而不是 `.gov-col-check` / `.gov-col-name` —— 后者是 `<col>`，
+ *    `padding` 对 col 元素无效（col 只认 width/background/border）。
+ */
+.gov-tbl--docs th:first-child,
+.gov-tbl--docs td:first-child { padding-left: 6px; padding-right: 4px; }
+.gov-tbl--docs th:nth-child(2),
+.gov-tbl--docs td:nth-child(2) { padding-left: 4px; }
+/*
+ * 文档名：唯一「内容长度差异极大」的列（短名 131px、长名 380px+）。
+ * 24% ≈ 290px：长名截断更少，短名右侧留白也收敛到 <180px（30% 时是 232px）。
+ */
+.gov-col-name { width: 24%; }
+/*
+ * Group：内容多为「组名」或「组/子组」，实测最长 101px。
+ * 18% ≈ 218px：**不能按内容给到最小**——那样文档名右侧会留下全表最大的洞（实测 232px）。
+ * 这里让 Group 多留一点，把洞从"文档名与 Group 之间"摊到两者之间。
+ */
+.gov-col-group { width: 18%; }
+/* 96px：只装「wiki / 临时 / 事件」三个词（最长的「临时」+ padding ≈ 70px） */
+.gov-col-cat { width: 96px; }
+/*
+ * 期限 / 事件：wiki 是「永久保留」4 字、事件是「#36 标题 · 阶段」。
+ * 给弹性（%），事件标题过长时自身省略 + hover 看全名。
+ */
+.gov-col-term { width: 15%; }
+/*
+ * 168px：容得下绝对时间 `2026-12-07 12:08`（伪分类视角）与相对时间「1 个月前」两档。
+ * 旧 92px 会把日期截成 `2026-12-0…`（真机截图确认），故按更宽的那档留。
+ */
+.gov-col-seen { width: 168px; }
+/* 96px：「编辑」按钮 44px 左对齐 + 右留白，够放「锁定」两字（数据源文档） */
+.gov-col-act { width: 96px; }
+/*
+ * ⚠️ 上面七个百分比必须**合计 100%**。
+ * 合计不足时（曾写 97%）剩余份额会被浏览器按各列内容再分配一次 ——
+ * 等于在声明的比例之外又叠了一层不可控的分配，实测正是它让「操作」列
+ * 意外拿到 147px、空隙涨到 191~227px。改动时请连带核算总和。
+ */
 
 /**
- * 分类页「操作」列**居中**（对齐数据源页 `.ki-scope-table` 的做法：列内居中 + 右侧留白）。
+ * 分类页「操作」列改**左对齐**（2026-12-07，用户反馈「左右各一个大洞」）。
  *
- * 全局规则 `.gov-tbl td:last-child { text-align: right }` 会把按钮推到表格最右沿，
- * 与「最后活跃」之间隔着一整列空白；居中后按钮两侧都有间距，既不离右边界太近，
- * 也不至于紧贴前一列。只改分类页 —— 回收站页与事件页的末列是「删除/恢复」成组按钮，保持原样。
+ * 原来是 `center` + `padding-right: 20px`（当时为了不贴右沿）。但这一列只有一个
+ * 44px 的「编辑」按钮、列宽 121px —— 居中会在**按钮左侧留 34px、右侧留 43px**，
+ * 叠上前一列（时间）的尾部留白，视觉上就是「时间 → 编辑」之间 188px 的大洞，
+ * 而表格右沿到卡片边缘还有 card padding，右侧于是像悬空一块。
+ *
+ * 左对齐后按钮紧跟前一列，右侧的空白交给 `.gov-card` 的 padding 统一收边 ——
+ * 与全表其他列一致（都左对齐 + 尾部留白），间距才谈得上均匀。
+ *
+ * 只改分类页：回收站页与事件页的末列是「删除 / 恢复」成组按钮，保持原样。
  */
 .gov-tbl--docs th:last-child,
-.gov-tbl--docs td:last-child { text-align: center; padding-right: 20px; }
+.gov-tbl--docs td:last-child { text-align: left; padding-right: 12px; }
 
 /**
  * 分类页表格**铺满容器**（2026-11-18 修正：缩成定宽那版会留下一条空白带——

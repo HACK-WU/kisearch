@@ -28,6 +28,10 @@ import {
   EVENTS_UNREAD_CHANGED_EVENT, EVENT_NOTICE_POLL_MS, hasEventNotice, isStorageAvailable,
   readEventsSeenAt, readEventsUnreadCount, readSeenAnalysis, readSeenAsk,
 } from '@/lib/eventsNotice';
+import {
+  DOCS_UNREAD_CHANGED_EVENT, ensureDocsFloor, hasDocsNotice, readDocsFloor,
+  readDocsSeenNew, readDocsSeenUpdated,
+} from '@/lib/docsNotice';
 import { MERGED_WRITE_LABEL, navItemActive, writeTabFromPath } from '@/lib/writeTabs';
 import { getTasks, refreshVectorDimensionStatus } from '@/api/tasksApi';
 import { dimensionStatusDetail, DEGRADED_TITLE, UNKNOWN_TITLE } from '@/lib/vectorDimensionCopy';
@@ -269,6 +273,7 @@ export function AppShell(): JSX.Element {
   // 知识治理三项的计数（REQ-20261113-004 · S-07）：与页面同源，避免侧栏与表格口径漂移
   const [govCounts, setGovCounts] = useState<{
     docs: number; eventsOpen: number; trash: number; eventsMaxUpdatedAt: number;
+    docsMaxCreatedAt: number; docsMaxUpdatedAt: number;
   } | null>(null);
   /**
    * 计数请求里**读取失败**的成员库（视图下才有）：三个数字都只统计成功库，
@@ -313,6 +318,9 @@ export function AppShell(): JSX.Element {
             eventsOpen: payload.eventsOpen as number,
             trash: payload.trash as number,
             eventsMaxUpdatedAt: typeof payload.eventsMaxUpdatedAt === 'number' ? payload.eventsMaxUpdatedAt : 0,
+            // 旧 daemon 不下发 → 0（前端按「无动态」处理，不误亮）
+            docsMaxCreatedAt: typeof payload.docsMaxCreatedAt === 'number' ? payload.docsMaxCreatedAt : 0,
+            docsMaxUpdatedAt: typeof payload.docsMaxUpdatedAt === 'number' ? payload.docsMaxUpdatedAt : 0,
           };
           /*
            * 值没变就不 setState：AppShell 常驻渲染合并页（导入 / 写入）与聊天面板，
@@ -324,6 +332,8 @@ export function AppShell(): JSX.Element {
               && prev.eventsOpen === next.eventsOpen
               && prev.trash === next.trash
               && prev.eventsMaxUpdatedAt === next.eventsMaxUpdatedAt
+              && prev.docsMaxCreatedAt === next.docsMaxCreatedAt
+              && prev.docsMaxUpdatedAt === next.docsMaxUpdatedAt
               ? prev
               : next
           ));
@@ -405,6 +415,66 @@ export function AppShell(): JSX.Element {
       window.removeEventListener(EVENTS_UNREAD_CHANGED_EVENT, onReadChanged);
     };
   }, [scope, govCounts?.eventsMaxUpdatedAt]);
+  /**
+   * 「分类」红点（2026-12-07）：库里有新文档或正文变更时亮，进分类页看过对应 tab 后灭。
+   *
+   * 与「事件」红点的两点不同，都是刻意的：
+   *   · **不发额外请求** —— 判据全在 `govCounts` 的两个时间戳里（`/counts` 已带），
+   *     不像事件还要另问 `/events/running` 才知道"分析跑完了没"。
+   *   · **看到即灭** —— 文档没有"点开某一条"这种动作，逐条已读做不出来（用户已拍板）。
+   *
+   * 首次访问要先确立基线（`ensureDocsFloor`）：否则全新浏览器会把**整库历史**算成未读，
+   * 红点一进来就亮且点不掉。基线与事件那套一样，确立后不再前进。
+   */
+  const [docsNotice, setDocsNotice] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const tick = (): void => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      /*
+       * 存储不可用时直接不亮：水位记不住 ⇒ 未读永远成立，红点会变成点不掉的东西。
+       * 与「事件」红点同一条底线。
+       */
+      if (!isStorageAvailable()) {
+        setDocsNotice(false);
+        return;
+      }
+      const maxCreatedAt = govCounts?.docsMaxCreatedAt ?? 0;
+      const maxUpdatedAt = govCounts?.docsMaxUpdatedAt ?? 0;
+      // 首访基线：拿当前最大值当已读起点（历史不算新），**两路分别记**
+      ensureDocsFloor(scope, { new: maxCreatedAt, updated: maxUpdatedAt });
+      if (!alive) return;
+      const floor = readDocsFloor(scope);
+      setDocsNotice(hasDocsNotice({
+        maxCreatedAt,
+        maxUpdatedAt,
+        floor,
+        /*
+         * 现读而不是缓存进 state：分类页写完水位后靠广播通知，但广播可能丢 /
+         * 多标签不同步，存储才是最新事实。
+         */
+        seenNew: readDocsSeenNew(scope),
+        seenUpdated: readDocsSeenUpdated(scope),
+      }));
+    };
+    tick();
+    const timer = window.setInterval(tick, EVENT_NOTICE_POLL_MS);
+    const onVisible = (): void => { if (!document.hidden) tick(); };
+    /** 分类页看过某类后立即重算，不等 30s 轮询（否则红点看起来像卡住没反应） */
+    const onRead = (event: Event): void => {
+      const detail = (event as CustomEvent<{ scope?: string }>).detail;
+      if (detail?.scope && detail.scope !== scope) return;
+      tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(DOCS_UNREAD_CHANGED_EVENT, onRead);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(DOCS_UNREAD_CHANGED_EVENT, onRead);
+    };
+  }, [scope, govCounts?.docsMaxCreatedAt, govCounts?.docsMaxUpdatedAt]);
   const displayName = user?.username ?? (source === 'token' ? 'Token' : '未登录');
   const roleLabel = formatRole(user?.role);
   const initial = displayName.trim().slice(0, 1).toUpperCase() || 'U';
@@ -916,13 +986,18 @@ export function AppShell(): JSX.Element {
             >
               <span className="ki-nav-item__icon"><Icon name={item.icon} /></span>
               <span className="ki-nav-item__name">{item.label}</span>
-              {/* 红点只挂「事件」：无文字、无数字（用户明确「不需要具体内容」） */}
-              {item.to === '/governance/events' && eventNotice ? (
+              {/*
+                红点：无文字、无数字（用户明确「不需要具体内容」）。
+                两处各判各的 —— 「分类」看有没有新文档 / 正文变更（2026-12-07），
+                「事件」看有没有未读动态；两套水位互不干扰，所以不能合成一个布尔。
+              */}
+              {(item.to === '/governance/events' && eventNotice)
+                || (item.to === '/governance/lifecycle' && docsNotice) ? (
                 <span
                   className="ki-nav-item__notice"
                   role="img"
-                  aria-label="事件有新的动态"
-                  title="事件有新的动态"
+                  aria-label={item.to === '/governance/events' ? '事件有新的动态' : '分类有新增或变更的文档'}
+                  title={item.to === '/governance/events' ? '事件有新的动态' : '有新增或变更的文档，点进去看看'}
                 />
               ) : null}
               {typeof item.count === 'number' ? (
