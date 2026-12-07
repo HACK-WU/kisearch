@@ -42,7 +42,7 @@ import { formatDateTime } from '@/lib/datasourceSchedule';
  * 本页负责「写水位 + 广播」，侧栏负责「读水位 + 亮红点」。
  */
 import {
-  ensureDocsFloor, isDocsKindUnread, markDocsKindSeen, notifyDocsReadChanged,
+  ensureDocsFloor, isDocsKindUnread, markDocsKindSeen, notifyDocsReadChanged, pickInitialDocsTab,
   readDocsFloor, readDocsSeenNew, readDocsSeenUpdated,
 } from '@/lib/docsNotice';
 
@@ -137,6 +137,17 @@ export function LifecyclePage(): JSX.Element {
    * ★ 不可退回 `'all'`：界面已无「全部」tab，`'all'` 会让六个 tab 全都不选中（空态）。
    */
   const [filter, setFilter] = useState<Filter>('new');
+  /**
+   * 首屏 tab 是否已定（2026-12-07「落第一个有红点的分类」）。
+   *
+   * 红点状态要等服务端回 `docsMaxCreatedAt/UpdatedAt` 才知道，在此之前选谁都可能是错的。
+   * 用户拍板「等决定完再渲染」—— 决定前不画表格，避免"先画新增、再跳到变更"的闪变。
+   *
+   * ★ 三态而不是布尔：`'pending'`（等数据）→ `'done'`（已决定，之后永不重判）。
+   *   一旦 `done`，切 tab / 刷新 / 切 scope 都不许再改 —— 否则用户手动切到 wiki 后
+   *   会被下一次数据回来拽走。
+   */
+  const [initialTabState, setInitialTabState] = useState<'pending' | 'done'>('pending');
   /**
    * 时间窗档位（仅伪分类生效）。**默认 24 小时**（用户拍板）。
    * 切回 wiki/临时/事件 时不清空：用户调过的档位是有意选择，来回切 tab 不该重置。
@@ -380,6 +391,40 @@ export function LifecyclePage(): JSX.Element {
     }
     ensureDocsFloor(scope, { new: docsTime.maxCreatedAt, updated: docsTime.maxUpdatedAt });
     const floor = readDocsFloor(scope);
+    /*
+     * 首屏落点决定（2026-12-07）：在**同一处**算完未读态后顺带定 tab ——
+     * 两件事共用同一份 floor 与水位，分两个 effect 写会出现两次读取之间水位被改、
+     * 导致"决定时看到的红点"与"tab 上渲染的红点"不是一回事。
+     *
+     * ★ 只在 `pending` 时决定一次；`done` 之后切 tab / 刷新 / 切 scope 都不再介入。
+     * ★ 旧 daemon（docsTime 全 0）在上面已 return，`pickInitialDocsTab` 的 null 分支
+     *   实际到不了这里 —— 保留它是因为"判不了就别选"这条语义要能被独立表达，
+     *   将来若有别的数据来源缺口，调用方不该被强制选一个。
+     */
+    if (initialTabState === 'pending') {
+      const pick = pickInitialDocsTab({
+        maxCreatedAt: docsTime.maxCreatedAt,
+        maxUpdatedAt: docsTime.maxUpdatedAt,
+        floor,
+        seenNew: readDocsSeenNew(scope),
+        seenUpdated: readDocsSeenUpdated(scope),
+      });
+      if (pick) {
+        setFilter(pick);
+        setPage(1);
+        setSelected(new Set());
+        setInitialTabState('done');
+        /*
+         * 落点与当前 filter 不同时直接返回：`setFilter` 会触发下一次 load，
+         * 而下面「看到即灭」那段必须拿**落点那类**的未读态去推水位 ——
+         * 在这里推会把用户还没看的另一类顺手标已读。
+         */
+        if (pick !== filter) return;
+      } else {
+        // 判不了（无信号）：保持原 filter，标记已定免得反复尝试
+        setInitialTabState('done');
+      }
+    }
     const unread = {
       new: isDocsKindUnread(docsTime.maxCreatedAt, floor.new, readDocsSeenNew(scope)),
       updated: isDocsKindUnread(docsTime.maxUpdatedAt, floor.updated, readDocsSeenUpdated(scope)),
@@ -398,7 +443,7 @@ export function LifecyclePage(): JSX.Element {
       notifyDocsReadChanged(scope);
       setTabUnread((prev) => ({ ...prev, updated: false }));
     }
-  }, [scope, filter, docsTime.maxCreatedAt, docsTime.maxUpdatedAt]);
+  }, [scope, filter, docsTime.maxCreatedAt, docsTime.maxUpdatedAt, initialTabState]);
 
   /**
    * 分档计数：**优先用服务端全量统计**。
@@ -801,6 +846,22 @@ export function LifecyclePage(): JSX.Element {
       ) : null}
 
       <div className="gov-card">
+        {/*
+          首屏 tab 未定前不画表格（2026-12-07「落第一个有红点的分类」，用户选「等决定完再渲染」）。
+          
+          为什么是整块占位而不是只换 tbody：红点要等服务端回 `docsMaxCreatedAt/UpdatedAt`
+          才知道落哪一类，先按「新增」画一屏再跳到「变更」是明显的闪变；
+          而表格高度骤变会连带下方说明块一起跳。占位撑住同样高度即可。
+          
+          ★ 只在 `pending` 时出现，且 `pending` 只在首屏（`docsTime` 拿到就转 `done`），
+            不会在切 tab / 刷新后反复闪。
+        */}
+        {initialTabState === 'pending' ? (
+          <div className="gov-tbl-placeholder" role="status" aria-live="polite">
+            正在确定要显示的视角…
+          </div>
+        ) : (
+          <>
         <table className="gov-tbl gov-tbl--docs">
           <colgroup>
             <col className="gov-col-check" />
@@ -1040,6 +1101,8 @@ export function LifecyclePage(): JSX.Element {
             </button>
           </div>
         ) : null}
+          </>
+        )}
       </div>
 
       <div className="gov-notice">

@@ -168,6 +168,35 @@ export function hasDocsNotice(input: DocsNoticeInput): boolean {
 }
 
 /**
+ * 进分类页时该落在哪个 tab（2026-12-07 用户要求）。
+ *
+ * 规则：**从左起第一个带未读点的 tab**；都没有则落第一个（`新增`）。
+ *
+ * ★ 只可能返回 `'new' | 'updated'`：红点只挂在这两个伪分类上 —— `事件 / 临时 / wiki`
+ *   是真实分类，没有"未读"这个概念（文档归到哪一类不是"新消息"），永远不会有红点。
+ *   所以这条规则实际是在「新增 vs 变更」之间分流，不要被"从左起"误导成要遍历六个 tab。
+ *
+ * ★ 与侧栏红点同源（`isDocsKindUnread`）：两处各写一份判据，迟早出现
+ *   「侧栏亮着但进去没停在那一类」。
+ *
+ * ★ 旧 daemon（`docsTime` 全 0）返回 `null`，表示"判不了、交给调用方"：
+ *   此时两个伪分类是 disabled 的，硬选会停在一个点不动的 tab 上 ——
+ *   应当让位给既有的「回落 wiki」闸门。
+ */
+export function pickInitialDocsTab(
+  input: DocsNoticeInput,
+): DocsChangeKind | null {
+  const noSignal = (typeof input.maxCreatedAt !== 'number' || input.maxCreatedAt <= 0)
+    && (typeof input.maxUpdatedAt !== 'number' || input.maxUpdatedAt <= 0);
+  if (noSignal) return null;
+  // 左起顺序固定：新增在前、变更在后（与 tab 条的渲染顺序一致）
+  if (isDocsKindUnread(input.maxCreatedAt, input.floor?.new, input.seenNew)) return 'new';
+  if (isDocsKindUnread(input.maxUpdatedAt, input.floor?.updated, input.seenUpdated)) return 'updated';
+  // 都没有未读 → 落第一个（新增）
+  return 'new';
+}
+
+/**
  * 分类页把某个 tab「看到」时调用：把该路水位推到当前最大值。
  *
  * **只推当前 tab 那一路**：落「新增」不该顺手清掉「变更」的未读。

@@ -32,7 +32,7 @@ const vite = await createServer({
 after(async () => { await vite.close(); });
 
 const {
-  hasDocsNotice, isDocsKindUnread,
+  hasDocsNotice, isDocsKindUnread, pickInitialDocsTab,
 } = await vite.ssrLoadModule('/src/lib/docsNotice.ts');
 
 const notice = read('src/lib/docsNotice.ts');
@@ -113,6 +113,59 @@ describe('hasDocsNotice：两路取或', () => {
       true,
       '分开后新增 1500 > 基线 1000，应判未读',
     );
+  });
+});
+
+/**
+ * 进页默认落点（2026-12-07 用户要求）：**从左起第一个带未读点的 tab**，都没有则第一个。
+ *
+ * 红点只挂「新增 / 变更」两个伪分类（`事件 / 临时 / wiki` 是真实分类，没有"未读"概念），
+ * 所以这条规则实际是「新增 vs 变更」二选一 —— 不要被"从左起"误导成要遍历六个 tab。
+ */
+describe('pickInitialDocsTab：进页落点', () => {
+  const base = { floor: { new: 1000, updated: 1000 }, seenNew: 1000, seenUpdated: 1000 };
+
+  it('新增有未读 → 落「新增」（左起第一个有红点的）', () => {
+    assert.equal(pickInitialDocsTab({ ...base, maxCreatedAt: 2000, maxUpdatedAt: 2000 }), 'new');
+  });
+
+  it('只有变更有未读 → 落「变更」', () => {
+    assert.equal(
+      pickInitialDocsTab({ ...base, maxCreatedAt: 1000, maxUpdatedAt: 2000 }),
+      'updated',
+    );
+  });
+
+  it('两个都有未读 → 仍落「新增」（左起第一个）', () => {
+    assert.equal(
+      pickInitialDocsTab({ ...base, seenNew: 1000, seenUpdated: 1000, maxCreatedAt: 3000, maxUpdatedAt: 2000 }),
+      'new',
+    );
+  });
+
+  it('都没有未读 → 落第一个「新增」', () => {
+    assert.equal(
+      pickInitialDocsTab({ ...base, maxCreatedAt: 1000, maxUpdatedAt: 1000 }),
+      'new',
+    );
+  });
+
+  it('旧 daemon（两个时间戳都 0）→ 返回 null，交给调用方回落 wiki', () => {
+    // 此时两个伪分类是 disabled 的，硬选会停在一个点不动的 tab 上
+    assert.equal(pickInitialDocsTab({ ...base, maxCreatedAt: 0, maxUpdatedAt: 0 }), null);
+    assert.equal(pickInitialDocsTab({ floor: base.floor, seenNew: 0, seenUpdated: 0 }), null);
+  });
+
+  it('永远不会返回真实分类（红点只存在于两个伪分类上）', () => {
+    for (const input of [
+      { ...base, maxCreatedAt: 2000, maxUpdatedAt: 2000 },
+      { ...base, maxCreatedAt: 0, maxUpdatedAt: 2000 },
+      { ...base, maxCreatedAt: 1000, maxUpdatedAt: 1000 },
+    ]) {
+      const pick = pickInitialDocsTab(input);
+      assert.ok(pick === 'new' || pick === 'updated' || pick === null,
+        `不得返回真实分类：${pick}`);
+    }
   });
 });
 
@@ -231,8 +284,8 @@ describe('分类页 tab 未读点', () => {
     assert.match(lifecycle, /notifyDocsReadChanged\(scope\)/);
   });
 
-  it('切 tab 会重算（依赖 filter）', () => {
-    assert.match(lifecycle, /\}, \[scope, filter, docsTime\.maxCreatedAt, docsTime\.maxUpdatedAt\]\);/);
+  it('切 tab 会重算（依赖 filter；initialTabState 也必须在，否则首屏决定后不重跑）', () => {
+    assert.match(lifecycle, /\}, \[scope, filter, docsTime\.maxCreatedAt, docsTime\.maxUpdatedAt, initialTabState\]\);/);
   });
 
   it('两个时间戳都是 0（旧 daemon）时不显示点', () => {
