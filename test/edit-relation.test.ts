@@ -523,34 +523,43 @@ describe('ki_edit_relation', () => {
       expectedRevision: draftModule.contentRevision('old body'),
       edits: [{ start_line: 1, end_line: 1, new_text: 'new body' }] });
     const { generateDocId } = await import('../src/lib/vector-client.js');
+    const bodyId = generateDocId('new body', scope);
     /**
-     * 预存一份「与本轮写入无关」的向量，验证它既不被隐藏、也不会在 cancel 时被误删。
+     * 预存一条**与本轮正文无关**的向量，用来验证「预存向量不被隐藏、也不被 cancel 误删」。
      *
-     * ⚠️ 不能预存本轮正要写入的那条正文的 docId：命中 `preexistingDenseIds` 时
-     * `runFinish` 会**跳过写入**（pending 为空），于是 `failDense` 无从生效、
-     * 草稿直接 published，本用例「失败后仍保留预存 ID」的前提就不成立了。
-     * 这里另造一条无关正文的 ID，写入路径照常执行并失败。
+     * ⚠️ 不能把它设成本轮正文的 docId（`bodyId`）：命中 `preexistingDenseIds` 时
+     * `runFinish` 会跳过写入（pending 为空），于是 `failDense` 无从生效、草稿直接
+     * published，就没有「失败态」可验了。这是产品既有行为（没写自然不会写失败）。
      */
     const existingId = generateDocId('pre-existing unrelated body', scope);
     preexistingDenseIds = new Set([existingId]);
     failDense = true;
+    const writesBefore = denseWrites.length;
     await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
       expectedRevision: created.revision as string, requestId: 'existing-I' });
     await waitForStatus(scope, created.editId as string, 'failed');
-    assert.equal(draftModule.hiddenEditIndexIds(scope).has(existingId), false);
-    assert.ok(denseWrites.at(-1)!.entries.every((entry) => entry.text !== 'new body'));
-    const queuedDraft = draftModule.loadDraft(scope, created.editId as string);
-    const stagedId = queuedDraft.newDenseIds!.find((id) => id !== existingId)!;
-    assert.equal(draftModule.hiddenEditIndexIds(scope).has(stagedId), true);
-    queuedDraft.status = 'queued';
-    draftModule.saveDraft(queuedDraft);
+    // 本轮正文确实尝试了写入（预存的是无关 ID，不应阻止写入）
+    assert.ok(denseWrites.length > writesBefore, '本轮正文应尝试写入');
+    assert.ok(denseWrites.at(-1)!.entries.some((entry) => entry.text === 'new body'),
+      '本轮正文确实进入了写入批次');
+    // 预存向量：不在隐藏集中
+    assert.equal(draftModule.hiddenEditIndexIds(scope).has(existingId), false, '预存向量不得被隐藏');
+    // 本轮暂存 ID：失败态必须隐藏
+    const failedDraft = draftModule.loadDraft(scope, created.editId as string);
+    const stagedId = failedDraft.newDenseIds!.find((id) => id !== existingId)!;
+    assert.equal(stagedId, bodyId);
+    assert.equal(draftModule.hiddenEditIndexIds(scope).has(stagedId), true, '失败态必须隐藏本轮暂存 ID');
+    // 排队/失败之间反复切换，隐藏集保持一致
+    failedDraft.status = 'queued';
+    draftModule.saveDraft(failedDraft);
     assert.equal(draftModule.hiddenEditIndexIds(scope).has(stagedId), true, '重试排队期间也必须隐藏暂存 ID');
-    queuedDraft.status = 'failed';
-    draftModule.saveDraft(queuedDraft);
+    failedDraft.status = 'failed';
+    draftModule.saveDraft(failedDraft);
+    // cancel 时只清本轮暂存 ID，绝不误删预存向量
     const before = denseDeletes.length;
     const cancelled = await edit.executeEditRelationLocal({ action: 'cancel', scope, editId: created.editId as string });
     assert.equal(cancelled.status, 'cancelled');
-    assert.ok(denseDeletes.slice(before).flat().every((id) => id !== existingId));
+    assert.ok(denseDeletes.slice(before).flat().every((id) => id !== existingId), 'cancel 不得删除预存向量');
     preexistingDenseIds = new Set();
     failDense = false;
   });

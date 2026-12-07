@@ -744,9 +744,189 @@ function buildOpenConfig(scope: string, strict = true): ZvecEngineOpenConfig {
   };
 }
 
+/** 旧 dense 集合就地迁移的文档数上限（listIds 无游标，超过即拒绝，不做半迁移）。 */
+const DENSE_MIGRATION_DOC_CAP = 10_000;
+
+/**
+ * 旧 dense 集合（`tag` 为 STRING）的就地迁移（事件 #132 · 2026-12-07）。
+ *
+ * **为什么需要**：FIX-4 把 `tag` 改成 `ARRAY_STRING` 后，`buildOpenConfig` 的
+ * `schemaAssert` 让旧库在 `open` 阶段就 fail-loud；而 zvec **没有**改列 API
+ * （`alterColumnSync` / `addColumnSync` / `dropColumnSync` 全部不存在，schema 只在
+ * `create` 时固定）。于是"升级后无法自救"：读写全废，只能手工
+ * `ki restore <scope> --rebuild-vector`。
+ *
+ * FTS 侧（`fts-client.ts::migrateLegacyFtsCollection`）早已有自动迁移，dense 侧一直缺
+ * ——这就是事件 #131/#132 的根因：某个 scope 的 dense 集合漏迁移后，该 scope 全部
+ * dense 模式 Relation 的局部编辑整段不可用。
+ *
+ * **做法（与 FTS 侧同构）**：读全量 → 建 staging（新 schema）→ 原子 rename 换位 → 删备份。
+ * 任一步失败都保证「要么旧、要么新」，不留半个库；中断时旧库完好，下次调用会再试。
+ *
+ * **★ 复用原向量，不重新 embedding**：旧库里的 dense 向量本身是合法的（维度不变，
+ * 变的只有 `tag` 列类型）。`fetch(ids, true)` 能原样取回向量，`upsert` 接受显式
+ * `vector` 字段，因此迁移**零 embedding 调用**——既不花 API 成本，也不受 embedding
+ * 服务可用性影响（这点很关键：需要迁移的时刻往往正是环境不健康的时候）。
+ * 只有取不到向量的文档（理论上不该发生）才回退到按 `text` 重新嵌入。
+ *
+ * **⚠️ 必须在 `serializeEngineOp` 内调用**（`getEngine` 的 open 分支已在其中）：
+ * 同一进程内重复 open 同一 collection 会争锁挂死，这里对 staging / legacy 的
+ * open-close 与其它原生操作必须互斥。
+ *
+ * @returns 迁移掉的文档数；不做迁移时抛错（调用方决定后续行为）
+ */
+async function migrateLegacyDenseCollection(scope: string): Promise<number> {
+  const config = loadConfig();
+  const target = getScopeCollectionPath(config, scope);
+  const staging = `${target}.migrating-${process.pid}`;
+  const backup = `${target}.legacy-${process.pid}`;
+
+  // 清掉同 PID 的历史残留（上一次异常中断留下的）
+  for (const stale of [staging, backup]) {
+    if (fs.existsSync(stale)) fs.rmSync(stale, { recursive: true, force: true });
+  }
+
+  // 1) 用「不校验 schema」的配置打开旧库，把文档连同向量读出来
+  const legacy = await ZvecEngine.open({
+    dbPath: target,
+    collectionName: COLLECTION_NAME,
+    embedding: buildEmbedding(),
+  });
+  let docs: { id: string; text?: string; fields?: Record<string, unknown>; vector?: number[] }[] = [];
+  try {
+    const info = await legacy.info();
+    if (info.docCount > DENSE_MIGRATION_DOC_CAP) {
+      throw new Error(
+        `旧向量集合文档数 ${info.docCount} 超过 ${DENSE_MIGRATION_DOC_CAP} 条上限，无法安全就地迁移`
+        + `（listIds 无游标分页）。请先执行 ki restore ${scope} --rebuild-vector --yes 重建。`,
+      );
+    }
+    if (info.docCount > 0) {
+      const ids = await legacy.listIds(undefined, DENSE_MIGRATION_DOC_CAP);
+      if (ids.length >= DENSE_MIGRATION_DOC_CAP) {
+        throw new Error(
+          `旧向量集合的文档 ID 列表达到 ${DENSE_MIGRATION_DOC_CAP} 条上限，无法确认是否取全，已放弃迁移。`
+          + `请先执行 ki restore ${scope} --rebuild-vector --yes 重建。`,
+        );
+      }
+      docs = await legacy.fetch(ids, true);
+    }
+  } finally {
+    await legacy.close().catch(() => { /* 关闭失败不影响后续重建 */ });
+  }
+
+  /**
+   * 文档完整性闸门（auto-review 2026-12-07 抓出的 P0）：必须在**建 staging 之前**判定，
+   * 否则要先白建一个库再失败。
+   *
+   * `fetch` 读回的文档在**没有正文**时 `text` 是 `undefined`（实测：只写 vector +
+   * fields 的条目就是这种形态）。早期实现用 `typeof d.text === 'string'` 过滤，
+   * 会把这些文档**静默丢掉**——迁移看起来成功，实际少了向量，且没有任何信号。
+   *
+   * 向量层没有 text 就无法写入（`upsert` 要求 text 或 vector；无 text 时无法重建
+   * FTS 字段），因此这里**不做静默丢弃**：一旦发现这类文档就整体放弃迁移，
+   * 让旧库原样保留、走 `ki restore --rebuild-vector` 从 KB 重建——那才是完整路径。
+   */
+  const missingText = docs.filter((d) => typeof d.text !== 'string' || d.text.length === 0);
+  if (missingText.length > 0) {
+    throw new Error(
+      `旧向量集合有 ${missingText.length} 条文档没有正文（text 为空），就地迁移会丢失这些向量。`
+      + `已放弃迁移（旧库保持原样），请改用 ki restore ${scope} --rebuild-vector --yes 从 KB 完整重建。`,
+    );
+  }
+
+  // 2) 按新 schema 建 staging，把原向量原样写回（tag 归一化为数组）
+  const newCfg = buildCreateConfig(scope);
+  fs.mkdirSync(path.dirname(staging), { recursive: true, mode: 0o700 });
+  /**
+   * ⚠️ `create` 与后续写入必须在同一个 try 里：`create` 抛错时 staging 目录已被
+   * `mkdirSync` 建出，若不在 catch 里清理就会留下残目录（下次同 PID 启动虽会清，
+   * 但换 PID 后就永久堆在 collections/ 下干扰排查）。
+   */
+  let fresh: ZvecEngine;
+  try {
+    fresh = await ZvecEngine.create({ ...newCfg, dbPath: staging });
+  } catch (err) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+  try {
+    const withoutVector = docs.filter((d) => !d.vector || d.vector.length === 0);
+    if (withoutVector.length > 0) {
+      // 取不到向量时回退到按 text 重新嵌入：只补这部分，其余仍复用原向量
+      console.warn(`[vectors] 旧集合有 ${withoutVector.length} 条文档未取回向量，将重新嵌入这些条目`);
+      await fresh.upsert(withoutVector.map((d) => ({
+        id: d.id,
+        text: d.text!,
+        fields: {
+          ...(d.fields ?? {}),
+          [TAG_FIELD]: readTagsField((d.fields ?? {})[TAG_FIELD]),
+        },
+      })));
+    }
+    const withVector = docs.filter((d) => d.vector && d.vector.length > 0);
+    if (withVector.length > 0) {
+      await fresh.upsert(withVector.map((d) => ({
+        id: d.id,
+        text: d.text!,
+        vector: d.vector,
+        fields: {
+          ...(d.fields ?? {}),
+          // 旧库 tag 读回是 string，新 schema 必须是数组
+          [TAG_FIELD]: readTagsField((d.fields ?? {})[TAG_FIELD]),
+        },
+      })));
+    }
+  } catch (err) {
+    await fresh.close().catch(() => { /* best effort */ });
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+  await fresh.close().catch(() => { /* best effort */ });
+
+  // 3) 原子换位：旧库先挪开 → staging 就位 → 删备份
+  try {
+    if (fs.existsSync(target)) fs.renameSync(target, backup);
+    fs.renameSync(staging, target);
+    fs.rmSync(backup, { recursive: true, force: true });
+  } catch (err) {
+    // 回滚：target 若已被挪走且 staging 未就位，把旧库还原
+    if (!fs.existsSync(target) && fs.existsSync(backup)) {
+      try { fs.renameSync(backup, target); } catch { /* 还原也失败：保留 backup 供人工恢复 */ }
+    }
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
+
+  console.log(`[vectors] 旧向量集合已就地迁移（tag: STRING → ARRAY_STRING，${docs.length} 条文档，复用原向量）`);
+  return docs.length;
+}
+
+/**
+ * 判定 open 失败是否属于「集合 schema 与当前版本不兼容**且可就地迁移**」。
+ *
+ * 用错误形态而非类型名单：`SchemaMismatchError` 从 worker 跨线程反序列化回来后
+ * `name` 会保留、`instanceof` 不一定可靠；断言文案由 `validator.ts` 固定。
+ *
+ * ⚠️ **只认列类型不匹配**（`scalarFields[...]` / `metric`）。刻意**不**匹配
+ * `schemaAssert.dimension`：维度不同意味着 embedding 模型变了，就地迁移无法修复
+ * （旧向量维度与新集合维度不一致），必须走 `ki restore --rebuild-vector` 重新嵌入。
+ * 若把它也纳入迁移分支，会白建一次 staging 再失败，报错还会被改写成
+ * 「自动就地迁移失败」，把真正的处置方式（重建）埋掉。
+ */
+function isCollectionSchemaMismatch(err: unknown): boolean {
+  const e = err as { name?: string; message?: string } | null;
+  if (!e) return false;
+  const name = String(e.name ?? '');
+  const message = String(e.message ?? '');
+  if (/schemaAssert\.dimension/i.test(message)) return false;
+  return name === 'SchemaMismatchError'
+    || /schemaAssert\.(scalarFields|metric)/i.test(message);
+}
+
 /**
  * 获取（或创建/打开）指定 scope 的进程内 ZvecEngine 实例。
- * 首次：dbPath 不存在 → create；已存在 → open。
+ * 首次：dbPath 不存在 → create；已存在 → open（旧 schema 自动就地迁移后重开）。
  * 若已被其他进程持锁（如 ki mcp/server 常驻），直接抛 CollectionLockedException，
  * 避免 open 撞锁时挂起/抛出不可读的底层错误（MCP 路径未走 ensureVectorAvailable 时的兵底）。
  *
@@ -814,7 +994,47 @@ export function getEngine(scope = 'default'): Promise<ZvecEngine> {
         resourceMetrics.peakOpenCount = Math.max(resourceMetrics.peakOpenCount, resourceMetrics.openCount);
         return engine;
       }
-      const engine = await withOpenTimeout(ZvecEngine.open(buildOpenConfig(normalizedScope)), '打开');
+      const openCfg = buildOpenConfig(normalizedScope);
+      let engine: ZvecEngine;
+      try {
+        engine = await withOpenTimeout(ZvecEngine.open(openCfg), '打开');
+      } catch (err) {
+        /**
+         * 旧 schema（tag=STRING）自动就地迁移后再打开（事件 #132）。
+         *
+         * 与 FTS 侧（`fts-client.ts::getEngine`）对齐：捕获 schema 不匹配 → 迁移 → 重开。
+         * 迁移失败则原样抛出，绝不在半迁移状态上继续读写。
+         *
+         * ⚠️ 这里在 `serializeEngineOp` 内，迁移函数内部对 staging/legacy 的
+         * open-close 与之互斥；不要再包一层 serialize（会自等待挂死）。
+         */
+        if (!isCollectionSchemaMismatch(err)) throw err;
+        try {
+          await migrateLegacyDenseCollection(normalizedScope);
+        } catch (migrationErr) {
+          /**
+           * 迁移失败的两种性质必须分开说（auto-review 2026-12-07）：
+           *   - 维度不符：`open` 其实能过（`schemaAssert` 只比列类型，维度在 upsert
+           *     时校验），是**迁移内部写入**才暴露。此时「就地迁移」根本不是正确出路，
+           *     必须重建。早期文案统一写「自动就地迁移失败」，会把真正的处置方式埋掉；
+           *   - 其他（磁盘、权限、取不到向量等）：同样是确定性失败，一并给重建出路。
+           */
+          const inner = String((migrationErr as Error).message ?? '');
+          const dimensionIssue = /vector dimension \d+ !== collection dimension \d+/i.test(inner);
+          const head = dimensionIssue
+            ? `scope "${normalizedScope}" 的向量维度与当前 embedding 配置不一致，无法就地迁移：`
+            : `scope "${normalizedScope}" 的向量集合 schema 不兼容，自动就地迁移失败：`;
+          throw Object.assign(
+            new Error(
+              `${head}${inner}。请执行 `
+              + `ki restore ${normalizedScope} --rebuild-vector --yes 重建。`,
+              { cause: err },
+            ),
+            { code: dimensionIssue ? 'VECTOR_DIMENSION_MISMATCH' : 'VECTOR_SCHEMA_MIGRATION_FAILED' },
+          );
+        }
+        engine = await withOpenTimeout(ZvecEngine.open(openCfg), '打开');
+      }
       const elapsed = Date.now() - openStartedAt;
       resourceMetrics.opened++;
       resourceMetrics.openMsTotal += elapsed;
