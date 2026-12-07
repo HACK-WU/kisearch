@@ -22,7 +22,9 @@
 
 import * as fs from 'node:fs';
 
-import { getHttpLockPath, listHttpLockPaths, fetchHealthz } from './mcp-http.js';
+// 走轻量客户端模块而非 mcp-http（后者 30 个 import，jiti 转译 2.7~3.1s）：
+// stop 只需要「拼 lock 路径」与「发个 /healthz」，不该付整条 HTTP 服务端栈的成本。
+import { getHttpLockPath, listHttpLockPaths, fetchHealthz } from './mcp-http-client.js';
 import { getStdioLockDir, listStdioLockFiles, stdioLockPidFromPath, pidAlive } from './mcp-stdio-lock.js';
 import { SERVICE_NAME } from './constants.js';
 
