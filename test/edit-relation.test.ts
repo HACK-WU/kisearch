@@ -26,6 +26,8 @@ let denseDeletes: string[][] = [];
 let ftsWrites: Array<Array<{ text: string; tag?: string }>> = [];
 let ftsDeletes: string[][] = [];
 let failDense = false;
+/** 注入「集合 schema 不兼容」：模拟旧 dense 集合 tag=STRING（事件 #131）。 */
+let schemaFailure: Error | undefined;
 let failedDenseDeletes = new Set<string>();
 let preexistingDenseIds = new Set<string>();
 let afterDenseWrite: (() => void) | undefined;
@@ -37,6 +39,7 @@ before(async () => {
     .filter((id) => preexistingDenseIds.has(id))
     .map((docId) => ({ docId, content: 'existing' }));
   (vectorClient as any).vectorBulkStore = async (params: { entries: Array<{ text: string; tags?: string }> }) => {
+    if (schemaFailure) throw schemaFailure;
     denseWrites.push(params);
     afterDenseWrite?.();
     const results = params.entries.map((entry, index) => ({
@@ -520,7 +523,15 @@ describe('ki_edit_relation', () => {
       expectedRevision: draftModule.contentRevision('old body'),
       edits: [{ start_line: 1, end_line: 1, new_text: 'new body' }] });
     const { generateDocId } = await import('../src/lib/vector-client.js');
-    const existingId = generateDocId('new body', scope, 'ki-search');
+    /**
+     * 预存一份「与本轮写入无关」的向量，验证它既不被隐藏、也不会在 cancel 时被误删。
+     *
+     * ⚠️ 不能预存本轮正要写入的那条正文的 docId：命中 `preexistingDenseIds` 时
+     * `runFinish` 会**跳过写入**（pending 为空），于是 `failDense` 无从生效、
+     * 草稿直接 published，本用例「失败后仍保留预存 ID」的前提就不成立了。
+     * 这里另造一条无关正文的 ID，写入路径照常执行并失败。
+     */
+    const existingId = generateDocId('pre-existing unrelated body', scope);
     preexistingDenseIds = new Set([existingId]);
     failDense = true;
     await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
@@ -602,6 +613,77 @@ describe('ki_edit_relation', () => {
     assert.match(String(retried.error), /不可重试/);
     const cancelled = await edit.executeEditRelationLocal({ action: 'cancel', scope, editId: created.editId as string });
     assert.equal(cancelled.status, 'cancelled');
+  });
+
+  it('集合 schema 不兼容属于确定性失败（retryable=false），错误给出重建向量的可执行提示', async () => {
+    const scope = 'edit_schema_mismatch';
+    seed(scope, 'N', 'body', 'dense');
+    const created = await edit.executeEditRelationLocal({ action: 'edit', scope, group: 'Docs', relation: 'N',
+      expectedRevision: draftModule.contentRevision('body'),
+      edits: [{ start_line: 1, end_line: 1, new_text: 'edited body' }] });
+    assert.equal(created.ok, true);
+    // 形态与真机一致：worker 跨线程回来时 name 保留、code 未必带
+    schemaFailure = Object.assign(
+      new Error('schemaAssert.scalarFields["tag"].dataType: expected ARRAY_STRING, got STRING'),
+      { name: 'SchemaMismatchError' },
+    );
+    try {
+      await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
+        expectedRevision: created.revision as string, requestId: 'schema-mismatch' });
+      const failed = await waitForStatus(scope, created.editId as string, 'failed');
+      assert.match(failed.error ?? '', /schemaAssert/, '原始断言必须保留在错误里');
+      assert.match(failed.error ?? '', /ki restore .*--rebuild-vector/, '必须给出可执行的重建命令');
+      assert.match(failed.error ?? '', /重新创建草稿/, '必须提示本次草稿不可继续使用');
+      assert.equal(failed.retryable, false, 'schema 断言是确定性失败，不得标记可重试');
+      const retried = await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
+        expectedRevision: created.revision as string, requestId: 'schema-mismatch' });
+      assert.equal(retried.ok, false, '不可重试失败必须拒绝再次 finish');
+      assert.match(String(retried.error), /不可重试/);
+    } finally {
+      schemaFailure = undefined;
+    }
+  });
+
+  it('文件系统权限/只读类错误也属确定性失败（retryable=false），不再诱导重试', async () => {
+    const scope = 'edit_fs_permanent';
+    seed(scope, 'P', 'body', 'dense');
+    const created = await edit.executeEditRelationLocal({ action: 'edit', scope, group: 'Docs', relation: 'P',
+      expectedRevision: draftModule.contentRevision('body'),
+      edits: [{ start_line: 1, end_line: 1, new_text: 'edited body' }] });
+    assert.equal(created.ok, true);
+    schemaFailure = Object.assign(new Error("EACCES: permission denied, open '/x/layout.json'"),
+      { code: 'EACCES' });
+    try {
+      await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
+        expectedRevision: created.revision as string, requestId: 'fs-perm' });
+      const failed = await waitForStatus(scope, created.editId as string, 'failed');
+      assert.equal(failed.retryable, false, '权限不足重跑必然再失败，必须是不可重试');
+      assert.match(failed.error ?? '', /EACCES/);
+      assert.match(failed.error ?? '', /处置方式/, '必须给出可执行处置而不是只回原始 errno');
+      const retried = await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
+        expectedRevision: created.revision as string, requestId: 'fs-perm' });
+      assert.equal(retried.ok, false);
+      assert.match(String(retried.error), /不可重试/);
+    } finally {
+      schemaFailure = undefined;
+    }
+  });
+
+  it('瞬时 I/O 错误仍保持可重试（对照组，防止一刀切）', async () => {
+    const scope = 'edit_fs_transient';
+    seed(scope, 'Q', 'body', 'dense');
+    const created = await edit.executeEditRelationLocal({ action: 'edit', scope, group: 'Docs', relation: 'Q',
+      expectedRevision: draftModule.contentRevision('body'),
+      edits: [{ start_line: 1, end_line: 1, new_text: 'edited body' }] });
+    schemaFailure = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    try {
+      await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
+        expectedRevision: created.revision as string, requestId: 'fs-transient' });
+      const failed = await waitForStatus(scope, created.editId as string, 'failed');
+      assert.equal(failed.retryable, true, '网络类瞬时失败必须保持可重试，不能被一刀切');
+    } finally {
+      schemaFailure = undefined;
+    }
   });
 
   it('relations-cache 被外部改写后隐藏集立即重算（缓存 key 含 cache 身份）', async () => {

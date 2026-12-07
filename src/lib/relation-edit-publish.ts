@@ -51,6 +51,80 @@ function nonRetryable(message: string): never {
   throw new NonRetryableEditError(message);
 }
 
+/**
+ * 向量集合 schema / 维度不兼容的可执行提示（事件 #131 · 2026-12-07）。
+ *
+ * **为什么必须单独识别**：`open` 阶段的 `schemaAssert` 失败抛的是
+ * `SchemaMismatchError`（继承 `ZvecEngineError`），不在 `NonRetryableEditError` 名单里，
+ * 于是被 `retryable = !(err instanceof NonRetryableEditError)` 判成「可重试」——
+ * 而它比任何校验都更确定性：集合 schema 不变，重跑必然同一断言。调用方按提示沿用它
+ * 同一 `request_id` 只会空转（真机：同一 request_id 重试两次，错误逐字相同）。
+ *
+ * **判据用错误形态而不是类型名单**：`SchemaMismatchError` 可能从 worker 跨线程
+ * 反序列化回来（`name` 保留、`instanceof` 不一定可靠），且 `assertNoPendingVectorMigration`
+ * / `assertVectorDimensionCompatible` 各自抛不同的 code。这里统一按 `code` + 文案识别。
+ *
+ * @returns 可执行的处理建议；不是 schema 类失败则返回 undefined（调用方按原逻辑判可重试）
+ */
+export function classifyCollectionSchemaFailure(err: unknown): string | undefined {
+  const e = err as { name?: string; code?: string; message?: string } | null;
+  if (!e) return undefined;
+  const name = String(e.name ?? '');
+  const code = String(e.code ?? '');
+  const message = String(e.message ?? '');
+  const isSchemaFailure = name === 'SchemaMismatchError'
+    || code === 'VECTOR_DIMENSION_MISMATCH'
+    || code === 'VECTOR_MIGRATION_INTERRUPTED'
+    || code === 'VECTOR_MIGRATION_PENDING'
+    // worker 跨线程重建后 name 可能退化为 Error，保留文案兜底（措辞由 validator 固定）
+    || /schemaAssert\.|expected ARRAY_STRING, got STRING/i.test(message);
+  if (!isSchemaFailure) return undefined;
+  const scopeHint = /scope "?([^"\s；;]+)"?/.exec(message)?.[1];
+  const rebuild = scopeHint
+    ? `ki restore ${scopeHint} --rebuild-vector --yes`
+    : 'ki restore <scope> --rebuild-vector --yes';
+  return `向量集合与当前 schema 不兼容，局部编辑无法发布（重跑必然同一失败，不要沿用 request_id 重试）：`
+    + `${message}。\n`
+    + `处置方式：先执行 \`${rebuild}\` 把该 scope 的向量集合重建为新 schema，`
+    + `再重新创建草稿（本次草稿的基线已失效，不能继续使用）。`;
+}
+
+/**
+ * 文件系统权限/只读类错误 —— 重跑必然同一失败，属于确定性失败。
+ *
+ * **为什么要单独判**（真机验证发现）：把向量集合父目录设为只读后，`finish` 失败于
+ * `EACCES: permission denied, open '…/layout.json'`，却被标成 `retryable: true`。
+ * 磁盘满（`ENOSPC`）同理：不腾空间重跑一万次也一样。这类必须 fail-loud 给出
+ * 可执行提示，而不是诱导重试。
+ *
+ * 注意刻意**不含** `EBUSY` / `ETXTBSY` / `EAGAIN`（可能瞬时）；
+ * 也不含 `ENOENT`（草稿/Relation 被删属另一条分支，文案不同）。
+ */
+const PERMANENT_FS_ERROR_CODES = new Set([
+  'EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'ENOTDIR', 'EISDIR', 'ENAMETOOLONG',
+]);
+
+/**
+ * 把「确定性失败」归一成可执行提示；不是确定性失败返回 undefined（保持可重试）。
+ *
+ * 与 schema 类分开导出，便于调用方分别识别；`runFinish` 里两者都归 `retryable: false`。
+ */
+export function describePermanentEditFailure(err: unknown): string | undefined {
+  const schemaFailure = classifyCollectionSchemaFailure(err);
+  if (schemaFailure) return schemaFailure;
+  const e = err as { code?: string; syscall?: string; path?: string; message?: string } | null;
+  if (!e) return undefined;
+  const code = String(e.code ?? '');
+  if (!PERMANENT_FS_ERROR_CODES.has(code)) return undefined;
+  const target = e.path ? `（${e.path}）` : '';
+  const hint = code === 'ENOSPC' || code === 'EDQUOT'
+    ? '磁盘空间或配额不足，请清理后重试'
+    : '文件系统权限/只读限制，请修正权限后重试';
+  return `${hint}：${code}${target}。这是确定性失败，沿用同一 request_id 重试不会有不同结果。`
+    + `\n处置方式：${hint}，再重新创建草稿（本次草稿的基线可能已失效）。`
+    + `\n原始错误：${e.message ?? code}`;
+}
+
 function relationDenseIds(relation: Relation): string[] {
   return [...new Set(relation.memoryIds?.length ? relation.memoryIds : relation.memoryId ? [relation.memoryId] : [])];
 }
@@ -360,7 +434,8 @@ async function runFinish(editId: string, scope: string): Promise<void> {
     if (!draft.publishedRevision) recognizePublishedDraft(draft);
     if (!draft.publishedRevision) {
       if (live.revision !== draft.baseRevision) {
-        nonRetryable('正式正文在编辑期间已变化，拒绝覆盖；请重新创建草稿');
+        nonRetryable('正式正文在编辑期间已变化，拒绝覆盖；请重新创建草稿'
+          + '（常见原因：期间有其他写入接管了该文档，例如 ki_sync_relation 整篇覆盖或 Web 端保存）');
       }
       if (live.metadataRevision !== draft.baseMetadataRevision) {
         nonRetryable('Relation 标签、来源或索引模式已变化，拒绝覆盖；请重新创建草稿');
@@ -419,8 +494,16 @@ async function runFinish(editId: string, scope: string): Promise<void> {
     // 一旦逃逸，任务会停在开头写入的 running 状态，view/finish 的状态判断随之失真。
     try {
       draft.status = 'failed';
-      draft.error = (err as Error).message;
-      draft.retryable = !(err instanceof NonRetryableEditError);
+      /**
+       * 确定性失败必须 `retryable: false`（事件 #131）：能走到这里的结构性失败有三类 ——
+       * 显式 `nonRetryable()`；向量集合 schema/维度不兼容（`SchemaMismatchError` 等）；
+       * 文件系统权限/只读/磁盘满（`EACCES`/`EROFS`/`ENOSPC`…）。
+       * 后两类历史上都落进 `retryable: true` 分支，让调用方以为可以沿用 request_id
+       * 重试，实际每次都是同一失败（真机：同一 request_id 重试两次，错误逐字相同）。
+       */
+      const permanentFailure = describePermanentEditFailure(err);
+      draft.error = permanentFailure ?? (err as Error).message;
+      draft.retryable = !(err instanceof NonRetryableEditError) && permanentFailure === undefined;
       saveDraft(draft);
     } catch { /* 尽力而为：无法持久化失败态时保持运行中状态，由 view 的中断恢复兜底 */ }
   }
