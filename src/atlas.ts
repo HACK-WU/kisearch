@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig, resolveScope, isScopeReadonly } from './lib/config.js';
-import { DEFAULT_MCP_HTTP_PORT } from './lib/mcp-http.js';
+import { DEFAULT_MCP_HTTP_PORT } from './lib/constants.js';
 import { scopeDirExists, ensureScopeDir } from './lib/store.js';
 import { readViews, updateView } from './lib/scope-view.js';
 import {

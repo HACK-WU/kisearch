@@ -16,6 +16,25 @@ export const CURRENT_DATA_VERSION = 1;
  */
 export const SERVICE_NAME = 'kisearch';
 
+// ─── MCP HTTP 默认监听参数 ───
+/**
+ * 默认监听端口。
+ *
+ * ⚠️ 定义在此（轻量模块）而非 `mcp-http.ts`：`mcp-http.ts` 有 30 个 import（MCP SDK /
+ * open-api / chat / trash / visibility-queue 等），单模块 jiti 转译实测 2.7~3.1s。
+ * 此前 `atlas.ts` 为了读这一个数字而静态引入它，导致 `ki atlas -h` 要 3.2s——
+ * 只为打印一段帮助就编译了整个 HTTP 服务栈。纯常量必须待在无重依赖的模块里。
+ * `mcp-http.ts` 保留 re-export 以兼容既有调用方。
+ */
+export const DEFAULT_MCP_HTTP_PORT = 7423;
+
+/**
+ * 默认监听地址：回环地址，secure by default。
+ * `ki mcp --http` 开箱即用（免鉴权、零网络暴露），覆盖本机多 IDE 共享；
+ * 远程/跨机共享需显式 `--host 0.0.0.0 --token <t>` 主动开启。
+ */
+export const DEFAULT_MCP_HTTP_HOST = '127.0.0.1';
+
 // ─── 评分相关 ───
 export const MIN_RECORD_INTERVAL_MINUTES = 5;
 export const MAX_USE_COUNT = 10;

@@ -77,15 +77,14 @@ function getApiHandler(): Promise<typeof import('./mcp-http-api.js')> {
   return apiHandlerPromise;
 }
 
-/** 默认监听端口 */
-export const DEFAULT_MCP_HTTP_PORT = 7423;
-
 /**
- * 默认监听地址：回环地址，secure by default。
- * `ki mcp --http` 开箱即用（免鉴权、零网络暴露），覆盖本机多 IDE 共享；
- * 远程/跨机共享需显式 `--host 0.0.0.0 --token <t>` 主动开启。
+ * 默认监听端口 / 地址（定义已移到 `constants.ts`，此处 re-export 兼容既有调用方）。
+ *
+ * 为什么搬家：`mcp-http.ts` 有 30 个 import，jiti 转译实测 2.7~3.1s。任何「只要一个
+ * 端口数字」的文件静态引入本模块，都要付整条 HTTP 栈的编译成本（`ki atlas -h` 曾因此
+ * 要 3.2s）。纯常量请从 `./constants.js` 取。
  */
-export const DEFAULT_MCP_HTTP_HOST = '127.0.0.1';
+export { DEFAULT_MCP_HTTP_PORT, DEFAULT_MCP_HTTP_HOST } from './constants.js';
 
 /** 单进程最大并发会话数（防止会话无界增长耗尽内存） */
 export const DEFAULT_MAX_SESSIONS = 256;
@@ -100,30 +99,18 @@ const SESSION_SWEEP_INTERVAL_MS = 60 * 1000;
 const SHUTDOWN_TIMEOUT_MS = 5000;
 
 /**
- * HTTP lock 按 daemon 身份隔离，避免多份配置并存时 bridge 连错实例。
- *
- * ★ 落点走 `getKiDir()` 而非 `os.homedir()`：lock 是**机器级运行时状态**，
- *   测试只隔离配置文件（`KI_CONFIG_PATH`）时它仍会读到用户真实 daemon 的 lock，
- *   于是测试子进程连上已在运行的实例、卡到超时（见 `config.ts::getKiDir` 注释）。
+ * HTTP lock 路径 / 探活 / probeHost 等纯客户端辅助函数已移到 `mcp-http-client.ts`
+ * （本文件 30 个 import，jiti 转译 2.7~3.1s；`ki mcp status` 之类只为发一个 /healthz 请求
+ * 不该付整条服务端依赖图的成本）。此处 re-export 保持既有调用方兼容。
  */
-export function getHttpLockPath(config: KiConfig = loadConfig()): string {
-  return path.join(getKiDir(), `mcp-http-${daemonIdentityFingerprint(config)}.lock`);
-}
-
-/** 供 stop 清理多配置实例；只返回受控命名格式的 lock。 */
-export function listHttpLockPaths(): string[] {
-  const dir = getKiDir();
-  try {
-    const derived = fs.readdirSync(dir)
-      .filter((name) => /^mcp-http-[a-f0-9]{16,128}\.lock$/.test(name))
-      .map((name) => path.join(dir, name));
-    // 仅供 stop 清理升级前遗留的固定 lock；status/bridge 不读取它，避免连错实例。
-    const legacy = path.join(dir, 'mcp-http.lock');
-    return fs.existsSync(legacy) ? [legacy, ...derived] : derived;
-  } catch {
-    return [];
-  }
-}
+export {
+  getHttpLockPath,
+  listHttpLockPaths,
+  probeHost,
+  probeHealthz,
+  fetchHealthz,
+  printHttpStatus,
+} from './mcp-http-client.js';
 
 export interface HttpServerOptions {
   host: string;
@@ -173,12 +160,8 @@ import { isLoopbackHost } from './net-addr.js';
 // re-export isLoopbackHost 保持向后兼容（外部/测试从 mcp-http 引用）
 export { isLoopbackHost };
 
-/** 探活/连接地址归一：0.0.0.0 / :: / localhost 统一到 127.0.0.1，确保同机不同写法命中同一实例（NEG-01） */
-export function probeHost(host: string): string {
-  const h = host.trim().toLowerCase();
-  if (h === '0.0.0.0' || h === '::' || h === '' || h === 'localhost') return '127.0.0.1';
-  return host;
-}
+// 本文件内部仍要调用探活辅助函数（re-export 不产生本地绑定），单独 import 一份。
+import { fetchHealthz, probeHealthz, probeHost, getHttpLockPath } from './mcp-http-client.js';
 
 /** 判断请求体是否为 initialize（新会话触发） */
 function isInitializeBody(body: unknown): boolean {
@@ -424,7 +407,7 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
-/** /healthz 返回体结构 */
+/** /healthz 返回体结构（完整版：服务端写、客户端读，两处必须同形） */
 export interface HealthzInfo {
   ok: boolean;
   name: string;
@@ -442,42 +425,10 @@ export interface HealthzInfo {
   authFailures?: number;
 }
 
-/** GET /healthz 并解析返回体；失败返回 null */
-export function fetchHealthz(
-  host: string,
-  port: number,
-  timeoutMs = 1500,
-): Promise<HealthzInfo | null> {
-  return new Promise((resolve) => {
-    const req = http.get(
-      { host: probeHost(host), port, path: '/healthz', timeout: timeoutMs },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => {
-          try {
-            const body = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as HealthzInfo;
-            resolve(res.statusCode === 200 ? body : null);
-          } catch {
-            resolve(null);
-          }
-        });
-      },
-    );
-    req.on('error', () => resolve(null));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(null);
-    });
-  });
-}
-
-/** 探活：命中健康的 kisearch 实例返回 true（供幂等单例判定） */
-export function probeHealthz(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
-  return fetchHealthz(host, port, timeoutMs).then(
-    (info) => info?.ok === true && info?.name === SERVICE_NAME,
-  );
-}
+/**
+ * `fetchHealthz` / `probeHealthz` / `probeHost` / lock 路径函数定义在 `mcp-http-client.ts`。
+ * `HealthzInfo` 接口保留在本文件（服务端写它、客户端读它，定义只此一份）。
+ */
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -1290,88 +1241,8 @@ export function describeListenError(
   }
 }
 
-/** 输出 ki mcp 运行状态（ki mcp status）：读取 HTTP lock + stdio lock + 探活，便于确认实例全貌（NEG-01/02） */
-export async function printHttpStatus(host: string, port: number): Promise<void> {
-  let lock: unknown = null;
-  try {
-    lock = JSON.parse(fs.readFileSync(getHttpLockPath(), 'utf-8'));
-  } catch {
-    /* 无 lock 文件视为未运行 */
-  }
-  const info = await fetchHealthz(host, port);
-  const running = info?.ok === true && info?.name === SERVICE_NAME;
-  const tokenTotal = tokenCount();
-  // 上传 API 开关回显：lock（运行实例的真实值）> 配置 > 默认，并标注来源。
-  // 配置读坏时不能整个 status 挂掉——它是「服务起不来时唯一能看的诊断入口」。
-  const lockRecord = (lock && typeof lock === 'object') ? lock as { uploadApi?: unknown } : null;
-  let configUploadApi: boolean | undefined;
-  try {
-    configUploadApi = loadConfig().mcp?.http?.uploadApi;
-  } catch {
-    configUploadApi = undefined;
-  }
-  const uploadResolution = resolveUploadApi({
-    configValue: configUploadApi,
-    // ★ 只在实例**确实在跑**时采信 lock：残留 lock（进程已被 kill -9 / 断电）里记的是
-    //   上一次运行的开关，用它回显等于告诉运维「现在是关的」，而实际下次启动会按配置/默认开。
-    //   与 status 里 host/port 的 liveLock 校验同一口径（陈旧 lock 不参与回退）。
-    lockValue: running && typeof lockRecord?.uploadApi === 'boolean' ? lockRecord.uploadApi : undefined,
-  });
-  // stdio 多实例：遍历 lock 目录，报告所有存活实例（排除当前进程）
-  const stdioInstances = listLiveStdioLocks().map((l) => ({ pid: l.pid, startedAt: l.startedAt }));
-  /**
-   * 本机能否对这个健康实例发信号。
-   *
-   * healthz 走网络、拿的是对方自报的 pid；容器 / 沙箱 / 远端主机里该 pid 属于另一个
-   * PID 命名空间，`kill` 会 ESRCH。旧输出只报 running:true，运维拿着它去 kill 却毫无
-   * 反应，看不出是命名空间隔断。remote 时下游（stop 的 unreachable 分支、本处 hint）
-   * 都据此给出「去宿主侧操作」的指引。
-   */
-  const pidVisibility: 'local' | 'remote' | 'unknown' = !running
-    ? 'unknown'
-    : typeof info?.pid === 'number' && localPidVisible(info.pid)
-      ? 'local'
-      : typeof info?.pid === 'number'
-        ? 'remote'
-        : 'unknown';
-  console.log(
-    JSON.stringify(
-      {
-        ok: true,
-        running,
-        target: { host: probeHost(host), port },
-        healthz: running ? info : null,
-        /** 健康实例的 pid 是否落在当前 PID 命名空间内：remote = 本地信号停不掉它 */
-        pidVisibility,
-        lock: lock ?? null,
-        // 第三方上传 API 开关（设计 S-03 §3.2 的 status 回显）：`uploadApiSource` 标注可信度——
-        // 只有 lock 来自运行中的实例，config/default 表示「没读到运行值，按配置推断」。
-        uploadApi: uploadResolution.uploadApi,
-        uploadApiSource: uploadResolution.source,
-        ...(uploadResolution.uploadApi
-          ? {}
-          : { uploadApiHint: '上传通道已关闭（/open/v1/import/* 返回 404）；恢复：ki mcp restart --upload-api，或配置 mcp.http.uploadApi: true' }),
-        // stdio 多实例：存活实例列表（stdio 可与 HTTP daemon 同时存在，仅用于进程管理）
-        stdioInstances,
-        // 多 Token 存储：仅报告数量，绝不回显明文
-        managedTokens: { count: tokenTotal },
-        hint: running
-          ? pidVisibility === 'remote'
-            ? `实例健康（pid ${info?.pid ?? '未知'}），但该进程不在当前 PID 命名空间内（容器/沙箱/远端主机的正常现象）：` +
-              `本地 kill / ki mcp stop 对它无效（信号会 ESRCH）。请在启动它的宿主侧停止，或改用 URL 型接入。`
-            : (info?.authFailures ?? 0) > 0
-              ? `实例健康，但启动以来已有 ${info!.authFailures} 次鉴权失败：很可能有客户端 Token 配置错误，` +
-                `请核对各 IDE 的 Authorization: Bearer 与 ki mcp token list 输出完全一致（服务端 stderr 日志有失败原因）。`
-              : '已有健康的 kisearch HTTP 实例在运行；请让所有 IDE 使用同一 URL 连接以共享单例，避免锁冲突。'
-          : stdioInstances.length > 0
-            ? `未探测到 HTTP 实例，但有 ${stdioInstances.length} 个 stdio 实例在运行（pid ${stdioInstances.map((s) => s.pid).join(', ')}）；用 ki mcp stop 可全部关闭。`
-            : '未探测到运行中的 kisearch 实例（可能未启动，或 --host/--port 与实例不一致）。',
-      },
-      null,
-      2,
-    ),
-  );
-}
+/** 输出 ki mcp 运行状态的实现已移到 `mcp-http-client.ts`（status 不需要服务端 HTTP 栈）。 */
+
 
 /**
  * 启动 HTTP 版 ki mcp（幂等单例）。

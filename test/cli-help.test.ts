@@ -243,6 +243,54 @@ describe('ki mcp 子命令专属帮助（restart / status / stop）', { concurre
   });
 });
 
+/**
+ * `ki mcp ... -h` 的 bin 层快路径守卫（2026-12-07 补）
+ *
+ * 背景：`ki mcp -h` 原要 3.4s（冷启动 6.9s）——`bin/ki.mjs` spawn jiti 去加载
+ * `src/mcp-server.ts`，而该入口顶部静态 import 了 mcp-http（2.7~3.1s）/
+ * mcp-server-factory（2.3s）等重量级依赖，只因要打印一段硬编码文本。
+ *
+ * 修法：帮助文本抽到 `src/lib/mcp-help.mjs`（纯 JS），`bin/ki.mjs` 命中 `mcp ... -h`
+ * 时直接 import 它并打印，不启动 jiti。实测 3.4s → ~40ms。
+ *
+ * 本组守住两件事：
+ *   1. 快路径确实生效（输出正确、且**不再**付出 jiti 成本）
+ *   2. 不存在文本漂移——bin 快路径的输出必须与 mcp-help.mjs 的常量逐字一致
+ *      （#17 的教训就是"两处各写一份"，这里用断言把第二份钉死在同一来源上）
+ */
+describe('`ki mcp ... -h` 的 bin 层快路径', () => {
+  const limit = makeLimiter(CLI_HELP_CONCURRENCY);
+
+  it('快路径输出的帮助与 mcp-help.mjs 常量逐字一致（防文本漂移）', async () => {
+    const help = await import('../src/lib/mcp-help.mjs');
+    const cases: Array<[string[], string, string]> = [
+      [['mcp', '-h'], 'MCP_HELP', help.MCP_HELP],
+      [['mcp', 'restart', '-h'], 'RESTART_HELP', help.RESTART_HELP],
+      [['mcp', 'status', '-h'], 'STATUS_HELP', help.STATUS_HELP],
+      [['mcp', 'stop', '-h'], 'STOP_HELP', help.STOP_HELP],
+      [['mcp', 'token', '-h'], 'TOKEN_HELP', help.TOKEN_HELP],
+    ];
+    for (const [argv, name, expected] of cases) {
+      const { stdout, status } = await limit(() => runCliAsync(argv));
+      assert.strictEqual(status, 0, `ki ${argv.join(' ')} 应退出 0`);
+      assert.strictEqual(stdout.trimEnd(), expected.trimEnd(),
+        `ki ${argv.join(' ')} 的输出必须与 mcp-help.mjs 的 ${name} 逐字一致`);
+    }
+  });
+
+  it('快路径确实跳过了 jiti（耗时显著低于走 src 的路径）', async () => {
+    // 走 src 的 `ki mcp token list` 需要 jiti 加载整个入口；-h 不应有同等成本。
+    // 阈值取 1200ms：实测 -h ≈40ms、走 src 的 mcp 子命令 ≥250ms（本仓当前环境），
+    // 留足余量避免 CI 慢机器假红，同时仍能拦住"退回到 spawn jiti"（那会 >3000ms）。
+    const t0 = Date.now();
+    const { status } = await limit(() => runCliAsync(['mcp', 'restart', '-h']));
+    const elapsed = Date.now() - t0;
+    assert.strictEqual(status, 0);
+    assert.ok(elapsed < 1200,
+      `ki mcp restart -h 耗时 ${elapsed}ms，超过 1200ms —— 快路径可能已失效（退回 jiti 加载整条依赖图）`);
+  });
+});
+
 describe('手写解析命令的 -h 不被当作 scope 参数', { concurrency: CLI_HELP_CONCURRENCY }, () => {
   const manual: Array<{ cmd: string; help: RegExp }> = [
     { cmd: 'backup', help: /ki backup -/ },

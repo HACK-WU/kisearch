@@ -3,7 +3,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import fs from 'node:fs';
 import { ensureDaemon } from './daemon-client.js';
 import { loadConfig } from './config.js';
-import { DEFAULT_MCP_HTTP_HOST, DEFAULT_MCP_HTTP_PORT, getHttpLockPath } from './mcp-http.js';
+import { DEFAULT_MCP_HTTP_HOST, DEFAULT_MCP_HTTP_PORT } from './constants.js';
+import { getHttpLockPath } from './mcp-http.js';
 import { acquireStdioLock, getStdioLockDir, releaseStdioLock } from './mcp-stdio-lock.js';
 
 /** 将 stdio MCP 原样桥接到本机 daemon 的 HTTP MCP，会话与鉴权由 HTTP 端处理。 */

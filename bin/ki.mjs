@@ -82,10 +82,41 @@ if (command === '--version' || command === '-V' || command === '-v' || filteredA
   process.exit(0);
 }
 
+// ─── `ki mcp ... -h` 快路径：直接打印帮助，不 spawn jiti ───
+//
+// 为什么放在这里而不是交给 src/mcp-server.ts：走 jiti 加载该入口要转译整条依赖图，
+// 实测 3.4s（冷启动 6.9s）——用户只是看一段硬编码文本。帮助文本已抽到
+// `src/lib/mcp-help.mjs`（纯 JS，本文件可直接 import），因此两边读的是同一份常量，
+// 不存在文本漂移（`test/cli-help.test.ts` 有逐字一致的守卫断言）。
+//
+// 判定要覆盖 `ki mcp -h`、`ki mcp restart -h`、`ki mcp --port 7423 status -h` 等形态：
+// 用「首个裸参数」识别子命令，并跳过 --host/--port 这类带值 flag 的分离值。
+if (command === 'mcp' && filteredArgs.some((a) => a === '-h' || a === '--help')) {
+  const valueFlags = new Set(['--host', '--port', '--token', '--allowed-hosts']);
+  let sub;
+  for (let i = 1; i < filteredArgs.length; i++) {
+    const a = filteredArgs[i];
+    if (a.startsWith('--')) {
+      if (!a.includes('=') && valueFlags.has(a)) i++;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    sub = a;
+    break;
+  }
+  const help = await import('../src/lib/mcp-help.mjs');
+  const text = sub === 'token' ? help.TOKEN_HELP
+    : sub === 'restart' ? help.RESTART_HELP
+    : sub === 'status' ? help.STATUS_HELP
+    : sub === 'stop' ? help.STOP_HELP
+    : help.MCP_HELP;
+  console.log(text);
+  process.exit(0);
+}
+
 // 显示帮助
 if (!command || command === '--help' || command === '-h') {
-  console.log(`
-ki - AI 知识索引整理工具 (knowledge-indexer)
+  console.log(`ki - AI 知识索引整理工具 (knowledge-indexer)
 
 用法：
   ki <command> [options]

@@ -2,36 +2,35 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { buildKiMcpServer } from './lib/mcp-server-factory.js';
-import { enableIdleClose } from './lib/vector-client.js';
-
-// MCP Server 装配已抽到 lib/mcp-server-factory.ts —— 本文件末尾有 startMcpServer() 入口副作用，
-// 任何单测 import 它都会真的把服务跑起来。这里 re-export 保持既有契约（stdio 与 HTTP 共用同一工厂）。
-export { buildKiMcpServer };
+// ─── 重依赖一律动态 import（性能硬要求，勿改回静态） ───
+//
+// 为什么：本文件是 `ki mcp` 的 CLI 入口，而 `-h` / `status` / `stop` 这类命令只需读常量
+// 与 lock，却要付出整条依赖图的 jiti 转译成本。实测（2026-12-07）：
+//   mcp-http            2731~3118ms（30 个 import：MCP SDK / open-api / chat / trash …）
+//   mcp-server-factory  2267ms（27 个 MCP 工具注册器 + MCP SDK）
+//   daemon-bridge        967ms（71 行，但拖进 mcp-http）
+//   daemon-rpc           237ms
+// 合计让 `ki mcp -h` 要 3.4s。改成动态 import 后只有真正在启动服务的分支才加载。
+// 轻量依赖（constants / config / cli-args / net-addr / mcp-stdio-lock …）仍可静态 import。
+//
+// buildKiMcpServer 的 re-export 已废弃：全仓零消费方（测试都直接 import factory）。
+// 需要它请从 './lib/mcp-server-factory.js' 取——从这里取会连带拉起整个入口副作用。
+//
+// 帮助文本从 mcp-help.mjs 取（唯一真源）：它是纯 JS，`bin/ki.mjs` 能在不加载任何 TS 的
+// 前提下直接 import 并打印 —— 那才是 `-h` 真正的快路径。
+import { MCP_HELP, TOKEN_HELP, RESTART_HELP, STATUS_HELP, STOP_HELP } from './lib/mcp-help.mjs';
 import { loadConfig, invalidateConfigFreshness, getConfigLoadIssue } from './lib/config.js';
 import { getViewId, listViewNames, readViews, viewNameCharsetError } from './lib/scope-view.js';
 import { captureDaemonIdentity, isDaemonIdentityDrifted } from './lib/scope-collection.js';
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
-import { runHealthCheck, renderHealthReport } from './lib/health-check.js';
 import { readKiVersion, startVersionGuard } from './lib/version-guard.js';
-import { SERVICE_NAME } from './lib/constants.js';
+import { SERVICE_NAME, DEFAULT_MCP_HTTP_PORT, DEFAULT_MCP_HTTP_HOST } from './lib/constants.js';
 import { jitiCliPath } from './lib/jiti-cli.mjs';
 import { detectUnknownFlags, parseIntArg, failJson } from './lib/cli-args.js';
-import {
-  startHttpMcpServer,
-  printHttpStatus,
-  isLoopbackHost,
-  fetchHealthz,
-  probeHost,
-  getHttpLockPath,
-  DEFAULT_MCP_HTTP_PORT,
-  DEFAULT_MCP_HTTP_HOST,
-} from './lib/mcp-http.js';
+import { isLoopbackHost } from './lib/net-addr.js';
+import { fetchHealthz, probeHost, getHttpLockPath, printHttpStatus } from './lib/mcp-http-client.js';
 import { listLiveStdioLocks } from './lib/mcp-stdio-lock.js';
-import { startDaemonRpcServer } from './lib/daemon-rpc.js';
 import { initScopeUsage } from './lib/scope-usage.js';
-import { startStdioDaemonBridge } from './lib/daemon-bridge.js';
-import { startDataSourceScheduler, stopDataSourceScheduler } from './lib/datasource-scheduler.js';
 import { DEFAULT_UPLOAD_MAX_BYTES } from './lib/open-api/constants.js';
 import { describeUploadApiReuseMismatch, resolveUploadApi } from './lib/upload-api-flag.js';
 import { getUserStoreStatus, isUserActive, listUsers } from './lib/user-store.js';
@@ -44,7 +43,25 @@ import { getUserStoreStatus, isUserActive, listUsers } from './lib/user-store.js
  * daemon 是向量库的唯一 owner，持锁本身不影响其他使用者，故放宽到 30s。
  */
 const VECTOR_IDLE_CLOSE_MS = 30_000;
-import { stopMcpInstances } from './lib/mcp-stop.js';
+// `mcp-stop` 也走懒加载：它内部 static import 了 mcp-http（服务端全栈），实测 2862ms。
+// 帮助路径完全不需要它。
+
+// ─── 重依赖懒加载 ───
+// 这些模块只在「真正启动服务」的分支才需要；帮助 / 参数错误 / status 等路径不应为它们付钱。
+// 用 memo 保证多次调用只加载一次（ESM 本身有模块缓存，这里省的是 import() 的重复 await 开销）。
+let mcpHttpMod: typeof import('./lib/mcp-http.js') | undefined;
+async function mcpHttp() {
+  return (mcpHttpMod ??= await import('./lib/mcp-http.js'));
+}
+let factoryMod: typeof import('./lib/mcp-server-factory.js') | undefined;
+async function factory() {
+  return (factoryMod ??= await import('./lib/mcp-server-factory.js'));
+}
+let healthMod: typeof import('./lib/health-check.js') | undefined;
+async function healthCheck() {
+  return (healthMod ??= await import('./lib/health-check.js'));
+}
+
 import {
   createToken,
   updateToken,
@@ -80,147 +97,14 @@ interface McpCliOptions {
 }
 
 /** 帮助文本：-h/--help 与未知参数时共用 */
-const MCP_HELP = `ki mcp - 启动 kisearch MCP Server
-
-用法：
-  ki mcp                        stdio 模式（默认，桥接本机 daemon）
-  ki mcp --http                 HTTP 共享单例/唯一 zvec owner（默认回环 127.0.0.1:7423，本机免鉴权）
-  ki mcp --http --daemon        HTTP 模式后台常驻运行（-d 同义，脱离终端）
-  ki mcp restart                重启 HTTP 单例（仅 HTTP 模式，后台常驻；参数见 ki mcp restart -h）
-  ki mcp status                 查看 HTTP 单例运行状态（只读，不启动服务；参数见 ki mcp status -h）
-  ki mcp stop                   关闭本机所有 ki mcp 实例并清理 lock（参数见 ki mcp stop -h）
-  ki mcp token generate --scope <scope> [--label <name>] [--read-only]  生成授权 Token（scope 必填：单个/逗号分隔多个/all）
-  ki mcp token list             列出所有 Token（含明文、授权 scope、访问模式）
-  ki mcp token update <id> [--scope <scope>] [--read-only|--read-write]
-                                改授权 scope / 切换只读（两项至少给一个）
-  ki mcp token delete <id>      删除指定 Token（立即失效）
-  ki mcp token adopt [--owner <admin>] [--id <tokenId>]
-                                把旧 ownerless Token 显式迁移给管理员
-  ki mcp token -h               查看 token 子命令与参数说明
-
-只读 Token：远程 MCP 客户端连上后看不到写工具（new/update/delete 均不可用），
-  且即使构造 tools/call 也会被拒绝。适用于只应检索、不应改库的 AI 客户端。
-
-HTTP 模式参数：
-  以下参数对 ki mcp --http 与 ki mcp restart 均有效（restart 的完整清单见 ki mcp restart -h）：
-  --host <addr>                 绑定地址（默认 127.0.0.1；非回环绑定需鉴权 Token）
-  --port <port>                 端口（默认 7423）
-  --token <value>               全权临时 Token（进程级，优先级高于多 Token 存储；也可用环境变量 KI_MCP_TOKEN）
-  --allowed-hosts <a,b>         允许的 Host 头白名单（逗号分隔）
-  --no-local-admin              关闭本机回环免登录（本机访问也需登录；配置 mcp.http.localAdmin=false 同义）
-  --no-upload-api               关闭第三方上传 API（/open/v1/import/* 返回 404；Web 与 MCP 不受影响）
-  --upload-api                  显式开启第三方上传 API（restart 时用于覆盖上次的 --no-upload-api）
-  --web                         HTTP 模式下同时提供前端静态页面（web/dist，浏览器访问 http://<host>:<port>/）
-  --no-web                      显式关闭前端页面（restart 时用于覆盖上次的 --web 延续）
-  --daemon, -d                  后台常驻运行（仅 HTTP 模式，含 --web；脱离终端）
-
-提示：CLI、stdio MCP、HTTP MCP 共用同一 daemon；daemon 不可用时客户端会自动拉起，失败将明确报错。`;
 
 /** 帮助文本：`ki mcp token -h/--help` 专用（含四个子命令各自的参数） */
-const TOKEN_HELP = `ki mcp token - 管理 MCP 授权 Token
-
-用法：
-  ki mcp token list
-  ki mcp token generate --scope <scope> [--label <name>] [--read-only]
-  ki mcp token update <id> [--scope <scope>] [--read-only|--read-write]
-  ki mcp token delete <id>
-  ki mcp token adopt [--owner <admin>] [--id <tokenId>]
-
-子命令：
-  list                   列出所有 Token（含短 ID、明文、授权 scope、访问模式、创建时间）
-  generate               生成授权 Token（scope 必填：单个 / 逗号分隔多个 / all 表示全部）
-  update                 改授权 scope / 切换访问模式（两项至少给一个，可只改其中一项）
-  delete                 删除指定 Token（立即失效）
-  adopt                  把旧版本无归属 Token 显式迁移给管理员；不改 owner 的其他记录
-
-参数：
-  --scope <scope>        授权范围：单个 scope / 逗号分隔多个 / all（表示全部）
-  --label <name>         展示名称（generate 用；缺省按日期生成）；CLI 创建的 Token 默认归属管理员
-  --owner <admin>        adopt 目标管理员（用户名或 id；缺省唯一启用管理员 / local-admin）
-  --id <tokenId>         adopt 只迁移指定 Token（缺省全部 ownerless Token）
-  --read-only            只读模式：远程客户端看不到写工具，构造 tools/call 也会被拒绝
-  --read-write           读写模式（update 用于切回读写；与 --read-only 互斥）
-
-说明：
-  - Token 明文落盘在 ~/.ki/mcp-tokens.json（0600），请勿粘贴到公开渠道
-  - <id> 为 8 位短 ID，用 ki mcp token list 查看
-  - 只读仅对非回环来源生效：本机 127.0.0.1 直连免鉴权，不受该限制
-  - 已连接的 MCP 客户端需重连才能刷新工具列表（新请求立即按新权限校验）`;
 
 /** 帮助文本：`ki mcp restart -h/--help` 专用 */
-const RESTART_HELP = `ki mcp restart - 重启 HTTP 单例（仅 HTTP 模式，后台常驻）
-
-用法：
-  ki mcp restart [--host <addr>] [--port <port>] [选项]
-
-语义：
-  关闭现有 HTTP 实例 → 以守护进程方式后台重新拉起 → 等 healthz 就绪后输出 JSON 报告。
-  无运行实例时等价于直接启动（幂等）。
-
-参数：
-  --host <addr>          绑定地址（解析顺序：命令行 > lock 上次运行值 > 配置文件 > 默认）
-  --port <port>          端口（同上解析顺序）
-  --token <value>        全权临时 Token（进程级，优先级高于多 Token 存储；也可用环境变量 KI_MCP_TOKEN）
-  --allowed-hosts <a,b>  允许的 Host 头白名单（逗号分隔）
-  --no-local-admin       关闭本机回环免登录
-  --web                  同时提供前端静态页面（web/dist）
-  --no-web               显式关闭前端页面（覆盖上次 --web 的自动延续）
-  --upload-api           显式开启第三方上传 API
-  --no-upload-api        显式关闭第三方上传 API
-  -h, --help             查看本帮助
-
-开关的延续规则（未显式指定时）：
-  --web / --no-web           沿用上次运行值（lock）；--no-web 优先于 --web
-  --upload-api / --no-upload-api
-                             按 命令行 > 配置文件 > lock > 默认(true) 取值
-  --host / --port            沿用上次运行值（lock）
-
-错误码：
-  UNKNOWN_OPTION                 未知参数（附拼写建议）；校验发生在停止旧实例之前，旧实例不受影响
-  MCP_RESTART_PREFLIGHT_FAILED   重启预检失败（配置/目录硬错误），旧实例未停止
-  MCP_RESTART_STOP_FAILED        旧实例停不下来，未启动新实例
-  MCP_RESTART_TARGET_UNREACHABLE 目标在其它 PID 命名空间（容器/沙箱/远端），需在宿主侧执行
-  MCP_RESTART_FAILED             新实例启动阶段退出（旧实例已停止）
-
-示例：
-  ki mcp restart                       沿用上次 host/port/web 状态重启
-  ki mcp restart --web                 显式开启前端页面
-  ki mcp restart --no-web --port 7424  换端口并关闭前端页面`;
 
 /** 帮助文本：`ki mcp status -h/--help` 专用 */
-const STATUS_HELP = `ki mcp status - 查看 HTTP 单例运行状态（只读，不启动服务）
-
-用法：
-  ki mcp status [--host <addr>] [--port <port>]
-
-参数：
-  --host <addr>  探测目标地址（解析顺序：命令行 > lock 运行值 > 配置文件 > 默认）
-  --port <port>  探测目标端口（同上解析顺序）
-  -h, --help     查看本帮助
-
-输出要点：
-  running        本机是否探测到健康实例
-  target         实际探测的 host:port
-  pidVisibility  local（本机可停）/ remote（跨 PID 命名空间）/ unknown
-  lock           上次运行的启动参数快照（含 web / uploadApi，restart 据此延续）
-  stdioInstances 升级前遗留的直连 stdio 实例（restart 会拒绝静默关闭）`;
 
 /** 帮助文本：`ki mcp stop -h/--help` 专用 */
-const STOP_HELP = `ki mcp stop - 关闭本机所有 ki mcp 实例并清理 lock
-
-用法：
-  ki mcp stop [--host <addr>] [--port <port>]
-
-参数：
-  --host <addr>  目标地址（解析顺序：命令行 > 配置文件 > 默认）
-  --port <port>  目标端口（同上解析顺序）
-  -h, --help     查看本帮助
-
-行为：
-  - 按 lock / healthz 定位真正的服务进程再发信号，规避「杀顶层壳留下持锁孤儿」
-  - 存在未能停止的目标时 ok:false 且退出码 1（fail-loud，不谎报已关闭）
-  - 跨 PID 命名空间（容器/沙箱/远端）的目标报 unreachable，需在启动它的宿主侧执行
-  - 升级前启动的旧 stdio 进程不写 lock，本命令无法定位，需 ps 人工确认`;
 
 /**
  * 子命令 → 专属帮助文本。
@@ -1132,14 +1016,15 @@ async function runRestartCommand(args: string[]): Promise<void> {
   // 且旧实例仍在运行时每个持锁 scope 还要等探测超时。维度冲突在写入/检索时会按需拦截并给出
   // ki restore <scope> --rebuild-vector 指引；需要全量体检请单独跑 ki doctor。
   process.stderr.write('重启预检中（配置 / embedding；不含逐 scope 维度诊断）…\n');
-  const preflight = await runHealthCheck(config, {
+  const { runHealthCheck: runHealthCheckR, renderHealthReport: renderHealthReportR } = await healthCheck();
+  const preflight = await runHealthCheckR(config, {
     embeddingFailure: 'warn',
     collectionDimensionFailure: 'warn',
     checkCollectionDimensions: false,
     onProgress: reportHealthProgress,
   });
   finishHealthProgress();
-  process.stderr.write(renderHealthReport(preflight) + '\n');
+  process.stderr.write(renderHealthReportR(preflight) + '\n');
   if (preflight.fail > 0) {
     failJson(
       '重启预检失败：存在 ❌ 硬失败项，旧实例未停止。请运行 `ki doctor` 排查配置或目录问题。',
@@ -1164,7 +1049,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
   }
 
   // 关闭现有实例（复用 stop 的身份校验 + SIGTERM 优雅退出 + SIGKILL 兜底 + lock 清理）
-  const report = await stopMcpInstances({ host: probeHost(host), port });
+  const report = await (await import('./lib/mcp-stop.js')).stopMcpInstances({ host: probeHost(host), port });
 
   // 后置校验：pre 判定之后仍有漏网情况——pid 被复用（stop 报 skipped）、SIGKILL 后 1s
   // 未确认退出（D 状态），以及 pre 探活与 stop 之间的竞态。判据用「停完后端口还能探到
@@ -1351,7 +1236,7 @@ export async function startMcpServer(): Promise<void> {
     const preStop = await fetchHealthz(host, port);
     const preStopPid =
       preStop?.ok === true && preStop.name === SERVICE_NAME ? preStop.pid : null;
-    const report = await stopMcpInstances({ host, port });
+    const report = await (await import('./lib/mcp-stop.js')).stopMcpInstances({ host, port });
     const unreachable = report.stopped.filter((s) => s.result === 'unreachable');
     const skipped = report.stopped.filter((s) => s.result === 'skipped');
     // 端口上还能探到健康实例 = 真身没停掉。与 restart 的后置校验同一判据，避免两个
@@ -1423,7 +1308,7 @@ export async function startMcpServer(): Promise<void> {
 
   // stdio 作为薄桥接，不在客户端进程打开 zvec；首次使用时自动拉起本机 daemon。
   if (!opts.http) {
-    await startStdioDaemonBridge();
+    await (await import('./lib/daemon-bridge.js')).startStdioDaemonBridge();
     return;
   }
 
@@ -1471,7 +1356,8 @@ export async function startMcpServer(): Promise<void> {
   // 写入/检索命中时返回 VECTOR_DIMENSION_MISMATCH + 重建指引，前端两个页面也按该状态提示。
   try {
     const config = loadConfig();
-    const report = await runHealthCheck(config, {
+    const { runHealthCheck: runHealthCheckS, renderHealthReport: renderHealthReportS } = await healthCheck();
+    const report = await runHealthCheckS(config, {
       embeddingFailure: 'warn',
       collectionDimensionFailure: 'warn',
       checkCollectionDimensions: false,
@@ -1479,7 +1365,7 @@ export async function startMcpServer(): Promise<void> {
       onProgress: reportHealthProgress,
     });
     finishHealthProgress();
-    process.stderr.write(renderHealthReport(report) + '\n');
+    process.stderr.write(renderHealthReportS(report) + '\n');
     if (report.fail > 0) {
       process.stderr.write(
         '\n启动预检失败：存在 ❌ 检查项，拒绝启动。请运行 `ki doctor` 排查或 `ki config init` 重新配置。\n'
@@ -1564,10 +1450,16 @@ export async function startMcpServer(): Promise<void> {
    * ★ 不初始化时 `recordScopeUsage` 静默丢弃 ⇒ CLI 直连、单测零副作用。
    */
   initScopeUsage(loadConfig());
+  const { startDaemonRpcServer } = await import('./lib/daemon-rpc.js');
   const daemonRpc = await startDaemonRpcServer();
 
   // daemon 启用向量库空闲释放：空闲超时后释放已打开的 Collection，降低 mmap/worker 占用。
+  const { enableIdleClose } = await import('./lib/vector-client.js');
   enableIdleClose(VECTOR_IDLE_CLOSE_MS);
+
+  const { startDataSourceScheduler, stopDataSourceScheduler } = await import('./lib/datasource-scheduler.js');
+  const { buildKiMcpServer } = await factory();
+  const { startHttpMcpServer } = await mcpHttp();
 
   await startHttpMcpServer({
     host: opts.host,
