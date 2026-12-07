@@ -1301,9 +1301,13 @@ stdio 模式无需任何参数，启动后通过 JSON-RPC 协议与 AI Agent 通
 
 > 若被关闭的 stdio 实例由 IDE 以 command 型配置拉起，IDE 可能自动重启它；stdio 会在 daemon 恢复后重新桥接，无需迁移为 URL 型接入。
 
+> 查看该子命令自己的参数：`ki mcp stop -h`。
+
 ### 重启实例（`ki mcp restart`）
 
-仅 HTTP 模式：一键重启 HTTP 单例，语义 = 关闭现有实例 + 以守护进程方式后台常驻重启。`host`/`port` 解析优先级为 CLI 参数 > lock 文件（上次运行值）> 配置文件 > 默认值；其余参数（`--token`/`--allowed-hosts`）透传给重启后的进程。上次以 `--web` 启动时重启自动延续 `--web`（lock 记录），可用 `--no-web` 显式关闭。无运行实例时等价于直接启动（幂等）。输出 JSON 报告（`target`/`stopped`/`cleanedLocks`）。详见 [MCP HTTP 共享单例模式](./mcp-http.md)。
+仅 HTTP 模式：一键重启 HTTP 单例，语义 = 关闭现有实例 + 以守护进程方式后台常驻重启。`host`/`port` 解析优先级为 CLI 参数 > lock 文件（上次运行值）> 配置文件 > 默认值；其余参数（`--token`/`--allowed-hosts`/`--web`/`--no-web`/`--upload-api`/`--no-upload-api`）透传给重启后的进程。上次以 `--web` 启动时重启自动延续 `--web`（lock 记录），可用 `--no-web` 显式关闭。无运行实例时等价于直接启动（幂等）。输出 JSON 报告（`target`/`stopped`/`cleanedLocks`）。
+
+参数清单与错误码请直接看 `ki mcp restart -h`（每个子命令都有独立帮助：`restart` / `status` / `stop` / `token`）。详见 [MCP HTTP 共享单例模式](./mcp-http.md)。
 
 ### 多 Token 子命令（scope 授权）
 

@@ -308,6 +308,55 @@ describe('daemon 启动期存活探测（假成功修复）', () => {
     }
   });
 
+  it('ki mcp restart 遇未知参数时不停止旧实例（fail-loud 前置校验）', () => {
+    /**
+     * 回归 #16：restart 全路径原先没有 detectUnknownFlags，校验只在 parseMcpArgs 里、
+    * 且只对「非回环 host」调用（默认回环 → 整段跳过）。拼错的 flag 被原样透传给子进程，
+    * 子进程启动时 exit 1，而旧实例**此时已被停掉**（stop 在 spawn 之前）——
+     * 用户得到「服务没了、也没起来」。这与 MCP_RESTART_PREFLIGHT_FAILED 的保护语义矛盾。
+     *
+     * 断言三条：① 返回 UNKNOWN_OPTION；② 旧实例 pid 仍存活；③ healthz 仍可访问。
+     */
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-dmn-restart-badflag-'));
+    const port = randPort();
+    const configPath = path.join(home, '.ki', 'config.json');
+    try {
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      for (const dir of ['kb', 'vector', 'backup']) fs.mkdirSync(path.join(home, '.ki', dir), { recursive: true });
+      fs.writeFileSync(configPath, JSON.stringify({
+        dataDir: path.join(home, '.ki/kb'),
+        vectorDir: path.join(home, '.ki/vector'),
+        backupDir: path.join(home, '.ki/backup'),
+        scopes: { default: {} },
+      }));
+
+      const env = { HOME: home, KI_CONFIG_PATH: configPath };
+      const started = runCli(['mcp', '--http', '--port', String(port), '-d'], env);
+      assert.strictEqual(started.status, 0, `stdout=${started.stdout} stderr=${started.stderr}`);
+
+      const before = runCli(['mcp', 'status', '--port', String(port)], env);
+      const pidBefore = JSON.parse(before.stdout).lock?.pid;
+      assert.ok(typeof pidBefore === 'number', `status 应报出 lock pid：${before.stdout}`);
+
+      // 刻意拼错：--webx（编辑距离内会被建议成 --web）
+      const bad = runCli(['mcp', 'restart', '--webx', '--port', String(port)], env);
+      assert.strictEqual(bad.status, 1, `未知参数应非零退出：stdout=${bad.stdout}`);
+      const parsed = JSON.parse(bad.stdout);
+      assert.strictEqual(parsed.code, 'UNKNOWN_OPTION', `应报 UNKNOWN_OPTION：${bad.stdout}`);
+      assert.match(parsed.error, /--webx/, '错误文案应点名拼错的参数');
+      assert.match(parsed.error, /--web/, '应给出最接近的正确参数建议');
+
+      // 核心断言：旧实例没被停掉
+      const after = runCli(['mcp', 'status', '--port', String(port)], env);
+      const statusAfter = JSON.parse(after.stdout);
+      assert.strictEqual(statusAfter.running, true, `旧实例应仍在运行：${after.stdout}`);
+      assert.strictEqual(statusAfter.lock?.pid, pidBefore, `pid 不应变化：${after.stdout}`);
+    } finally {
+      runCli(['mcp', 'stop', '--port', String(port)], { HOME: home, KI_CONFIG_PATH: configPath });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('回环正常启动 + -d → exit 0 且服务真实就绪（探测不误杀）', { skip: !(process.env.DASHSCOPE_API_KEY || process.env.SILICONFLOW_API_KEY) && '需真实 embedding 密钥（预检含网络探测）' }, async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-dmn-ok-'));
     const port = randPort();

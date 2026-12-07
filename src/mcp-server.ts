@@ -86,9 +86,9 @@ const MCP_HELP = `ki mcp - 启动 kisearch MCP Server
   ki mcp                        stdio 模式（默认，桥接本机 daemon）
   ki mcp --http                 HTTP 共享单例/唯一 zvec owner（默认回环 127.0.0.1:7423，本机免鉴权）
   ki mcp --http --daemon        HTTP 模式后台常驻运行（-d 同义，脱离终端）
-  ki mcp restart                重启 HTTP 单例（仅 HTTP 模式，后台常驻）
-  ki mcp status                 查看 HTTP 单例运行状态（只读，不启动服务）
-  ki mcp stop                   关闭本机所有 ki mcp 实例并清理 lock
+  ki mcp restart                重启 HTTP 单例（仅 HTTP 模式，后台常驻；参数见 ki mcp restart -h）
+  ki mcp status                 查看 HTTP 单例运行状态（只读，不启动服务；参数见 ki mcp status -h）
+  ki mcp stop                   关闭本机所有 ki mcp 实例并清理 lock（参数见 ki mcp stop -h）
   ki mcp token generate --scope <scope> [--label <name>] [--read-only]  生成授权 Token（scope 必填：单个/逗号分隔多个/all）
   ki mcp token list             列出所有 Token（含明文、授权 scope、访问模式）
   ki mcp token update <id> [--scope <scope>] [--read-only|--read-write]
@@ -102,6 +102,7 @@ const MCP_HELP = `ki mcp - 启动 kisearch MCP Server
   且即使构造 tools/call 也会被拒绝。适用于只应检索、不应改库的 AI 客户端。
 
 HTTP 模式参数：
+  以下参数对 ki mcp --http 与 ki mcp restart 均有效（restart 的完整清单见 ki mcp restart -h）：
   --host <addr>                 绑定地址（默认 127.0.0.1；非回环绑定需鉴权 Token）
   --port <port>                 端口（默认 7423）
   --token <value>               全权临时 Token（进程级，优先级高于多 Token 存储；也可用环境变量 KI_MCP_TOKEN）
@@ -146,6 +147,128 @@ const TOKEN_HELP = `ki mcp token - 管理 MCP 授权 Token
   - 只读仅对非回环来源生效：本机 127.0.0.1 直连免鉴权，不受该限制
   - 已连接的 MCP 客户端需重连才能刷新工具列表（新请求立即按新权限校验）`;
 
+/** 帮助文本：`ki mcp restart -h/--help` 专用 */
+const RESTART_HELP = `ki mcp restart - 重启 HTTP 单例（仅 HTTP 模式，后台常驻）
+
+用法：
+  ki mcp restart [--host <addr>] [--port <port>] [选项]
+
+语义：
+  关闭现有 HTTP 实例 → 以守护进程方式后台重新拉起 → 等 healthz 就绪后输出 JSON 报告。
+  无运行实例时等价于直接启动（幂等）。
+
+参数：
+  --host <addr>          绑定地址（解析顺序：命令行 > lock 上次运行值 > 配置文件 > 默认）
+  --port <port>          端口（同上解析顺序）
+  --token <value>        全权临时 Token（进程级，优先级高于多 Token 存储；也可用环境变量 KI_MCP_TOKEN）
+  --allowed-hosts <a,b>  允许的 Host 头白名单（逗号分隔）
+  --no-local-admin       关闭本机回环免登录
+  --web                  同时提供前端静态页面（web/dist）
+  --no-web               显式关闭前端页面（覆盖上次 --web 的自动延续）
+  --upload-api           显式开启第三方上传 API
+  --no-upload-api        显式关闭第三方上传 API
+  -h, --help             查看本帮助
+
+开关的延续规则（未显式指定时）：
+  --web / --no-web           沿用上次运行值（lock）；--no-web 优先于 --web
+  --upload-api / --no-upload-api
+                             按 命令行 > 配置文件 > lock > 默认(true) 取值
+  --host / --port            沿用上次运行值（lock）
+
+错误码：
+  UNKNOWN_OPTION                 未知参数（附拼写建议）；校验发生在停止旧实例之前，旧实例不受影响
+  MCP_RESTART_PREFLIGHT_FAILED   重启预检失败（配置/目录硬错误），旧实例未停止
+  MCP_RESTART_STOP_FAILED        旧实例停不下来，未启动新实例
+  MCP_RESTART_TARGET_UNREACHABLE 目标在其它 PID 命名空间（容器/沙箱/远端），需在宿主侧执行
+  MCP_RESTART_FAILED             新实例启动阶段退出（旧实例已停止）
+
+示例：
+  ki mcp restart                       沿用上次 host/port/web 状态重启
+  ki mcp restart --web                 显式开启前端页面
+  ki mcp restart --no-web --port 7424  换端口并关闭前端页面`;
+
+/** 帮助文本：`ki mcp status -h/--help` 专用 */
+const STATUS_HELP = `ki mcp status - 查看 HTTP 单例运行状态（只读，不启动服务）
+
+用法：
+  ki mcp status [--host <addr>] [--port <port>]
+
+参数：
+  --host <addr>  探测目标地址（解析顺序：命令行 > lock 运行值 > 配置文件 > 默认）
+  --port <port>  探测目标端口（同上解析顺序）
+  -h, --help     查看本帮助
+
+输出要点：
+  running        本机是否探测到健康实例
+  target         实际探测的 host:port
+  pidVisibility  local（本机可停）/ remote（跨 PID 命名空间）/ unknown
+  lock           上次运行的启动参数快照（含 web / uploadApi，restart 据此延续）
+  stdioInstances 升级前遗留的直连 stdio 实例（restart 会拒绝静默关闭）`;
+
+/** 帮助文本：`ki mcp stop -h/--help` 专用 */
+const STOP_HELP = `ki mcp stop - 关闭本机所有 ki mcp 实例并清理 lock
+
+用法：
+  ki mcp stop [--host <addr>] [--port <port>]
+
+参数：
+  --host <addr>  目标地址（解析顺序：命令行 > 配置文件 > 默认）
+  --port <port>  目标端口（同上解析顺序）
+  -h, --help     查看本帮助
+
+行为：
+  - 按 lock / healthz 定位真正的服务进程再发信号，规避「杀顶层壳留下持锁孤儿」
+  - 存在未能停止的目标时 ok:false 且退出码 1（fail-loud，不谎报已关闭）
+  - 跨 PID 命名空间（容器/沙箱/远端）的目标报 unreachable，需在启动它的宿主侧执行
+  - 升级前启动的旧 stdio 进程不写 lock，本命令无法定位，需 ps 人工确认`;
+
+/**
+ * 子命令 → 专属帮助文本。
+ *
+ * 为什么需要这张表：`-h` 门禁排在子命令分发之前且只判 `argv.includes('-h')`，
+ * 不区分位置——没有这张表时 `ki mcp restart -h` 会打印父级帮助，子命令可用参数
+ * 永远看不到。token 曾踩过同一个坑（2026-11-04 只修了 token 一个），
+ * restart / status / stop 是同一族副本。
+ */
+const SUBCOMMAND_HELP: Record<string, string> = {
+  token: TOKEN_HELP,
+  restart: RESTART_HELP,
+  status: STATUS_HELP,
+  stop: STOP_HELP,
+};
+
+/** 需要消费下一个 token 作为值的 `--flag`（其值不应被当作裸参数/未知参数） */
+const MCP_VALUE_FLAGS = new Set(['--host', '--port', '--token', '--allowed-hosts']);
+
+/**
+ * `ki mcp` 认识的全部 `--flag`（含带值与布尔型）。
+ *
+ * 单一出处：`parseMcpArgs` 的未知参数校验与 `runRestartCommand` 的前置校验共用本表。
+ * 两处各写一份会漂移——新增 flag 时只改一处，另一条路径就会把合法参数报成未知，
+ * 或（更糟）把非法参数放行到子进程。
+ */
+const MCP_KNOWN_FLAGS = [
+  '--http', '--host', '--port', '--token', '--allowed-hosts', '--no-local-admin',
+  '--status', '--web', '--no-web', '--daemon', '--upload-api', '--no-upload-api',
+];
+
+/**
+ * 取首个裸参数（子命令名）：跳过 `--flag` 及其分离值、跳过短 flag。
+ * 只用于帮助门禁与子命令识别，不做合法性校验。
+ */
+function firstPositional(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith('--')) {
+      if (!a.includes('=') && MCP_VALUE_FLAGS.has(a)) i++;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    return a;
+  }
+  return undefined;
+}
+
 /** 从 args 取 --flag 的值（支持 --flag=value 与 --flag value 两种形式） */
 function getFlagValue(args: string[], name: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -177,9 +300,8 @@ function resolveHttpPort(args: string[], httpCfg: { port?: number }): number {
 /** 解析 ki mcp 的命令行参数（无 --http 时走 stdio，行为不变） */
 function parseMcpArgs(args: string[]): McpCliOptions {
   // --status 仅为弃用别名（已改为 `ki mcp status` 子命令，分发在 startMcpServer 中提前 return）；
-  // 保留在 known 里是为了让 `--http --status` 这类混写不被 detectUnknownFlags 误报未知参数。
-  const known = ['--http', '--host', '--port', '--token', '--allowed-hosts', '--no-local-admin', '--status', '--web', '--no-web', '--daemon', '--upload-api', '--no-upload-api'];
-  detectUnknownFlags(args, known, ['--host', '--port', '--token', '--allowed-hosts'], MCP_HELP);
+  // 保留在 MCP_KNOWN_FLAGS 里是为了让 `--http --status` 这类混写不被 detectUnknownFlags 误报未知参数。
+  detectUnknownFlags(args, MCP_KNOWN_FLAGS, [...MCP_VALUE_FLAGS], MCP_HELP);
 
   const http = args.includes('--http');
   // --web 显式开启；--no-web 显式关闭（优先级高于 --web，二者同时出现时以后者为准）
@@ -949,6 +1071,19 @@ async function runRestartCommand(args: string[]): Promise<void> {
   const httpCfg = config.mcp?.http ?? {};
   const lock = readHttpLock();
 
+  // 守卫①（必须在任何破坏性动作之前）：未知参数就地拦截。
+  //
+  // 为什么不能只靠 parseMcpArgs 的校验：它在本文件里唯一被调用处是下面的「非回环 host
+  // token 预检」，且入参是硬编码的 `['--http','--host',…,'--port',…]` —— 用户敲的
+  // `--webx` / `--prot` 根本不在那份入参里。默认 host 是回环 127.0.0.1，该分支整段跳过，
+  // 拼错的 flag 会一路透传给子进程；子进程启动时才被 detectUnknownFlags 拦下并 exit 1，
+  // 而此时**旧实例已经被停掉了**（stop 在 spawn 之前），用户得到的是「服务没了、也没起来」。
+  // 这与 MCP_RESTART_PREFLIGHT_FAILED 的既有保护语义直接矛盾（那段注释写明：避免先停掉可用服务）。
+  //
+  // 用 MCP_HELP 而非 RESTART_HELP 作为错误上下文：与 `ki mcp --http <坏flag>` 的既有
+  // 体例一致（未知参数时 stderr 打父级帮助），stderr 内容不参与 JSON 契约。
+  detectUnknownFlags(args, MCP_KNOWN_FLAGS, [...MCP_VALUE_FLAGS], MCP_HELP);
+
   // host：CLI > lock > 配置 > 默认
   const cliHost = getFlagValue(args, '--host');
   const host = cliHost ?? lock?.host ?? httpCfg.host ?? DEFAULT_MCP_HTTP_HOST;
@@ -1125,12 +1260,17 @@ export async function startMcpServer(): Promise<void> {
   // 但 token 命令实际落到了别的分支」的错配。
   const isTokenCommand = argv[0] === 'token';
 
-  // ─── ki mcp token -h/--help：打印 token 子命令帮助 ───
+  // ─── 子命令 -h/--help：打印该子命令的专属帮助后退出 ───
   // 必须排在下方全局 help 门禁**之前**：否则 `ki mcp token -h` 会被当作 `ki mcp -h`
-  // 打印父级帮助，token 的子命令与参数说明永远看不到（子命令帮助被父级吞掉）。
-  if (isTokenCommand && (argv.includes('-h') || argv.includes('--help'))) {
-    console.log(TOKEN_HELP);
-    return;
+  // 打印父级帮助，子命令与参数说明永远看不到（子命令帮助被父级吞掉）。
+  // 用 firstPositional 而不是 argv[0]：`ki mcp --host x restart -h` 也应命中子命令帮助。
+  if (argv.includes('-h') || argv.includes('--help')) {
+    const sub = firstPositional(argv);
+    const subHelp = sub !== undefined ? SUBCOMMAND_HELP[sub] : undefined;
+    if (subHelp !== undefined) {
+      console.log(subHelp);
+      return;
+    }
   }
 
   // ─── ki mcp -h/--help：打印帮助后直接退出，绝不落入默认 stdio 启动 ───
@@ -1148,14 +1288,13 @@ export async function startMcpServer(): Promise<void> {
   // 布尔 flag（--http / --web / --no-web / --daemon …）后面紧跟的裸 token 必须被识别为子命令，
   // 否则 `ki mcp --http status` 会被漏判成"无子命令"而直接启动服务。
   // 单横线短 flag（-status 等）同样拦截：-h 已在上方 return，此处出现的任何 -xxx 均为未知。
-  const valueFlags = new Set(['--host', '--port', '--token', '--allowed-hosts']);
   const knownPositionals = ['status', 'stop', 'token', 'restart'];
   let positional: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
       // 分离值形式：--flag <value> 时 value 不是 flag，跳过
-      if (!a.includes('=') && valueFlags.has(a) && i + 1 < argv.length && !argv[i + 1].startsWith('-')) i++;
+      if (!a.includes('=') && MCP_VALUE_FLAGS.has(a) && i + 1 < argv.length && !argv[i + 1].startsWith('-')) i++;
       continue;
     }
     if (a.startsWith('-')) {

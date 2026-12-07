@@ -182,6 +182,67 @@ describe('嵌套子命令 `ki mcp token` 支持 -h / --help', { concurrency: CLI
   });
 });
 
+/**
+ * 子命令专属帮助的**全族**覆盖（2026-12-07 补）
+ *
+ * 背景：上面的 token 组只锁了 token 一个。restart / status / stop 当时是同族副本——
+ * `-h` 门禁排在子命令分发之前且只判 `argv.includes('-h')`，三者一律被父级帮助吃掉。
+ * 用户实际反馈正是 `ki mcp restart -h` 看不到它支持的选项（进而不知道 `--web` 可用）。
+ *
+ * 本组把「每个子命令的 -h 必须打印自己的帮助」变成参数化结构断言：
+ * 新增子命令时若忘了登记 SUBCOMMAND_HELP，这里会红，而不是等用户发现。
+ */
+describe('ki mcp 子命令专属帮助（restart / status / stop）', { concurrency: CLI_HELP_CONCURRENCY }, () => {
+  const limit = makeLimiter(CLI_HELP_CONCURRENCY);
+
+  /** 子命令 → 帮助标题 + 必须出现的参数/关键词（漏写关键参数即红） */
+  const cases: Array<{ sub: string; title: RegExp; mustHave: string[] }> = [
+    {
+      sub: 'restart',
+      title: /^ki mcp restart - /m,
+      // restart 最容易踩的坑就是不知道这些能透传（#16 的诱因面）
+      mustHave: ['--host', '--port', '--token', '--allowed-hosts', '--web', '--no-web', '--upload-api', '--no-upload-api'],
+    },
+    {
+      sub: 'status',
+      title: /^ki mcp status - /m,
+      mustHave: ['--host', '--port'],
+    },
+    {
+      sub: 'stop',
+      title: /^ki mcp stop - /m,
+      mustHave: ['--host', '--port'],
+    },
+  ];
+
+  for (const { sub, title, mustHave } of cases) {
+    for (const flag of ['-h', '--help']) {
+      it(`ki mcp ${sub} ${flag} 输出专属帮助而非父级帮助`, async () => {
+        const { stdout, status } = await limit(() => runCliAsync(['mcp', sub, flag]));
+        assert.strictEqual(status, 0, `stdout=${stdout}`);
+        assert.match(stdout, title, `应输出 ${sub} 子命令帮助标题`);
+        for (const name of mustHave) {
+          assert.ok(stdout.includes(name), `${sub} 帮助应列出参数 ${name}`);
+        }
+        // 父级帮助的特征段落不得出现（证明没被父级劫持）
+        assert.doesNotMatch(stdout, /^HTTP 模式参数：/m, '不应输出 mcp 顶层帮助的 HTTP 参数段');
+      });
+    }
+
+    it(`ki mcp ${sub} -h 不依赖子命令位置（带值 flag 在前也命中）`, async () => {
+      const { stdout, status } = await limit(() => runCliAsync(['mcp', '--port', '7423', sub, '-h']));
+      assert.strictEqual(status, 0, `stdout=${stdout}`);
+      assert.match(stdout, title, '--port 的值不应被当成子命令，也不能挡住子命令识别');
+    });
+  }
+
+  it('未知子命令的 -h 仍回父级帮助（不误判成子命令）', async () => {
+    const { stdout, status } = await limit(() => runCliAsync(['mcp', 'nonexistent', '-h']));
+    assert.strictEqual(status, 0, `stdout=${stdout}`);
+    assert.match(stdout, /^ki mcp - 启动 kisearch MCP Server/m);
+  });
+});
+
 describe('手写解析命令的 -h 不被当作 scope 参数', { concurrency: CLI_HELP_CONCURRENCY }, () => {
   const manual: Array<{ cmd: string; help: RegExp }> = [
     { cmd: 'backup', help: /ki backup -/ },
