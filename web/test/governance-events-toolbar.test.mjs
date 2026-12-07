@@ -17,10 +17,16 @@ const read = (rel) => fs.readFileSync(path.join(webRoot, rel), 'utf-8');
 const page = read('src/pages/EventsPage.tsx');
 const css = read('src/styles/governance.css');
 
-/** 页头 actions 区 / 工具条区（工具条区截到「事件类型」分支开始，避免误伤类型页的 typebar） */
+/** 页头 actions 区 */
 const headerEnd = page.indexOf('</header>');
 const headActions = page.slice(page.indexOf('gov-head__actions'), headerEnd);
-const toolbarSection = page.slice(headerEnd, page.indexOf("{tab === 'types' ? ("));
+/**
+ * 过滤器区（2026-11-20 用户要求：类型 / 状态 / 排序挪进**页头中列**，与右侧详情卡左边界对齐）。
+ * 原先断言取的是 `</header>` 之后那一段，改版后那里已经没有过滤器了 —— 取页头内的过滤区。
+ * 范围止于紧随其后的搜索框，避免把「事件类型」页 legit 的工具条混进来（那里有 spacer 与下拉）。
+ */
+const filtersStart = page.lastIndexOf("{tab === 'list' ? (", page.indexOf('gov-head__filters'));
+const filtersSection = page.slice(filtersStart, page.indexOf('gov-head__search', filtersStart));
 
 describe('① 视图切换：挪进页头，位于主操作左侧', () => {
   it('「事件列表 / 事件类型」在 gov-head__actions 内', () => {
@@ -41,16 +47,17 @@ describe('① 视图切换：挪进页头，位于主操作左侧', () => {
 });
 
 describe('② 过滤器：贴左、只在列表视图渲染', () => {
-  it('工具条不再用 spacer 把过滤器顶到视口右侧', () => {
-    assert.doesNotMatch(toolbarSection, /gov-toolbar__spacer/);
+  it('过滤器区不再用 spacer 把下拉顶到视口右侧', () => {
+    assert.doesNotMatch(filtersSection, /gov-toolbar__spacer/);
+    assert.match(page, /className="gov-head__filters"/, '过滤器区落在页头中列（与详情卡左对齐）');
   });
 
   it('工具条只在 tab === list 时渲染（类型页没有事件可过滤）', () => {
-    assert.match(toolbarSection, /tab === 'list' \? \(/);
+    assert.match(filtersSection, /tab === 'list' \? \(/);
   });
 
   it('三个过滤器都在工具条内：类型 / 状态 / 排序', () => {
-    const ddCount = (toolbarSection.match(/<DropdownFilter/g) ?? []).length;
+    const ddCount = (filtersSection.match(/<DropdownFilter/g) ?? []).length;
     assert.equal(ddCount, 3, `工具条应有 3 个下拉，实际 ${ddCount} 个`);
   });
 });
@@ -194,9 +201,10 @@ describe('⑨ 深链兜底只判一次（2026-11-19 误报修复）', () => {
   });
 
   it('找到即终结：置位在「命中」判断之前，不只在报警时置位', () => {
+    // 2026-11-20 起 matchDeepLink 多一个 isViewScope 入参（视图下 shortId 跨库撞号，只认 evt_ id）
     assert.match(
       effectBlock,
-      /deepLinkWarned\.current = true;\s*\n\s*if \(matchDeepLink\(events\)\) return;/,
+      /deepLinkWarned\.current = true;\s*\n\s*if \(matchDeepLink\(events, isViewScope\)\) return;/,
     );
   });
 
@@ -221,7 +229,9 @@ describe('⑩ 列表行改版：缩略 / 编号 chip / 刷新 / 撑满视口（2
     assert.ok(metaStart > 0, '未能定位 gov-ev__meta');
     const metaBlock = page.slice(metaStart, page.indexOf('</div>', metaStart));
     assert.match(metaBlock, /className="gov-ev__id"/);
-    assert.match(page, /title=\{`事件 #\$\{event\.shortId\}`\}/);
+    // 2026-11-20 起 title 追加「 · 库名」（视图下 shortId 各库独立计数，不加就无法区分）
+    assert.match(page, /title=\{[^}]*`事件 #\$\{event\.shortId\}[^`]*`/);
+    assert.match(page, /aria-label=\{`事件 #\$\{event\.shortId\}`\}/);
     assert.doesNotMatch(page, />\s*#\{event\.shortId\}/, '正文节点不能拼 `#`');
   });
 
@@ -237,10 +247,12 @@ describe('⑩ 列表行改版：缩略 / 编号 chip / 刷新 / 撑满视口（2
 
   it('刷新按钮同时刷列表与详情、在途禁用；请求序号丢弃过期响应（搜索与刷新并发不互相覆盖）', () => {
     assert.match(page, /gov-pane__refresh/);
-    assert.match(page, /onClick=\{\(\) => \{[\s\S]{0,80}void loadList\(\);/);
+    // 2026-11-20 起按钮 onClick 收敛成 refreshList（内部仍是「刷列表 → 有选中再刷详情」）
+    assert.match(page, /onClick=\{refreshList\}/);
+    assert.match(page, /const refreshList = useCallback\(\(\): void => \{/);
     // 只刷列表会让人以为「刷了还是旧的」：列表标题变了、右栏还停在旧阶段
-    assert.match(page, /if \(activeId\) void loadDetail\(activeId\);/);
-    assert.match(page, /disabled=\{listLoading\}/);
+    assert.match(page, /if \(activeId\) await loadDetail\(activeId\);/);
+    assert.match(page, /disabled=\{listLoading \|\| refreshing\}/);
     assert.match(page, /const seq = \+\+listSeq\.current;/);
     assert.match(page, /if \(seq !== listSeq\.current\) return;/);
     assert.match(page, /if \(seq === listSeq\.current\) setListLoading\(false\)/);

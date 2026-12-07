@@ -69,8 +69,21 @@ test('二次确认先预检：源文件落点 / 草稿 / 数据源都要提前�
 test('「同时删除源文件」勾选只在源文件真的存在时出现（默认勾上）', () => {
   assert.ok(dialog.includes('const visibleWiki = precheck?.wikiPath !== undefined'), '勾选框的可见判据必须是「预检给了路径」');
   assert.ok(dialog.includes('useState(true)'), '源文件默认勾选（= CLI 与既有删除语义）');
-  assert.ok(serverModule.includes('if (!fs.existsSync(file)) return { skipReason: \'file-not-found\' };'),
-    '后端在源文件不存在时必须**不返回路径**（否则前端会摆一个勾了却什么都不删的复选框）');
+  /*
+   * 2026-12-04（REQ-20261204-001 · S-01）起，预检与执行共用 `wiki-sync.inspect`
+   * 这一个路径唯一层（原先是 doc-delete 与 delete-relation 各拼一次路径，导致
+   * 「弹窗说能删、点了删不掉」）。因此这里断言**同源**而不是断言某一句 existsSync：
+   *   · `planWikiDelete` 必须走 `inspect(...)`
+   *   · 文件不存在时不返回 wikiPath（这才是「不摆空勾选框」的真正保证）
+   */
+  assert.ok(serverModule.includes('const inspected = inspect(scope, group, relation);'),
+    '源文件可删性必须走 wiki-sync.inspect（与执行侧同源）');
+  assert.match(serverModule, /if \(inspected\.exists\) return \{ file: inspected\.file \};/,
+    '存在才给路径');
+  assert.match(serverModule, /return \{ skipReason: inspected\.reason \};/,
+    '不存在时只给 skipReason、**不返回路径**（否则前端会摆一个勾了却什么都不删的复选框）');
+  // 「文件不存在」这条结论本身也必须存在，别把整个分支优化掉
+  assert.ok(serverModule.includes('file-not-found'), '需保留 file-not-found 语义');
   assert.ok(dialog.includes('wikiDelete'), '提交时必须把勾选结果传给后端');
   // 删不掉时不许渲染勾选框：勾着却什么都不做，与「出于安全不会删除」的说明互相矛盾
   assert.ok(

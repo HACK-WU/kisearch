@@ -45,8 +45,10 @@ describe('② 详情页「关联文档」区：添加 + 移除', () => {
   });
 
   it('添加走 addMembers，移除走 removeMember', () => {
-    assert.match(page, /await addMembers\(scope, active\.id, docs\)/);
-    assert.match(page, /await removeMember\(scope, active\.id, row\.group, row\.name\)/);
+    // 2026-11-20 起事件在视图下也可写：落到事件所属库（eventScope），不是视图名
+    assert.match(page, /await addMembers\(eventScope, active\.id, docs\)/);
+    assert.match(page, /await removeMember\(eventScope, active\.id, row\.group, row\.name\)/);
+    assert.match(page, /const eventScope = /, 'eventScope 必须是显式的一层（视图下取事件所属库）');
   });
 
   it('移除是两步确认（文案用「确认」而不是弹窗删除）', () => {
@@ -71,9 +73,10 @@ describe('② 详情页「关联文档」区：添加 + 移除', () => {
 
 describe('③ 只读账号门禁（写入口不隐藏、只禁用）', () => {
   it('新增的两个写入口都按 canWrite 禁用（收口后连添加都禁用）', () => {
-    // 「＋ 添加」：只读账号禁用，事件已收口也禁用
-    assert.match(page, /disabled=\{busy \|\| !canWrite \|\| closed\}/);
-    // 行内「×」：只读账号禁用
+    // 「＋ 添加」：只读账号禁用，事件已收口也禁用。
+    // 2026-11-20 起只读判定统一走 writeBlocked（= !canWrite），视图下另由 libWriteBlocked 挡「新建」
+    assert.match(page, /const writeBlocked = !canWrite;/);
+    assert.match(page, /disabled=\{busy \|\| writeBlocked \|\| closed\}/);
     // 行内「×」：由卡片把 canWrite 折算成 canRemove，再交给 DocLine 禁用
     assert.match(docsCard, /canRemove=\{canWrite && !busy && !row\.lockedReason\}/);
     assert.match(docLine, /disabled=\{!canRemove\}/);

@@ -102,7 +102,8 @@ describe('④ 详情动作区：置顶是开关，且在最左', () => {
   });
 
   it('点击取反当前态（不是永远置顶）', () => {
-    assert.match(page, /setEventPinned\(scope, active\.id, !isPinnedEvent\(active\)\)/);
+    // 2026-11-20 起视图下事件写落到所属库：用 eventScope 而不是会话 scope
+    assert.match(page, /setEventPinned\(eventScope, active\.id, !isPinnedEvent\(active\)\)/);
   });
 
   it('只读账号仍被禁用', () => {

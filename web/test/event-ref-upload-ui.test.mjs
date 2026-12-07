@@ -27,7 +27,9 @@ const governanceHttp = fs.readFileSync(path.join(repoRoot, 'src/lib/governance-h
 describe('① 卡头入口', () => {
   it('参考文档卡有「上传文件」，与「＋ 添加」同层级且只读账号禁用', () => {
     assert.match(page, />\s*上传文件\s*</);
-    assert.match(page, /disabled=\{busy \|\| !canWrite\}[\s\S]{0,200}上传文件/);
+    // 2026-11-20 起只读判定统一走 writeBlocked（= !canWrite）
+    assert.match(page, /disabled=\{busy \|\| writeBlocked\}[\s\S]{0,200}上传文件/);
+    assert.match(page, /const writeBlocked = !canWrite;/);
   });
 
   it('切事件 / 切 scope 会关掉上传弹窗（避免把 A 的文件传进 B 事件）', () => {

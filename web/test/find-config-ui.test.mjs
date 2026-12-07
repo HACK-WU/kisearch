@@ -85,9 +85,11 @@ describe('② 渲染标记', () => {
 
   it('find 分组含：范围多选、工具开关、提示词卡（不再有「待生效」横幅）', () => {
     assert.match(layerSrc, /capability === 'find'/, '要有 find 专属分支');
-    // 2026-11-25（批 3）：检索范围白名单已删除 —— 模型按问题自选 scope
-    assert.equal(/检索范围/.test(layerSrc), false, '范围块必须移除');
+    // 2026-11-25（批 3）：检索范围**白名单**已删除 —— 模型按问题自选 scope。
+    // ⚠️ 不能全文 grep「检索范围」：2026-12-02 关联知识库的 hint 合法写着
+    //    「不改变默认检索范围」（那是在解释关联只是候选提示）。只锁白名单那套标识符。
     assert.equal(/findScopeOptions/.test(layerSrc), false, '范围选择器已随块删除');
+    assert.equal(/rangeWhitelist|scopeWhitelist/.test(layerSrc), false, '检索范围白名单不得回来');
     // REQ-20261118-004：取消 fast 后所有块都生效，「待生效」横幅必须消失
     assert.equal(/深度查找上线后生效/.test(layerSrc), false, '不得再出现「待生效」横幅');
     assert.match(layerSrc, /findToolGroups/, '工具清单由服务端下发，前端不硬编码');

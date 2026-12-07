@@ -476,6 +476,17 @@ export type AnalysisRunStatusDto = 'running' | 'ready' | 'partial' | 'failed' | 
 
 export interface AnalysisCandidateDto {
   id: string;
+  /**
+   * 候选所属可读根标签（2026-12-02 · REQ-20261201-002 多根分析）。
+   *
+   * **缺省 = 主根**（事件所属库）：单根场景不写该键，保持旧形状。
+   * 多根时（配置了关联库且关联库有代码目录）才有值 —— 前端要显示它，
+   * 否则两个仓库的同名文件在用户眼里无法区分。
+   *
+   * 与内部类型 `AnalysisCandidate`、前端契约同名同语义；漏声明会让
+   * `governance-contract.test.ts` 的字段对账失败（#129）。
+   */
+  root?: string;
   file: string;
   line: number;
   endLine?: number;

@@ -49,11 +49,13 @@ describe('S-03 · 视图清单', () => {
   });
 
   it('整视图级原因不混入成员列表（view-empty / view-error / forbidden）', () => {
-    assert.match(layer, /const memberSkipped = codeRoots\.skipped\.filter/);
+    // 成员跳过（unmapped / unreadable / strict-skipped）单独收集；
+    // 2026-12-02 起还多出「关联库跳过」一组，所以成员名单只取 memberSkips
+    assert.match(layer, /const memberSkips = codeRoots\.skipped\.filter/);
     assert.match(layer, /const scopeIssues = codeRoots\.skipped\.filter/);
-    const start = layer.indexOf('const members = [');
+    const start = layer.indexOf('const memberNames = [');
     const membersBlock = layer.slice(start, layer.indexOf('return (', start));
-    assert.match(membersBlock, /memberSkipped/, '成员列表只取 memberSkipped');
+    assert.match(membersBlock, /memberSkips/, '成员列表只取 memberSkips');
     assert.doesNotMatch(membersBlock, /codeRoots\.skipped/, '成员列表不得直接用全部 skipped');
   });
 

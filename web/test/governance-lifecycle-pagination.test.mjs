@@ -104,12 +104,10 @@ describe('分类页：分页接线', () => {
   });
 
   it('截断提示独立于分页栏（0 条时仍要可见）', () => {
-    // 截断提示只放分页栏的写法会在「筛出 0 条」时整条消失 —— 而那正是最需要它的场景
-    assert.match(
-      lifecycle,
-      /列表仅加载前 <strong>\{docs\.length\}<\/strong> 篇（全部 \{total\} 篇）/,
-      '截断提示需常驻在结果区上方',
-    );
+    // 截断提示只放分页栏的写法会在「筛出 0 条」时整条消失 —— 而那正是最需要它的场景。
+    // 2026-11-20 起文案由「（全部 N 篇）」改为「（共 N 篇）」，视图下前缀改成「视图合并后仅加载前」。
+    assert.match(lifecycle, /<strong>\{docs\.length\}<\/strong> 篇（共 \{total\} 篇）/, '截断提示需常驻在结果区上方');
+    assert.match(lifecycle, /isView \? '视图合并后仅加载前 ' : '列表仅加载前 '/, '视图与单库两种前缀都要有');
     assert.ok(
       !/ki-ds-pager__info[\s\S]{0,200}?truncated/.test(lifecycle),
       '分页栏不得再挂截断文案（0 条时它会随分页栏一起消失）',
