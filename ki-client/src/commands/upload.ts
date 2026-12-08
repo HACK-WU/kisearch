@@ -535,6 +535,29 @@ export async function runUpload(args: ParsedArgs, remote: ResolvedRemote): Promi
 
   const scope = args.string('scope')?.trim();
   if (!scope) throw new ClientError('USAGE', '缺参数：scope', '用法：ki-client upload --scope <库> <文件...>');
+
+  /*
+   * 可见性指定（REQ-20261207-001）：
+   *   · 只接受 stage / searchable / hidden；
+   *   · **必须同时带 --event** —— 不在事件里的文档没有"关闭后是否保留"这回事，
+   *     写成 hidden 会留下一篇永久搜不到的孤儿。
+   * 在本地先拦而不是等服务端 400：能给"要带 --event"这种可执行的话。
+   */
+  const visibility = args.string('visibility')?.trim().toLowerCase();
+  if (visibility !== undefined && !['stage', 'searchable', 'hidden'].includes(visibility)) {
+    throw new ClientError(
+      'USAGE',
+      `--visibility 只能是 stage / searchable / hidden（收到「${visibility}」）`,
+      'stage=跟随事件阶段 / searchable=可检索（删事件后保留）/ hidden=不可检索（删事件时进回收站）',
+    );
+  }
+  if (visibility && visibility !== 'stage' && !args.string('event')) {
+    throw new ClientError(
+      'USAGE',
+      `--visibility ${visibility} 必须同时带 --event`,
+      '可见性指定只对挂在事件上的文档有意义：不在事件里的文档没有"关闭后去留"这回事',
+    );
+  }
   // 清理候选（--prune）依赖「本次目录全量」这个概念：单文件 upload 没有目录，算不出差集
   if (args.bool('prune') && !isDirMode) {
     throw new ClientError('USAGE', '--prune 只能用于 upload-dir', '单文件 upload 没有「本次目录全量」概念，无法与库内文档做差集');
@@ -677,6 +700,7 @@ export async function runUpload(args: ParsedArgs, remote: ResolvedRemote): Promi
     lifecycle: args.string('lifecycle'),
     ttlDays: args.string('ttl-days') ?? args.string('ttlDays'),
     event: args.string('event'),
+    visibility,
     chunkSize: args.string('chunk-size') ?? args.string('chunkSize'),
     chunkOverlap: args.string('chunk-overlap') ?? args.string('chunkOverlap'),
   };

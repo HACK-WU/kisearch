@@ -22,13 +22,17 @@ export function registerEventDeleteTool(server: McpServer): void {
   server.tool(
     'ki_event_delete',
     '删除已关闭的事件（未收口会被拒绝：先用 ki_event_edit 的 action=stage 走到末位「已关闭」）。'
-      + 'doc_action 缺省 auto：按每篇文档的可见性自动决定（可检索→保留、不可检索→回收站）',
+      + 'doc_action 缺省 auto：按每篇文档的可见性自动决定（可检索→保留、不可检索→回收站）。'
+      + '不确定会删什么时先传 dry_run=true 拿计划（不删任何数据）。',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       event: z.string().describe('事件 id（evt_…）或 #shortId（如 #3）'),
       doc_action: z.enum(['auto', 'wiki', 'trash']).optional().describe(
         '缺省 auto：按每篇文档的可见性自动决定（可检索保留 / 不可检索进回收站）。'
           + 'wiki / trash 为整批强制覆盖（wiki 全部保留 / trash 全部进回收站）',
+      ),
+      dry_run: z.boolean().optional().describe(
+        '只返回删除计划（每篇文档的去向与原因），**不删除任何数据**。建议先预览、再决定是否真删',
       ),
     },
     async (args) => {
@@ -37,16 +41,42 @@ export function registerEventDeleteTool(server: McpServer): void {
           deleteEvent(args.scope, {
             event: args.event,
             ...(args.doc_action ? { docAction: args.doc_action } : {}),
+            ...(args.dry_run ? { dryRun: true } : {}),
           }),
           TOOL_TIMEOUT.WRITE,
           'ki_event_delete',
         );
+
         /*
-         * 与 HTTP DELETE 同口径（2026-11-30 补齐）：清掉进程内「已结束分析 / 追问」登记。
-         * 事件删掉后没有列表行可点，而侧栏红点读的正是这份缓存 —— 不清就永远灭不掉。
+         * ★ 预览分支必须**早于**任何副作用：`dry_run` 没有删事件，此时清「已结束分析 /
+         * 追问」的缓存会让侧栏红点灭掉，而事件其实还在 —— 用户会以为事件没了。
          */
-        forgetFinishedAnalysis(args.scope, outcome.event.id);
-        forgetFinishedAskForEvent(args.scope, outcome.event.id);
+        if (outcome.dryRun !== true) {
+          forgetFinishedAnalysis(args.scope, outcome.event.id);
+          forgetFinishedAskForEvent(args.scope, outcome.event.id);
+        }
+
+        if (outcome.dryRun === true) {
+          const s = outcome.plan.summary;
+          /* 本文件没有 `ok()` 辅助（其他工具模块才有）：统一直接拼 content 返回 */
+          const previewPayload = {
+            ok: true,
+            scope: args.scope,
+            dryRun: true,
+            event: {
+              id: outcome.event.id,
+              shortId: `#${outcome.event.shortId}`,
+              title: outcome.event.title,
+            },
+            docAction: outcome.docAction,
+            plan: outcome.plan,
+            hint: `这是预览，未删除任何数据：将保留 ${s.retain} 篇、进回收站 ${s.trash} 篇`
+              + (s.unlink > 0 ? `、仅解除引用 ${s.unlink} 篇` : '')
+              + (outcome.plan.warnings.length > 0 ? `。注意：${outcome.plan.warnings.join('；')}` : '')
+              + '。确认无误后去掉 dry_run 再调用一次即可执行',
+          };
+          return { content: [{ type: 'text', text: JSON.stringify(previewPayload, null, 2) }] };
+        }
 
         const { retained, trashed, unlinked, failed } = outcome.affected;
         const tail = [

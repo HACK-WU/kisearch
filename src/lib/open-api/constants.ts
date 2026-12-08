@@ -174,6 +174,8 @@ export type OpenApiErrorCode =
    * `extra.reason` 给内部码（`TTL_REQUIRED` 等），便于精确分支。
    */
   | 'OPEN_API_INVALID_LIFECYCLE'
+  /** `visibility` 非法，或给了非 stage 值却没带 `event`（REQ-20261207-001） */
+  | 'OPEN_API_INVALID_VISIBILITY'
   /** 绑定的事件不存在（400）：`extra.available` 列出未收口事件（最多 5 个） */
   | 'OPEN_API_EVENT_NOT_FOUND'
   /** 绑定的事件已收口（400）：已收口事件不再接收新文档 */

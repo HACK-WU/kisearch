@@ -22,6 +22,8 @@ const VALUE_FLAGS = new Set([
   'chunk-size', 'chunkSize',
   'chunk-overlap', 'chunkOverlap',
   'batch-bytes', 'batchBytes',
+  /* 上传的可见性指定（REQ-20261207-001）：stage / searchable / hidden */
+  'visibility',
   // 图集远程部署（2026-11-25）
   'file', 'title',
   // 事件查询（2026-12-04）：与 `status` 子命令同名，但这里说的是 `--status` 这个值型 flag

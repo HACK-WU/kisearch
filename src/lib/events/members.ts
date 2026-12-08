@@ -145,7 +145,27 @@ function normalizeDocs(raw: unknown): MemberRef[] {
         item: { group: item?.group ?? null, name: item?.name ?? null },
       });
     }
-    out.push({ group, name });
+    /*
+     * ★ 必须把 `visibility` 一起带出去（REQ-20261207-001）。
+     *
+     * 这里曾经只 push `{ group, name }` —— 字段被静默丢掉，导致「上传/添加时指定
+     * 可检索性」在绑定路径上完全失效，而且**没有任何报错**：调用方传了 hidden，
+     * 文档却是跟随阶段。tsc 也发现不了（`visibility` 是可选的）。
+     * 同理，非法取值要当场拒绝，不能默认为跟随阶段（否则用户以为设置生效了）。
+     */
+    const visibility = (item as { visibility?: unknown })?.visibility;
+    if (visibility !== undefined && visibility !== 'stage' && visibility !== 'searchable' && visibility !== 'hidden') {
+      throw new GovernanceError(
+        'EVENT_DOCS_INVALID',
+        `docs 的 visibility 只能是 stage / searchable / hidden，收到「${String(visibility)}」`,
+        { item: { group, name, visibility } },
+      );
+    }
+    out.push({
+      group,
+      name,
+      ...(visibility !== undefined ? { visibility: visibility as MemberVisibilityChoice } : {}),
+    });
   }
   return out;
 }

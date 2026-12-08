@@ -124,6 +124,30 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
   const lifecycleRaw = (q.get('lifecycle') ?? '').trim().toLowerCase();
   const ttlRaw = (q.get('ttlDays') ?? '').trim();
   const eventRef = (q.get('event') ?? '').trim() || undefined;
+  /*
+   * 可见性指定（REQ-20261207-001）：只对**带 event** 的上传有意义 ——
+   * 不在任何事件里的文档没有"阶段"可跟随，强制写 hidden 会造出一篇永久搜不到的孤儿。
+   * 必须参与 `lifecycleSpecified`：否则只传 visibility 时整段校验被跳过，参数静默失效。
+   */
+  const visibilityRaw = (q.get('visibility') ?? '').trim().toLowerCase();
+  if (visibilityRaw && !['stage', 'searchable', 'hidden'].includes(visibilityRaw)) {
+    sendOpenApiError(
+      res, 400, 'OPEN_API_INVALID_VISIBILITY',
+      `visibility 只能是 stage（跟随事件阶段）/ searchable（可检索）/ hidden（不可检索），收到「${visibilityRaw}」`,
+    );
+    return;
+  }
+  if (visibilityRaw && visibilityRaw !== 'stage' && !eventRef) {
+    sendOpenApiError(
+      res, 400, 'OPEN_API_INVALID_VISIBILITY',
+      `visibility=${visibilityRaw} 必须同时带 event：不在事件里的文档没有"事件关闭后是否保留"这回事，`
+        + '写成 hidden 会留下一篇永久搜不到的孤儿',
+    );
+    return;
+  }
+  const visibilityOverride: 'full' | 'hidden' | undefined = visibilityRaw === 'searchable'
+    ? 'full'
+    : visibilityRaw === 'hidden' ? 'hidden' : undefined;
   const lifecycleSpecified = lifecycleRaw !== '' || ttlRaw !== '' || eventRef !== undefined;
   let lifecycleEcho: Record<string, unknown> | undefined;
   if (lifecycleSpecified) {
@@ -251,6 +275,8 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
       ...(lifecycleRaw ? { lifecycle: lifecycleRaw } : {}),
       ...(ttlRaw !== '' ? { ttlDays: Number(ttlRaw) } : {}),
       ...(eventRef ? { eventId: eventRef } : {}),
+      /* 可见性指定：与 lifecycle 同批落库（见 import.ts 内注释，必须早于 hidden 守卫） */
+      ...(visibilityOverride !== undefined ? { visibilityOverride } : {}),
     },
     ctx.config,
   ).then(() => {
@@ -280,6 +306,8 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
     totalBytes: received.totalBytes,
     // 分类回显（2026-11-16）：请求侧口径（实际落地结果在 status.result.lifecycle）
     ...(lifecycleEcho ? { lifecycle: lifecycleEcho } : {}),
+    /* 可见性回显：调用方据此确认服务端认得这个参数（旧 daemon 会缺这一段） */
+    ...(visibilityRaw ? { visibility: { requested: visibilityRaw, applied: visibilityOverride ?? 'stage' } } : {}),
     statusUrl: `/open/v1/import/status?taskId=${job.id}`,
   });
 }

@@ -475,6 +475,18 @@ export interface HandleDirectImportArgs {
   /** 仅 event：事件 id（`evt_…`）或 `#3` */
   eventId?: string;
   /**
+   * 文档级可见性指定（REQ-20261207-001）。仅上传通道（`isDatasourceDocument: false`）生效。
+   *
+   * 为什么必须在**导入时**落库、而不是导入完再改一次：
+   *   · 本函数末尾的 hidden 守卫（见本文件「阶段为 hidden，索引摘除」那段）按落盘后的
+   *     实际档位判 —— 若此时字段还没写，守卫读到的仍是 full，刚写完的 dense/FTS
+   *     一条都不会摘，用户看到的「不可检索」是假的；
+   *   · 中间态可检索也违背「上传完立刻生效」的承诺。
+   *
+   * 覆盖已有文档时：**未传 = 保持原值**（与 `lifecycle` 同口径）。
+   */
+  visibilityOverride?: 'full' | 'hidden';
+  /**
    * 候选所有权基线（数据源路径用）：只有这些相对路径能进入待删候选。
    * 缺省 = 现有 Web 导入行为（全 scope 差集）；**首次同步须传空数组**而非 undefined。
    */
@@ -2040,6 +2052,17 @@ async function handleDirectImportUnlocked(
     if (rel && rec.lifecyclePlan) {
       applyLifecyclePlan(rel, rec.lifecyclePlan);
       lifecycleAppliedCount++;
+    }
+    /**
+     * 可见性指定（REQ-20261207-001）：与分类**同一批**落盘。
+     *
+     * ★ 必须在这里（而不是更晚）：本函数之后就是 hidden 守卫，它按落盘后的
+     *   `resolveVisibilityOfRelation` 决定摘不摘索引。晚一步写，守卫就判成 full，
+     *   刚写入的 dense/FTS 不会被摘 —— 用户设的「不可检索」形同虚设。
+     * ★ 未传 = 保持原值（覆盖场景沿用旧指定，与 lifecycle 同口径）。
+     */
+    if (rel && args.isDatasourceDocument === false && args.visibilityOverride !== undefined) {
+      rel.visibilityOverride = args.visibilityOverride;
     }
     const ftsIds = fullTextIdsByKey.get(`${rec.groupPath}\u0000${rec.relation}`);
     const ftsLocators = fullTextLocatorsByKey.get(`${rec.groupPath}\u0000${rec.relation}`);

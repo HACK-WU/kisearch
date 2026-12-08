@@ -86,7 +86,7 @@ describe('① A13：引用操作不碰被引文档', () => {
       title: '引用红线验证',
       typeId: 'et_1',
       docs: [{ group: GROUP_MAIN, name: '关联文档甲' }],
-    }).then((event) => {
+    }).then(async (event) => {
       // 基线必须在 createEvent 之后取：绑定关联文档本身会写目标分片
       const before = fs.readFileSync(shardPath);
       const beforeMain = fs.readFileSync(getGroupCachePath(scope, GROUP_MAIN));
@@ -99,7 +99,7 @@ describe('① A13：引用操作不碰被引文档', () => {
       assert.deepEqual(fs.readFileSync(shardPath), before, '被引文档所在分片必须字节不变');
       assert.deepEqual(fs.readFileSync(getGroupCachePath(scope, GROUP_MAIN)), beforeMain, '关联文档所在分片也不得变化');
 
-      removeRef(scope, event.id, GROUP_OTHER, 'cookie 作用域配置说明');
+      await removeRef(scope, event.id, GROUP_OTHER, 'cookie 作用域配置说明');
       assert.deepEqual(fs.readFileSync(shardPath), before, '移除同样不得改动被引文档');
     });
   });
@@ -207,7 +207,8 @@ describe('④ 校验与边界', () => {
 
   it('移除不存在的引用 → REF_NOT_FOUND', async () => {
     const event = await createEvent(scope, { title: '移除不存在', typeId: 'et_1' });
-    assert.throws(
+    /* 2026-12-08：removeRef 改为 async（移除本事件上传的文档时可能要释放可见性） */
+    await assert.rejects(
       () => removeRef(scope, event.id, GROUP_OTHER, '不存在的文档'),
       (err: { code?: string }) => err.code === 'REF_NOT_FOUND',
     );

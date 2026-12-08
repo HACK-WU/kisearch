@@ -33,8 +33,8 @@
 | `ki_bulk_store` | 只写向量层批量文本 | `input`（批量 JSON 文件路径） |
 | `ki_edit_relation` | 对大 Relation 多轮按行编辑；`finish` 后一次性更新索引 | `action`（edit/view/finish/cancel）、`scope`、`group`、`relation` |
 | `ki_event_create` | 创建事件，可同时挂关联文档与参考文档；`type` / `stage` 都接受 id/key 或名称 | `title`、`description`（现象与证据，≤4000 字）、`expectedEffect`（修好之后应当看到什么，≤4000 字）、`type`（id 或名称）、`stage`（可选）、`docs[]`（≤50）、`refs[]`（≤50） |
-| `ki_event_delete` | 删除事件。**事件须已关闭**（未收口一律拒绝，先用 `ki_event_edit` 的 `action=stage` 走到末位「已关闭」）；关联文档去向按逐篇可见性自动判定 | `event`、`doc_action`（可选，缺省 `auto`：可检索保留 / 不可检索进回收站；也可传 `wiki` / `trash` 整批强制覆盖） |
-| `ki_event_edit` | 事件编辑的唯一写工具，一次只做一类：改描述 / 改预期效果 / 上传结论 / 关联文档增删 / 参考文档增删 / 阶段流转。要点：`description` 与 `expectedEffect` 是两个独立 action（一次只改一栏，避免误覆盖另一栏）；关联文档 `remove` 是**解绑**（文档回长期保留、仍可检索，不删除）；**阶段流转只改档位、不搬文档**——到末位「已关闭」时文档仍留在事件上，去留推迟到删除事件时按逐篇可见性判定 | `event`、`action`（`description` / `expectedEffect` / `analysis` / `members` / `references` / `stage`）、`description`、`expectedEffect`（≤4000 字）、`conclusion`、`chain[]`、`candidates[]`（`analysis` 必带）、`unconfirmed[]`、`dataFlow`（`analysis`：多行文本树，≤40 行 / ≤3000 字；**不传 = 这份结论没有链路**，覆盖时原链路随之清空；超限整批拒绝）、`docRefs[]` + `docAction`（≤50）、`stage` + `note` |
+| `ki_event_delete` | 删除事件。**事件须已关闭**（未收口一律拒绝，先用 `ki_event_edit` 的 `action=stage` 走到末位「已关闭」）；关联文档去向按逐篇可见性自动判定 | `event`、`doc_action`（可选，缺省 `auto`：可检索保留 / 不可检索进回收站；也可传 `wiki` / `trash` 整批强制覆盖）、`dry_run`（可选：只返回逐篇计划，**不删任何数据**；建议先预览再执行） |
+| `ki_event_edit` | 事件编辑的唯一写工具，一次只做一类：改描述 / 改预期效果 / 上传结论 / 关联文档增删 / **单篇改档** / 参考文档增删 / 阶段流转。要点：`description` 与 `expectedEffect` 是两个独立 action（一次只改一栏，避免误覆盖另一栏）；关联文档 `remove` 是**解绑**（文档回长期保留、仍可检索，不删除）；**阶段流转只改档位、不搬文档**——到末位「已关闭」时文档仍留在事件上，去留推迟到删除事件时按逐篇可见性判定 | `event`、`action`（`description` / `expectedEffect` / `analysis` / `members` / `memberVisibility` / `references` / `stage`）、`description`、`expectedEffect`（≤4000 字）、`conclusion`、`chain[]`、`candidates[]`（`analysis` 必带）、`unconfirmed[]`、`dataFlow`（`analysis`：多行文本树，≤40 行 / ≤3000 字；**不传 = 这份结论没有链路**，覆盖时原链路随之清空；超限整批拒绝）、`docRefs[]`（每项可带 `visibility`：`stage` / `searchable` / `hidden`）+ `docAction`（≤50）、`visibility`（仅 `memberVisibility`，限 1 条 docRefs）、`stage` + `note` |
 
 ## 组织与删除
 

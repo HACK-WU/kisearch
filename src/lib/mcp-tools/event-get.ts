@@ -18,8 +18,8 @@ import { toolError } from './event-create.js';
 export function registerEventGetTool(server: McpServer): void {
   server.tool(
     'ki_event_get',
-    '读取单条事件的完整详情（只读）：描述全文 / 类型与阶段链 / 当前阶段可见性 / 关联文档 / 参考文档 / '
-      + 'AI 分析结论与未确认点 / 已确认代码位置 / 阶段日志。找事件用 ki_event_list，读事件用本工具',
+    '读取单条事件的完整详情（只读）：描述全文 / 类型与阶段链 / 当前阶段可见性 / 关联文档（每篇带 visibility 与 visibilitySource）/ '
+      + '参考文档 / AI 分析结论与未确认点 / 已确认代码位置 / 阶段日志。找事件用 ki_event_list，读事件用本工具',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       event: z.string().describe('事件 id（evt_…）、#shortId（如 #3）或纯数字（3）'),

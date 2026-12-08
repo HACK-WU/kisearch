@@ -22,6 +22,17 @@
 
 export type LifecycleKindDto = 'wiki' | 'temp' | 'event';
 export type VisibilityDto = 'full' | 'fts-only' | 'hidden';
+/**
+ * 文档可见性的**入参**三选一（REQ-20261207-001）。
+ *
+ * 与出参 `VisibilityDto` 刻意分开，因为两者语义不同：
+ *   · 入参只有「跟随阶段 / 可检索 / 不可检索」三种**意图**；
+ *   · 出参是解析后的三档**事实**（含 `fts-only` 这个用户无法指定的中间态）。
+ * 映射：`stage` → 不写字段；`searchable` → `'full'`；`hidden` → `'hidden'`。
+ */
+export type DocVisibilityChoiceDto = 'stage' | 'searchable' | 'hidden';
+/** 有效档位来自哪里（界面据此显示「已指定 / 跟随阶段」） */
+export type VisibilitySourceDto = 'override' | 'event-stage' | 'lifecycle' | 'fallback';
 
 export interface PageResult<T> {
   items: T[];
@@ -816,6 +827,19 @@ export interface MemberItemDto extends DocRefDto {
   /** 是否由本事件导入（false = 原本就在库里、被引用） */
   isImported: boolean;
   /**
+   * 该篇的**有效档位**（REQ-20261207-001）：指定优先，否则按事件当前阶段。
+   *
+   * 为什么必须逐篇给而不是让前端按阶段算：一篇文档可能被用户显式指定为
+   * 「可检索」或「不可检索」，此时它与同事件其他成员的档位不同。前端算不出来
+   * （拿不到 override），只能由服务端给真值。
+   */
+  visibility: VisibilityDto;
+  /**
+   * 档位来源：`override` = 用户指定（界面显示「已指定」），
+   * 其余 = 跟随阶段（`event-stage`）/ 与事件无关（`lifecycle`）/ 悬空兜底（`fallback`）。
+   */
+  visibilitySource: VisibilitySourceDto;
+  /**
    * 文档正文最近一次变更（ms）。**元数据变更不刷新**（分类 / 事件绑定 / 置顶）。
    *
    * 老数据可能缺失：调用方不得兜底成 0 / now（会把历史文档显示成"刚刚更新"），
@@ -833,7 +857,15 @@ export interface RefItemDto extends DocRefDto {
   /** 被引文档已不存在（保留并标失效，不静默消失） */
   stale: boolean;
   staleReason?: 'doc-deleted' | 'scope-missing';
+  /** 被引文档**自身**的检索档位（不是本事件的阶段档位） */
   visibility: string;
+  /**
+   * 档位来源（REQ-20261207-001）：`override` = 本事件上传时指定的；
+   * 其余 = 跟随该文档所属事件的阶段 / 与事件无关。stale 时缺失。
+   */
+  visibilitySource?: 'override' | 'event-stage' | 'lifecycle' | 'fallback';
+  /** 由本事件上传产生：删除事件时这类文档会随事件进回收站（已有文档只解引用） */
+  createdByEvent?: boolean;
   /** 文档正文最近一次变更（ms）；stale / 老数据时缺失，口径同 `MemberItemDto` */
   updatedAt?: number;
   /** 文档首次进入本库（ms）；stale / 老数据时缺失 */
@@ -896,6 +928,37 @@ export interface EventAnalysisDetailDto {
   /** 仅在「候选数 ≠ 已确认数」时出现，说明还有几个候选没确认 */
   candidateNote?: string;
   confirmed: { total: number; items: ConfirmedLocationDto[]; note?: string };
+}
+
+/**
+ * 删除计划（REQ-20261207-001 · Q5）：`dryRun` 与真实执行同源。
+ *
+ * 前端删除弹窗按它列「保留 N / 进回收站 M / 仅解除引用 K」；MCP `dry_run` 直接返回。
+ */
+export interface DeletionPlanItemDto {
+  group: string;
+  name: string;
+  /** 有效档位（override 优先，否则末位阶段） */
+  visibility: VisibilityDto;
+  visibilitySource: VisibilitySourceDto;
+  /** 处置动作：保留 / 进回收站 / 仅解除引用 */
+  action: 'retain' | 'trash' | 'unlink';
+  /** 为什么是这个动作（给页面与 AI 看的一句话） */
+  reason: string;
+  /** 数据源文档不搬回收站 */
+  isImported?: boolean;
+  /** 由本事件上传产生（只有这类文档才可随事件清理） */
+  createdByEvent?: boolean;
+}
+
+export interface DeletionPlanDto {
+  event: { id: string; shortId: number; title: string };
+  closed: boolean;
+  members: DeletionPlanItemDto[];
+  refs: DeletionPlanItemDto[];
+  summary: { retain: number; trash: number; unlink: number; failed: number };
+  /** 需要用户知情但不阻断的告警（如「N 篇文档还被其他事件引用」） */
+  warnings: string[];
 }
 
 /**

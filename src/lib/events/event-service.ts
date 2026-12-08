@@ -209,10 +209,10 @@ export interface CreateEventInput {
    * 若这里不认这个参数，UI 的选择会被静默丢弃（事件落在首阶段，可能是 hidden）。
    */
   stageKey?: string;
-  /** 初始成员（可选） */
-  docs?: Array<{ group: string; name: string }>;
+  /** 初始成员（可选）；每项可带 `visibility` 指定该篇的可检索性（REQ-20261207-001） */
+  docs?: Array<{ group: string; name: string; visibility?: 'stage' | 'searchable' | 'hidden' }>;
   /** 初始参考文档（可选）：只建立引用，不改被引文档的分类与可见性 */
-  refs?: Array<{ group: string; name: string }>;
+  refs?: Array<{ group: string; name: string; visibility?: 'stage' | 'searchable' | 'hidden' }>;
   by?: 'user' | 'ai';
 }
 
@@ -367,6 +367,18 @@ export async function createEventWithBinding(
     const refWanted: Array<{ group: string; name: string }> = [];
     const refSeen = new Set<string>();
     for (const ref of refs) {
+      /*
+       * 引用不改变被引文档的可见性（A13 红线，Q3）：传非 stage 值必须**拒绝**而不是忽略
+       * —— 静默忽略会让调用方以为设置生效了，实际文档档位没变。
+       */
+      if (ref.visibility !== undefined && ref.visibility !== 'stage') {
+        throw new GovernanceError(
+          'REF_VISIBILITY_NOT_ALLOWED',
+          `「${ref.name}」作为参考文档时不能指定可见性（引用不改变被引文档）；`
+            + '如需指定请把它挂成关联文档（docs）',
+          { group: ref.group, name: ref.name, visibility: ref.visibility },
+        );
+      }
       const key = `${ref.group}\u0000${ref.name}`;
       if (memberKeys.has(key)) {
         refSkip.push({ ...ref, reason: 'already-associated' });
@@ -758,11 +770,20 @@ export interface DeleteEventInput {
    * 老调用方传 wiki/trash 时行为与改造前一致。
    */
   docAction?: 'auto' | 'wiki' | 'trash';
+  /**
+   * 只算不删（REQ-20261207-001 · Q5）：返回删除计划，**不写任何数据**。
+   *
+   * 与真实执行走同一个 `planEventDeletion` —— 预览说「保留 2 篇」、执行删了 3 篇
+   * 是数据事故，两份实现必然漂移。
+   */
+  dryRun?: boolean;
 }
 
 export interface DeleteEventOutcome {
   event: EventRecord;
   docAction: 'auto' | 'wiki' | 'trash';
+  /** 本次是预览（未删除任何数据）；消费方必须先看这个字段再决定怎么读 affected */
+  dryRun?: true;
   /**
    * 处置计数。
    *
@@ -821,6 +842,25 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
         trash: recount(plan.members, 'trash') + recount(plan.refs, 'trash'),
         unlink: recount(plan.refs, 'unlink'),
         failed: 0,
+      };
+    }
+
+    /*
+     * ★ 预览出口（REQ-20261207-001 · Q5）：**必须在任何写动作之前**返回。
+     *
+     * 上方全部是只读操作（mustFindEvent / collectMembers / planEventDeletion），
+     * 真正的写入从这里往下才开始（摘索引、moveToTrash、清分片、删事件文件）。
+     * 放在这里而不是函数开头，是因为预览也要拿到「按 docAction 改写后的」计划 ——
+     * 用户传 trash 时预览就应显示「全部进回收站」，而不是 auto 的结果。
+     */
+    if (input.dryRun === true) {
+      return {
+        event,
+        docAction: requested,
+        affected: { docs: 0, failed: 0, retained: plan.summary.retain, trashed: plan.summary.trash, unlinked: plan.summary.unlink },
+        plan,
+        dryRun: true,
+        shortIdReleased: false,
       };
     }
 

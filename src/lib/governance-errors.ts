@@ -42,6 +42,14 @@ export const GOVERNANCE_CODE_NUMBERS = {
    * 却看到整库列表，比直接报错更难察觉。
    */
   INVALID_LIFECYCLE: 1014,
+  /**
+   * 删除事件的 `docAction` 非法（REQ-20261207-001）：只认 auto / wiki / trash。
+   *
+   * 为什么不静默降级成 auto：服务层的强制覆盖分支是 `requested !== 'auto'`，
+   * 笔误的 "tras" 会进去、又不等于 'trash' ⇒ 全部按 retain 处理。
+   * 用户以为传了 trash、实际一篇都没删，且回执说成功。
+   */
+  INVALID_DOC_ACTION: 1015,
 
   // ── S-02 事件（1100-1199）──
   EVENT_NOT_FOUND: 1101,
@@ -139,6 +147,10 @@ export const GOVERNANCE_CODE_NUMBERS = {
   REF_UPLOAD_GROUP_INVALID: 1415,
   /** 请求体无法解析或超过 16MB 上限 */
   REF_UPLOAD_BAD_REQUEST: 1416,
+  /** 上传参考文档时的 `visibility` 非法（只认 stage / searchable / hidden） */
+  REF_UPLOAD_BAD_VISIBILITY: 1417,
+  /** 「＋添加」已有文档时传了 `visibility`：引用不改变被引文档的可见性（A13 红线） */
+  REF_VISIBILITY_NOT_ALLOWED: 1418,
 
   // ── S-03 深度查找门禁与预算（REQ-20261116-005 二期）──
   /** 未配置模型 / 模型不可用 */
@@ -277,6 +289,8 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   FIND_TARGET_NOT_AUTHORIZED: 403,
   REF_DOC_NOT_FOUND: 404,
   REF_DOC_NOT_SEARCHABLE: 409,
+  REF_UPLOAD_BAD_VISIBILITY: 400,
+  REF_VISIBILITY_NOT_ALLOWED: 400,
   FIND_DEEP_NOT_READY: 400,
   FIND_MODE_INVALID: 400,
   FIND_LLM_UNAVAILABLE: 503,

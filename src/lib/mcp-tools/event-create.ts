@@ -20,12 +20,22 @@ import { withTimeout, TOOL_TIMEOUT } from './util.js';
 const DocRef = z.object({
   group: z.string().describe('Group 路径（如 wiki/登录）'),
   name: z.string().describe('文档名（Relation 名）'),
+  /**
+   * 该篇的可见性（REQ-20261207-001）。
+   *   · `stage`（缺省）= 跟随事件阶段
+   *   · `searchable` = 可检索（盖过阶段；删事件后保留）
+   *   · `hidden` = 不可检索（盖过阶段；删事件时进回收站）
+   *
+   * `refs` 只接受 `stage`：引用不改变被引文档的可见性（A13 红线）。
+   */
+  visibility: z.enum(['stage', 'searchable', 'hidden']).optional(),
 });
 
 export function registerEventCreateTool(server: McpServer): void {
   server.tool(
     'ki_event_create',
-    '创建事件；可同时挂关联文档（docs，分类变 event、可见性随阶段）与参考文档（refs，只建引用）',
+    '创建事件；可同时挂关联文档（docs，分类变 event，每项可带 visibility 指定可检索性）'
+      + '与参考文档（refs，只建引用，visibility 只接受 stage）',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       title: z.string().describe('事件标题（如「登录页白屏」）'),

@@ -229,6 +229,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" -H 'Content-Type: application/json'
 | `lifecycle` | 不传 = 长期保留 | 文档分类：`wiki` / `temp` / `event`，见下一节 |
 | `ttlDays` | — | 仅 `lifecycle=temp`：保留天数 1–365，**必填** |
 | `event` | — | 仅 `lifecycle=event`：事件 id（`evt_…`）或编号（`#3`） |
+| `visibility` | 不传 = 跟随事件阶段 | 仅配合 `event`：`stage`（跟随事件阶段）/ `searchable`（可检索，事件删除后保留）/ `hidden`（不可检索，事件删除时一并进回收站）。**给 `searchable`/`hidden` 时必须同时带 `event`**，否则 400 |
 
 ### 给上传的文档打分类（临时 / 事件）
 
@@ -479,6 +480,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
 | 400 | `OPEN_API_BAD_REQUEST` | 参数非法（如 `group` 写绝对路径、`conflictMode` 不是四个取值之一） |
 | 400 | `OPEN_API_INVALID_CHUNK` | `chunkSize` 不在 100–4000，或 `chunkOverlap` 不在 0–500 且小于 `chunkSize` |
 | 400 | `OPEN_API_INVALID_LIFECYCLE` | 分类参数不合法：`temp` 缺 `ttlDays`、`wiki` 带了 `ttlDays`/`event`、`ttlDays` 不在 1–365、`lifecycle` 取值不认识等。`reason` 给出精确原因（如 `TTL_REQUIRED`） |
+| 400 | `OPEN_API_INVALID_VISIBILITY` | `visibility` 不是 `stage`/`searchable`/`hidden`，或给了 `searchable`/`hidden` 却没带 `event`（不在事件里的文档没有「删除后去留」这回事，写 `hidden` 会留下永久搜不到的孤儿） |
 | 400 | `OPEN_API_EVENT_NOT_FOUND` | 指定的 `event` 不存在；`available` 列出可用的未收口事件（最多 5 个）。查询事件接口下该 code 的状态码是 **404** |
 | 400 | `OPEN_API_EVENT_CLOSED` | 该事件已收口，不能再挂新文档；改挂进行中的事件，或先在页面重开该事件 |
 | 400 | `OPEN_API_VIEW_NOT_WRITABLE` | 把知识视图当成库名了——视图是多库的检索范围，不能作为写入目标 |

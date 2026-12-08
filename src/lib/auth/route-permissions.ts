@@ -158,6 +158,8 @@ const RULES: Rule[] = [
   pattern('POST', /^\/governance\/events\/[^/]+\/pin$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
+  // 行内改档（REQ-20261207-001）：写操作；漏登记 = 404，与上面两条同一坑
+  pattern('PATCH', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/refs\/search$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/stage$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/reopen$/, 'permission', 'knowledge.write'),

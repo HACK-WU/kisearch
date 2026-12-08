@@ -55,7 +55,7 @@ import {
 } from './events/event-service.js';
 // 列表响应形状的唯一组装点（返回类型绑契约 DTO，见 event-view.ts 头注释）
 import { toEventListView } from './events/event-view.js';
-import { bindMembers, unbindMember, type BindMembersOutcome } from './events/members.js';
+import { bindMembers, unbindMember, setMemberVisibility, type BindMembersOutcome, type MemberVisibilityChoice } from './events/members.js';
 import { readLastFind, saveLastFind } from './events/refs-store.js';
 import { listRefs, addRefs, removeRef, searchRefCandidates, searchDocsForAdd, REF_LIMIT } from './events/refs-service.js';
 import { createSearchAdapter, type RefSearchFn } from './events/refs-search.js';
@@ -645,6 +645,26 @@ async function uploadEventRefDocs(args: {
   const group = requestedGroup ?? defaultEventRefGroup(event);
 
   /**
+   * 上传后的可见性（REQ-20261207-001）。
+   *
+   * 只有「上传文件」入口能给三选一 —— 这些文档是本事件产出的；「＋添加」引用的是
+   * 库里已有文档，改它等于改别人的库（A13 红线）。
+   *
+   * 校验必须在**收流之前**：非法值若放行到导入内核，文件已经落库才发现参数错，
+   * 就留下一篇无人认领的孤儿。
+   */
+  const visibilityRaw = str(body.visibility);
+  if (visibilityRaw !== undefined && !['stage', 'searchable', 'hidden'].includes(visibilityRaw)) {
+    throw new GovernanceError(
+      'REF_UPLOAD_BAD_VISIBILITY',
+      `visibility 只能是 stage（跟随阶段）/ searchable（可检索）/ hidden（不可检索），收到「${visibilityRaw}」`,
+    );
+  }
+  const visibilityOverride: 'full' | 'hidden' | undefined = visibilityRaw === 'searchable'
+    ? 'full'
+    : visibilityRaw === 'hidden' ? 'hidden' : undefined;
+
+  /**
    * 名额预检**必须在这里**（不是等 addRefs 抛）：`addRefs` 是整批校验全通过才写，
    * 那时文件早已入库 —— 用户会看到「上传失败」，库里却多出几篇没挂上事件的文档。
    */
@@ -735,6 +755,17 @@ async function uploadEventRefDocs(args: {
         //   再写一遍会造成自我复制（同类问题见事件 #125）。
         //   它不是「KB 新增」，而是对已有文件的引用 —— 故不适用镜像原则。
         wikiWriteback: false,
+        /*
+         * ★ 2026-12-08 补齐（REQ-20261207-001）：原先漏传本参数，导致上传的参考文档
+         *   被当成**数据源文档**（`isImported: true`），连带三个后果：
+         *   ① `lifecycle` / `visibilityOverride` 整段不生效（导入内核按
+         *      `isDatasourceDocument === false` 才认这些参数）；
+         *   ② 数据源文档拒绝改分类与可见性（Q6）→ 上传入口永远无法指定可见性；
+         *   ③ 删除事件时走「数据源文档不搬回收站」的例外，本事件上传的文档永远清不掉。
+         *   语义上它本来就不是数据源（没有持续同步源），与 `/open/v1/import/upload` 同口径。
+         */
+        isDatasourceDocument: false,
+        ...(visibilityOverride !== undefined ? { visibilityOverride } : {}),
       }, requestConfig);
     } catch (err) {
       // runImportJob 内部已落 job 终态；这里兜住"连终态都没落下"的极端情况
@@ -776,6 +807,8 @@ async function uploadEventRefDocs(args: {
           const r = addRefs(scope, bindEventId, {
             docs: [{ group: t.group, name: t.relation }],
             addedBy: 'manual',
+            /* 本事件上传产生的引用：删除事件时这类文档才可随事件清理（已有文档只解引用） */
+            createdByEvent: true,
             ...(authScopes ? { tokenScopes: authScopes } : {}),
           });
           added += r.added;
@@ -801,9 +834,15 @@ async function uploadEventRefDocs(args: {
     refs: { limit: REF_LIMIT, current: existing.length },
     accepted: targets.map((t) => ({ name: t.name, group: t.group, relation: t.relation })),
     rejected,
+    /* 回显实际落库的可见性：前端据此确认「服务端是否认得这个参数」（旧 daemon 会缺这一段） */
+    visibility: {
+      requested: visibilityRaw ?? 'stage',
+      applied: visibilityOverride ?? 'stage',
+    },
     hint: rejected.length > 0
       ? `${accepted.length} 个文件已开始导入，${rejected.length} 个未通过校验（见 rejected）；导入完成后自动加入参考文档`
-      : `${accepted.length} 个文件已开始导入，完成后自动加入参考文档`,
+      : `${accepted.length} 个文件已开始导入，完成后自动加入参考文档`
+        + (visibilityOverride === 'hidden' ? '；这批文档不可检索，删除事件时会一并进回收站' : ''),
   });
 }
 
@@ -1290,13 +1329,22 @@ export async function handleGovernanceRoutes(
            * 文档行的「最近更新」（2026-11-23）：详情页关联文档卡按行展示时间，
            * 数据取自 `Relation.updatedAt`（正文变更才刷新，元数据变更不刷）。
            * 老数据缺字段 → 不写键，前端据此不显示（不得兜底成 now）。
+           *
+           * 逐篇档位（REQ-20261207-001）：用户可对单篇指定「可检索 / 不可检索」，
+           * 它与其他成员不同 —— 前端拿不到 override，必须由服务端给真值。
            */
-          members: detail.members.map((m) => ({
-            group: m.group,
-            name: m.name,
-            ...(typeof m.relation.updatedAt === 'number' ? { updatedAt: m.relation.updatedAt } : {}),
-            ...(typeof m.relation.createdAt === 'number' ? { createdAt: m.relation.createdAt } : {}),
-          })),
+          members: detail.members.map((m) => {
+            const resolved = resolveVisibilityOfRelation(scope, m.relation);
+            return {
+              group: m.group,
+              name: m.name,
+              isImported: m.relation.isImported === true,
+              visibility: resolved.mode,
+              visibilitySource: resolved.source,
+              ...(typeof m.relation.updatedAt === 'number' ? { updatedAt: m.relation.updatedAt } : {}),
+              ...(typeof m.relation.createdAt === 'number' ? { createdAt: m.relation.createdAt } : {}),
+            };
+          }),
           logs: detail.logs,
           analysis: {
             draft: detail.analysis.draft,
@@ -1685,11 +1733,34 @@ export async function handleGovernanceRoutes(
       if (id && method === 'DELETE' && !segs[2]) {
         const b = await body();
         const scope = scopeFromBody(b);
-        /* `docAction` 三值（2026-12-08 增 `auto`）：缺省 auto 由服务层补 */
+        /*
+         * `docAction` 三值（2026-12-08 增 `auto`）：缺省 auto 由服务层补。
+         *
+         * ★ 必须运行时校验，不能只做类型断言：非法值（如笔误的 "tras"）会被服务层
+         *   当作「非 auto」进入强制覆盖分支，而它又不等于 'trash' ⇒ 全部按 retain 处理。
+         *   用户以为传了 trash、实际一篇都没删 —— 正是本项目最忌的「看起来成功但没生效」。
+         */
+        const docActionRaw = str(b.docAction);
+        if (docActionRaw !== undefined && docActionRaw !== 'auto' && docActionRaw !== 'wiki' && docActionRaw !== 'trash') {
+          throw new GovernanceError(
+            'INVALID_DOC_ACTION',
+            `docAction 只能是 auto / wiki / trash，收到「${docActionRaw}」`,
+            { docAction: docActionRaw },
+          );
+        }
         const outcome = await deleteEvent(scope, {
           event: id,
-          ...(str(b.docAction) ? { docAction: str(b.docAction) as 'auto' | 'wiki' | 'trash' } : {}),
+          ...(docActionRaw ? { docAction: docActionRaw } : {}),
+          /* 预览：只算不删（REQ-20261207-001 · Q5）；页面删除弹窗靠它列「保留 N / 删除 M」 */
+          ...(b.dryRun === true || b.dry_run === true ? { dryRun: true } : {}),
         });
+        /*
+         * ★ 预览时不清理进程内「已结束分析 / 追问」登记：事件还在，清了会让侧栏红点
+         *   无端熄灭，用户以为事件已删。
+         */
+        if (outcome.dryRun === true) {
+          return sendJson(res, 200, { ok: true, scope, ...outcome });
+        }
         /*
          * 清掉进程内「已结束分析 / 追问」登记（2026-11-25 / 2026-11-30）：事件删掉后
          * 列表行随之消失，但侧栏「事件」红点读的正是这份缓存 —— 不清它，那条会一直算
@@ -1763,6 +1834,45 @@ export async function handleGovernanceRoutes(
             ...(result.visibilityFailed.length > 0 ? { visibilityFailed: result.visibilityFailed } : {}),
             pending: result.pending,
             hint: buildMemberHint(result),
+          });
+        }
+        /*
+         * 行内改档（REQ-20261207-001）：给**已有成员**改可见性指定。
+         *
+         * 为什么不复用「解绑再绑定」：解绑会把文档转成 wiki 并补索引、再绑定又摘一次
+         * —— 两次档位切换且中间态可检索；还会破坏 `eventId` 的连续性，而解绑本身是
+         * 用户可见的破坏性动作（可能被别处引用）。
+         */
+        if (method === 'PATCH' && !segs[3]) {
+          const b = await body();
+          const scope = scopeFromBody(b);
+          const raw = str(b.visibility);
+          if (raw !== 'stage' && raw !== 'searchable' && raw !== 'hidden') {
+            throw new GovernanceError(
+              'VISIBILITY_INVALID',
+              `visibility 只能是 stage（跟随阶段）/ searchable（可检索）/ hidden（不可检索），收到「${raw ?? ''}」`,
+            );
+          }
+          const result = await setMemberVisibility(
+            scope,
+            id,
+            { group: str(b.group) ?? '', name: str(b.name) ?? '' },
+            raw as MemberVisibilityChoice,
+          );
+          if (result.pending.length > 0) void scheduleConsume(scope);
+          return sendJson(res, 200, {
+            ok: true,
+            scope,
+            eventId: result.event.id,
+            doc: result.doc,
+            visibility: result.visibility,
+            pending: result.pending,
+            ...(result.visibilityFailed.length > 0 ? { visibilityFailed: result.visibilityFailed } : {}),
+            hint: result.visibility.mode === 'hidden'
+              ? '已设为不可检索：语义与全文都搜不到；删除事件时这篇会一并进回收站'
+              : result.visibility.mode === 'fts-only'
+                ? '当前档位仅全文可命中（语义检索不召回）'
+                : '已设为可检索：删除事件后这篇会保留在库里',
           });
         }
         if (method === 'DELETE' && !segs[3]) {
@@ -2001,6 +2111,23 @@ export async function handleGovernanceRoutes(
         if (method === 'POST' && !segs[3]) {
           const b = await body();
           const scope = scopeFromBody(b);
+          /*
+           * ★ 显式拒绝而不是静默忽略（REQ-20261207-001 · Q3）：
+           * 这个入口引用的是**库里已有文档**，改它的可见性等于改别人的库（A13 红线），
+           * 且同一篇可能被多个事件引用 —— 一个事件改档会影响其他事件的可见预期。
+           * 静默忽略更糟：调用方以为设置生效了，实际文档档位没变。
+           *
+           * ★ 允许 `stage`（= 没指定）：三处 refs 入口（建事件 / MCP references / 本路由）
+           *   必须同口径。前端若为了统一给每项带 `visibility: 'stage'`，拒掉会让人
+           *   以为"参考文档不能加"，而实际只是多传了一个等价于缺省的字段。
+           */
+          if (b.visibility !== undefined && b.visibility !== 'stage') {
+            throw new GovernanceError(
+              'REF_VISIBILITY_NOT_ALLOWED',
+              '「＋添加」引用的是库里已有文档，不能指定可见性（引用不改变被引文档）；'
+                + '如需指定，请改用「上传文件」入口上传这篇文档',
+            );
+          }
           const docs = Array.isArray(b.docs)
             ? (b.docs as Array<{ sourceScope?: string; group: string; name: string; score?: number }>)
             : [{ group: String(b.group ?? ''), name: String(b.name ?? '') }];
@@ -2014,12 +2141,20 @@ export async function handleGovernanceRoutes(
         }
         if (method === 'DELETE') {
           const scope = scopeFromQuery();
-          removeRef(scope, id, {
+          const refOutcome = await removeRef(scope, id, {
             ...(str(q.get('sourceScope')) ? { sourceScope: str(q.get('sourceScope'))! } : {}),
             group: str(q.get('group')) ?? '',
             name: str(q.get('name')) ?? '',
           });
-          return sendJson(res, 200, { ok: true, scope, removed: true });
+          return sendJson(res, 200, {
+            ok: true,
+            scope,
+            removed: true,
+            /* 本事件上传的文档被移除后，若成了孤立文档则释放可见性指定（回执必须说明） */
+            ...(refOutcome.releasedVisibility
+              ? { hint: '已移除引用；该文档恢复可检索（它由本事件上传，指定的可见性已释放）' }
+              : {}),
+          });
         }
       }
     }

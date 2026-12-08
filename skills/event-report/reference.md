@@ -38,9 +38,10 @@
 | `ki_event_edit(action=description)` | `event` / `description` | — | 改描述正文；与 `expectedEffect` **一次只能改一个**（同传被判调用方式错误） |
 | `ki_event_edit(action=expectedEffect)` | `event` / `expectedEffect` | — | 补写 / 改「预期效果」；空串 = 清除该字段；同样与 `description` 互斥 |
 | `ki_event_edit(action=stage)` | `event` / `stage` | `note` | 唯一的状态写工具；到末位只改检索档位，**不搬文档**（去留在删除事件时判定） |
-| `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | **add 会把文档分类改为 `event`，可见性随阶段走**；只用于产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除） |
-| `ki_event_edit(action=references)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | 只建引用；与关联文档冲突的项会被拒 |
-| `ki_event_delete` | `event` | `doc_action`（可选，缺省 `auto`：按每篇可见性自动判定；`wiki` / `trash` 整批覆盖） | **事件须已关闭**；未收口一律拒绝（先走到末位「已关闭」）；已有参考文档只解除引用、正文保留 |
+| `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50，每项可带 `visibility`（`stage`/`searchable`/`hidden`） | **add 会把文档分类改为 `event`**，可见性取该篇的 `visibility`，不传则随阶段；只用于产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除），**此时不接受 visibility** |
+| `ki_event_edit(action=memberVisibility)` | `event` / `action` / `docRefs`（限 1 条）/ `visibility` | `visibility`: `stage` / `searchable` / `hidden` | 改**已有成员**的可见性，不必解绑再绑；已关闭事件会被拒（`EVENT_CLOSED`） |
+| `ki_event_edit(action=references)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | 只建引用；与关联文档冲突的项会被拒；`visibility` 只接受 `stage`（引用不改变被引文档） |
+| `ki_event_delete` | `event` | `doc_action`（可选，缺省 `auto`：按每篇可见性自动判定；`wiki` / `trash` 整批覆盖）、`dry_run`（只返回计划，不删数据） | **事件须已关闭**；未收口一律拒绝（先走到末位「已关闭」）；已有参考文档只解除引用、正文保留 |
 
 - `event` 两种写法都行：事件 id（`evt_…`）或 `#shortId`（如 `#37`）。
 - `stage` 两种写法都行：阶段 key（`st_3`）或阶段名（`已定位`）；**名称重名时不猜**，报错请改传 key。

@@ -4,7 +4,8 @@
  * 合并了原先三个工具（它们已删除，见 git 历史）：
  *   · 关联文档增删 → `action='members'`（add=绑定 / remove=**解绑不删除**）
  *   · 参考文档增删 → `action='references'`（只建引用，不动被引文档的分类与可见性）
- *   · 阶段流转 → `action='stage'`（终态按 `terminalAction` 处理成员文档）
+ *   · 阶段流转 → `action='stage'`（到末位只改检索档位，不搬文档；去留由删除事件判定）
+ *   · 单篇改档 → `action='memberVisibility'`（改某篇成员文档的可检索性）
  * 并新增两类：
  *   · `description` 改事件描述（内部取 `revision`，冲突自动重试 1 次）
  *   · `analysis` 上传外部结论（走 `saveExternalAnalysis`，见 S-01）
@@ -23,7 +24,7 @@
 
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { bindMembers, unbindMember } from '../events/members.js';
+import { bindMembers, unbindMember, setMemberVisibility, type MemberVisibilityChoice } from '../events/members.js';
 import { addRefs, removeRef } from '../events/refs-service.js';
 import { transitionEvent, updateEvent } from '../events/event-service.js';
 import { getEventDetail } from '../events/event-detail.js';
@@ -37,6 +38,15 @@ import { toolError } from './event-create.js';
 const DocRef = z.object({
   group: z.string().describe('Group 路径'),
   name: z.string().describe('文档名（Relation 名）'),
+  /**
+   * 该篇的可见性（REQ-20261207-001）。
+   *   · `stage`（缺省）= 跟随事件阶段
+   *   · `searchable` = 可检索（盖过阶段；删事件后保留）
+   *   · `hidden` = 不可检索（盖过阶段；删事件时进回收站）
+   *
+   * `action=references` 时只接受 `stage`：引用不改变被引文档的可见性（A13 红线）。
+   */
+  visibility: z.enum(['stage', 'searchable', 'hidden']).optional(),
 });
 
 const ChainNodeInput = z.object({
@@ -61,7 +71,7 @@ const CandidateInput = z.object({
  * 两者都想改时调两次，符合本工具「一次只做一类、字段不匹配即报错」的既有纪律 ——
  * 合并会让「只想改预期效果」的调用意外把描述清掉的风险出现（反之亦然）。
  */
-type Action = 'description' | 'expectedEffect' | 'analysis' | 'members' | 'references' | 'stage';
+type Action = 'description' | 'expectedEffect' | 'analysis' | 'members' | 'references' | 'stage' | 'memberVisibility';
 
 /** 每个 action 允许出现的字段（其余字段传了即报错，防"看起来都对但其实没生效"） */
 const ALLOWED_FIELDS: Record<Action, readonly string[]> = {
@@ -71,12 +81,14 @@ const ALLOWED_FIELDS: Record<Action, readonly string[]> = {
   members: ['docRefs', 'docAction'],
   references: ['docRefs', 'docAction'],
   stage: ['stage', 'note'],
+  /* 单篇改档：只需要一个文档 + 一个目标值 */
+  memberVisibility: ['docRefs', 'visibility'],
 };
 
 /** ⚠ 白名单：不登记在这里的字段，调用时会被 `assertActionShape` 直接判成调用方式错误 */
 const KNOWN_FIELDS = [
   'description', 'expectedEffect', 'conclusion', 'chain', 'candidates', 'unconfirmed', 'dataFlow', 'targetDir',
-  'overwrite', 'skipInvalidCandidates', 'expectedRunId', 'docRefs', 'docAction', 'stage', 'note',
+  'overwrite', 'skipInvalidCandidates', 'expectedRunId', 'docRefs', 'docAction', 'stage', 'note', 'visibility',
 ] as const;
 
 type EditArgs = {
@@ -96,8 +108,10 @@ type EditArgs = {
   overwrite?: boolean;
   skipInvalidCandidates?: boolean;
   expectedRunId?: string | null;
-  docRefs?: Array<{ group: string; name: string }>;
+  docRefs?: Array<{ group: string; name: string; visibility?: 'stage' | 'searchable' | 'hidden' }>;
   docAction?: 'add' | 'remove';
+  /** 仅 `action=memberVisibility`：目标可见性（REQ-20261207-001） */
+  visibility?: 'stage' | 'searchable' | 'hidden';
   stage?: string;
   note?: string;
 };
@@ -145,9 +159,35 @@ function assertActionShape(args: EditArgs): void {
       return;
     }
     case 'members':
+      if (!Array.isArray(args.docRefs) || args.docRefs.length === 0) badArgs(`action=${args.action} 需要 docRefs（1~50 条）`);
+      if (!args.docAction) badArgs(`action=${args.action} 需要 docAction（add / remove）`);
+      /*
+       * add 时 visibility 应用于**本批全部**（与前端批量添加同口径）；remove 忽略它
+       * —— 解绑必然恢复可检索，此时再指定档位没有意义。
+       */
+      if (args.docAction === 'remove' && args.docRefs.some((d) => d.visibility !== undefined)) {
+        badArgs('docAction=remove 不接受 visibility：解绑后文档必然恢复可检索');
+      }
+      return;
     case 'references':
       if (!Array.isArray(args.docRefs) || args.docRefs.length === 0) badArgs(`action=${args.action} 需要 docRefs（1~50 条）`);
       if (!args.docAction) badArgs(`action=${args.action} 需要 docAction（add / remove）`);
+      /*
+       * 引用不改变被引文档的可见性（A13 红线）：传任何非 stage 值都必须拒绝，
+       * 不能静默忽略 —— 静默忽略会让调用方以为设置生效了。
+       */
+      if (args.docRefs.some((d) => d.visibility !== undefined && d.visibility !== 'stage')) {
+        badArgs(
+          'action=references 的 docRefs 不接受 visibility 的 searchable / hidden：'
+          + '引用不改变被引文档的可见性；如需指定请改用 action=members（挂成关联文档）',
+        );
+      }
+      return;
+    case 'memberVisibility':
+      if (!Array.isArray(args.docRefs) || args.docRefs.length !== 1) {
+        badArgs('action=memberVisibility 需要恰好 1 条 docRefs（一次改一篇，失败可精确定位）');
+      }
+      if (!args.visibility) badArgs('action=memberVisibility 需要 visibility（stage / searchable / hidden）');
       return;
     case 'stage':
       if (!args.stage) badArgs('action=stage 需要 stage（阶段 key 或名称）');
@@ -366,6 +406,50 @@ async function handleMembers(args: EditArgs) {
   });
 }
 
+/**
+ * 单篇改档（REQ-20261207-001）：给**已有成员**改可见性指定。
+ *
+ * 与 `members` 的 add/remove 分开放（不复用 `docAction`）：那是「关系增删」，
+ * 这是「属性修改」，混在一个字段里会让 `docAction` 承载三义，与该工具
+ * 「单值 action、一次只做一类」的既有纪律冲突。
+ *
+ * 限 1 条 docRefs：失败时能精确定位是哪一篇；批量改档的收益远低于定位成本。
+ */
+async function handleMemberVisibility(args: EditArgs) {
+  const doc = args.docRefs![0]!;
+  const result = await withTimeout(
+    setMemberVisibility(args.scope, args.event, doc, args.visibility as MemberVisibilityChoice),
+    TOOL_TIMEOUT.WRITE,
+    'ki_event_edit',
+  );
+  if (result.pending.length > 0) void scheduleConsume(args.scope);
+
+  const parts = [`已将「${doc.name}」设为${result.visibility.mode === 'hidden' ? '不可检索' : result.visibility.mode === 'fts-only' ? '仅全文可命中' : '可检索'}`];
+  if (result.visibility.source === 'override') parts.push('（已指定，不再跟随阶段）');
+  else parts.push('（跟随事件阶段）');
+  if (result.visibility.mode === 'hidden') {
+    parts.push('：语义与全文都搜不到，删除事件时这篇会一并进回收站');
+  } else if (result.visibility.mode === 'fts-only') {
+    parts.push('：语义检索不会召回，这是阶段档位');
+  }
+  if (result.visibilityFailed.length > 0) {
+    parts.push(`⚠ ${result.visibilityFailed.length} 项索引未能摘除，仍可能被检索到（已记录诊断）`);
+  }
+  if (result.pending.length > 0) parts.push('；索引补齐中，数秒后生效');
+
+  return ok({
+    ok: true,
+    scope: args.scope,
+    event: { id: result.event.id, shortId: `#${result.event.shortId}` },
+    action: 'memberVisibility',
+    doc: result.doc,
+    visibility: result.visibility,
+    pending: result.pending,
+    ...(result.visibilityFailed.length > 0 ? { visibilityFailed: result.visibilityFailed } : {}),
+    hint: parts.join(''),
+  });
+}
+
 /** 参考文档：逐条调用（整批会在一条冲突时带走全部） */
 async function handleReferences(args: EditArgs) {
   const docs = args.docRefs!;
@@ -408,13 +492,16 @@ async function handleReferences(args: EditArgs) {
 
   const removed: Array<{ group: string; name: string }> = [];
   const failed: Array<{ group: string; name: string; code: string; error: string }> = [];
+  /** 因移除引用而恢复可检索的文档（本事件上传的孤立文档）—— 必须告诉调用方 */
+  const releasedVisibility: Array<{ group: string; name: string }> = [];
   for (const doc of docs) {
     try {
-      await withTimeout(
-        Promise.resolve().then(() => removeRef(args.scope, args.event, { group: doc.group, name: doc.name })),
+      const outcome = await withTimeout(
+        removeRef(args.scope, args.event, { group: doc.group, name: doc.name }),
         TOOL_TIMEOUT.WRITE,
         'ki_event_edit',
       );
+      if (outcome.releasedVisibility) releasedVisibility.push(doc);
       removed.push(doc);
     } catch (err) {
       const code = (err as { code?: string }).code ?? 'REF_REMOVE_FAILED';
@@ -429,9 +516,12 @@ async function handleReferences(args: EditArgs) {
     docAction: 'remove',
     removed,
     failed,
+    ...(releasedVisibility.length > 0 ? { releasedVisibility } : {}),
     hint: `已移除 ${removed.length} 条参考文档`
       + (failed.length > 0 ? `；${failed.length} 条失败：${failed[0]!.error}` : '')
-      + '；被引文档本身未做任何改动',
+      + (releasedVisibility.length > 0
+        ? `；${releasedVisibility.length} 篇由本事件上传的文档恢复可检索（指定的可见性已释放）`
+        : '；已有文档的正文与可见性未做改动'),
   });
 }
 
@@ -455,11 +545,20 @@ async function handleStage(args: EditArgs) {
   const docsMoved = outcome.affected.docs;
   const parts = [`已流转：${outcome.from.name} → ${outcome.to.name}`];
   if (outcome.closed) {
-    parts.push(outcome.terminalAction === 'trash'
-      ? `事件已收口：${docsMoved} 篇关联文档已移入回收站（可恢复，但不会自动撤销）`
-      : `事件已收口：${docsMoved} 篇关联文档回到长期保留`);
+    /*
+     * ★ 2026-12-08（REQ-20261207-001 · Q4）：收口**不再搬文档**，`affected.docs` 恒为 0。
+     * 原文案按 `terminalAction` 说「已移入回收站 / 回到长期保留」—— 行为已作废，
+     * 继续这么写会让 AI 直接对用户撒谎。
+     */
+    parts.push('事件已关闭；关联文档仍留在事件上（收口只改检索档位，去留在删除事件时按逐篇可见性判定）');
   } else if (docsMoved > 0) {
     parts.push(`可见性已按新阶段调整（${docsMoved} 篇）`);
+  }
+  if (outcome.skippedOverridden !== undefined) {
+    parts.push(`${outcome.skippedOverridden} 篇带可见性指定，未随阶段调整`);
+  }
+  if (outcome.visibilityFailed && outcome.visibilityFailed.length > 0) {
+    parts.push(`⚠ ${outcome.visibilityFailed.length} 篇索引未能切换，仍可能被检索到`);
   }
   if (outcome.visibility.mode === 'hidden') parts.push('当前阶段不可检索：语义与全文都搜不到，这是阶段设计的预期行为（不是写入失败）');
   else if (outcome.visibility.mode === 'fts-only') parts.push('当前阶段仅全文可命中：语义检索不会召回，这是预期行为');
@@ -484,14 +583,15 @@ async function handleStage(args: EditArgs) {
 export function registerEventEditTool(server: McpServer): void {
   server.tool(
     'ki_event_edit',
-    '编辑事件：description=改描述 / expectedEffect=改预期效果（修好之后应当看到什么） / analysis=上传结论与数据链路 / members=挂或解绑关联文档 / references=增删参考文档 / stage=流转阶段。'
+    '编辑事件：description=改描述 / expectedEffect=改预期效果（修好之后应当看到什么） / analysis=上传结论与数据链路 / members=挂或解绑关联文档 / memberVisibility=改某篇成员文档的可见性 / references=增删参考文档 / stage=流转阶段。'
       + '一次只做一类（单值 action，字段不匹配即报错）；analysis 必须带 candidates。'
-      + '注意：members 的 remove 只是解绑（文档仍可检索、不删除）；stage 到终态会按类型设定处理关联文档，trash 类型会把文档移入回收站（不可自动撤销）。',
+      + '注意：members 的 remove 只是解绑（文档仍可检索、不删除）；stage 到末位「已关闭」只改检索档位、**不搬文档**，文档去留在删除事件时按逐篇可见性判定。'
+      + '已关闭的事件不能再增删文档（需先重新打开）。',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       event: z.string().describe('事件 id（evt_…）或 #shortId（如 #3）'),
-      action: z.enum(['description', 'expectedEffect', 'analysis', 'members', 'references', 'stage']).describe(
-        '要做的唯一一类操作：description / expectedEffect / analysis / members / references / stage',
+      action: z.enum(['description', 'expectedEffect', 'analysis', 'members', 'references', 'stage', 'memberVisibility']).describe(
+        '要做的唯一一类操作：description / expectedEffect / analysis / members / references / stage / memberVisibility',
       ),
       description: z.string().optional().describe('[description] 事件描述，≤4000 字'),
       expectedEffect: z.string().optional().describe(
@@ -510,6 +610,9 @@ export function registerEventEditTool(server: McpServer): void {
       expectedRunId: z.string().nullable().optional().describe('[analysis] 并发闸门：期望的当前 runId；null=期望没有草稿'),
       docRefs: z.array(DocRef).min(1).max(50).optional().describe('[members/references] 文档清单（≤50）'),
       docAction: z.enum(['add', 'remove']).optional().describe('[members/references] add / remove'),
+      visibility: z.enum(['stage', 'searchable', 'hidden']).optional().describe(
+        '[memberVisibility] 目标可见性：stage=跟随事件阶段 / searchable=可检索（删事件后保留）/ hidden=不可检索（删事件时进回收站）',
+      ),
       stage: z.string().optional().describe('[stage] 目标阶段：key（st_3）或名称（如「已定位」）'),
       note: z.string().optional().describe('[stage] 可选备注，落流转日志'),
     },
@@ -526,6 +629,8 @@ export function registerEventEditTool(server: McpServer): void {
             return await handleAnalysis(a);
           case 'members':
             return await handleMembers(a);
+          case 'memberVisibility':
+            return await handleMemberVisibility(a);
           case 'references':
             return await handleReferences(a);
           case 'stage':

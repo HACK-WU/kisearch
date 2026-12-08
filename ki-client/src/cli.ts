@@ -46,6 +46,8 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            --prune 上传完成后算「库中存在、本次目录已没有」的候选并打印；
                            **本通道只读**：删除请到 Web「同步清理」勾选，
                            或在服务端主机执行 ki import --prune --yes
+                           --visibility stage|searchable|hidden（仅配合 --event）：
+                             可检索性；hidden 的文档在事件删除时一并进回收站
   atlas upload --scope <库> --file <zip> [--title <标题>] [--force]
                            把打包好的图集装进远端库（同包重传默认跳过，--force 强制）
   atlas status --scope <库>

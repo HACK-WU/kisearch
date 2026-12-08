@@ -22,6 +22,7 @@ import { docTimes, listRefs, type ListRefsResult } from './refs-service.js';
 import { readRefs } from './refs-store.js';
 import { readStageLogs } from './stage-log.js';
 import { readAnalysisDocRaw, normalizeAnalysisDocForRead } from './analysis-store.js';
+import { resolveVisibilityOfRelation } from '../visibility-index.js';
 import type {
   EventAnalysisDoc, EventRecord, EventStage, EventStageLog, EventTypeRecord, Visibility,
 } from './types.js';
@@ -54,6 +55,9 @@ export interface DocRefItem {
 
 export interface MemberItemView extends DocRefItem {
   isImported: boolean;
+  /** 有效档位与来源（REQ-20261207-001）；详情页与 MCP 都靠它显示逐篇真值 */
+  visibility: Visibility;
+  visibilitySource: 'override' | 'event-stage' | 'lifecycle' | 'fallback';
   /** 文档正文最近一次变更（ms）；老数据缺失 —— 不得兜底成 0 / now */
   updatedAt?: number;
   /** 文档首次进入本库（ms）；老数据缺失 */
@@ -65,7 +69,12 @@ export interface RefItemView extends DocRefItem {
   addedAt: number;
   stale: boolean;
   staleReason?: 'doc-deleted' | 'scope-missing';
+  /** 被引文档**自身**的检索档位 */
   visibility: string;
+  /** 档位来源（REQ-20261207-001）；stale 时缺失 */
+  visibilitySource?: 'override' | 'event-stage' | 'lifecycle' | 'fallback';
+  /** 由本事件上传产生：删除事件时随事件进回收站 */
+  createdByEvent?: true;
   /** 文档正文最近一次变更（ms）；stale / 老数据缺失 */
   updatedAt?: number;
   /** 文档首次进入本库（ms）；stale / 老数据缺失 */
@@ -211,14 +220,23 @@ export function getEventDetail(scope: string, options: EventDetailOptions): Even
   });
   const { event, type, stage: currentStage, visibility, members: membersAll } = raw;
 
-  // 关联文档：只暴露三元组 + 数据源标记，relation 全量对象留给服务层内部
-  const memberItems: MemberItemView[] = membersAll.slice(0, memberLimit).map((m) => ({
-    scope,
-    group: m.group,
-    name: m.name,
-    isImported: m.relation?.isImported === true,
-    ...docTimes(m.relation),
-  }));
+  // 关联文档：只暴露三元组 + 数据源标记 + **逐篇有效档位**（relation 全量对象留给服务层内部）
+  const memberItems: MemberItemView[] = membersAll.slice(0, memberLimit).map((m) => {
+    /*
+     * 逐篇档位必须由服务端算（REQ-20261207-001）：用户可能把某一篇显式指定为
+     * 「可检索 / 不可检索」，它与同事件其他成员不同，前端拿不到 override 算不出来。
+     */
+    const resolved = resolveVisibilityOfRelation(scope, m.relation);
+    return {
+      scope,
+      group: m.group,
+      name: m.name,
+      isImported: m.relation?.isImported === true,
+      visibility: resolved.mode,
+      visibilitySource: resolved.source,
+      ...docTimes(m.relation),
+    };
+  });
 
   // 参考文档：跨库引用必须给 sourceScope 解析后的实际库，否则取不到正文
   const refsTotal = raw.refsTotal;
@@ -231,6 +249,10 @@ export function getEventDetail(scope: string, options: EventDetailOptions): Even
     stale: r.stale,
     ...(r.staleReason ? { staleReason: r.staleReason } : {}),
     visibility: r.visibility,
+    /* 档位来源（REQ-20261207-001）：stale 时缺失 —— 没有 relation 可判，不编一个出来 */
+    ...(r.visibilitySource ? { visibilitySource: r.visibilitySource } : {}),
+    /* 本事件上传产生：删除事件时这类文档会随事件进回收站 */
+    ...(r.createdByEvent === true ? { createdByEvent: true } : {}),
     // 文档被删 / 源库不存在时 listRefs 不返回这两个字段（没有 relation 可读）
     ...docTimes(r),
   }));

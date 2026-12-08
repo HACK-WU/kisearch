@@ -14,8 +14,9 @@
  * 既避免循环依赖，也让候选链路能在离线环境完整验证。
  */
 
-import { readAllGroupCaches } from '../group-cache.js';
-import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './store.js';
+import fs from 'node:fs';
+import { readAllGroupCaches, loadGroupCache, writeGroupCache } from '../group-cache.js';
+import { readAllEvents, findEventIn, isEventClosed, mustFindEvent, getEventsDir } from './store.js';
 import { addRefDocs, readRefs, refKey, removeRefDoc } from './refs-store.js';
 import { listAllScopes } from '../scope.js';
 import { isScopeAccessAllowed } from '../scope-access.js';
@@ -24,7 +25,7 @@ import { readViews } from '../scope-view.js';
 import { countDocsByTargets } from './find-targets.js';
 import { getType, listTypes, resolveStageVisibility } from './type-service.js';
 import { collectMembers } from './members.js';
-import { resolveVisibility, resolveVisibilityOfRelation } from '../visibility-index.js';
+import { resolveVisibility, resolveVisibilityOfRelation, applyVisibility } from '../visibility-index.js';
 import { GovernanceError } from '../governance-errors.js';
 import type { EventRefDoc, Visibility } from './types.js';
 
@@ -201,6 +202,12 @@ export interface ListRefsResult {
     stale: boolean;
     staleReason?: 'doc-deleted' | 'scope-missing';
     visibility: Visibility;
+    /**
+     * 档位来源（REQ-20261207-001）：`override` = 本事件上传时指定的，
+     * 其余（`event-stage` / `lifecycle` / `fallback`）= 跟随阶段或无关。
+     * stale 时缺失 —— 没有 relation 可判，不编一个出来。
+     */
+    visibilitySource?: 'override' | 'event-stage' | 'lifecycle' | 'fallback';
     /** 文档正文最近一次变更（ms）；stale 或老数据时缺失 —— 不得兜底成 0 / now */
     updatedAt?: number;
     /** 文档首次进入本库（ms）；stale 或老数据时缺失 */
@@ -271,7 +278,18 @@ export function listRefs(scope: string, eventRef: string): ListRefsResult {
         return { ...ref, stale: true, staleReason: 'doc-deleted' as const, visibility: 'full' as Visibility };
       }
       const resolved = resolveVisibilityOfRelation(src, rel);
-      return { ...ref, stale: false, visibility: resolved.mode, ...docTimes(rel) };
+      /*
+       * `visibilitySource`（REQ-20261207-001）：界面据此区分「已指定 / 跟随阶段」。
+       * 只透出来源而不是让前端自己反解 —— 反解需要同时知道 override 与阶段，前端两份数据
+       * 不同源，必然出现「列表说已指定、详情说跟随阶段」。
+       */
+      return {
+        ...ref,
+        stale: false,
+        visibility: resolved.mode,
+        visibilitySource: resolved.source,
+        ...docTimes(rel),
+      };
     }),
   };
 }
@@ -599,6 +617,13 @@ export interface AddRefsInput {
   docs: Array<{ sourceScope?: string; group: string; name: string; score?: number }>;
   addedBy: 'ai' | 'manual';
   /**
+   * 这些引用是否由**本次上传**产生（REQ-20261207-001）。
+   *
+   * 缺省 = false（已有文档）：删除事件时只解除引用、正文一律保留（D3）。
+   * ★ 只有 `uploadEventRefDocs` 传 true；「＋添加」/ AI 查找 / MCP 一律不传。
+   */
+  createdByEvent?: boolean;
+  /**
    * 授权名字全集（含视图授权合并结果）。
    *
    * 由 HTTP 层从鉴权上下文注入（与 `assertScope` 同一来源）；缺省 = 跳过跨库鉴权，
@@ -706,6 +731,8 @@ export function addRefs(scope: string, eventRef: string, input: AddRefsInput): {
       addedBy: input.addedBy,
       addedAt: now,
       ...(doc.score !== undefined ? { score: doc.score } : {}),
+      /* 本事件上传产生的引用（决定删除时能否随事件清理），见 AddRefsInput 注释 */
+      ...(input.createdByEvent === true ? { createdByEvent: true as const } : {}),
     });
   }
 
@@ -723,18 +750,29 @@ export function addRefs(scope: string, eventRef: string, input: AddRefsInput): {
  *
  * @param target.sourceScope 缺省 = 事件所在库（兼容老前端；老数据没有该字段）
  */
-export function removeRef(
+/**
+ * 移除一条引用的结果（REQ-20261207-001）。
+ *
+ * 布尔返回值不够用了：移除「本事件上传的文档」时可能要顺手释放它的可见性指定，
+ * 调用方需要知道发生了什么才能给出准确的回执（静默改档与静默保持不可检索都是坏结果）。
+ */
+export interface RemoveRefOutcome {
+  /** 该文档是否因此恢复为可检索（原本被本事件的指定锁成 hidden） */
+  releasedVisibility: boolean;
+}
+
+export async function removeRef(
   scope: string,
   eventRef: string,
   target: { sourceScope?: string; group: string; name: string },
-): boolean;
-export function removeRef(scope: string, eventRef: string, group: string, name: string): boolean;
-export function removeRef(
+): Promise<RemoveRefOutcome>;
+export async function removeRef(scope: string, eventRef: string, group: string, name: string): Promise<RemoveRefOutcome>;
+export async function removeRef(
   scope: string,
   eventRef: string,
   targetOrGroup: { sourceScope?: string; group: string; name: string } | string,
   name?: string,
-): boolean {
+): Promise<RemoveRefOutcome> {
   const target = typeof targetOrGroup === 'string'
     ? { group: targetOrGroup, name: name ?? '' }
     : targetOrGroup;
@@ -752,11 +790,118 @@ export function removeRef(
       { closedAt: event.closedAt },
     );
   }
+
+  /*
+   * 先读条目（移除之后就读不到了）：只有「本事件上传」的引用才参与可见性释放。
+   * 已有文档的引用绝不改动被引文档（A13 红线）。
+   */
+  const entry = readRefs(scope, event.id).find(
+    (r) => r.group === target.group && r.name === target.name
+      && (r.sourceScope ?? scope) === (target.sourceScope ?? scope),
+  );
+
   const removed = removeRefDoc(scope, event.id, target, Date.now());
   if (!removed) {
     throw new GovernanceError('REF_NOT_FOUND', `引用不存在：${target.group}/${target.name}`);
   }
-  return true;
+
+  /*
+   * ★ 释放可见性（N2 的上传变体）：本事件上传的文档带着 override='hidden'，
+   *   若只「移除引用」，文档会留在库里且**永久搜不到** —— 界面上它是普通 wiki，
+   *   用户既找不到原因也无法自愈。
+   *
+   * 何时才释放（三条都要满足）：
+   *   ① 该条引用是 createdByEvent（本事件上传产生的）；
+   *   ② 文档不再被**任何其他事件**引用（成员或参考）；
+   *   ③ 文档当前确实带 override。
+   * 任一不满足就保持原样 —— 别的场景下这份指定仍代表用户的意图。
+   */
+  let releasedVisibility = false;
+  const srcScope = entry?.sourceScope ?? scope;
+  if (entry?.createdByEvent === true) {
+    const stillUsed = isDocUsedByOtherEvents(srcScope, event.id, target.group, target.name);
+    /*
+     * ★ 只读一次分片：`loadGroupCache` 每次都从磁盘重新解析，读第二次会拿到
+     *   **未被修改的旧对象**，把 `delete` 白做掉（真机表现：override 还在，
+     *   文档永久搜不到，而回执说已释放）。必须用同一个 cache 对象改 + 写。
+     */
+    const cache = stillUsed ? null : loadGroupCache(srcScope, target.group);
+    const rel = cache?.hot_relations.find((r) => r.text === target.name);
+    if (rel && cache && rel.visibilityOverride !== undefined) {
+      const from = resolveVisibilityOfRelation(srcScope, rel).mode;
+      delete rel.visibilityOverride;
+      writeGroupCache(srcScope, target.group, cache);
+      if (from !== 'full') {
+        try {
+          await applyVisibility({ scope: srcScope, group: target.group, relation: target.name, from, to: 'full' });
+          releasedVisibility = true;
+        } catch (err) {
+          // 字段已清、索引没补上：不算失败（读得到正文，只是语义检索暂时搜不到）
+          console.warn(`[refs] 移除引用后补索引失败（${target.group}/${target.name}）：${(err as Error).message}`);
+          releasedVisibility = true;
+        }
+      } else {
+        releasedVisibility = true;
+      }
+    }
+  }
+
+  return { releasedVisibility };
+}
+
+/**
+ * 该文档是否还被**其他**事件引用（成员或参考）。
+ *
+ * 供 `removeRef` 判断「移除这条引用后文档是否成了孤立文档」。
+ *
+ * ★ 必须**跨库**扫 refs（REQ-20261207-001）：
+ *   refs 条目落在**事件所在库**（`{事件库}/.events/{eventId}.refs.json`），
+ *   而被引文档可能在另一个库（`sourceScope`）。只扫 `srcScope` 会漏掉
+ *   「B 库的事件引用 A 库的文档」这类跨库引用 → 误判成孤立文档 → 释放 override
+ *   → 把 B 库那个事件正用着的文档改成可检索。
+ *
+ *   成员侧不用跨库：`Relation.eventId` 写在文档自己的分片里，且绑定要求文档与事件同库。
+ */
+function isDocUsedByOtherEvents(
+  scope: string,
+  selfEventId: string,
+  group: string,
+  name: string,
+): boolean {
+  /* ① 作为别的事件的成员：分片里 eventId 指向别的事件 */
+  const rel = loadGroupCache(scope, group)?.hot_relations.find((r) => r.text === name);
+  if (rel?.eventId && rel.eventId !== selfEventId) return true;
+
+  /* ② 作为别的事件的参考：跨**所有库**扫 refs 文件 */
+  let scopes: string[];
+  try {
+    /* 事件库必然在列；listAllScopes 读配置失败时至少还能查自己的库 */
+    scopes = [...new Set([scope, ...listAllScopes()])];
+  } catch {
+    scopes = [scope];
+  }
+  for (const s of scopes) {
+    try {
+      const dir = getEventsDir(s);
+      if (!fs.existsSync(dir)) continue;
+      for (const file of fs.readdirSync(dir)) {
+        if (!file.endsWith('.refs.json')) continue;
+        const eventId = file.replace(/\.refs\.json$/, '');
+        if (s === scope && eventId === selfEventId) continue;
+        /* 跨库引用带 sourceScope；缺省 = 引用所在库 */
+        if (readRefs(s, eventId).some(
+          (r) => r.group === group && r.name === name && (r.sourceScope ?? s) === scope,
+        )) return true;
+      }
+    } catch {
+      /*
+       * 某个库读不到按「仍被使用」处理：宁可保留指定（文档继续不可检索），
+       * 也不要在拿不准时把别人的文档改成可检索。
+       */
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
