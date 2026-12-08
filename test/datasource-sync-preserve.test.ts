@@ -292,7 +292,13 @@ describe('C. S9/R8：事件终态 trash 不搬数据源文档', () => {
     assert.equal(relOf('b'), undefined, '普通成员按 docAction=trash 进回收站');
   });
 
-  it('阶段流转到终态（applyTerminalAction）同样不搬数据源成员', async () => {
+  /*
+   * ★ 2026-12-08 语义变更（REQ-20261207-001 · 拍板 D2/Q4）：收口**不再搬文档**。
+   *   原断言是「数据源成员被解绑（lifecycle undefined）、普通成员按终态动作进回收站」，
+   *   两者都随终态动作停用而作废。
+   *   新口径：不论数据源还是普通成员，收口后都**仍留在事件上**（去留推迟到删除事件时判定）。
+   */
+  it('阶段流转到终态：成员（含数据源）都留在事件上，不再搬移', async () => {
     // 上一个用例把 b 搬走了，这里另建一篇普通成员
     writeSource('c.md', '# C\n终态流转用\n');
     await sync();
@@ -324,15 +330,21 @@ describe('C. S9/R8：事件终态 trash 不搬数据源文档', () => {
 
     const outcome = await transitionEvent(scope, { event: openEvent.id, stage: 'st_2' });
     assert.equal(outcome.closed, true, '末位阶段应触发收口');
-    assert.equal(outcome.terminalAction, 'trash');
+    assert.equal(outcome.terminalAction, 'trash', '字段仍透出（类型配置未变）');
+    assert.equal(outcome.affected.docs, 0, '收口不再处理文档');
 
+    /* 数据源成员：仍在事件上（不再解绑） */
     const imported = relOf('a');
-    assert.ok(imported, '数据源成员不得被终态动作搬走');
-    assert.equal(imported?.lifecycle, undefined);
-    assert.equal(imported?.eventId, undefined);
-    assert.equal(imported?.isImported, true);
+    assert.ok(imported, '数据源成员仍在库里');
+    assert.equal(imported?.lifecycle, 'event', '收口不再解绑');
+    assert.equal(imported?.eventId, openEvent.id);
+    assert.equal(imported?.isImported, true, '身份不变');
 
-    assert.equal(relOf('c'), undefined, '普通成员按类型终态动作进回收站');
+    /* 普通成员：同样留在事件上，**不进回收站** */
+    const normal = relOf('c');
+    assert.ok(normal, '普通成员也在库里（旧语义会进回收站）');
+    assert.equal(normal?.lifecycle, 'event');
+    assert.equal(normal?.eventId, openEvent.id);
   });
 });
 

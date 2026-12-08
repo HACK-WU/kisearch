@@ -41,14 +41,17 @@ import {
   writeEventsSeenAt, writeEventsUnreadCount,
 } from '@/lib/eventsNotice';
 import {
-  addMembers, addRefs, createEvent, deleteEvent, getEventDetail, getGovernanceCounts,
+  addMembers, addRefs, createEvent, deleteEvent, getDeletionPlan, getEventDetail, getGovernanceCounts,
   getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
-  reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, updateEvent, updateEventType,
+  reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, updateEvent, updateEventType,
   REF_LIMIT,
   GovernanceApiError,
-  type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type StagePatch,
+  type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type StagePatch,
   type Visibility,
 } from '@/api/governanceApi';
+import type { DeletionPlanDto, DocVisibilityChoiceDto } from '@/api/governanceContract';
+import { choiceFromOverride, visBadgeText } from '@/components/governance/DocVisibilityChoice';
+import { DeleteEventPlanDialog } from '@/components/governance/DeleteEventPlanDialog';
 
 type Status = 'open' | 'closed' | 'all';
 type Tab = 'list' | 'types';
@@ -352,6 +355,13 @@ export function EventsPage(): JSX.Element {
   const [transOpen, setTransOpen] = useState(false);
   /** 「删除事件」两步确认（会清空阶段日志，不可恢复） */
   const [delConfirm, setDelConfirm] = useState(false);
+  /**
+   * 删除计划（REQ-20261207-001 · Q5）。
+   *
+   * `null` = 未进入删除流程；有值 = 弹窗展示中（数据来自服务端 dryRun，前端不自己算）。
+   * 与 `delConfirm` 并存：后者控制按钮文案，前者控制弹窗。
+   */
+  const [delPlan, setDelPlan] = useState<DeletionPlanDto | null>(null);
   const [addRefOpen, setAddRefOpen] = useState(false);
   /** 「上传文件」弹窗（REQ-20261118-001）：上传成功即成为本事件参考文档 */
   const [uploadRefOpen, setUploadRefOpen] = useState(false);
@@ -421,8 +431,11 @@ export function EventsPage(): JSX.Element {
    * 上传弹窗（REQ-20261118-001）单独收回：它带着上一个事件的 `eventId`、名额与已选文件，
    * 切 scope / 切事件后继续开着，就会把 A 的文件传进 B 事件。
    * 不复用上面那个 effect：那条路径有「首句必须是 setDocTarget(null)」的既有契约测试钉着。
+   *
+   * 删除计划（REQ-20261207-001）同源：计划里是上一个事件的逐篇清单，
+   * 留在屏上会让「确认删除」作用到错误的 id 上，所以一并清掉。
    */
-  useEffect(() => { setUploadRefOpen(false); }, [scope, activeId]);
+  useEffect(() => { setUploadRefOpen(false); setDelPlan(null); }, [scope, activeId]);
 
   /**
    * 换库 = 换一批事件（2026-11-19）。事件 id 只在本库内有效，留着上一个库的选中态会有两处后果：
@@ -1566,7 +1579,7 @@ export function EventsPage(): JSX.Element {
                     <tr>
                       <th>阶段（有序）</th>
                       <th>检索可见性</th>
-                      <th>进入时动作</th>
+                      <th>进入时动作（不生效）</th>
                       <th>操作</th>
                     </tr>
                   </thead>
@@ -1576,7 +1589,7 @@ export function EventsPage(): JSX.Element {
                       const isCurrent = active?.stageKey === stage.key && active?.typeId === selectedType.id;
                       return (
                         <tr key={stage.key} data-current={isCurrent ? '' : undefined}>
-                          <td title={i === selectedType.stages.length - 1 ? '末位固定为「已关闭」：收口入口，不可停用 / 改名 / 删除；文档去向看右侧「进入时动作」' : undefined}>
+                          <td title={i === selectedType.stages.length - 1 ? '末位固定为「已关闭」：收口入口，不可停用 / 改名 / 删除。收口不再搬文档，去留在删除事件时按逐篇可见性判定' : undefined}>
                             <span className="gov-stage-row__idx">{i + 1}</span>
                             {stage.name}
                             {i === selectedType.stages.length - 1 ? (
@@ -1880,9 +1893,11 @@ export function EventsPage(): JSX.Element {
                   ))}
                 </div>
                 <div className="gov-infobar">
-                  当前阶段「{type?.stages[stageIdx]?.name ?? '未知'}」：{memberCount} 篇文档的可见性为
+                  当前阶段「{type?.stages[stageIdx]?.name ?? '未知'}」：跟随阶段的文档为
                   <strong>{VIS_TEXT[stageVis]}</strong>
-                  {stageVis === 'hidden' ? '（语义与全文都搜不到，这是阶段设计的预期行为）' : ''}
+                  {stageVis === 'hidden'
+                    ? '（语义与全文都搜不到，这是阶段设计的预期行为；已单独指定可见性的文档不受影响）'
+                    : '（已单独指定可见性的文档不受阶段影响）'}
                 </div>
                     </>
                   )}
@@ -1911,11 +1926,36 @@ export function EventsPage(): JSX.Element {
                   onDelete={() => {
                     if (!delConfirm) { setDelConfirm(true); return; }
                     setDelConfirm(false);
+                    /*
+                     * 两段式（REQ-20261207-001 · Q5）：先拿计划给人看，确认后再真删。
+                     * 原实现直接 `deleteEvent(..., "wiki")` —— 等于把所有文档强制改成
+                     * 长期保留，逐篇可见性判定完全没生效。
+                     */
                     void run(async () => {
-                      const r = await deleteEvent(eventScope, active.id, "wiki");
-                      // 连带清掉地址栏里的 `?event=`：留着会让刷新后的深链兜底报「可能已被删除」
-                      selectEvent(null);
-                      return `已删除事件；${r.affected.docs} 篇文档改为长期保留`;
+                      try {
+                        const p = await getDeletionPlan(eventScope, active.id);
+                        setDelPlan(p.plan);
+                        /*
+                         * 只报「计划已生成」，不报「即将删除」—— 此刻一个字节都还没删；
+                         * 真正的删留在弹窗的「确认删除」里执行。
+                         */
+                        return `已生成删除计划：保留 ${p.plan.summary.retain} 篇 / 进回收站 ${p.plan.summary.trash} 篇`
+                          + (p.plan.summary.unlink > 0 ? ` / 仅解除引用 ${p.plan.summary.unlink} 篇` : '')
+                          + '（确认后才会真正删除）';
+                      } catch (e) {
+                        /*
+                         * 旧 daemon 不认识 dryRun（会当成普通删除？不会 —— 它没有该字段时
+                         * 会要求 docAction，报 DOC_ACTION_REQUIRED）。此时退回老的二段式：
+                         * 直接按 wiki 删并如实告知，绝不假装看到了计划。
+                         */
+                        const code = e instanceof GovernanceApiError ? e.code : undefined;
+                        if (code === 'DOC_ACTION_REQUIRED') {
+                          const r = await deleteEvent(eventScope, active.id, 'wiki');
+                          selectEvent(null);
+                          return `已删除事件（服务端版本较旧、不支持逐篇判定）；${r.affected.docs} 篇文档改为长期保留`;
+                        }
+                        throw e;
+                      }
                     });
                   }}
                   onTransition={() => setTransOpen(true)}
@@ -1986,21 +2026,62 @@ export function EventsPage(): JSX.Element {
                   })}
                 />
 
-                {/* 关联文档 */}
-                {/* 关联文档（可见性随事件阶段变化） */}
+                {/* 关联文档：未指定时随阶段，指定后不再随阶段变化（行内可改） */}
                 <EventDocsCard
                   mode="member"
-                  docs={(detail?.members ?? []).map((m) => ({
-                    key: m.group + "/" + m.name,
-                    name: m.name,
-                    group: m.group,
-                    /* 行内「最近更新」：让用户一眼看出这篇文档是不是在结论之后又改过 */
-                    time: docLatestTime(m),
-                    vis: { tone: (VIS_CLASS[stageVis] ?? "hidden") as VisTone, text: VIS_TEXT[stageVis] },
-                  }))}
+                  docs={(detail?.members ?? []).map((m) => {
+                    /*
+                     * 逐篇档位（REQ-20261207-001）：用户可对单篇指定「可检索 / 不可检索」，
+                     * 它与其他成员不同 —— 服务端已按 resolveVisibilityOfRelation 算好真值，
+                     * 前端**不能**再拿 stageVis 统一覆盖（那会让所有行显示同一个档位）。
+                     * 旧 daemon 不返回 visibility → 退回阶段值（此时 source 也是 undefined，
+                     * 徽标不会加「已指定」前缀）。
+                     */
+                    const mode = (m.visibility ?? stageVis) as Visibility;
+                    const source = m.visibilitySource;
+                    const tone = (VIS_CLASS[mode] ?? 'hidden') as VisTone;
+                    /*
+                     * `m.visibility === undefined` = 旧 daemon 不认逐篇档位 → 不给下拉。
+                     * 否则点一次必然 PATCH 404（降级口径见 HANDOFF B7）。
+                     */
+                    const canEditVis = canWrite && !closed && !busy && m.visibility !== undefined;
+                    return {
+                      key: m.group + "/" + m.name,
+                      name: m.name,
+                      group: m.group,
+                      /* 行内「最近更新」：让用户一眼看出这篇文档是不是在结论之后又改过 */
+                      time: docLatestTime(m),
+                      /*
+                       * 收口后后端拒绝解绑（EVENT_CLOSED）。行内 × 必须同步禁用 ——
+                       * 否则点一下只会弹「已收口，不能再移除关联文档」的报错（真机走查发现）。
+                       */
+                      ...(closed ? { lockedReason: '事件已收口，不能再移除关联文档；如需修改请先「重新打开」' } : {}),
+                      vis: {
+                        tone,
+                        /*
+                         * ⚠️ 两个消费方要的文案不同：
+                         *   · 纯展示徽标（参考卡 / 收口只读）→ `visBadgeText` 带来源前缀
+                         *   · select 的「跟随阶段」选项 → 用 `stageText`（**阶段**档位，不是有效档位），
+                         *     否则 override 与阶段不同时会把「跟随阶段」标成相反的结果。
+                         */
+                        text: VIS_TEXT[mode] ?? mode,
+                        stageText: VIS_TEXT[stageVis] ?? stageVis,
+                        titleText: visBadgeText(mode, source),
+                        ...(canEditVis ? {
+                          choice: choiceFromOverride(
+                            source === 'override' ? (mode === 'full' ? 'full' : 'hidden') : undefined,
+                          ),
+                          onChange: (next: DocVisibilityChoice) => void run(async () => {
+                            const r = await setMemberVisibility(eventScope, active.id, m.group, m.name, next);
+                            return r.hint;
+                          }),
+                        } : {}),
+                      },
+                    };
+                  })}
                   canWrite={canWrite}
                   busy={busy}
-                  hint="可见性随事件阶段变化"
+                  hint="未指定时随阶段变化；指定后固定，不随阶段流转"
                   notice={memberVisWarn ? (
                     <div className="gov-cell-muted" style={{ color: "var(--ki-warn, #b26a00)" }}>{memberVisWarn}</div>
                   ) : undefined}
@@ -2047,7 +2128,22 @@ export function EventsPage(): JSX.Element {
                      * 引用失效（stale）时后端不返回时间 → 整列不渲染。
                      */
                     time: docLatestTime(ref),
-                    vis: { tone: (VIS_CLASS[ref.visibility] ?? "hidden") as VisTone, text: VIS_TEXT[ref.visibility] },
+                    /*
+                     * 收口后后端拒绝移除引用（与关联文档同一道 EVENT_CLOSED 闸）：
+                     * 行内 × 同步禁用，避免点出报错。
+                     */
+                    ...(closed ? { lockedReason: '事件已收口，不能再移除参考文档；如需修改请先「重新打开」' } : {}),
+                    /*
+                     * 参考文档的档位是**被引文档自身**的（不是本事件阶段），语义正确；
+                     * 这里只补来源标注（REQ-20261207-001）：`visibilitySource` 能让用户
+                     * 看出"这篇是被某个事件锁住的"还是"本来就是普通文档"。
+                     * **不给 onChange** —— 引用不改变被引文档可见性（A13 红线，Q3）。
+                     */
+                    vis: {
+                      tone: (VIS_CLASS[ref.visibility] ?? "hidden") as VisTone,
+                      text: VIS_TEXT[ref.visibility],
+                      titleText: visBadgeText(ref.visibility as Visibility, ref.visibilitySource),
+                    },
                   }))}
                   canWrite={canWrite}
                   busy={busy}
@@ -2250,6 +2346,8 @@ export function EventsPage(): JSX.Element {
           refCount={refs.length}
           refLimit={REF_LIMIT}
           defaultGroupHint={`事件参考/${active.shortId}-${active.title.slice(0, 40)}`}
+          stageVisibility={stageVis}
+          stageName={type?.stages[stageIdx]?.name}
           onClose={() => {
             setUploadRefOpen(false);
             /**
@@ -2275,18 +2373,61 @@ export function EventsPage(): JSX.Element {
           eventId={active.id}
           existing={detail?.members ?? []}
           alsoPicked={refs}
+          stageVisibility={stageVis}
+          stageName={type?.stages[stageIdx]?.name}
           busy={busy}
           onClose={() => setAddMemberOpen(false)}
-          onAdd={(docs) => void run(async () => {
-            const r = await addMembers(eventScope, active.id, docs);
+          onAdd={(docs, visibility) => void run(async () => {
+            /* 一次选择应用于本批全部（交互取舍，见 S05 §3.8 决策 1） */
+            const r = await addMembers(
+              eventScope,
+              active.id,
+              docs.map((d) => ({ ...d, visibility })),
+            );
             setMemberVisWarn(
               r.visibilityFailed && r.visibilityFailed.length > 0
                 ? `⚠ ${r.visibilityFailed.length} 篇索引未能摘除，仍可能被检索到（已记录诊断，可在诊断页重试）`
                 : null,
             );
             const failed = r.failed.length > 0 ? `，${r.failed.length} 篇被拒：${r.failed[0].error}` : '';
-            return `已挂上 ${r.bound.length} 篇关联文档${r.skipped.length > 0 ? `，跳过 ${r.skipped.length} 篇` : ''}${failed}`;
+            /*
+             * 旧 daemon 降级（HANDOFF B7）：它不认 `docs[].visibility`，`bound` 里也不会回显，
+             * 但仍按阶段把文档挂上了 —— 必须如实说明，不能让用户以为「不可检索」已生效。
+             */
+            const visUnsupported = visibility !== 'stage'
+              && r.bound.length > 0
+              && r.bound.every((b) => b.visibility === undefined);
+            const visNote = visUnsupported ? '；服务端版本不支持逐篇可见性，本批已按跟随阶段处理' : '';
+            return `已挂上 ${r.bound.length} 篇关联文档${r.skipped.length > 0 ? `，跳过 ${r.skipped.length} 篇` : ''}${failed}${visNote}`;
           })}
+        />
+      ) : null}
+
+      {/*
+        删除计划确认（REQ-20261207-001 · Q5）。计划来自服务端 dryRun，与真删同源；
+        点「确认删除」才真正执行，且**不传 docAction**（auto = 按逐篇可见性判定）。
+      */}
+      {delPlan ? (
+        <DeleteEventPlanDialog
+          plan={delPlan}
+          busy={busy}
+          onCancel={() => setDelPlan(null)}
+          onConfirm={() => {
+            const targetId = delPlan.event.id;
+            setDelPlan(null);
+            void run(async () => {
+              const r = await deleteEvent(eventScope, targetId);
+              // 连带清掉地址栏里的 `?event=`：留着会让刷新后的深链兜底报「可能已被删除」
+              selectEvent(null);
+              const parts = [
+                `已删除事件；保留 ${r.affected.retained} 篇`,
+                `进回收站 ${r.affected.trashed} 篇`,
+              ];
+              if (r.affected.unlinked > 0) parts.push(`解除引用 ${r.affected.unlinked} 篇`);
+              if (r.affected.failed > 0) parts.push(`${r.affected.failed} 篇处理失败`);
+              return parts.join('、');
+            });
+          }}
         />
       ) : null}
 
@@ -2374,7 +2515,7 @@ function AddStageModal(args: {
           <div className="gov-rowbox">
             <span className="gov-hint">
               末位「已关闭」是固定收口阶段：不可停用、不可改名、不可删除。
-              收口时文档去向（保留 / 移入回收站）在末位那行的「进入时动作」里配。
+              收口只标记结束，不再搬文档；去留在删除事件时按逐篇可见性判定。
             </span>
           </div>
         </div>
@@ -2507,6 +2648,9 @@ function DropdownFilter(args: {
   );
 }
 
+/** 新建事件时预选的关联文档：档位在「选择文档」那一刻确定，随文档一起暂存 */
+type PickedMemberDoc = DocPickerRef & { visibility?: DocVisibilityChoiceDto };
+
 /** 新建事件（标题 + 可选描述 + 类型 chips + 起始阶段） */
 function NewEventModal(args: {
   scope: string;
@@ -2518,7 +2662,7 @@ function NewEventModal(args: {
     description: string | undefined,
     typeId: string,
     stageKey: string | undefined,
-    docs: DocPickerRef[],
+    docs: PickedMemberDoc[],
     refs: DocPickerRef[],
   ) => void;
 }): JSX.Element {
@@ -2529,10 +2673,16 @@ function NewEventModal(args: {
   const [stageKey, setStageKey] = useState(current?.stages[0]?.key ?? '');
   const stage = current?.stages.find((st) => st.key === stageKey) ?? current?.stages[0] ?? null;
   /** 创建前预选的文档（事件还不存在，只能前端暂存，提交时一并带给后端） */
-  const [pickedDocs, setPickedDocs] = useState<DocPickerRef[]>([]);
+  const [pickedDocs, setPickedDocs] = useState<PickedMemberDoc[]>([]);
   const [pickedRefs, setPickedRefs] = useState<DocPickerRef[]>([]);
   const [picker, setPicker] = useState<'member' | 'ref' | null>(null);
   const VIS_TEXT: Record<Visibility, string> = { full: '语义+全文', 'fts-only': '仅全文', hidden: '不可检索' };
+  /** 三选一的展示文案（预选清单里回显用户选的档位） */
+  const CHOICE_TEXT: Record<DocVisibilityChoiceDto, string> = {
+    stage: '跟随阶段',
+    searchable: '可检索',
+    hidden: '不可检索',
+  };
 
   return (
     <div className="gov-modal-mask" onClick={(e) => { if (e.target === e.currentTarget) args.onClose(); }}>
@@ -2607,12 +2757,13 @@ function NewEventModal(args: {
           <div className="gov-field">
             <span>
               关联文档（可选）
-              <span className="gov-hint" style={{ marginLeft: 8, fontWeight: 400 }}>挂到事件链路上，可见性随阶段变化</span>
+              <span className="gov-hint" style={{ marginLeft: 8, fontWeight: 400 }}>选择时可指定可见性；未指定则随起始阶段</span>
             </span>
             {pickedDocs.map((d) => (
               <div className="gov-rowbox" key={`${d.group}/${d.name}`}>
                 <span className="gov-cand__name">{d.name}</span>
                 <span className="gov-cell-muted">{d.group}</span>
+                <span className="gov-cell-muted">{CHOICE_TEXT[d.visibility ?? 'stage']}</span>
                 <button
                   className="gov-btn gov-btn--ghost gov-btn--sm"
                   onClick={() => setPickedDocs((prev) => prev.filter((x) => !(x.group === d.group && x.name === d.name)))}
@@ -2655,7 +2806,7 @@ function NewEventModal(args: {
           </div>
 
           <span className="gov-hint">
-            创建后仍可在详情里继续增删；事件收口时按终态动作决定关联文档保留还是移入回收站。
+            创建后仍可在详情里继续增删；收口只是标记结束，不再搬文档（去留在删除事件时按逐篇可见性判定）。
           </span>
 
           {picker ? (
@@ -2664,11 +2815,20 @@ function NewEventModal(args: {
               mode={picker}
               existing={picker === 'member' ? pickedDocs : pickedRefs}
               alsoPicked={picker === 'member' ? pickedRefs : pickedDocs}
+              /*
+               * 预览必须用**用户当前所选阶段**（不是事件页的阶段）：
+               * 新建时事件还不存在，传错了会让「跟随阶段」显示成另一阶段的档位。
+               */
+              {...(picker === 'member' && stage ? { stageVisibility: stage.visibility, stageName: stage.name } : {})}
               busy={args.busy}
               onClose={() => setPicker(null)}
-              onAdd={(docs) => {
-                if (picker === 'member') setPickedDocs((prev) => [...prev, ...docs]);
-                else setPickedRefs((prev) => [...prev, ...docs]);
+              onAdd={(docs, visibility) => {
+                if (picker === 'member') {
+                  /* 批量语义：一次选择应用于本批全部（S05 §3.8 决策 1） */
+                  setPickedDocs((prev) => [...prev, ...docs.map((d) => ({ ...d, visibility }))]);
+                } else {
+                  setPickedRefs((prev) => [...prev, ...docs]);
+                }
               }}
             />
           ) : null}
@@ -2909,14 +3069,15 @@ function NewTypeModal(args: {
           </label>
 
           <div className="gov-field">
-            <span>终态动作（最后一阶段）</span>
+            <span>终态动作（最后一阶段 · 当前不生效）</span>
             <div className="gov-seg" role="group" aria-label="终态动作">
               {([['keep', '保留在库'], ['trash', '移入回收站']] as Array<['keep' | 'trash', string]>).map(([v, label]) => (
                 <button key={v} aria-pressed={action === v} onClick={() => setAction(v)}>{label}</button>
               ))}
             </div>
             <span className="gov-hint">
-              选「移入回收站」= 事件走到终态时，关联文档自动进回收站（7 天内可恢复）。
+              字段保留供将来做类型级默认策略。收口不再搬文档：文档去留在删除事件时按逐篇可见性判定
+              （可检索 → 保留，不可检索 → 进回收站）。
             </span>
           </div>
 

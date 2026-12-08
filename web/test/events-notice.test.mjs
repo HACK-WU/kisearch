@@ -342,9 +342,14 @@ describe('样式与后端字段', () => {
  */
 describe('红点必须可清（防常亮）', () => {
   it('删除事件时清掉进程内「已结束分析」登记（否则点不进任何地方）', () => {
+    /*
+     * 2026-12-08：DELETE 分支新增 `dryRun` 预览出口（REQ-20261207-001），
+     * 两者之间多了注释与预览分支 —— 原来固定 400 字符的窗口必然失效。
+     * 这里改为锁「删 → 先判 dryRun（预览不清登记）→ 真删后才 forget」的结构。
+     */
     assert.match(
       httpSrc,
-      /const outcome = await deleteEvent\([\s\S]{0,400}?forgetFinishedAnalysis\(scope, id\);/,
+      /const outcome = await deleteEvent\([\s\S]{0,600}?outcome\.dryRun === true[\s\S]{0,600}?forgetFinishedAnalysis\(scope, id\);/,
       'DELETE 事件分支必须 forgetFinishedAnalysis：事件没了，红点却还认这份「没看过的结论」',
     );
   });

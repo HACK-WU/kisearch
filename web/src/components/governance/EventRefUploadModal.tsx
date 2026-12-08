@@ -21,6 +21,8 @@ import {
   GovernanceApiError,
   type EventRefUploadResponse,
 } from '../../api/governanceApi';
+import type { DocVisibilityChoiceDto, VisibilityDto } from '../../api/governanceContract';
+import { DocVisibilityChoice } from './DocVisibilityChoice';
 import { fileToBase64 } from '../../lib/fileBase64';
 
 /** 单次上传上限（与后端 `EVENT_REF_UPLOAD_MAX_FILES` 同口径） */
@@ -55,6 +57,13 @@ export interface EventRefUploadModalProps {
    * 上传成功后弹窗改用回执里的 `group` 显示实际落点。
    */
   defaultGroupHint?: string;
+  /**
+   * 当前阶段的档位（REQ-20261207-001）：三选一里「跟随阶段」那行要显示
+   * 「当前：排查中 → 不可检索」的预览。没传就显示「阶段未确定」，不编值。
+   */
+  stageVisibility?: VisibilityDto;
+  /** 当前阶段名（可选，只用于预览文案） */
+  stageName?: string;
   onClose: () => void;
   /** 导入结束（含部分失败）或用户在结束后关闭：父级据此刷新列表并提示 */
   onFinished: (text: string, tone: 'ok' | 'err') => void;
@@ -88,9 +97,22 @@ function summarize(binding: NonNullable<ImportJob['refsBinding']>): { text: stri
 
 export function EventRefUploadModal(props: EventRefUploadModalProps): JSX.Element {
   const { scope, eventId, refCount, refLimit, defaultGroupHint, onClose, onFinished } = props;
-
   /** 落点 Group（留空 = 服务端缺省 `事件参考/{短号}-{标题}`；D1 要求「可见可改」） */
   const [groupDraft, setGroupDraft] = useState('');
+  /**
+   * 上传后的可见性（REQ-20261207-001）。
+   *
+   * 只有本入口能给三选一 —— 这些文档是本事件产出的；「＋添加」引用的是库里已有文档（Q3）。
+   * 缺省 `stage`（跟随阶段）。
+   */
+  const [visibility, setVisibility] = useState<DocVisibilityChoiceDto>('stage');
+  /**
+   * 旧 daemon 不支持 `visibility`（回执缺 `visibility` 字段）。
+   *
+   * 此时文档已按「跟随阶段」导入 —— 必须明确告知，不能让人以为「不可检索」生效了
+   * （降级口径见 HANDOFF B7）。
+   */
+  const [visUnsupported, setVisUnsupported] = useState(false);
   const [policy, setPolicy] = useState<{ extensions: string[]; maxFileSize: number } | null>(null);
   const [policyErr, setPolicyErr] = useState<string | null>(null);
   const [rows, setRows] = useState<PickedRow[]>([]);
@@ -178,9 +200,14 @@ export function EventRefUploadModal(props: EventRefUploadModalProps): JSX.Elemen
         name: r.file.name,
         content: await fileToBase64(r.file),
       })));
-      const resp = await uploadEventRefDocs(scope, eventId, files, groupDraft ? { group: groupDraft } : {});
+      const resp = await uploadEventRefDocs(scope, eventId, files, {
+        ...(groupDraft ? { group: groupDraft } : {}),
+        visibility,
+      });
       setResult(resp);
       setPhase('running');
+      /* 回执缺 `visibility` = 旧 daemon 不认这个参数（新 daemon 一定回显） */
+      setVisUnsupported(resp.visibility === undefined && visibility !== 'stage');
       if (resp.rejected.length > 0) {
         setErr(`${resp.rejected.length} 个文件未通过服务端校验：${resp.rejected.map((r) => `${r.name}（${r.error}）`).join('；')}`);
       }
@@ -242,12 +269,15 @@ export function EventRefUploadModal(props: EventRefUploadModalProps): JSX.Elemen
     notifiedRef.current = true;
     if (job?.refsBinding) {
       const s = summarize(job.refsBinding);
-      onFinished(s.text, s.tone);
+      onFinished(
+        `${s.text}${visUnsupported ? '；服务端版本不支持逐篇可见性，本批已按跟随阶段处理' : ''}`,
+        s.tone,
+      );
       return;
     }
     const reason = job?.error ?? err ?? '导入未完成，参考文档未加入';
     onFinished(`上传已提交，但${reason}`, 'err');
-  }, [phase, job, err, onFinished]);
+  }, [phase, job, err, onFinished, visUnsupported]);
 
   const close = (): void => {
     // 后端仍在跑时关窗：任务不会中断，只是不再展示进度（列表到点会自己刷新）
@@ -355,6 +385,18 @@ export function EventRefUploadModal(props: EventRefUploadModalProps): JSX.Elemen
                 <div className="gov-empty">还没有选择文件：点「选择文件」挑本地文档，上传后自动成为本事件的参考文档。</div>
               )}
 
+              {/*
+               * 上传后的可见性（REQ-20261207-001）：只有本入口给三选一 ——
+               * 这些文档是本事件产出的；「＋添加」引用的是库里已有文档（Q3）。
+               */}
+              <DocVisibilityChoice
+                value={visibility}
+                onChange={setVisibility}
+                label="上传后的可见性"
+                stageVisibility={props.stageVisibility}
+                {...(props.stageName ? { stageName: props.stageName } : {})}
+              />
+
               {tooLarge ? (
                 <p className="gov-error">
                   本次合计约 {formatSize(estimatedBytes)}，超过单次上传上限（约 {formatSize(UPLOAD_BODY_BUDGET_BYTES)}），请分批上传
@@ -371,6 +413,11 @@ export function EventRefUploadModal(props: EventRefUploadModalProps): JSX.Elemen
                 <div className="gov-hint">
                   已提交 {acceptedCount} 个文件，导入完成后自动加入参考文档；可以关掉这个窗口，导入不会中断。
                 </div>
+              ) : null}
+              {visUnsupported ? (
+                <p className="gov-error">
+                  服务端版本不支持逐篇可见性，本次上传已按「跟随阶段」处理（升级 daemon 后可指定）。
+                </p>
               ) : null}
               {job?.refsBinding ? (
                 <>

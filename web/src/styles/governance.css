@@ -1328,6 +1328,8 @@
   font-size: var(--ki-font-size-sm);
   line-height: 1.5;
 }
+/* 档位短语（「不可检索」四字）是 flex item，可被压缩到逐字换行；锁住不让它断 */
+.gov-infobar strong { flex: none; white-space: nowrap; }
 
 /* 小节（demo .subhead）：小号大写标题 + 右侧说明与动作 */
 .gov-sect { display: flex; flex-direction: column; }
@@ -2189,6 +2191,30 @@
 }
 .gov-vis--pill .gov-vis__dot { width: 5px; height: 5px; }
 
+/* 可改档的徽标（关联文档卡）：用原生 select 当外壳，视觉上与纯展示徽标一致。
+   `appearance: none` 去掉系统箭头（Safari/Chrome 都认），再把箭头用两条渐变画回来 ——
+   否则整列徽标里没有任何「能点」的指示，只剩 hover 边框太隐蔽。
+   字号必须显式给 11px：`.gov-vis--pill` 的 11px 会被 `font` 简写重置成继承值，
+   导致这一格比旁边的徽标大一号（两个类同特异性，后写的赢）。 */
+.gov-vis--select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  padding-right: 16px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 7px) 55%, calc(100% - 4px) 55%;
+  background-size: 3px 3px, 3px 3px;
+  background-repeat: no-repeat;
+}
+.gov-vis--select:hover { border-color: var(--ki-color-border); }
+.gov-vis--select:focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 1px; }
+
 /* ── 可见性三选一（REQ-20261207-001）──
    三个入口共用：关联添加 / 参考上传 / 行内改档。
    一行一个选项（radio + 名称 + 说明），说明列用固定宽度起步避免长短不齐。 */
@@ -2197,7 +2223,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 10px 12px;
-  border: 1px solid var(--ki-color-border-subtle);
+  border: 1px solid var(--ki-color-border);
   border-radius: var(--ki-radius-md);
   background: var(--ki-color-bg-muted);
 }
@@ -2246,6 +2272,74 @@
   color: var(--ki-color-text-subtle);
   line-height: 1.5;
 }
+
+/* ── 删除事件 · 逐篇计划弹窗（REQ-20261207-001 · Q5）──
+   三组（保留 / 回收站 / 解除引用）按「来源 × 动作」交叉，标题由组件给；
+   这里只管版式：组间留白、行内名称省略、原因右对齐。 */
+.gov-modal--delplan { width: min(560px, 92vw); }
+.gov-delplan__group { margin-top: 12px; }
+.gov-delplan__group:first-child { margin-top: 0; }
+.gov-delplan__group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ki-color-text-muted);
+}
+.gov-delplan__count {
+  padding: 0 6px;
+  border-radius: var(--ki-radius-track);
+  background: var(--ki-color-bg-muted);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ki-color-text-subtle);
+}
+.gov-delplan__group-hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ki-color-text-subtle);
+}
+.gov-delplan__list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.gov-delplan__item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 8px;
+  border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-bg-muted);
+}
+.gov-delplan__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.gov-delplan__reason {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--ki-color-text-subtle);
+  white-space: nowrap;
+}
+.gov-delplan__warn {
+  margin-top: 12px;
+  padding: 6px 8px;
+  border-radius: var(--ki-radius-sm);
+  background: color-mix(in srgb, var(--ki-warn, #b26a00) 10%, transparent);
+  color: var(--ki-warn, #b26a00);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.gov-delplan__sum { margin-right: auto; }
 
 /* 行尾 × 弱化，hover 行时才提亮（避免一列叉号抢眼）。
    固定 min-width + 不换行：二次确认文案（「确认」）与「×」占同一格，切换时行高不跳 */

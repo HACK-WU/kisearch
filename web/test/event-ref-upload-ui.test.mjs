@@ -110,7 +110,9 @@ describe('⑥ 接口与轮询', () => {
   it('前端封装走 /governance/events/:id/refs/upload', () => {
     assert.match(api, /refs\/upload/);
     assert.match(api, /uploadEventRefDocs/);
-    assert.match(api, /files, \.\.\.\(opts\.group/);
+    /* 2026-12-08：body 多行化并新增 visibility（REQ-20261207-001） */
+    assert.match(api, /files,[\s\S]{0,200}?\.\.\.\(opts\.group/);
+    assert.match(api, /opts\.visibility/);
   });
 
   it('后端确实注册了该路由（前端不能凭空造端点）', () => {

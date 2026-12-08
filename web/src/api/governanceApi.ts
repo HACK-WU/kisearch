@@ -15,11 +15,14 @@ import type {
   AnalysisDraftDto,
   ConclusionNodeDto,
   ConfirmedCodeLocationDto,
+  DeletionPlanDto,
+  DocVisibilityChoiceDto,
   EventAnalysisDto,
   RefCandidateDto,
   RefSearchCallDto,
   RefSearchResultDto,
   RefSearchStepDto,
+  VisibilitySourceDto,
 } from './governanceContract';
 
 export type LifecycleKind = 'wiki' | 'temp' | 'event';
@@ -281,7 +284,12 @@ export function createEvent(
     expectedEffect?: string;
     typeId: string;
     stageKey?: string;
-    docs?: Array<{ group: string; name: string }>;
+    /**
+     * 初始关联文档。`visibility` 由用户在「选择文档」时决定（REQ-20261207-001）：
+     * 缺省 / `stage` = 跟随事件起始阶段，其它值落 `visibilityOverride`。
+     */
+    docs?: Array<{ group: string; name: string; visibility?: DocVisibilityChoice }>;
+    /** 初始参考文档：只建引用，不接受 `visibility`（引用不改变被引文档，Q3） */
     refs?: Array<{ group: string; name: string }>;
   },
 ): Promise<{
@@ -307,7 +315,13 @@ export interface MemberChangeResult {
   eventId: string;
   shortId: number;
   visibility: { mode: Visibility; dense: boolean; fts: boolean };
-  bound: Array<{ group: string; name: string }>;
+  /**
+   * 已绑定的文档（**入参回显**）。
+   *
+   * ⚠️ 这里的 `visibility` 是调用方传的选择（`stage`/`searchable`/`hidden`），
+   * **不是**解析后的有效档位 —— 要拿逐篇真值看详情接口的 `members[].visibility`。
+   */
+  bound: Array<{ group: string; name: string; visibility?: DocVisibilityChoice }>;
   skipped: Array<{ group: string; name: string; reason: 'already-bound' | 'duplicate-in-request' }>;
   failed: Array<{ group: string; name: string; code: string; error: string }>;
   visibilityFailed?: Array<{ group: string; name: string; kind: 'dense' | 'fts' | 'relation' | 'path'; error: string }>;
@@ -315,14 +329,53 @@ export interface MemberChangeResult {
   hint: string;
 }
 
+/**
+ * 可见性入参三选一 / 档位来源。
+ *
+ * ⚠️ **不在这里重新定义**：真源是 `governanceContract.ts` 的 `DocVisibilityChoiceDto` /
+ * `VisibilitySourceDto`（与后端 `governance-contract.ts` 同名同义）。
+ * 这里只做别名，让调用方可以少写 `Dto` —— 两处各定义一份是本仓反复踩过的漂移源
+ * （#129：后端补了字段、前端副本没跟）。
+ */
+export type DocVisibilityChoice = DocVisibilityChoiceDto;
+export type VisibilitySource = VisibilitySourceDto;
+
 export function addMembers(
   scope: string,
   eventId: string,
-  docs: Array<{ group: string; name: string }>,
+  docs: Array<{ group: string; name: string; visibility?: DocVisibilityChoice }>,
 ): Promise<MemberChangeResult> {
   return req(`/api/governance/events/${encodeURIComponent(eventId)}/members`, {
     method: 'POST',
     body: JSON.stringify({ scope, docs }),
+  });
+}
+
+/**
+ * 行内改档（REQ-20261207-001）：给**已有成员**改可见性指定。
+ *
+ * 已关闭事件会被服务端拒（`EVENT_CLOSED`），需先「重新打开」。
+ * 为什么不复用「解绑再绑定」：那会经历两次档位切换且中间态可检索，还会丢 `eventId` 连续性。
+ */
+export function setMemberVisibility(
+  scope: string,
+  eventId: string,
+  group: string,
+  name: string,
+  visibility: DocVisibilityChoice,
+): Promise<{
+  ok: true;
+  scope: string;
+  eventId: string;
+  doc: { group: string; name: string };
+  visibility: { mode: Visibility; source: VisibilitySource };
+  pending: string[];
+  visibilityFailed?: Array<{ group: string; name: string; kind: string; error: string }>;
+  hint: string;
+}> {
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/members`, {
+    method: 'PATCH',
+    body: JSON.stringify({ scope, group, name, visibility }),
   });
 }
 
@@ -396,14 +449,50 @@ export function setEventStage(scope: string, event: string, stage: string, note?
   });
 }
 
+/**
+ * 拉取删除计划（REQ-20261207-001 · Q5）：**只算不删**，不写任何数据。
+ *
+ * 与真实删除走服务端同一个 `planEventDeletion` —— 预览说「保留 2 篇」、执行删了 3 篇
+ * 是数据事故，所以前端**绝不自己按 members/refs 算**。
+ *
+ * 事件未收口时服务端返回 `EVENT_NOT_CLOSED`（与真删同口径：当前阶段的档位不代表
+ * 关闭后的去留，允许预览会给出与真删相反的结论）。
+ *
+ * ⚠️ 响应体是服务端 `DeleteEventOutcome` 的**预览分支**（完整 EventRecord + affected + plan），
+ * 不是精简过的 `{plan}`。这里如实按它的形状声明，别收窄成"只要 plan"——
+ * 收窄会让调用方以为别的字段不存在。
+ */
+export function getDeletionPlan(scope: string, event: string): Promise<{
+  ok: true;
+  scope: string;
+  dryRun: true;
+  event: EventView;
+  docAction: 'auto' | 'wiki' | 'trash';
+  /** 预览时 `docs` 恒 0（没删任何东西）；三计数是**计划**的数量 */
+  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number };
+  plan: DeletionPlanDto;
+  shortIdReleased: false;
+}> {
+  return req(`/api/governance/events/${encodeURIComponent(event)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ scope, dryRun: true }),
+  });
+}
+
 export function deleteEvent(
   scope: string,
   event: string,
-  docAction: 'wiki' | 'trash',
-): Promise<{ ok: true; affected: { docs: number; failed: number } }> {
+  /** 缺省 = auto（按逐篇可见性判定）；`wiki` / `trash` 为整批强制覆盖 */
+  docAction?: 'auto' | 'wiki' | 'trash',
+): Promise<{
+  ok: true;
+  docAction: 'auto' | 'wiki' | 'trash';
+  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number };
+  plan?: DeletionPlanDto;
+}> {
   return req(`/api/governance/events/${encodeURIComponent(event)}`, {
     method: 'DELETE',
-    body: JSON.stringify({ scope, docAction }),
+    body: JSON.stringify({ scope, ...(docAction ? { docAction } : {}) }),
   });
 }
 
@@ -821,7 +910,18 @@ export interface EventDetail {
    * 老数据两者都可能缺失：行内「最近更新」按 `updatedAt ?? createdAt` 取，
    * **都没有就不显示**（不得兜底成 now —— 会把历史文档标成"刚刚更新"）。
    */
-  members: Array<{ group: string; name: string; updatedAt?: number; createdAt?: number }>;
+  /**
+   * 关联文档。`visibility` / `visibilitySource` 是 REQ-20261207-001 新增的**逐篇真值**
+   * （可选：旧 daemon 不返回，消费方须容忍 undefined 并退回阶段值）。
+   */
+  members: Array<{
+    group: string;
+    name: string;
+    visibility?: Visibility;
+    visibilitySource?: VisibilitySource;
+    updatedAt?: number;
+    createdAt?: number;
+  }>;
   logs: Array<{ fromKey: string | null; toKey: string; at: number; by: string; note?: string }>;
   analysis?: EventAnalysisDto;
 }
@@ -1195,6 +1295,10 @@ export interface RefItem {
   /** stale 的原因：doc-deleted = 文档被删；scope-missing = 源库已不存在或无权限 */
   staleReason?: 'doc-deleted' | 'scope-missing';
   visibility: Visibility;
+  /** 档位来源（REQ-20261207-001）；stale 或旧 daemon 时缺失 */
+  visibilitySource?: VisibilitySource;
+  /** 由本事件上传产生：删除事件时这类文档会随事件进回收站（REQ-20261207-001） */
+  createdByEvent?: boolean;
   /** 文档正文最近一次变更（ms）；stale / 老数据缺失（此时行内不显示时间） */
   updatedAt?: number;
   /** 文档首次进入本库（ms）；stale / 老数据缺失 */
@@ -1442,6 +1546,16 @@ export interface EventRefUploadResponse {
   accepted: Array<{ name: string; group: string; relation: string }>;
   /** 未通过校验的文件（格式 / 大小 / 带路径 / 重名 / 图片附件） */
   rejected: Array<{ name: string; error: string }>;
+  /**
+   * 服务端回显的可见性（REQ-20261207-001）。
+   *
+   * `requested` = 调用方传的意图；`applied` = 实际落库的覆盖值（`stage` = 未指定）。
+   * ⚠️ 旧 daemon 不返回该字段 —— 前端据此判断「服务端是否认得这个参数」并降级提示。
+   */
+  visibility?: {
+    requested: DocVisibilityChoice;
+    applied: 'stage' | 'full' | 'hidden';
+  };
   hint?: string;
 }
 
@@ -1458,11 +1572,24 @@ export function uploadEventRefDocs(
   scope: string,
   eventId: string,
   files: Array<{ name: string; content: string }>,
-  opts: { group?: string } = {},
+  opts: {
+    group?: string;
+    /**
+     * 上传后的可见性（REQ-20261207-001）。只有这个入口能给三选一
+     * —— 这些文档是本事件产出的；「＋添加」引用的是库里已有文档（Q3）。
+     * 缺省 = `stage`（跟随阶段），由服务端补。
+     */
+    visibility?: DocVisibilityChoice;
+  } = {},
 ): Promise<EventRefUploadResponse> {
   return req<EventRefUploadResponse>(`/api/governance/events/${encodeURIComponent(eventId)}/refs/upload`, {
     method: 'POST',
-    body: JSON.stringify({ scope, files, ...(opts.group ? { group: opts.group } : {}) }),
+    body: JSON.stringify({
+      scope,
+      files,
+      ...(opts.group ? { group: opts.group } : {}),
+      ...(opts.visibility && opts.visibility !== 'stage' ? { visibility: opts.visibility } : {}),
+    }),
     timeoutMs: 120_000,
   });
 }

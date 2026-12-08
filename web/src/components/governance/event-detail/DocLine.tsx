@@ -1,4 +1,5 @@
 import type { DocLineProps } from './types';
+import type { DocVisibilityChoiceDto } from '@/api/governanceContract';
 
 const ICON_DOC = (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
@@ -60,10 +61,35 @@ export function DocLine(props: DocLineProps) {
         {meta ? <span className="gov-docline__meta">{meta}</span> : null}
       </button>
       {vis ? (
-        <span className={`gov-vis gov-vis--pill gov-vis--${vis.tone}`}>
-          <span className="gov-vis__dot" aria-hidden="true" />
-          {vis.text}
-        </span>
+        vis.onChange && vis.choice ? (
+          /*
+           * 可改档（关联文档卡）：原生 `<select>` 而不是自绘下拉。
+           * 三选一、无分组无搜索 —— 自绘要处理定位/键盘/点外关闭三重边界，收益不抵成本。
+           * 直接渲染成 select，把徽标当它的可视外壳（样式见 .gov-vis-select）。
+           */
+          <select
+            className={`gov-vis gov-vis--pill gov-vis--select gov-vis--${vis.tone}`}
+            value={vis.choice}
+            title="改这篇文档的可见性（不跟随阶段时，阶段变化不会影响它）"
+            onChange={(e) => vis.onChange?.(e.target.value as DocVisibilityChoiceDto)}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/*
+             * 「跟随阶段」这一项要带上**阶段档位**（`vis.stageText`），不是有效档位：
+             * 文档已被指定时 `vis.text` 是 override 的值，拿它拼会变成
+             * 「跟随阶段 · 不可检索」而实际切过去是「可检索」——标签与结果相反。
+             * `stageText` 缺省时退回 `vis.text`（纯展示场景不需要区分）。
+             */}
+            <option value="stage">跟随阶段 · {vis.stageText ?? vis.text}</option>
+            <option value="searchable">可检索</option>
+            <option value="hidden">不可检索</option>
+          </select>
+        ) : (
+          <span className={`gov-vis gov-vis--pill gov-vis--${vis.tone}`}>
+            <span className="gov-vis__dot" aria-hidden="true" />
+            {vis.titleText ?? vis.text}
+          </span>
+        )
       ) : null}
       <button
         type="button"

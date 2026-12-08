@@ -14,6 +14,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { searchRefDocs, type Visibility } from '../../api/governanceApi';
+import { DocVisibilityChoice } from './DocVisibilityChoice';
+import type { DocVisibilityChoiceDto, VisibilityDto } from '../../api/governanceContract';
 
 const VIS_TEXT: Record<Visibility, string> = {
   full: '语义+全文',
@@ -37,11 +39,24 @@ export function DocPickerModal(args: {
   eventId?: string;
   /** 另一侧已选的文档（前端剪枝：同一篇不能既是关联又是参考） */
   alsoPicked?: DocPickerRef[];
+  /**
+   * 当前阶段的档位（`member` 模式必传）：三选一里「跟随阶段」那行要显示
+   * 「当前：排查中 → 不可检索」的预览。
+   *
+   * 新建事件时传**用户所选阶段**的档位，不要传事件页当前阶段。
+   */
+  stageVisibility?: VisibilityDto;
+  /** 当前阶段名（可选，只用于预览文案） */
+  stageName?: string;
   busy?: boolean;
   onClose: () => void;
-  onAdd: (docs: DocPickerRef[]) => void;
+  /**
+   * @param visibility 三选一的选择。`ref` 模式恒为 `'stage'`（引用不改变被引文档可见性，Q3）
+   */
+  onAdd: (docs: DocPickerRef[], visibility: DocVisibilityChoiceDto) => void;
 }): JSX.Element {
   const [q, setQ] = useState('');
+  const [choice, setChoice] = useState<DocVisibilityChoiceDto>('stage');
   const [hits, setHits] = useState<Array<{
     group: string;
     name: string;
@@ -62,7 +77,7 @@ export function DocPickerModal(args: {
   const isMember = args.mode === 'member';
   const title = isMember ? '添加关联文档' : '添加参考文档';
   const subtitle = isMember
-    ? '按文档名或 Group 路径搜索知识库；加入后可见性随事件阶段变化'
+    ? '按文档名或 Group 路径搜索知识库；加入后的可见性可指定，缺省随事件阶段'
     : '按文档名或 Group 路径搜索知识库';
 
   useEffect(() => {
@@ -159,9 +174,30 @@ export function DocPickerModal(args: {
                 : `scope「${args.scope}」里没有可加入的文档：可能都已关联 / 已加入，或这个库本身没有文档。`}
             </span>
           ) : null}
+          {/*
+           * 可见性三选一（REQ-20261207-001）：
+           *   · member → 可选三种（跟随阶段 / 可检索 / 不可检索）
+           *   · ref    → 禁用态 + 说明（Q3：引用不改变被引文档可见性）
+           * 只画一次（不随候选列表滚动），避免多选时每行各一套造成误以为是逐篇设置。
+           */}
+          {isMember ? (
+            <DocVisibilityChoice
+              value={choice}
+              onChange={setChoice}
+              stageVisibility={args.stageVisibility}
+              {...(args.stageName ? { stageName: args.stageName } : {})}
+            />
+          ) : (
+            <DocVisibilityChoice
+              value="stage"
+              onChange={() => { /* 禁用态不会触发 */ }}
+              disabled
+              disabledHint="「＋添加」引用的是库里已有文档，引用不会改变它的可见性。如需指定，请改用「上传文件」入口上传这篇文档。"
+            />
+          )}
           <span className="gov-hint">
             {isMember
-              ? '加入后文档分类变为「事件」，可见性由当前阶段决定；移除即解绑（文档回到长期保留，不会被删除）。'
+              ? '加入后文档分类变为「事件」；移除即解绑（文档回到长期保留，不会被删除）。'
               : '只建立引用，不修改文档本身的分类与可见性。'}
           </span>
         </div>
@@ -172,7 +208,8 @@ export function DocPickerModal(args: {
             disabled={args.busy || pickedDocs.length === 0}
             onClick={() => {
               args.onClose();
-              args.onAdd(pickedDocs);
+              /* ref 模式恒传 stage：服务端本就只接受 stage，这里显式传值避免调用方各自猜 */
+              args.onAdd(pickedDocs, isMember ? choice : 'stage');
             }}
           >
             {pickedDocs.length === 0 ? '未选择' : `加入所选 ${pickedDocs.length} 篇`}

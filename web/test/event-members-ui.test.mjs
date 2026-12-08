@@ -46,7 +46,11 @@ describe('② 详情页「关联文档」区：添加 + 移除', () => {
 
   it('添加走 addMembers，移除走 removeMember', () => {
     // 2026-11-20 起事件在视图下也可写：落到事件所属库（eventScope），不是视图名
-    assert.match(page, /await addMembers\(eventScope, active\.id, docs\)/);
+    // 2026-12-08 起逐篇带可见性：调用形状变成 addMembers(eventScope, active.id, docs.map(...))
+    assert.match(
+      page,
+      /await addMembers\(\s*eventScope,\s*active\.id,\s*docs\.map\(\(d\) => \(\{ \.\.\.d, visibility \}\)\),?\s*\)/,
+    );
     assert.match(page, /await removeMember\(eventScope, active\.id, row\.group, row\.name\)/);
     assert.match(page, /const eventScope = /, 'eventScope 必须是显式的一层（视图下取事件所属库）');
   });
@@ -156,8 +160,18 @@ describe('⑥ 行内「最近更新」', () => {
     assert.doesNotMatch(page, /time: ref\.addedAt/);
   });
 
-  it('接口类型声明带 updatedAt / createdAt（否则页面根本读不到）', () => {
-    assert.match(api, /members: Array<\{ group: string; name: string; updatedAt\?: number; createdAt\?: number \}>/);
+  it('接口类型声明带 updatedAt / createdAt / 逐篇可见性（否则页面根本读不到）', () => {
+    /*
+     * 2026-12-08：`members` 从单行内联类型改为多行（新增 visibility / visibilitySource），
+     * 断言随之改为「在 members 声明块内逐字段校验」，不再锁整行字面量。
+     */
+    const at = api.indexOf('members: Array<{');
+    assert.ok(at >= 0, 'EventDetail.members 必须声明为数组');
+    const memberBlock = api.slice(at, at + 800);
+    assert.match(memberBlock, /updatedAt\?: number;/);
+    assert.match(memberBlock, /createdAt\?: number;/);
+    assert.match(memberBlock, /visibility\?: Visibility;/);
+    assert.match(memberBlock, /visibilitySource\?: VisibilitySource;/);
     const refBlock = api.slice(api.indexOf('export interface RefItem {'));
     assert.match(refBlock.slice(0, 900), /updatedAt\?: number;/);
     assert.match(refBlock.slice(0, 900), /createdAt\?: number;/);

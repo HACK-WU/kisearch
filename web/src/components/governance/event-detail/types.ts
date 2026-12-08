@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { AnalysisDraft, ConfirmedCodeLocation, EventView } from '@/api/governanceApi';
+import type { DocVisibilityChoiceDto } from '@/api/governanceContract';
 
 /**
  * 事件详情页卡片族的展示层契约（2026-11-17 改版 · 批 1）。
@@ -11,6 +12,39 @@ import type { AnalysisDraft, ConfirmedCodeLocation, EventView } from '@/api/gove
  * - 阶段线与可见性提示条由页面渲染后以 `stageSlot` 传入，避免把事件类型计算搬进展示组件。
  */
 export type VisTone = 'full' | 'fts' | 'hidden';
+
+/**
+ * 行内可见性徽标（REQ-20261207-001）。
+ *
+ * `choice` / `onChange` 放在**同一个对象**里而不是拆成独立 prop：
+ * 徽标是唯一入口，把「显示什么」与「能不能点」放在一起，就不会出现
+ * 「有回调但没渲染徽标」或反过来（设计评审 LOW#L2 指出过两套回调并存的风险，这里只留一套）。
+ *
+ * 不传 `onChange` = 纯展示（参考文档卡恒为这一种：引用不改变被引文档，Q3）。
+ */
+export interface DocRowVis {
+  tone: VisTone;
+  /**
+   * 纯档位文案（`语义+全文` / `仅全文` / `不可检索`）。
+   *
+   * ⚠️ **不带来源前缀** —— select 的「跟随阶段」选项要自己拼「跟随阶段 · 」，
+   * 若这里已带前缀会拼成「跟随阶段 · 跟随阶段 · 不可检索」。
+   */
+  text: string;
+  /** 纯展示徽标用的完整文案（含「已指定 / 跟随阶段」前缀）；缺省退回 `text` */
+  titleText?: string;
+  /**
+   * **阶段**档位的纯文案（`语义+全文` / `仅全文` / `不可检索`）。
+   *
+   * `text` 是有效档位（override 优先），而 select 里「跟随阶段」这一项预览的是
+   * **切过去之后**的结果 —— 必须用阶段值，否则 override 与阶段不同时会标反。
+   */
+  stageText?: string;
+  /** 当前三选一值（只有可改时才有意义） */
+  choice?: DocVisibilityChoiceDto;
+  /** 有则徽标可点并展开三选一；缺省保持纯展示 */
+  onChange?: (next: DocVisibilityChoiceDto) => void;
+}
 
 export interface DocRow {
   /** 行唯一键（`${group}\u0000${name}`） */
@@ -35,7 +69,7 @@ export interface DocRow {
    * undefined = 未知（老数据 / 引用已失效）→ **整列不渲染**，不放占位符、不兜底成 now。
    */
   time?: number;
-  vis?: { tone: VisTone; text: string };
+  vis?: DocRowVis;
   /** 不可操作原因（如文档已进回收站） */
   lockedReason?: string;
 }
@@ -106,7 +140,7 @@ export interface DocLineProps {
   meta?: string;
   /** 最近更新时间戳（ms）；缺省不渲染该列 */
   time?: number;
-  vis?: { tone: VisTone; text: string };
+  vis?: DocRowVis;
   canRemove: boolean;
   removeTitle?: string;
   confirmRemove: boolean;

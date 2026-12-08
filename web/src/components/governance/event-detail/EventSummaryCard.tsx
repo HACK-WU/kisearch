@@ -147,7 +147,7 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             AI 分析
           </button>
           {closed ? (
-            <button type="button" className="gov-btn gov-btn--sm" disabled={busy || !canWrite} title={readOnlyTitle ?? '重新打开事件：成员需重新绑定'} onClick={onReopen}>
+            <button type="button" className="gov-btn gov-btn--sm" disabled={busy || !canWrite} title={readOnlyTitle ?? '重新打开事件：回到首阶段；未指定的文档按新阶段调整可见性'} onClick={onReopen}>
               重新打开
             </button>
           ) : (
@@ -159,7 +159,7 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             type="button"
             className="gov-btn gov-btn--sm gov-btn--danger-ghost"
             disabled={busy || !closed || !canWrite}
-            title={!canWrite ? readOnlyTitle : closed ? '删除事件：关联文档改为长期保留' : '事件未收口不能删除，先流转到末位阶段'}
+            title={!canWrite ? readOnlyTitle : closed ? '删除事件：按逐篇可见性决定保留 / 进回收站' : '事件未收口不能删除，先流转到末位阶段'}
             onClick={onDelete}
           >
             {delConfirm ? '确认删除事件（不可恢复）' : '删除事件'}
