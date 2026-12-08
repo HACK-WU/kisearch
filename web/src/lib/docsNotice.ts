@@ -125,6 +125,47 @@ export function readDocsFloor(scope: string): { new: number; updated: number } {
 }
 
 /**
+ * 某个视角下「上次看过」的有效水位 = `max(seen, floor)`（钳制口径的**唯一**出处）。
+ *
+ * 整类判据（`isDocsKindUnread`）与行级判据（`isDocRowUnread`）用的是同一个
+ * 「已读水位」概念 —— 两处各写一遍 `max(seen, floor)`，改一处漏一处就会出现
+ * 「tab 灭了但行还亮着」这种自相矛盾。故实现只留这一份，两边都调它。
+ */
+export function docsRowWatermark(
+  seen: number | null | undefined,
+  floor: number | null | undefined,
+): number {
+  const base = typeof floor === 'number' && floor > 0 ? floor : 0;
+  const at = typeof seen === 'number' && seen > 0 ? seen : 0;
+  return Math.max(at, base);
+}
+
+/**
+ * 行级标记判据（2026-12-08）：这一行是不是「我上次看过之后才出现的」。
+ *
+ * 与 `isDocsKindUnread` 的分工：
+ *   · 那个判**整类**（tab 上要不要亮点 / 侧栏要不要亮红点），输入是全库最大值；
+ *   · 这个判**单篇**（列表里这一行要不要高亮），输入是该行自己的时间戳。
+ * 两者共用同一个已读水位概念，但**不能互相替代** —— 用整类判据渲染行
+ * 只会得到「要么全亮、要么全不亮」，而用户要的是「就是这几行」。
+ *
+ * ★ 调用方必须传**推进水位之前**的快照：分类页进入 tab 时会立刻
+ *   `markDocsKindSeen` 把水位推到最新，之后再读水位来比较，标记会当场消失。
+ *
+ * 任一侧缺失（该行无时间戳 / 尚无水位）一律不标记：宁可少提示，
+ * 也不要把整库历史标成"新的"（存量库 87% 老文档没有时间字段）。
+ */
+export function isDocRowUnread(
+  docAt: number | null | undefined,
+  watermark: number | null | undefined,
+): boolean {
+  const at = typeof docAt === 'number' ? docAt : 0;
+  const base = typeof watermark === 'number' ? watermark : 0;
+  if (at <= 0 || base <= 0) return false;
+  return at > base;
+}
+
+/**
  * 某一路（新增 / 变更）是否未读。
  *
  * 纯函数，便于用真值表覆盖组合。三个输入缺一都不判未读：
@@ -145,8 +186,8 @@ export function isDocsKindUnread(
   if (at <= 0) return false;
   const base = typeof floor === 'number' && floor > 0 ? floor : 0;
   if (base <= 0) return false;
-  const seenAt = typeof seen === 'number' && seen > 0 ? Math.max(seen, base) : base;
-  return at > seenAt;
+  // 钳制口径只此一份（`docsRowWatermark`）：两处各写一遍必然漂移
+  return at > docsRowWatermark(seen, floor);
 }
 
 export interface DocsNoticeInput extends DocsTimeInfo {

@@ -42,8 +42,8 @@ import { formatDateTime } from '@/lib/datasourceSchedule';
  * 本页负责「写水位 + 广播」，侧栏负责「读水位 + 亮红点」。
  */
 import {
-  ensureDocsFloor, isDocsKindUnread, markDocsKindSeen, notifyDocsReadChanged, pickInitialDocsTab,
-  readDocsFloor, readDocsSeenNew, readDocsSeenUpdated,
+  docsRowWatermark, ensureDocsFloor, isDocRowUnread, isDocsKindUnread, markDocsKindSeen,
+  notifyDocsReadChanged, pickInitialDocsTab, readDocsFloor, readDocsSeenNew, readDocsSeenUpdated,
 } from '@/lib/docsNotice';
 
 /**
@@ -203,6 +203,24 @@ export function LifecyclePage(): JSX.Element {
   const [docsTime, setDocsTime] = useState<{ maxCreatedAt: number; maxUpdatedAt: number }>({ maxCreatedAt: 0, maxUpdatedAt: 0 });
   /** 两个 tab 各自的未读态（侧栏红点与它们共用 `hasDocsNotice` 同一套判据） */
   const [tabUnread, setTabUnread] = useState<{ new: boolean; updated: boolean }>({ new: false, updated: false });
+  /**
+   * 行级高亮用的**水位快照**（2026-12-08 方案 A）：进 tab 那一刻的有效水位，之后不再变。
+   *
+   * ★ 为什么必须是快照、不能渲染时现读 `readDocsSeen*`：
+   *   同一个 effect 里算完未读态就会「看到即灭」把水位推到最新。若渲染时现读，
+   *   此时水位已等于全库最大值 —— 每行都 `docAt > watermark` 为假，高亮一帧都不出现
+   *   （真机实测踩过：13 行、0 个高亮）。
+   * ★ 快照在推水位**之前**取，语义才成立：「这一行是不是我上次看到的之后新增/变更的」。
+   */
+  const [rowWatermark, setRowWatermark] = useState<{ new: number; updated: number }>({ new: 0, updated: 0 });
+  /**
+   * 已为哪个视角（`scope\0filter`）拍过水位快照。
+   *
+   * ★ 用 ref 去重是**必须**的，不是优化：本 effect 会在 `setInitialTabState('done')`
+   *   与 `docsTime` 变化后**再跑一遍**；若无条件重拍，第二遍取到的已是刚推满的水位
+   *   → 高亮被自己抹掉（这正是第一版真机不显示的原因）。
+   */
+  const rowSnapshotKeyRef = useRef('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_DEFAULT);
@@ -387,10 +405,39 @@ export function LifecyclePage(): JSX.Element {
   useEffect(() => {
     if (docsTime.maxCreatedAt <= 0 && docsTime.maxUpdatedAt <= 0) {
       setTabUnread({ new: false, updated: false });
+      /*
+       * 行高亮水位必须一起清空（2026-12-08 auto-review 抓到的跨库误高亮）：
+       * 本分支直接 return，不会走到下面的快照拍摄。若只清 tabUnread，
+       * `rowWatermark` 会保留**上一个 scope** 的值 —— 切到一个旧 daemon 库后，
+       * 新库的行会拿旧库的水位去比，把早已看过的文档全部标成"有更新"。
+       * 同时把 key 置空：否则之后回到正常库时 key 相等会跳过快照，继续沿用脏值。
+       */
+      setRowWatermark({ new: 0, updated: 0 });
+      rowSnapshotKeyRef.current = '';
       return;
     }
     ensureDocsFloor(scope, { new: docsTime.maxCreatedAt, updated: docsTime.maxUpdatedAt });
     const floor = readDocsFloor(scope);
+    /*
+     * 行级高亮的水位快照（2026-12-08 方案 A）：**必须在下面「看到即灭」推水位之前**取。
+     *
+     * 推完水位后 `seen` 就等于全库最大值了，那时再拿去和每行时间比，
+     * `docAt > watermark` 恒为假 —— 高亮一次都不会出现（真机实测踩过）。
+     * 快照保留的是「我上次看过时的水位」，这才是行高亮要回答的问题。
+     *
+     * ★ 必须按视角去重（key = scope + filter）：本 effect 在 `setInitialTabState('done')`
+     *   与 `docsTime` 变化后会**再跑一遍**；无条件重拍的话第二遍取到的已是刚推满的水位
+     *   → 高亮被自己抹掉。这也是第一版真机 13 行 0 高亮的直接原因。
+     * ★ 换 tab / 换 scope 时 key 变 → 重新拍，语义正好是「这个视角上次看到哪」。
+     */
+    const rowKey = `${scope}\u0000${filter}`;
+    if (rowSnapshotKeyRef.current !== rowKey) {
+      rowSnapshotKeyRef.current = rowKey;
+      setRowWatermark({
+        new: docsRowWatermark(readDocsSeenNew(scope), floor.new),
+        updated: docsRowWatermark(readDocsSeenUpdated(scope), floor.updated),
+      });
+    }
     /*
      * 首屏落点决定（2026-12-07）：在**同一处**算完未读态后顺带定 tab ——
      * 两件事共用同一份 floor 与水位，分两个 effect 写会出现两次读取之间水位被改、
@@ -482,6 +529,28 @@ export function LifecyclePage(): JSX.Element {
       return av - bv;
     });
   }, [docs, filter, sortByRemain, lifecycleUnsupported]);
+
+  /**
+   * 行级高亮判据（2026-12-08 方案 A：整行浅底 + 左侧 3px 色条）。
+   *
+   * 用户原话：「默认选中有更新的分类，但展示文档列表时根本不知道哪个是新增的、
+   * 或者变更的，没有任何提示」。tab 上的点只说"这一类有未读"，说不了"是哪几行"。
+   *
+   * 归属哪一路（new / updated）：
+   *   · 伪分类视角 → 当前 tab 就是那一路（表头已写「新增时间 / 变更时间」）；
+   *   · 真分类视角（wiki/临时/事件）→ 按每行 `docChangeKind` 互斥归属，
+   *     与后端 `changeKindOf` 同一口径（60 秒分界），不另定义。
+   *
+   * ★ 与 `rowWatermark` **快照**比较（不是现读水位），否则会被「看到即灭」当场清掉。
+   * ★ 无时间戳的老文档不标记（`isDocRowUnread` 对 0 返回 false）。
+   * ★ 两个 tab **同色**（用户 2026-12-08 拍板「不需要红色」）：高亮表达的是
+   *   "这些是我没看过的"，不是告警；具体是新增还是变更由当前 tab 承担。
+   */
+  const isRowUnread = useCallback((doc: GovernanceDocItem): boolean => {
+    const kind = isTimeFilter(filter) ? filter : docChangeKind(doc);
+    const at = kind === 'new' ? doc.createdAt : doc.updatedAt;
+    return isDocRowUnread(at, rowWatermark[kind]);
+  }, [filter, rowWatermark]);
 
   /**
    * 伪分类计数：优先用服务端全量值（不受 200 条截断影响）。
@@ -909,7 +978,12 @@ export function LifecyclePage(): JSX.Element {
           </thead>
           <tbody>
             {pageDocs.map((doc) => (
-              <tr key={keyOf(doc)}>
+              /*
+               * 行级「本次有更新」高亮（2026-12-08 方案 A）：整行浅底 + 左侧 3px 色条。
+               * 两个 tab **同色**（用户拍板「不需要红色」）—— 高亮表达"这些我没看过"，
+               * 不是告警；具体是新增还是变更由当前 tab 与表头承担。
+               */
+              <tr key={keyOf(doc)} className={isRowUnread(doc) ? 'gov-row-hl' : undefined}>
                 <td><input type="checkbox" aria-label={`选择 ${doc.name}`} checked={selected.has(keyOf(doc))} onChange={() => toggle(doc)} /></td>
                 <td>
                   {/* 文档名是按钮：点开右侧阅读抽屉看正文（此前的纯文本行点了没有任何反应） */}
@@ -921,6 +995,14 @@ export function LifecyclePage(): JSX.Element {
                   >
                     {doc.name}
                   </button>
+                  {/*
+                    无障碍（2026-12-08 auto-review）：高亮是**纯视觉信号**，读屏用户
+                    只听到文档名，会完全错过"这行有更新"。补一段仅读屏可见的文字，
+                    让"有没有更新"这条信息不依赖颜色。
+                    ★ 不用 aria-label 挂在 tr 上：`tr` 的 aria-label 在表格语义里
+                      支持不稳定（部分读屏会忽略），而在名称单元格内追加文本是可靠的。
+                  */}
+                  {isRowUnread(doc) ? <span className="gov-sr-only">（本次有更新）</span> : null}
                 </td>
                 {/* 视图下必须显示来源库：两个库都有「运维」组时，只写组名等于让人改错库 */}
                 <td>
