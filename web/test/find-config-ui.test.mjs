@@ -147,7 +147,17 @@ describe('④ 查找面板：只有模型通道（REQ-20261118-004 取消 fast�
 
   it('查找 skill 卡片可点进正文编辑（一期遗留偏差已补）', () => {
     const s = read('chat/PromptConfigLayer.tsx');
-    assert.ok(s.includes("{ kind: 'find-skill', id: s.id }"), '卡片要能打开编辑弹窗');
+    // ★ 锚语义形状而非字面量：卡片 DOM 已迁到 promptConfigSections（SkillSection 透 onEdit），
+    //   这里要锁的是「查找侧把 onEdit 接到了 find-skill 弹窗」这条链路，不是某一行怎么写。
+    assert.match(s, /onEdit=\{\(id\) =>[^}]*kind: 'find-skill', id/, '卡片要能打开编辑弹窗');
     assert.ok(s.includes("if (modal.kind === 'find-skill')"), '保存 / 恢复默认要处理该类型');
+
+    // ★ 只读账号**也要能打开**（只读 ≠ 打不开）：PromptConfigModal 的约定是
+    //   「可查看内容、保存被禁」，对话 / 分析两侧本来就如此；查找侧曾独有 `if (!readOnly)` 拦截，
+    //   导致同一个账号在三条能力里三种待遇。三条 onEdit 都不应再带 readOnly 判断。
+    const guarded = (s.match(/onEdit=\{\(id\) => \{ if \(!readOnly\)/g) ?? []).length;
+    assert.equal(guarded, 0, '只读账号也应能查看 skill 正文（保存由弹窗自己拦）');
+    const openers = (s.match(/onEdit=\{\(id\) => setModal\(\{ kind: '/g) ?? []).length;
+    assert.equal(openers, 3, `对话 / 分析 / 查找三处 onEdit 都要能打开编辑弹窗，实际 ${openers} 处`);
   });
 });

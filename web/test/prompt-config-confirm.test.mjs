@@ -12,6 +12,12 @@
  *  3. 开关把自身作为锚点传进来（贴行弹出）；无锚点（删除 skill）退化到层头部下方。
  *  4. 三条关闭路径（取消 / Esc / 点外部）都走 `closeConfirm`：取消 = 不写草稿，焦点还给开关。
  *
+ * ★ 2026-12-08 起「锚点来源」改锚**跨文件契约**：工具开关的 DOM 事件在
+ *   `promptConfigSections.tsx::ToolsSection` 里，`e.currentTarget` 由它作为第 4 个实参
+ *   交给 `onToggle`；层里只负责把这个 anchor 放进 `setConfirm`。原断言 `anchor: e.currentTarget`
+ *   锁的是"层里直接读事件"这种已不存在的形状，抽组件后必然会红 —— 而它想表达的
+ *   "开关把自身当锚点"依然成立，只是换了个落点，所以改锁两个文件之间的这层契约。
+ *
  * 运行：cd web && npm test
  */
 import assert from 'node:assert/strict';
@@ -22,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const layer = fs.readFileSync(path.join(webRoot, 'src/chat/PromptConfigLayer.tsx'), 'utf8');
+const sections = fs.readFileSync(path.join(webRoot, 'src/chat/promptConfigSections.tsx'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'src/styles/ki.css'), 'utf8');
 
 /** 确认卡的渲染分支（从 `{confirm && (` 到该分支结束） */
@@ -48,8 +55,17 @@ describe('对话配置 · 危险开关二次确认（行内浮层、无遮罩）
     assert.doesNotMatch(body, /position:\s*fixed/, '不得改回 fixed');
   });
 
-  it('开关把自己当锚点传进来', () => {
-    assert.match(layer, /anchor:\s*e\.currentTarget/, '危险开关应把自身作为定位锚点');
+  it('开关把自己当锚点传进来（跨文件的 4 参契约）', () => {
+    // ① 卡片侧：把被点的开关本身作为第 4 个实参交出去
+    assert.match(
+      sections,
+      /onClick=\{\(e\) => onToggle\(r\.name, !r\.on, g, e\.currentTarget\)\}/,
+      '工具开关必须把自己的 DOM 节点交给调用方（否则确认卡无处贴边）',
+    );
+    // ② 层侧：两个能力的工具开关都要把它放进 setConfirm
+    const anchors = (layer.match(/\n\s+anchor,\n/g) ?? []).length;
+    assert.ok(anchors >= 3, `分析侧（关依赖 / 开危险）+ 对话侧（关依赖 / 开危险）都要传 anchor，实际 ${anchors} 处`);
+    assert.match(layer, /onToggle=\{\(name, next, g, anchor\)/, '层侧的 onToggle 必须接收并使用第 4 参');
   });
 
   it('三条关闭路径都走 closeConfirm（取消不写草稿、焦点归还）', () => {

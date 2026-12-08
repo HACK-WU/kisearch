@@ -20,12 +20,22 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
   type ReactElement,
 } from 'react';
 
 import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill } from '@/api/chatContract';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
+import {
+  EffortSection,
+  PromptSection,
+  SkillSection,
+  ToolsSection,
+  analysisToolOn as analysisToolOnOf,
+  dangerToolConfirm,
+  disableToolConfirm,
+  toToolGroupViews,
+  type SkillEntryView,
+} from '@/chat/promptConfigSections';
 import { clonePromptConfig } from '@/chat/promptConfigClone';
 import { usePromptConfig } from '@/chat/usePromptConfig';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
@@ -122,19 +132,7 @@ type ModalState =
   /** AI 查找专属 skill 的正文编辑（二期补齐：一期只做了启停） */
   | { kind: 'find-skill'; id: string };
 
-/** 条目类型图标（与 demo 同一套，纯装饰） */
-const ITEM_IC: Record<'prompt' | 'skill', ReactElement> = {
-  prompt: (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M3.5 2.5h6l3 3v8h-9z" /><path d="M9.5 2.5v3h3" />
-    </svg>
-  ),
-  skill: (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M8 2.2l1.6 3.4 3.7.5-2.7 2.6.7 3.7L8 10.6l-3.3 1.8.7-3.7L2.7 6.1l3.7-.5z" />
-    </svg>
-  ),
-};
+/** 条目类型图标已随 `ItemCard` 迁到 `promptConfigSections.tsx`（单一出处） */
 
 // 白名单式深拷贝已抽到 `promptConfigClone.ts`（纯函数，有单测机械锁字段搬运）
 const cloneConfig = clonePromptConfig;
@@ -1283,11 +1281,6 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   }, [modal, confirm, closeConfirm, handleClose, hideHeader]);
 
   const groups = data?.toolGroups ?? [];
-  /** 只读组默认开，危险组默认关 —— 但以配置里的实际值为准 */
-  const toolEntries = useMemo(
-    () => groups.map((g) => ({ ...g, rows: g.names.map((n) => ({ name: n, on: draft?.tools[n] === true })) })),
-    [groups, draft],
-  );
 
   /**
    * "默认 / 已修改"判定。
@@ -1390,23 +1383,16 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    *
    * skill ↔ 工具依赖判断也走这里：旧写法 `analysisCfg.tools[need] !== true` 会把
    * 「缺键的只读工具」误判成关闭，从而误报「需先启用 fs_read」。
+   * 判定本身在 `analysisToolOn`（共享纯函数）里 —— 渲染侧与依赖检查共用同一条口径。
    */
-  const analysisToolOn = (name: string): boolean => (
-    analysisCfg.tools[name] ?? (analysisGroups.find((g) => g.names.includes(name))?.danger !== true)
-  );
+  const analysisToolOn = (name: string): boolean => analysisToolOnOf(analysisCfg.tools, analysisGroups, name);
   /**
    * 危险组默认关 —— **缺键时按所属组的 `danger` 判定**，不能一律视作开启。
    *
    * ⚠️ 与对话面板的 `draft?.tools[n] === true`（缺键=关）语义相反：分析侧历史上是
    * 「缺键=开」（只读组默认全开）。新增写入组若沿用旧写法，旧配置会渲染成全开。
+   * 这条差异现在收在 `resolveToolOn(..., 'group')` 里（纯函数，有单测锁着）。
    */
-  const analysisToolEntries = useMemo(
-    () => analysisGroups.map((g) => ({
-      ...g,
-      rows: g.names.map((n) => ({ name: n, on: analysisCfg.tools[n] ?? g.danger !== true })),
-    })),
-    [analysisGroups, analysisCfg.tools],
-  );
   /**
    * scope 候选的右侧徽标：**只标注与「能不能读到代码」相关的信息**。
    * 「维度不一致 / 仅全文」是知识库检索状态，与目标代码目录无关，不在这里显示（视图页才有）。
@@ -1478,6 +1464,86 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     return s ? { id: s.id, name: s.name, description: s.description, content: s.content, builtin: s.builtin } : null;
   })();
 
+  /**
+   * 三条能力的卡片入参（2026-12-08 抽公共 section）。
+   *
+   * 判定（默认值 / stale / 依赖提示）留在本层 —— 它要读草稿与服务端 limits；
+   * `promptConfigSections.tsx` 是纯呈现、不碰状态。这里把判定结果摊平成
+   * `SkillEntryView[]` / `ToolGroupView[]`，三个能力各一份，卡片组件只有一个。
+   *
+   * ★ 六个 `stale` 入口（对话/分析/查找 × 提示词 + skill）全在这里，提示词那两个
+   *   走 PromptSection 的 `stale` prop。以前它们散在 12 个卡片位里，漏传一处就静默。
+   */
+  const chatSkillViews = useMemo<SkillEntryView[]>(() => (draft?.skills ?? []).map((s) => {
+    const need = SKILL_REQUIRED_TOOLS[s.id];
+    const notReady = need !== undefined && draft?.tools[need] !== true;
+    return {
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      content: s.content,
+      enabled: s.enabled,
+      isDefault: isDefaultSkill(s),
+      stale: isStaleBuiltin(s, data?.defaults.skills.find((d) => d.id === s.id)?.content),
+      ...(notReady ? { note: { text: `需先启用 ${need} 工具`, tool: need } } : {}),
+    };
+  }), [draft, data]);
+
+  /**
+   * 工具分组 → 卡片视图。展平逻辑在共享模块的 `toToolGroupViews`（纯函数，有单测）：
+   * 对话 `off`（缺键=关）、分析 / 查找 `group`（缺键按 danger 判定）——
+   * 两者**语义相反且不得统一**，纯函数里写着为什么。
+   */
+  const chatToolGroups = useMemo(
+    () => toToolGroupViews(groups, draft?.tools ?? {}, 'off'),
+    [groups, draft],
+  );
+
+  const analysisSkillViews = useMemo<SkillEntryView[]>(() => analysisCfg.skills.map((s) => {
+    const need = ANALYSIS_SKILL_REQUIRED_TOOLS[s.id];
+    const notReady = need !== undefined && !analysisToolOn(need);
+    return {
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      content: s.content,
+      enabled: s.enabled,
+      isDefault: isDefaultAnalysisSkill(s),
+      stale: isStaleBuiltin(s, data?.defaults.analysis?.skills.find((d) => d.id === s.id)?.content),
+      ...(notReady ? { note: { text: `需先启用 ${need} 工具`, tool: need } } : {}),
+    };
+    // ★ 依赖必须带 `analysisCfg.tools`：开关工具时 `skills` 数组引用不变（`{...a, tools}` 只换
+    //   tools），只依赖 skills 会让「需先启用 X 工具」的提示在开启后仍然挂着 —— 用户以为没生效。
+  }), [analysisCfg.skills, analysisCfg.tools, data, analysisGroups]);
+
+  const analysisToolGroupViews = useMemo(
+    () => toToolGroupViews(analysisGroups, analysisCfg.tools, 'group'),
+    [analysisGroups, analysisCfg.tools],
+  );
+
+  const findSkillViews = useMemo<SkillEntryView[]>(() => findCfg.skills.map((s) => {
+    const need = data?.findSkillRequiredTools?.[s.id];
+    const defContent = data?.defaults.find?.skills.find((d) => d.id === s.id)?.content ?? '';
+    const notReady = need !== undefined && findCfg.tools[need] !== true;
+    return {
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      content: s.content,
+      enabled: s.enabled,
+      isDefault: s.content === defContent,
+      stale: isStaleBuiltin(s, defContent),
+      ...(notReady ? { note: { text: `需先启用 ${need} 工具`, tool: need } } : {}),
+    };
+  }), [findCfg.skills, findCfg.tools, data]);
+
+  const findToolGroupViews = useMemo(
+    // ★ 查找沿用「缺键 = 关」（`tools[n] === true`）—— 与对话同口径、与分析相反。
+    //   默认值实际由服务端 `defaults.find.tools` 补齐，这里只负责如实映射草稿。
+    () => toToolGroupViews(data?.findToolGroups ?? [], findCfg.tools, 'off'),
+    [data?.findToolGroups, findCfg.tools],
+  );
+
   return (
     <section
       ref={cfgRef}
@@ -1516,66 +1582,26 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
         {capability === 'chat' && draft && data && (
           <>
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                基础提示词
-                <em className="ki-chat-cfg__badge">恒定生效</em>
-              </span>
-              <p className="ki-chat-cfg__hint">新建会话时注入一次并成为该会话的固定规则；此后改这里只对之后新建的会话生效。</p>
-              <div className="ki-chat-cfg__list">
-                <ItemCard
-                  group="prompt"
-                  name="基础提示词"
-                  content={draft.prompt.content}
-                  isDefault={isDefaultPrompt(draft.prompt.content)}
-                  stale={isStaleBuiltin(draft.prompt, data?.defaults.prompt.content)}
-                  onClick={() => setModal({ kind: 'prompt' })}
-                />
-              </div>
-            </div>
+            <PromptSection
+              name="基础提示词"
+              content={draft.prompt.content}
+              isDefault={isDefaultPrompt(draft.prompt.content)}
+              stale={isStaleBuiltin(draft.prompt, data.defaults.prompt.content)}
+              hint="新建会话时注入一次并成为该会话的固定规则；此后改这里只对之后新建的会话生效。"
+              onEdit={() => setModal({ kind: 'prompt' })}
+            />
 
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                Skill
-                <em className="ki-chat-cfg__badge">{draft.skills.filter((s) => s.enabled).length} / {data.limits.maxSkills} 可调用</em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                启用的 skill 只把「名称 + 描述」列给 AI（正文不常驻），由 AI 判断需要时加载；
-                停用的不会出现在清单里，AI 也调不到。
-              </p>
-              <div className="ki-chat-cfg__list">
-                {draft.skills.map((s) => {
-                  const need = SKILL_REQUIRED_TOOLS[s.id];
-                  return (
-                    <ItemCard
-                      key={s.id}
-                      group="skill"
-                      name={s.name}
-                      description={s.description}
-                      content={s.content}
-                      isDefault={isDefaultSkill(s)}
-                      stale={isStaleBuiltin(s, data?.defaults.skills.find((d) => d.id === s.id)?.content)}
-                      disabled={!s.enabled}
-                      // 依赖工具没开时点明「为什么开不了」，并顺手指路（点它直接滚到那行工具）。
-                      // 文案刻意短：卡片剩余宽度只有 ~210px，写全「工具与权限 → 写入」会被省略号吃掉，
-                      // 那段路径说明放 title（hover 可见），点击本来就能直达。
-                      {...(need && draft.tools[need] !== true ? { note: `需先启用 ${need} 工具` } : {})}
-                      {...(need ? { onNoteClick: () => revealTool(need) } : {})}
-                      onToggleEnabled={(e) => toggleSkill(s.id, e.currentTarget)}
-                      onClick={() => setModal({ kind: 'skill', id: s.id })}
-                    />
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                className="ki-chat-cfg__add"
-                disabled={draft.skills.length >= data.limits.maxSkills}
-                onClick={() => setModal({ kind: 'new-skill' })}
-              >
-                ＋ 新增 skill
-              </button>
-            </div>
+            <SkillSection
+              skills={chatSkillViews}
+              badge={`${draft.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用`}
+              hint="启用的 skill 只把「名称 + 描述」列给 AI（正文不常驻），由 AI 判断需要时加载；停用的不会出现在清单里，AI 也调不到。"
+              canAdd={draft.skills.length < data.limits.maxSkills}
+              readOnly={readOnly}
+              onToggle={toggleSkill}
+              onEdit={(id) => setModal({ kind: 'skill', id })}
+              onNoteClick={revealTool}
+              onAdd={() => setModal({ kind: 'new-skill' })}
+            />
 
             {/* ── 上下文窗口（REQ-20261014-001）：与其余项同属对话配置，随下方「保存」提交 ──
                 用户裁决：`config.yaml` 的 `llm.contextChars` 只作**部署默认**，界面改的值单独存
@@ -1731,121 +1757,51 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             </div>
 
             {/* ── 思考级别（REQ-20261016-001）：选项**只能**来自 config.yaml 的清单（本地不内置取值表）── */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                思考级别
-                <em className="ki-chat-cfg__badge">{effortView.badge}</em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                档位由 config.yaml 的 llm.reasoningEfforts 提供，仅作用于 AI 对话请求。「跟随默认」=
-                不使用覆盖值（回到部署默认档；都没有则不下发该参数）。档位是上游软约束：同一档位单次
-                思考量波动很大（实测可达 10 倍），更高档通常更慢、更贵；多轮检索场景会叠加。
-              </p>
-              <div className="ki-chat-cfg__ctxrow">
-                <select
-                  className="ki-chat-cfg__select"
-                  aria-label="思考级别"
-                  // 收起态受列宽限制会省略（ellipsis）—— hover 显示完整名
-                  title={effortOptions.find((o) => o.value === effortView.selectValue)?.label ?? ''}
-                  disabled={!effortView.editable}
-                  value={effortView.selectValue}
-                  onChange={(e) => handleEffortChange(e.target.value)}
-                >
-                  {effortOptions.map((o) => (
-                    <option key={o.value} value={o.value}>{o.label}</option>
-                  ))}
-                </select>
-                <span className="ki-chat-cfg__ctxsp" />
-                <button
-                  type="button"
-                  className="ki-chat-btn ki-chat-btn--ghost"
-                  disabled={!effortOverridden}
-                  onClick={handleEffortReset}
-                >
-                  恢复默认
-                </button>
-              </div>
-              {effortView.warn !== null && <p className="ki-chat-cfg__warn">{effortView.warn}</p>}
-              {/**
-                * 降级 fail-loud：旧版服务端不返回 `reasoningEffortOverridden`（新版恒有该字段）——
-                * 表现为"选了档位、保存成功但值没变"，这里前置告知（与上下文窗口 / 工具预算同款范式）。
-                */}
-              {data.reasoningEffortOverridden === undefined && (
-                <p className="ki-chat-cfg__warn">
-                  服务端未返回思考级别的配置信息：通常是后端尚未重启，本项的保存可能不会生效。
-                </p>
-              )}
-            </div>
+            <EffortSection
+              ariaLabel="思考级别"
+              hint="档位由 config.yaml 的 llm.reasoningEfforts 提供，仅作用于 AI 对话请求。「跟随默认」= 不使用覆盖值（回到部署默认档；都没有则不下发该参数）。档位是上游软约束：同一档位单次思考量波动很大（实测可达 10 倍），更高档通常更慢、更贵；多轮检索场景会叠加。"
+              view={effortView}
+              options={effortOptions}
+              overridden={effortOverridden}
+              readOnly={readOnly}
+              supported={data.reasoningEffortOverridden !== undefined}
+              onChange={handleEffortChange}
+              onReset={handleEffortReset}
+            />
 
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                工具与权限
-              </span>
-              <p className="ki-chat-cfg__hint">开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读工具（fs_*）在「AI 分析」「AI 对话」各自独立开关。</p>
-              {toolEntries.map((g) => (
-                <div key={g.key}>
-                  <p className={`ki-chat-cfg__group${g.danger ? ' ki-chat-cfg__group--danger' : ''}`}>
-                    <span className="ki-chat-cfg__group-dot" aria-hidden="true" />
-                    {g.label}
-                    <span className="ki-chat-cfg__group-n">
-                      {g.rows.length} 个{g.danger ? ' · 危险 · 默认关' : ' · 默认开'}
-                    </span>
-                  </p>
-                  {g.key === 'code' ? <CodeRootsBlock codeRoots={data.codeRoots} /> : null}
-                  {g.rows.map((r) => (
-                    // data-tool：依赖它的 skill 点「去启用」时，靠它 scrollIntoView + 高亮（见 revealTool）
-                    <div className="ki-chat-cfg__tool" key={r.name} data-tool={r.name}>
-                      <span className="ki-chat-cfg__tool-main">
-                        <span className="ki-chat-cfg__tool-name" title={r.name}>{r.name}</span>
-                        {g.descs?.[r.name] ? <span className="ki-chat-cfg__tool-desc">{g.descs[r.name]}</span> : null}
-                      </span>
-                      <span className="ki-chat-cfg__tool-sp" />
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={r.on}
-                        aria-label={r.name}
-                        className={`ki-chat-cfg__sw${g.danger ? ' ki-chat-cfg__sw--danger' : ''}`}
-                        onClick={(e) => {
-                          const next = !r.on;
-                          // 即时生效（B 方案）：确认后立刻落盘，不再等底部「保存」
-                          const apply = () => commit((d) => ({ ...d, tools: { ...d.tools, [r.name]: next } }));
-                          /**
-                           * ★ 反向联动（2026-11-11）：关掉被 skill 依赖的工具时一并停用该 skill。
-                           *   否则会出现"AI 看到 doc-editing 却调不到 ki_edit_relation"——比不让开更糟。
-                           */
-                          const dependents = draft?.skills.filter((s) => s.enabled && SKILL_REQUIRED_TOOLS[s.id] === r.name) ?? [];
-                          if (!next && dependents.length > 0) {
-                            setConfirm({
-                              title: `关闭 ${r.name} 将同时停用 skill`,
-                              text: `${dependents.map((s) => s.name).join('、')} 依赖该工具；关闭后它会一并停用（否则 AI 会看到一个调不到工具的 skill）。`,
-                              onYes: () => commit((d) => ({
-                                ...d,
-                                tools: { ...d.tools, [r.name]: false },
-                                skills: d.skills.map((s) => (SKILL_REQUIRED_TOOLS[s.id] === r.name ? { ...s, enabled: false } : s)),
-                              })),
-                              anchor: e.currentTarget,
-                            });
-                            return;
-                          }
-                          if (next && g.danger) {
-                            // anchor = 这个开关：确认浮层贴着它那一行弹出（无遮罩，见 ConfirmState 注释）
-                            setConfirm({
-                              title: '开启危险工具',
-                              text: `${r.name} 会改动当前 scope 的知识库内容。开启后 AI 可在对话中直接执行该操作，请谨慎。`,
-                              onYes: apply,
-                              anchor: e.currentTarget,
-                            });
-                            return;
-                          }
-                          apply();
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
+            <ToolsSection
+              groups={chatToolGroups}
+              hint="开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读工具（fs_*）在「AI 分析」「AI 对话」各自独立开关。"
+              readOnly={readOnly}
+              afterGroupHeader={(key) => (key === 'code' ? <CodeRootsBlock codeRoots={data.codeRoots} /> : null)}
+              onToggle={(name, next, g, anchor) => {
+                // 即时生效（B 方案）：确认后立刻落盘，不再等底部「保存」
+                const apply = (): void => commit((d) => ({ ...d, tools: { ...d.tools, [name]: next } }));
+                /**
+                 * ★ 反向联动（2026-11-11）：关掉被 skill 依赖的工具时一并停用该 skill。
+                 *   否则会出现"AI 看到 doc-editing 却调不到 ki_edit_relation"——比不让开更糟。
+                 */
+                const dependents = draft?.skills.filter((s) => s.enabled && SKILL_REQUIRED_TOOLS[s.id] === name) ?? [];
+                if (!next && dependents.length > 0) {
+                  setConfirm({
+                    ...disableToolConfirm(name, dependents),
+                    onYes: () => commit((d) => ({
+                      ...d,
+                      tools: { ...d.tools, [name]: false },
+                      skills: d.skills.map((s) => (SKILL_REQUIRED_TOOLS[s.id] === name ? { ...s, enabled: false } : s)),
+                    })),
+                    anchor,
+                  });
+                  return;
+                }
+                if (next && g.danger) {
+                  // anchor = 这个开关：确认浮层贴着它那一行弹出（无遮罩，见 ConfirmState 注释）
+                  setConfirm({ ...dangerToolConfirm(name, 'chat'), onYes: apply, anchor });
+                  return;
+                }
+                apply();
+              }}
+            />
           </>
         )}
 
@@ -2153,100 +2109,40 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             )}
 
             {/* 2. 基础提示词 */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                基础提示词
-                <em className="ki-chat-cfg__badge">恒定生效</em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                触发「AI 分析」时注入（与事件标题、描述、阶段进度及文档路径清单组合下发；文档正文由 AI 按需调用只读工具读取）。
-              </p>
-              <div className="ki-chat-cfg__list">
-                <ItemCard
-                  group="prompt"
-                  name="代码定位提示词"
-                  content={analysisCfg.prompt.content}
-                  isDefault={isDefaultAnalysisPrompt(analysisCfg.prompt.content)}
-                  stale={isStaleBuiltin(analysisCfg.prompt, data?.defaults.analysis?.prompt.content)}
-                  onClick={() => setModal({ kind: 'analysis' })}
-                />
-              </div>
-            </div>
+            <PromptSection
+              name="代码定位提示词"
+              content={analysisCfg.prompt.content}
+              isDefault={isDefaultAnalysisPrompt(analysisCfg.prompt.content)}
+              stale={isStaleBuiltin(analysisCfg.prompt, data?.defaults.analysis?.prompt.content)}
+              hint="触发「AI 分析」时注入（与事件标题、描述、阶段进度及文档路径清单组合下发；文档正文由 AI 按需调用只读工具读取）。"
+              onEdit={() => setModal({ kind: 'analysis' })}
+            />
 
             {/* 3. Skill（AI 分析专属） */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                Skill
-                <em className="ki-chat-cfg__badge">{analysisCfg.skills.filter((s) => s.enabled).length} / {data.limits.maxSkills} 可调用</em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                仅作用于「AI 分析」，与「AI 对话」的 Skill 互相独立；启用的 skill 由 AI 按需加载正文。
-              </p>
-              <div className="ki-chat-cfg__list">
-                {analysisCfg.skills.map((s) => {
-                  const need = ANALYSIS_SKILL_REQUIRED_TOOLS[s.id];
-                  return (
-                    <ItemCard
-                      key={s.id}
-                      group="skill"
-                      name={s.name}
-                      description={s.description}
-                      content={s.content}
-                      isDefault={isDefaultAnalysisSkill(s)}
-                      stale={isStaleBuiltin(s, data?.defaults.analysis?.skills.find((d) => d.id === s.id)?.content)}
-                      disabled={!s.enabled}
-                      {...(need && !analysisToolOn(need) ? { note: `需先启用 ${need} 工具` } : {})}
-                      {...(need ? { onNoteClick: () => revealTool(need) } : {})}
-                      onToggleEnabled={(e) => toggleAnalysisSkill(s.id, e.currentTarget)}
-                      onClick={() => setModal({ kind: 'analysis-skill', id: s.id })}
-                    />
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                className="ki-chat-cfg__add"
-                disabled={readOnly || analysisCfg.skills.length >= data.limits.maxSkills}
-                onClick={() => setModal({ kind: 'new-analysis-skill' })}
-              >
-                ＋ 新增 skill
-              </button>
-            </div>
+            <SkillSection
+              skills={analysisSkillViews}
+              badge={`${analysisCfg.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用`}
+              hint="仅作用于「AI 分析」，与「AI 对话」的 Skill 互相独立；启用的 skill 由 AI 按需加载正文。"
+              canAdd={analysisCfg.skills.length < data.limits.maxSkills}
+              readOnly={readOnly}
+              onToggle={toggleAnalysisSkill}
+              onEdit={(id) => setModal({ kind: 'analysis-skill', id })}
+              onNoteClick={revealTool}
+              onAdd={() => setModal({ kind: 'new-analysis-skill' })}
+            />
 
             {/* 4. 思考级别 */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                思考级别
-                <em className="ki-chat-cfg__badge">{analysisEffortView.badge}</em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                档位由 config.yaml 的 llm.reasoningEfforts 提供，仅作用于「AI 分析」请求。
-              </p>
-              <div className="ki-chat-cfg__ctxrow">
-                <select
-                  className="ki-chat-cfg__select"
-                  aria-label="AI 分析思考级别"
-                  title={analysisEffortOptions.find((o) => o.value === analysisEffortView.selectValue)?.label ?? ''}
-                  disabled={readOnly || !analysisEffortView.editable}
-                  value={analysisEffortView.selectValue}
-                  onChange={(e) => handleAnalysisEffortChange(e.target.value)}
-                >
-                  {analysisEffortOptions.map((o) => (
-                    <option key={o.value} value={o.value}>{o.label}</option>
-                  ))}
-                </select>
-                <span className="ki-chat-cfg__ctxsp" />
-                <button
-                  type="button"
-                  className="ki-chat-btn ki-chat-btn--ghost"
-                  disabled={readOnly || !analysisEffortOverridden}
-                  onClick={handleAnalysisEffortReset}
-                >
-                  恢复默认
-                </button>
-              </div>
-              {analysisEffortView.warn !== null && <p className="ki-chat-cfg__warn">{analysisEffortView.warn}</p>}
-            </div>
+            <EffortSection
+              ariaLabel="AI 分析思考级别"
+              hint="档位由 config.yaml 的 llm.reasoningEfforts 提供，仅作用于「AI 分析」请求。"
+              view={analysisEffortView}
+              options={analysisEffortOptions}
+              overridden={analysisEffortOverridden}
+              readOnly={readOnly}
+              supported={data.analysisReasoningEffortOverridden !== undefined}
+              onChange={handleAnalysisEffortChange}
+              onReset={handleAnalysisEffortReset}
+            />
 
             {/* 4.5 分析前预取：程序调一次 ki_recall，模型调不到（无递归风险） */}
             <div className="ki-chat-cfg__field">
@@ -2279,189 +2175,108 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             </div>
 
             {/* 5. 工具与权限（只读默认开；写入为危险组，默认关且开启需确认） */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">工具与权限</span>
-              <p className="ki-chat-cfg__hint">
-                只读工具默认全开；写入为<b>危险工具</b>，默认关闭 —— 开启即授权 AI 在分析过程中直接改动
-                「事件所在知识库」（全局生效，对所有库的所有分析），且分析在后台运行、执行时不会有逐次确认。
-                源码只读工具（fs_*）与「AI 对话」各自独立开关，互不影响。
-              </p>
-              {analysisToolEntries.map((g) => (
-                <div key={g.key}>
-                  <p className={`ki-chat-cfg__group${g.danger ? ' ki-chat-cfg__group--danger' : ''}`}>
-                    <span className="ki-chat-cfg__group-dot" aria-hidden="true" />
-                    {g.label}
-                    <span className="ki-chat-cfg__group-n">
-                      {g.rows.length} 个{g.danger ? ' · 危险 · 默认关' : ' · 默认开'}
-                    </span>
-                  </p>
-                  {g.rows.map((r) => (
-                    <div className="ki-chat-cfg__tool" key={r.name} data-tool={r.name}>
-                      <span className="ki-chat-cfg__tool-main">
-                        <span className="ki-chat-cfg__tool-name" title={r.name}>{r.name}</span>
-                        {g.descs?.[r.name] ? <span className="ki-chat-cfg__tool-desc">{g.descs[r.name]}</span> : null}
-                      </span>
-                      <span className="ki-chat-cfg__tool-sp" />
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={r.on}
-                        aria-label={r.name}
-                        disabled={readOnly}
-                        className={`ki-chat-cfg__sw${g.danger ? ' ki-chat-cfg__sw--danger' : ''}`}
-                        onClick={(e) => {
-                          const next = !r.on;
-                          const dependents = analysisCfg.skills.filter(
-                            (s) => s.enabled && ANALYSIS_SKILL_REQUIRED_TOOLS[s.id] === r.name,
-                          );
-                          if (!next && dependents.length > 0) {
-                            setConfirm({
-                              title: `关闭 ${r.name} 将同时停用 skill`,
-                              text: `${dependents.map((s) => s.name).join('、')} 依赖该工具；关闭后它会一并停用。`,
-                              onYes: () => mutateAnalysis((a) => ({
-                                ...a,
-                                tools: { ...a.tools, [r.name]: false },
-                                skills: a.skills.map((s) => (
-                                  ANALYSIS_SKILL_REQUIRED_TOOLS[s.id] === r.name ? { ...s, enabled: false } : s
-                                )),
-                              })),
-                              anchor: e.currentTarget,
-                            });
-                            return;
-                          }
-                          // 危险组开启需确认（关闭不需）：分析在后台跑，开启后 AI 无人值守写库
-                          if (next && g.danger) {
-                            setConfirm({
-                              title: '开启危险工具',
-                              text: `${r.name} 会写入「事件所在知识库」（全局生效，对所有库的所有分析）。`
-                                + '分析在后台运行，AI 执行时不会有逐次确认，写入后也不提供回滚。',
-                              onYes: () => mutateAnalysis((a) => ({
-                                ...a,
-                                tools: { ...a.tools, [r.name]: true },
-                              })),
-                              anchor: e.currentTarget,
-                            });
-                            return;
-                          }
-                          mutateAnalysis((a) => ({ ...a, tools: { ...a.tools, [r.name]: next } }));
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
+            <ToolsSection
+              groups={analysisToolGroupViews}
+              hint={(
+                <>
+                  只读工具默认全开；写入为<b>危险工具</b>，默认关闭 —— 开启即授权 AI 在分析过程中直接改动
+                  「事件所在知识库」（全局生效，对所有库的所有分析），且分析在后台运行、执行时不会有逐次确认。
+                  源码只读工具（fs_*）与「AI 对话」各自独立开关，互不影响。
+                </>
+              )}
+              readOnly={readOnly}
+              onToggle={(name, next, g, anchor) => {
+                const dependents = analysisCfg.skills.filter(
+                  (s) => s.enabled && ANALYSIS_SKILL_REQUIRED_TOOLS[s.id] === name,
+                );
+                if (!next && dependents.length > 0) {
+                  setConfirm({
+                    ...disableToolConfirm(name, dependents),
+                    onYes: () => mutateAnalysis((a) => ({
+                      ...a,
+                      tools: { ...a.tools, [name]: false },
+                      skills: a.skills.map((s) => (
+                        ANALYSIS_SKILL_REQUIRED_TOOLS[s.id] === name ? { ...s, enabled: false } : s
+                      )),
+                    })),
+                    anchor,
+                  });
+                  return;
+                }
+                // 危险组开启需确认（关闭不需）：分析在后台跑，开启后 AI 无人值守写库
+                if (next && g.danger) {
+                  setConfirm({
+                    ...dangerToolConfirm(name, 'analysis'),
+                    onYes: () => mutateAnalysis((a) => ({
+                      ...a,
+                      tools: { ...a.tools, [name]: true },
+                    })),
+                    anchor,
+                  });
+                  return;
+                }
+                mutateAnalysis((a) => ({ ...a, tools: { ...a.tools, [name]: next } }));
+              }}
+            />
           </>
         )}
 
         {capability === 'find' && draft && data && (
           <>
             {/* 2. 基础提示词 */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                基础提示词
-                <em className="ki-chat-cfg__badge">
-                  恒定生效
-                </em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                深度查找时注入（与事件标题、描述、阶段进度及文档路径清单组合下发；正文由 AI 按需读取）。
-              </p>
-              <div className="ki-chat-cfg__list">
-                <ItemCard
-                  group="prompt"
-                  name="检索定位提示词"
-                  content={findCfg.prompt.content}
-                  isDefault={findCfg.prompt.content === (data.defaults.find?.prompt.content ?? '')}
-                  stale={isStaleBuiltin(findCfg.prompt, data.defaults.find?.prompt.content)}
-                  onClick={() => { if (!readOnly) setModal({ kind: 'find' }); }}
-                />
-              </div>
-            </div>
+            <PromptSection
+              name="检索定位提示词"
+              content={findCfg.prompt.content}
+              isDefault={findCfg.prompt.content === (data.defaults.find?.prompt.content ?? '')}
+              stale={isStaleBuiltin(findCfg.prompt, data.defaults.find?.prompt.content)}
+              hint="深度查找时注入（与事件标题、描述、阶段进度及文档路径清单组合下发；正文由 AI 按需读取）。"
+              onEdit={() => setModal({ kind: 'find' })}
+            />
 
             {/* 3. Skill（AI 查找专属） */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                Skill
-                <em className="ki-chat-cfg__badge">
-                  {findCfg.skills.filter((s) => s.enabled).length} / {data.limits.maxSkills} 可调用
-                </em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                作用于「AI 查找」<b>与 MCP 工具 ki_recall</b>（同一套配置、同一条链路，只是过程可见性不同：
-                页面渲染检索步骤，MCP 只回最终结论），与「AI 对话」「AI 分析」的 Skill 互相独立；
-                内置只剩一个（refs-locate，给页面挑参考文档），<b>MCP 预取不加载 skill</b>
-                —— 它的判断口径写在基础提示词里。正文由 AI 按需加载，点卡片可查看与编辑（内置条目可恢复默认）。
-              </p>
-              <div className="ki-chat-cfg__list">
-                {findCfg.skills.map((s) => {
-                  const need = data.findSkillRequiredTools?.[s.id];
-                  const defContent = data.defaults.find?.skills.find((d) => d.id === s.id)?.content ?? '';
-                  return (
-                    <ItemCard
-                      key={s.id}
-                      group="skill"
-                      name={s.name}
-                      description={s.description}
-                      content={s.content}
-                      isDefault={s.content === defContent}
-                      stale={isStaleBuiltin(s, defContent)}
-                      disabled={!s.enabled}
-                      {...(need && findCfg.tools[need] !== true ? { note: `需先启用 ${need} 工具` } : {})}
-                      {...(need ? { onNoteClick: () => revealTool(need!) } : {})}
-                      onClick={() => { if (!readOnly) setModal({ kind: 'find-skill', id: s.id }); }}
-                      onToggleEnabled={(e) => toggleFindSkill(s.id, e.currentTarget)}
-                    />
-                  );
-                })}
-              </div>
-            </div>
+            <SkillSection
+              skills={findSkillViews}
+              badge={`${findCfg.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用`}
+              hint={(
+                <>
+                  作用于「AI 查找」<b>与 MCP 工具 ki_recall</b>（同一套配置、同一条链路，只是过程可见性不同：
+                  页面渲染检索步骤，MCP 只回最终结论），与「AI 对话」「AI 分析」的 Skill 互相独立；
+                  内置只剩一个（refs-locate，给页面挑参考文档），<b>MCP 预取不加载 skill</b>
+                  —— 它的判断口径写在基础提示词里。正文由 AI 按需加载，点卡片可查看与编辑（内置条目可恢复默认）。
+                </>
+              )}
+              // 查找侧的 skill 是服务端内置、不开放自建 —— 不传 onAdd 即不渲染新增按钮
+              canAdd={false}
+              readOnly={readOnly}
+              onToggle={toggleFindSkill}
+              onEdit={(id) => setModal({ kind: 'find-skill', id })}
+              onNoteClick={revealTool}
+            />
 
             {/* 4. 思考级别 */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                思考级别
-                <em className="ki-chat-cfg__badge">{findEffortView.badge}</em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                档位由 config.yaml 的 llm.reasoningEfforts 提供，仅作用于「AI 查找」请求。
-              </p>
-              <div className="ki-chat-cfg__ctxrow">
-                <select
-                  className="ki-chat-cfg__select"
-                  aria-label="AI 查找思考级别"
-                  disabled={readOnly || !findEffortView.editable}
-                  value={findEffortView.selectValue}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    mutateFind((f) => {
-                      const n = { ...f };
-                      if (v) n.reasoningEffort = v;
-                      else delete n.reasoningEffort;
-                      return n;
-                    });
-                  }}
-                >
-                  {findEffortOptions.map((o) => (
-                    <option key={o.value} value={o.value}>{o.label}</option>
-                  ))}
-                </select>
-                <span className="ki-chat-cfg__ctxsp" />
-                <button
-                  type="button"
-                  className="ki-chat-btn ki-chat-btn--ghost"
-                  disabled={readOnly || findCfg.reasoningEffort === undefined}
-                  onClick={() => mutateFind((f) => {
-                    const n = { ...f };
-                    delete n.reasoningEffort;
-                    return n;
-                  })}
-                >
-                  恢复默认
-                </button>
-              </div>
-              {findEffortView.warn !== null && <p className="ki-chat-cfg__warn">{findEffortView.warn}</p>}
-            </div>
+            <EffortSection
+              ariaLabel="AI 查找思考级别"
+              hint="档位由 config.yaml 的 llm.reasoningEfforts 提供，仅作用于「AI 查找」请求。"
+              view={findEffortView}
+              options={findEffortOptions}
+              overridden={findCfg.reasoningEffort !== undefined}
+              readOnly={readOnly}
+              supported={data.findReasoningEffortOverridden !== undefined}
+              onChange={(v) => mutateFind((f) => {
+                const n = { ...f };
+                // ★ 选「跟随默认」= 删字段（与 AI 分析 / AI 对话同口径）。
+                //   2026-12-08 修复：此前只判 `if (v)`，而哨兵 `__follow_default__` 是非空字符串
+                //   ⇒ 选中它会把哨兵写进配置、服务端 400「是内部保留值，不应提交」。
+                if (v && v !== EFFORT_FOLLOW_DEFAULT) n.reasoningEffort = v;
+                else delete n.reasoningEffort;
+                return n;
+              })}
+              onReset={() => mutateFind((f) => {
+                const n = { ...f };
+                delete n.reasoningEffort;
+                return n;
+              })}
+            />
 
             {/* 5. 工具调用上限（2026-11-19）：限流 + 同一份数写进系统提示词 */}
             <div className="ki-chat-cfg__field">
@@ -2568,44 +2383,15 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             </div>
 
             {/* 6. 工具与权限 */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                工具与权限
-                <em className="ki-chat-cfg__badge">
-                  {Object.values(findCfg.tools).filter(Boolean).length} / {Object.keys(findCfg.tools).length} 已开
-                </em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                全部为只读工具；文件工具（fs_*）仅在「AI 分析」「AI 对话」提供，查找不提供。
-              </p>
-              {(data.findToolGroups ?? []).map((g) => (
-                <div key={g.key}>
-                  <p className="ki-chat-cfg__group">
-                    <span className="ki-chat-cfg__group-dot" aria-hidden="true" />
-                    {g.label}
-                    <span className="ki-chat-cfg__group-n">{g.names.length} 个 · 默认开</span>
-                  </p>
-                  {g.names.map((name) => (
-                    <div className="ki-chat-cfg__tool" key={name} data-tool={name}>
-                      <span className="ki-chat-cfg__tool-main">
-                        <span className="ki-chat-cfg__tool-name" title={name}>{name}</span>
-                        {g.descs?.[name] ? <span className="ki-chat-cfg__tool-desc">{g.descs[name]}</span> : null}
-                      </span>
-                      <span className="ki-chat-cfg__tool-sp" />
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={findCfg.tools[name] === true}
-                        aria-label={name}
-                        disabled={readOnly}
-                        className="ki-chat-cfg__sw"
-                        onClick={() => mutateFind((f) => ({ ...f, tools: { ...f.tools, [name]: f.tools[name] !== true } }))}
-                      />
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
+            <ToolsSection
+              groups={findToolGroupViews}
+              badge={`${Object.values(findCfg.tools).filter(Boolean).length} / ${Object.keys(findCfg.tools).length} 已开`}
+              hint="全部为只读工具；文件工具（fs_*）仅在「AI 分析」「AI 对话」提供，查找不提供。"
+              readOnly={readOnly}
+              onToggle={(name, next) => {
+                mutateFind((f) => ({ ...f, tools: { ...f.tools, [name]: next } }));
+              }}
+            />
           </>
         )}
       </div>
@@ -2837,158 +2623,5 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
         </div>
       )}
     </section>
-  );
-}
-
-/** 条目卡片（提示词 / skill 共用） */
-function ItemCard(props: {
-  group: 'prompt' | 'skill';
-  name: string;
-  /** skill 描述（恒注入目录里给 AI 看的"何时用"）；基础提示词没有 */
-  description?: string;
-  content: string;
-  isDefault: boolean;
-  /** 内置内容已更新（历史配置未跟随代码升级）：meta 显示「内置已更新」而不是「已修改」 */
-  stale?: boolean;
-  disabled?: boolean;
-  /** 依赖提示（如「需先启用 ki_edit_relation 工具」）：有则渲染在描述下一行 */
-  note?: string;
-  /** 提供即渲染启用开关（skill 专用：基础提示词是恒定规则，不可停用）；带 event 供浮层锚点定位 */
-  onToggleEnabled?: (e: ReactMouseEvent<HTMLButtonElement>) => void;
-  /** note 的点击动作（依赖未满足时直接跳到目标工具行 —— 只写一句话不给路，等于没写） */
-  onNoteClick?: () => void;
-  /**
-   * 点卡片进入编辑。
-   *
-   * 可选：2026-11-16 起「AI 查找」的 skill 卡片只做启停（正文编辑随深度通道上线），
-   * 不传即**不可点** —— 不给一个点了没反应的入口。
-   */
-  onClick?: () => void;
-}) {
-  const { group, name, description, content, isDefault, stale, disabled, note, onToggleEnabled, onNoteClick, onClick } = props;
-  const mod = !isDefault;
-  const desc = (description ?? '').trim();
-  return (
-    // ★ 开关在**卡片内部**（用户裁决：不要单独漏在外面）—— 卡片本身是 div，
-    //   内部两枚按钮并列（点击区 + 开关）；按钮不能嵌按钮，故不再让卡片整体是一个 button。
-    //
-    // ★★ 2026-11-12 修正：依赖提示 `note` **必须留在 `__item-main` 里**，不能再拆成卡片第二行的
-    //   独立按钮。原因是它一拆就得靠新样式类 `.ki-chat-cfg__item-row` 撑布局，而线上出现
-    //   "新 DOM + 旧样式表"的混搭 ⇒ 该 div 被当成普通弹性项压到最小内容宽度，
-    //   中文逐字竖排（真机截图：一条 1 字宽的竖线）。现在改成 span[role=button]：
-    //   既不嵌套 button（HTML 合法），又不依赖任何新结构类，旧样式表下也照常横排。
-    <div className="ki-chat-cfg__item" data-disabled={disabled}>
-      <button type="button" className="ki-chat-cfg__item-hit" onClick={onClick}>
-        <span className={`ki-chat-cfg__item-ic ki-chat-cfg__item-ic--${group}`}>{ITEM_IC[group]}</span>
-        <span className="ki-chat-cfg__item-main">
-          <span className="ki-chat-cfg__item-name">{name}</span>
-          {/* skill 的第二行显示**描述**（AI 的选择依据）而不是正文摘要：正文不进上下文，摘要无意义 */}
-          <span className="ki-chat-cfg__item-prev">
-            {group === 'skill'
-              ? (desc || '未填写描述 —— AI 只能凭名称判断要不要加载它')
-              : (content.slice(0, 42) || '（空）')}
-          </span>
-          {/* 前置依赖没满足时点明原因并**给出去处**：点一下直接滚到那行工具并高亮。
-              用 span 而不是 button：它嵌在卡片点击区里，嵌套 button 是非法 HTML。
-              ★ 箭头用字符 `→` 而不是 <svg>：SVG 没有 CSS 规则时默认 300×150，
-              会把这个 span 挤成一条 1 字宽的竖线（2026-11-12 真机事故的直接原因之一）。 */}
-          {note ? (
-            <span
-              className="ki-chat-cfg__item-note"
-              role="button"
-              tabIndex={0}
-              // 卡片里放不下的完整说明（在哪个分组）放 title，不占布局
-              title={`${note}（工具与权限 → 写入），点击前往`}
-              onClick={(e) => { e.stopPropagation(); onNoteClick?.(); }}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter' && e.key !== ' ') return;
-                e.preventDefault();
-                e.stopPropagation();
-                onNoteClick?.();
-              }}
-            >
-              <span className="ki-chat-cfg__item-note-txt">{note}</span>
-              <span className="ki-chat-cfg__item-note-arw" aria-hidden="true">→</span>
-            </span>
-          ) : null}
-        </span>
-        <span
-          className={`ki-chat-cfg__item-meta${stale ? ' ki-chat-cfg__item-meta--stale' : mod ? ' ki-chat-cfg__item-meta--mod' : ''}`}
-          title={stale ? '代码里的内置内容已更新，点开卡片可「恢复默认」跟上' : undefined}
-        >
-          {content.length} 字 · {stale ? '内置已更新' : mod ? '已修改' : '默认'}
-        </span>
-        <svg className="ki-chat-cfg__chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-          <path d="M6.5 4 10.5 8 6.5 12" />
-        </svg>
-      </button>
-      {onToggleEnabled ? (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={!disabled}
-          aria-label={`${disabled ? '启用' : '停用'} skill ${name}`}
-          title={disabled ? '已停用：AI 的可用清单里没有它，也调不到' : '可被 AI 调用（清单里只有名称与描述，正文按需加载）'}
-          // ★ 复用工具开关的既有类（`__sw`）：同一层里两个开关必须是同一种外观语言
-          //   （auto-review 一致性问题，原先新造 `__switch` 会有两套样式）
-          className="ki-chat-cfg__sw"
-          onClick={onToggleEnabled}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * 能力级提示词区块（AI 分析 / AI 查找，2026-11-15）。
- *
- * 两块刻意共用同一个组件：它们的**共同点**才是本需求的重点 ——
- * 「当前都没有生效点，但允许提前设计」。因此「未接入」徽标与说明是组件内置的，
- * 不允许调用方传个开关把它关掉（检查点 F1/F2：不得让配置看起来已生效）。
- */
-export function CapabilityPromptPanel(props: {
-  title: string;
-  /** 条目名（弹窗标题与卡片名共用） */
-  name: string;
-  /** 顶部说明（说清"为什么改了不生效"） */
-  intro: string;
-  /** 字段说明（这条提示词决定什么） */
-  hint: string;
-  prompt: { content: string; at: string } | undefined;
-  defaultContent: string;
-  /** 服务端下发上限；缺失 = 旧 daemon（下面会 fail-loud 提示） */
-  maxChars?: number;
-  readOnly: boolean;
-  onEdit: () => void;
-}) {
-  const { title, name, intro, hint, prompt, defaultContent, maxChars, readOnly, onEdit } = props;
-  return (
-    <>
-      <div className="ki-chat-cfg__notice">{intro}</div>
-      <div className="ki-chat-cfg__field">
-        <span className="ki-chat-cfg__label">
-          {title}
-          <em className="ki-chat-cfg__badge ki-chat-cfg__badge--warn">未接入 · 改动暂不生效</em>
-        </span>
-        <p className="ki-chat-cfg__hint">{hint}</p>
-        <div className="ki-chat-cfg__list">
-          <ItemCard
-            group="prompt"
-            name={name}
-            content={prompt?.content ?? ''}
-            isDefault={(prompt?.content ?? '') === defaultContent}
-            onClick={onEdit}
-          />
-        </div>
-        {/* 旧 daemon 不返回上限 = 新字段会被它静默丢弃：必须前置告知，否则"保存成功但值没变" */
-        }
-        {maxChars === undefined && (
-          <p className="ki-chat-cfg__warn">
-            服务端未返回本项的字符上限：通常是后端尚未重启，本项的保存可能不会生效。
-          </p>
-        )}
-        {readOnly && <p className="ki-chat-cfg__hint">当前账号为只读：可以查看内容，修改需要写权限。</p>}
-      </div>
-    </>
   );
 }
