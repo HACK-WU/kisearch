@@ -4,7 +4,7 @@
  * 证明不了「契约本身对得上」。
  *
  * 覆盖四种真实分支：
- *   1. 未收口事件 → 阶段/可见性/收口动作全部正确回显
+ *   1. 未收口事件 → 阶段/可见性/终态动作（标注不生效）全部正确回显
  *   2. 已收口事件 → 如实回显 closed（不拒绝），客户端提示挂不了
  *   3. 不存在的编号 → 服务端 404 + available，客户端打出清单并返回 1
  *   4. 列表：默认只给未收口；status=all 时含已收口
@@ -130,14 +130,15 @@ after(async () => {
 });
 
 describe('真链路：单事件预检', () => {
-  it('未收口事件回显阶段可见性与收口动作', async () => {
+  it('未收口事件回显阶段可见性与终态动作（标注不生效）', async () => {
     const { code, out } = await capture(() =>
       runEvents(parseArgs(['--scope', scope, '--event', `#${openEvent.shortId}`]), remote()));
     assert.equal(code, 0);
     assert.match(out, new RegExp(`#${openEvent.shortId} 登录页白屏`));
     assert.match(out, /未收口（可以挂）/);
     assert.match(out, /已定位（可见性 fts-only/);
-    assert.match(out, /收口动作：keep/);
+    assert.match(out, /终态动作：keep（当前不生效）/);
+    assert.match(out, /收口只改检索档位、不搬文档/);
   });
 
   it('evt_ 开头的 id 与 #shortId 等价', async () => {
@@ -147,11 +148,12 @@ describe('真链路：单事件预检', () => {
     assert.match(out, new RegExp(`#${openEvent.shortId}`));
   });
 
-  it('trash 类型必须给出回收站警告（真实类型的 terminalAction 透传）', async () => {
+  it('trash 类型要回显终态动作但不承诺收口搬文档', async () => {
     const { code, out } = await capture(() =>
       runEvents(parseArgs(['--scope', scope, '--event', `#${trashEvent.shortId}`]), remote()));
     assert.equal(code, 0);
-    assert.match(out, /收口动作：trash .*回收站/);
+    assert.match(out, /终态动作：trash（当前不生效）/);
+    assert.match(out, /去留在删除事件时按逐篇可见性判定/);
     assert.match(out, /可见性 hidden：语义与全文都搜不到/);
   });
 

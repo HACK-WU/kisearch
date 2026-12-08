@@ -204,7 +204,7 @@ ki_group_create(scope: "${scope}-memory", path: "团队约定")
 - **落点**：上传到 `${scope}-memory`；`--group` 必填且**路径里要有一层 `文档`**（如 `专题记忆/{模块}/文档`、`前端组件库/{组件名}/文档`、`后端组件库/{类名}/文档`、`前端开发测试规约/文档`、`错误库/文档`）——索引据此机械折叠，别改名
 - **通道**：本机文档 → `use_skill("ki-client")` 的 `upload` / `upload-dir`；正文已在上下文里的短内容 → `ki_sync_relation`
 - **它是「详细文档」，不是新的主记忆**：正文超 4000 字符或有章节结构的**同一主题**内容才外置到这里，主记忆仍然只有一条并留三要素引用（库名 / 组路径 / 文档名 + 一句结论）；**别把一次改动拆成一份文档 + 一条 relation**（判据见第二原则「超长外置 + 三要素引用」）
-- **事件产物**：属于某个事件产出的文档（debug 报告 / 需求报告 / 复盘），上传时带 `--lifecycle event --event '#N'` 直接挂到事件上；分类随事件阶段走（首阶段搜不到，收口后 `keep` 类型转长期保留），判据见 `use_skill("event-report")` §5。**上传前先 `ki-client events --event '#N'` 确认事件存在 / 未收口 / 收口动作**（`upload` 自己不查）
+- **事件产物**：属于某个事件产出的文档（debug 报告 / 需求报告 / 复盘），上传时带 `--lifecycle event --event '#N'` 直接挂到事件上；分类随事件阶段走（首阶段搜不到；收口只改档位、**不搬文档**，去留在删除事件时按逐篇可见性判定），判据见 `use_skill("event-report")` §5。**上传前先 `ki-client events --event '#N'` 确认事件存在 / 未收口 / 终态动作（字段保留，不生效）**（`upload` 自己不查）
 - **分类**：功能沉淀要落在长期保留（`wiki`）。**注意缺省不是无条件 `wiki`**：新建条目在**配了默认 `temp` 的组**里会落成 `temp`，覆盖旧条目则**保持原分类**——写前 `ki_lifecycle_list(scope, group)` 确认，必要时显式传 `lifecycle: "wiki"`；`ki-client` 上传同理，别传 `--lifecycle temp`（会到期进回收站）
 - **上传后**：`ki_search(scope: "${scope}-memory", query: "<文档里的一句话>")` 命中或 `ki_group_list` 能看到该 relation 名才算入库，然后在「近期工作」记一行
 - **缺能力时**（Node / `ki-client` / 配置源或 `KI_URL` + `KI_TOKEN`）：打印可执行命令让用户自己跑，**不阻塞、不报错**

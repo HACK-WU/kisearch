@@ -8,7 +8,7 @@
  * 先查、再传。
  *
  * ═══ 两种模式（服务端用同一个端点，靠 `event` 参数区分）═══
- *   · `events --event '#3'` → 单个事件的预检（存在 / 是否收口 / 阶段与可见性 / 收口动作）
+ *   · `events --event '#3'` → 单个事件的预检（存在 / 是否收口 / 阶段与可见性 / 终态动作）
  *   · 不带 `--event`      → 列表（`--status` / `--q` / `--limit`），用于「该挂哪个」
  *
  * ═══ 与 upload 的分工 ═══
@@ -77,12 +77,15 @@ function printSingle(scope: string, event: EventView): void {
   console.log(`类型：    ${event.typeName ?? '(类型已删除)'}`);
   console.log(`状态：    ${verdict}${event.closed ? '（挂不了文档，服务端会拒 OPEN_API_EVENT_CLOSED）' : '（可以挂）'}`);
   console.log(stageLine(event.stage));
-  if (event.terminalAction === 'trash') {
-    console.log('收口动作：trash —— 该事件收口时关联文档会被送进回收站，挂之前先跟用户确认');
-  } else if (event.terminalAction === 'keep') {
-    console.log('收口动作：keep —— 收口后文档转长期保留，继续可检索');
+  /*
+   * 终态动作是**预留字段**（REQ-20261207-001 · Q4）：2026-12-08 起收口不再执行它，
+   * 文档留在事件上；去留在删除事件时按逐篇可见性判定。仍回显字段值供参考，
+   * 但绝不能再说「收口时会送进回收站」——那是旧行为，会让用户按错误预期挂文档。
+   */
+  if (event.terminalAction === 'trash' || event.terminalAction === 'keep') {
+    console.log(`终态动作：${event.terminalAction}（当前不生效）—— 收口只改检索档位、不搬文档；去留在删除事件时按逐篇可见性判定`);
   } else {
-    console.log('收口动作：（类型已删除，无法判断文档去留）');
+    console.log('终态动作：（类型已删除，无法判断）—— 收口不搬文档；去留在删除事件时判定');
   }
   console.log(`scope：   ${scope}`);
 }

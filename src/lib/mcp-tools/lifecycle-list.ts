@@ -19,7 +19,7 @@ import { withTimeout, TOOL_TIMEOUT } from './util.js';
 const KIND_META = [
   { kind: 'wiki', label: '长期保留', ttlOptions: [], min: null, max: null, hint: '永不自动消失；缺省档位' },
   { kind: 'temp', label: '临时', ttlOptions: [7, 30, 90], min: 1, max: 365, hint: '到期进回收站，可恢复' },
-  { kind: 'event', label: '事件', ttlOptions: [], min: null, max: null, hint: '跟随事件阶段；事件收口时按类型终态动作处理' },
+  { kind: 'event', label: '事件', ttlOptions: [], min: null, max: null, hint: '跟随事件阶段；收口只标记结束，去留在删除事件时按逐篇可见性判定' },
 ] as const;
 
 export function registerLifecycleListTool(server: McpServer): void {

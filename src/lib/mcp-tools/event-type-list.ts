@@ -3,7 +3,8 @@
  *
  * AI 需要它回答两个问题：
  *   ① 「这个事件能流转到哪些阶段」—— `stages` 带 `key` / `name` / `visibility` / `disabled`；
- *   ② 「收口后文档会怎样」—— 类型级 `terminalAction`（keep / trash）。
+ *   ② 「文档去留怎么定」—— 类型级 `terminalAction` 是**预留字段**（2026-12-08 起收口不再执行），
+ *      去留在删除事件时按逐篇可见性判定；`terminalActionNote` 会明确说明这一点。
  *
  * 不返回 `revision` 之外的可变字段：`revision` 仍要给，AI 若后续要改类型（页面侧）可知并发状态。
  * 但**本工具不提供任何写能力**（类型只能由人在页面维护）。
@@ -17,7 +18,7 @@ import { withTimeout, TOOL_TIMEOUT } from './util.js';
 export function registerEventTypeListTool(server: McpServer): void {
   server.tool(
     'ki_event_type_list',
-    '列出事件类型及其阶段链（每阶段可见性）与收口动作；只读，不能创建或修改类型',
+    '列出事件类型及其阶段链（每阶段可见性）与终态动作（字段保留，当前收口不执行）；只读，不能创建或修改类型',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
     },
@@ -61,6 +62,7 @@ export function registerEventTypeListTool(server: McpServer): void {
            * 「90 天」当保障转述给用户（"到期会自动收口"是假的，全仓没有清理任务）。
            */
           fallbackDaysNote: '预留字段：当前没有到期清理任务，fallbackDays 配了也不会自动收口',
+          terminalActionNote: '预留字段：收口不再执行该动作（文档留在事件上）；删除事件时按逐篇可见性判定——可检索保留、不可检索进回收站',
           hint: '选类型时优先依据 description（说明这类事件装什么），不要只看 name；流转用 ki_event_edit stage（stage 可传阶段 key 或名称）；创建事件用 ki_event_create（type 可传 id 或名称）；类型本身只能在页面增删改',
         };
 

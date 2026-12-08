@@ -32,7 +32,7 @@ import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShar
 // 根保留键（Group 留空 → 根）：用户不能手写，系统内部使用
 import { ROOT_GROUP_KEY, isRootGroup } from './lib/import-path.js';
 import { precheckLifecycle, applyLifecyclePlan, type LifecycleSummary } from './lib/relation-lifecycle.js';
-import { readAllEvents } from './lib/events/store.js';
+import { readAllEvents, findEventIn, isEventClosed } from './lib/events/store.js';
 import { readGovernance } from './lib/governance-store.js';
 import { purgeExpired } from './lib/trash-service.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './lib/visibility-index.js';
@@ -467,6 +467,16 @@ export interface SyncRelationParams {
   ttlDays?: number;
   /** 仅 event：事件 id（`evt_…`）或 `#3`；可用 ki_event_list 查、ki_event_create 新建 */
   eventId?: string;
+  /**
+   * 该篇的可见性指定（REQ-20261207-001）：
+   *   · `stage`（缺省语义）= 清除指定、跟随事件阶段
+   *   · `searchable` = 可检索（落 `visibilityOverride='full'`，所有阶段都盖过阶段档位）
+   *   · `hidden` = 不可检索（落 `'hidden'`，删除事件时进回收站）
+   *
+   * 仅当本次写入后文档属于事件（`lifecycle=event` 且 `eventId` 有效）时允许；
+   * 不传 = 保持原值（新建事件文档则跟随阶段）。不适用于参考文档 / 非事件文档。
+   */
+  visibility?: 'stage' | 'searchable' | 'hidden';
 }
 
 // ─── 批量同步（MCP / CLI 共享纯函数） ───
@@ -1245,6 +1255,18 @@ export type SyncRelationResult =
   relation: string; /** @deprecated 兼容保留，恒为 null（存储层已取消逐出） */ evicted: string | null; hint?: string; vectorPending?: boolean; vectorStored?: boolean; contentTags?: string[]; vectorReason?: string; fullTextStored?: boolean; fullTextReason?: string; /** FTS-only → dense 切换时清掉的旧全文索引条数（无切换则不出现） */ ftsRemoved?: number; /** 旧全文索引清理失败条数（ID 已保留等待重试；不出现 = 全成功） */ ftsCleanupFailed?: number; /** 清理失败原因 / 未清理原因（如 dense 写入未成功） */ ftsCleanupReason?: string; wikiSynced?: boolean; wikiFile?: string; wikiReason?: string;
   /** 分类回显：AI 必须能知道自己写进去的是什么分类（否则写完自己也解释不了） */
   lifecycle?: string; expiresAt?: number; ttlDays?: number; eventId?: string; lifecycleSource?: string;
+  /**
+   * 本次写入后的有效档位（仅事件文档回显，REQ-20261207-001）。
+   * AI 必须能核对「我指定的档位是否生效」以及「是 override 还是跟随阶段」。
+   */
+  visibility?: { mode: 'full' | 'fts-only' | 'hidden'; source: 'override' | 'event-stage' | 'lifecycle' | 'fallback' };
+  /**
+   * 档位切换时索引未能摘除的类别（hidden 专用）。
+   *
+   * **不能只打日志就返回成功**：索引还在 = 声明 hidden 却仍可能被检索到。
+   * 与 `ki_event_edit memberVisibility` 的 `visibilityFailed` 同口径，调用方可据此提示重试。
+   */
+  visibilityFailed?: Array<{ kind: string; error: string }>;
   /** 正文超过建议上限（`RELATION_MODULE_INFO_WARN_CHARS`）时的提示；不拦截写入，未超限不出现 */
   warning?: string;
   /** 绑定事件时回显（AI 引用时用得到） */
@@ -1436,6 +1458,50 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     }
     const lifecycleSummary: LifecycleSummary = lifecycleCheck.summary;
 
+    /*
+     * `visibility` 只对事件文档有意义（绑定/覆盖到事件后才会落 override）。
+     * 必须在写任何数据之前判定：否则先写正文再报错，会留下「正文已写、档位没落」的半成品。
+     * daemon / 旧客户端可能传任意字符串，运行时也要校验（类型只在编译期有效）。
+     */
+    if (params.visibility !== undefined) {
+      if (!['stage', 'searchable', 'hidden'].includes(params.visibility)) {
+        return {
+          ok: false,
+          code: 'VISIBILITY_INVALID',
+          error: `visibility 只能是 stage / searchable / hidden，收到「${String(params.visibility)}」`,
+        };
+      }
+      if (lifecycleSummary.lifecycle !== 'event' || !lifecycleSummary.eventId) {
+        return {
+          ok: false,
+          code: 'VISIBILITY_REQUIRES_EVENT',
+          error: 'visibility 仅适用于事件文档：请同时传 lifecycle=event 与 event（或覆盖一个已绑定事件的文档）',
+        };
+      }
+      /*
+       * 已收口事件是定格记录：与 `setMemberVisibility` / 前端下拉同口径拒绝改档。
+       * 覆盖已绑定文档时 lifecycle/event 可省略，precheck 的「keep」分支不会校验关闭状态，
+       * 这里必须补一刀，否则「只改正文顺手改档」会绕过收口冻结。
+       */
+      const boundEvent = findEventIn(readAllEvents(scope), lifecycleSummary.eventId);
+      if (!boundEvent) {
+        return {
+          ok: false,
+          code: 'EVENT_NOT_FOUND',
+          error: `事件 ${lifecycleSummary.eventId} 不存在（悬空引用），不能指定可见性；请重新绑定事件或改回 wiki`,
+          details: { eventId: lifecycleSummary.eventId },
+        };
+      }
+      if (isEventClosed(boundEvent)) {
+        return {
+          ok: false,
+          code: 'EVENT_CLOSED',
+          error: `事件「#${boundEvent.shortId} ${boundEvent.title}」已收口，不能再改可见性；如需修改请先「重新打开」`,
+          details: { event: { id: boundEvent.id, shortId: boundEvent.shortId, title: boundEvent.title } },
+        };
+      }
+    }
+
     const previousFtsIds = [...(existingRelation?.ftsIds ?? [])];
     const previousDenseIds = relationDenseIds(existingRelation);
     if (existingRelation && previousFtsIds.length > 0) {
@@ -1453,8 +1519,26 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     const customTags = parseContentTags(params.tags);
     const groupData = cache.groups[group];
     const relRec = groupData?.hot_relations.find((r) => r.text === relation);
+    /* 改字段前的有效档位：hidden 摘除要以它为 `from`（不能写死 full，fts-only 也要能摘） */
+    const previousVisibility = relRec ? resolveVisibilityOfRelation(scope, relRec) : undefined;
     if (relRec) {
       applyLifecyclePlan(relRec, lifecycleCheck.plan);
+      /*
+       * 可见性指定（REQ-20261207-001）：显式传才改；`stage` = 清除指定。
+       * · 文档不再是事件文档（改成 wiki / temp / 解绑）→ 必须清残留 override，
+       *   否则判据仍返回原档位，留下一篇「界面是普通 wiki、实际永久搜不到」的孤儿（N2 同类）。
+       * · 仍是事件文档且本次没传 → 保持原值（覆盖正文不应重置用户指定）。
+       */
+      const isEventDoc = lifecycleSummary.lifecycle === 'event' && Boolean(lifecycleSummary.eventId);
+      if (!isEventDoc) {
+        delete relRec.visibilityOverride;
+      } else if (params.visibility !== undefined) {
+        const override = params.visibility === 'searchable'
+          ? 'full' as const
+          : params.visibility === 'hidden' ? 'hidden' as const : undefined;
+        if (override) relRec.visibilityOverride = override;
+        else delete relRec.visibilityOverride;
+      }
       if (customTags.length > 0) relRec.tags = customTags;
       else delete relRec.tags; // 无 tag 时移除字段（避免残留）
       // 落点来源留痕（REQ-20261021-001）：缺省即 explicit，只有兜底才落字段。
@@ -1465,14 +1549,16 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     }
 
     /**
-     * ★ 档位守卫（S-03 §3.5）：hidden 文档不能被任何写入路径重新索引回去。
-     * 少了这一句，AI 每次覆盖写一份"排查中"的事件文档，它就会重新变成可检索 ——
-     * 阶段设计的语义被静默推翻，且没有任何测试会红。
+     * ★ 档位守卫（S-03 §3.5）：hidden / fts-only 文档不能被写入路径重新索引回去。
+     * hidden 写 dense 或 FTS 都会让「不可检索」失效；fts-only 写 dense 会让「仅全文」
+     * 变成语义可召回（阶段语义被静默推翻，且没有任何测试会红）。
      */
     const visibility = resolveVisibilityOfRelation(scope, relRec);
     const hiddenByStage = visibility.mode === 'hidden';
+    const ftsOnlyByStage = visibility.mode === 'fts-only';
+    const writeFtsOnly = params.vector === false || ftsOnlyByStage;
 
-    const fts = (params.vector === false && !hiddenByStage)
+    const fts = (writeFtsOnly && !hiddenByStage)
       ? await fullTextWriteBack({
           scope,
           group,
@@ -1522,21 +1608,36 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     // 但把写入结果透出到返回值（vectorStored/vectorReason），避免部分写入被静默吞掉。
     // 非向量化模式（vector=false）：FTS ID 已由 fullTextWriteBack 回写；此处只跳过
     // dense embedding 与 memoryId 回写，不应再描述为“仅写 KB 层”。
-    const vec = (params.vector === false || hiddenByStage)
+    const vec = (writeFtsOnly || hiddenByStage)
       ? {
         stored: false,
         reason: hiddenByStage
           ? `阶段不可见（hidden），跳过索引写入${visibility.warning ? `；${visibility.warning}` : ''}`
-          : '非向量化模式（--no-vector），不写 dense 向量',
+          : ftsOnlyByStage
+            ? '当前档位为 fts-only（仅全文），跳过 dense 向量写入'
+            : '非向量化模式（--no-vector），不写 dense 向量',
       }
       : await vectorWriteBack({ relation, group, moduleInfo, scope, tags: params.tags });
 
-    // 覆盖写可能把旧索引带回来（之前是 full / 摘除曾失败）：补一次同步摘除
+    // 覆盖写可能把旧索引带回来（之前是 full / 摘除曾失败）：补一次同步摘除。
+    // `from` 用改字段前的有效档位：写死 full 会让 fts-only → hidden 的 FTS 摘除被跳过。
+    let visibilityFailed: Array<{ kind: string; error: string }> | undefined;
     if (hiddenByStage && relRec) {
       try {
-        await applyVisibility({ scope, group, relation, to: 'hidden', from: 'full' });
+        const applied = await applyVisibility({ scope, group, relation, to: 'hidden', from: previousVisibility?.mode ?? 'full' });
+        if (applied.failed.length > 0) {
+          const details = applied.failedDetails.length > 0
+            ? applied.failedDetails
+            : applied.failed.map((kind) => ({ kind, error: '未提供失败原因' }));
+          visibilityFailed = details.map((d) => ({ kind: String(d.kind), error: d.error }));
+        }
       } catch (err) {
-        console.warn(`[sync-relation] hidden 档位摘除失败（不影响写入）：${(err as Error).message}`);
+        // 兜底：`applyVisibility` 一般按类别吞错并返回 failedDetails；走到这里说明整段失败，
+        // 无法细分是 dense 还是 fts，按一项未知类别上报（宁可多报，不能让"以为 hidden"过关）。
+        visibilityFailed = [{ kind: 'unknown', error: (err as Error).message }];
+      }
+      if (visibilityFailed && visibilityFailed.length > 0) {
+        appendHint(`⚠ ${visibilityFailed.length} 项索引未能摘除，声明不可检索但可能仍被搜到（已记录诊断，可在诊断页重试）`);
       }
     }
 
@@ -1546,7 +1647,8 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     let ftsRemoved: number | undefined;
     let ftsCleanupFailed: number | undefined;
     let ftsCleanupReason: string | undefined;
-    if (params.vector !== false && previousFtsIds.length > 0) {
+    // fts-only 档位本身就走全文写入（旧 FTS 由 fullTextWriteBack 清理），不能按「dense 未写成」误报。
+    if (params.vector !== false && !ftsOnlyByStage && previousFtsIds.length > 0) {
       if (!vec.stored) {
         // 顺序硬约束：dense 没写成就不清旧 FTS，否则内容在新旧两套索引里同时不存在。
         ftsCleanupReason = `dense 写入未成功（${vec.reason ?? '原因未知'}），已保留旧全文索引待下次写入清理`;
@@ -1653,6 +1755,11 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
       ...(lifecycleSummary.ttlDays !== undefined ? { ttlDays: lifecycleSummary.ttlDays } : {}),
       ...(lifecycleSummary.eventId ? { eventId: lifecycleSummary.eventId } : {}),
       ...(lifecycleSummary.event ? { event: lifecycleSummary.event } : {}),
+      // 有效档位（REQ-20261207-001）：只对事件文档回显，AI 据此核对 override 是否生效
+      ...(relRec && lifecycleSummary.lifecycle === 'event'
+        ? { visibility: { mode: visibility.mode, source: visibility.source } }
+        : {}),
+      ...(visibilityFailed && visibilityFailed.length > 0 ? { visibilityFailed } : {}),
       // 超长提示（2026-11-26）：CLI 走 stderr、MCP 走本字段。不拦截写入，只让写入方感知
       // 「这条已经不适合再做单条关系」——批量通道同理（见 BulkSyncResultItem.warning）。
       ...(moduleInfoWarning ? { warning: moduleInfoWarning } : {}),

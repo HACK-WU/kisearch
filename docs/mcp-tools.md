@@ -18,7 +18,7 @@
 | `ki_tag_list` | 列出 scope 下的 tag 及文档数（只读） | `scope` |
 | `ki_lifecycle_list` | 列出文档分类（wiki / temp / event）与期限选项、分类预设，以及指定 group 的有效默认分类（只读） | `scope`、`group`（传了才回显该组默认分类，避免无界返回） |
 | `ki_event_list` | 列出事件：id / `#shortId` / 标题 / 类型 / 当前阶段 / 可见性 / 关联文档预览（只读；创建用 ki_event_create） | `scope`、`status`（`open` 默认 / `closed` / `all`）、`type`（先调 `ki_event_type_list` 取 id）、`q`、`limit`、`offset` |
-| `ki_event_type_list` | 列出事件类型及其阶段链（每阶段可见性）、收口动作与类型描述（只读，不能创建或修改类型）。**末位阶段固定叫「已关闭」**（唯一收口入口，不可停用 / 改名 / 删除）；「已完成 / 已上线 / 已收敛」是业务节点，不是终态。选类型时看 `description`——它说明这类事件装什么 | `scope` |
+| `ki_event_type_list` | 列出事件类型及其阶段链（每阶段可见性）、终态动作（字段保留，当前收口不执行，见 `terminalActionNote`）与类型描述（只读，不能创建或修改类型）。**末位阶段固定叫「已关闭」**（唯一收口入口，不可停用 / 改名 / 删除）；「已完成 / 已上线 / 已收敛」是业务节点，不是终态。选类型时看 `description`——它说明这类事件装什么 | `scope` |
 | `ki_event_get` | 读单条事件完整详情（只读）：描述全文 / 预期效果全文 / 阶段链与当前可见性 / 关联文档 / 参考文档 / AI 分析结论（一句话总结 + 因果链 + 数据链路）与未确认点 / 已确认代码位置 / 阶段日志。**找事件用 ki_event_list，读事件用本工具**（list 只有 120 字结论预览与位置预览） | `event`（`evt_…` / `#3` / `3`）、`members_limit`、`refs_limit`、`logs_limit`、`locations_limit`、`location_snippet_limit`（均为 0 时该块不返回，仍给 `total`） |
 | `ki_ask` | **模型消耗型**：让 ki 用它自己的模型 + 指定知识库回答一个问题，内部自动多轮检索再合成，返回答案与来源。**用户提问时优先用**（为什么 / 怎么做 / 有没有做过），先拿库里的结论再结合代码回答；与 `ki_recall` 的分工是「用户的问题」对「你要做的任务」。默认每次全新问答，追问时把上次的 `contextId` 作为 `context_id` 传回（10 分钟内有效，每次交互顺延）。单次通常 5~30 秒，超 45 秒返回已生成的部分答案（`truncated=true`）。返回里默认不带项目规则：`include_rules` 默认 `false`，本会话首次调用请显式设 `true`（同一知识库静默 >10 分钟会自动返回一次）。只读 Token 不可见 | `scope`（**必填**，单个具体库）、`question`、`background`（≤2000 字符，只对本轮生效）、`context_id`、`include_rules` |
 | `ki_recall` | **开工前预取**（需要模型）：给任务画像 + 范围，由 ki 自己的模型多轮读正文后返回「值得先读的文档清单（含 why / evidence）+ 整体结论 summary + 判断不了的点 uncertainties」，0 篇是合法结论。未配置模型 / 未确认外发 / 模型不支持 tools 时**直接不可用**（不降级，文案引导改用 `ki_search`）。只读 Token **可用**（产出只有清单与判断，不写数据）。返回里默认不带项目规则：`include_rules` 默认 `false`，本会话首次调用请显式设 `true`（同一知识库静默 >10 分钟会自动返回一次） | `scope`（**必填**，库名或视图，可多个）、`task`（≤2000 字）、`hints`（≤10 条强线索）、`exclude`（已读清单）、`limit`（默认 8）、`include_rules` |
@@ -27,12 +27,12 @@
 
 | 工具 | 作用 | 关键参数 |
 |---|---|---|
-| `ki_sync_relation` | 写入/更新单条 Relation + 本地 KB（自动补建 Group 树） | `group`、`relation`、`module_info`、`vector`（`false`=FTS-only）、`tags` |
+| `ki_sync_relation` | 写入/更新单条 Relation + 本地 KB（自动补建 Group 树）。绑定事件时可直接指定该篇的可见性 | `group`、`relation`、`module_info`、`vector`（`false`=FTS-only）、`tags`、`lifecycle`（wiki / temp / event）、`ttl_days`（仅 temp）、`event`（事件 id 或 `#N`）、`visibility`（仅事件文档：`stage` 跟随阶段 / `searchable` 可检索 / `hidden` 不可检索；不传=保持原值） |
 | `ki_bulk_sync_relation` | 批量写入（一次 embedding + 一次向量写入，单次 ≤50 条） | `items[]`（`group` / `relation` / `module_info` / `tags`）、`vector` |
 | `ki_store` | 只写向量层单条文本 | `text`、`tags` |
 | `ki_bulk_store` | 只写向量层批量文本 | `input`（批量 JSON 文件路径） |
 | `ki_edit_relation` | 对大 Relation 多轮按行编辑；`finish` 后一次性更新索引 | `action`（edit/view/finish/cancel）、`scope`、`group`、`relation` |
-| `ki_event_create` | 创建事件，可同时挂关联文档与参考文档；`type` / `stage` 都接受 id/key 或名称 | `title`、`description`（现象与证据，≤4000 字）、`expectedEffect`（修好之后应当看到什么，≤4000 字）、`type`（id 或名称）、`stage`（可选）、`docs[]`（≤50）、`refs[]`（≤50） |
+| `ki_event_create` | 创建事件，可同时挂关联文档与参考文档；`type` / `stage` 都接受 id/key 或名称 | `title`、`description`（现象与证据，≤4000 字）、`expectedEffect`（修好之后应当看到什么，≤4000 字）、`type`（id 或名称）、`stage`（可选）、`docs[]`（≤50，每项可带 `visibility`：`stage` / `searchable` / `hidden`）、`refs[]`（≤50，`visibility` 只接受 `stage`——引用不改变被引文档） |
 | `ki_event_delete` | 删除事件。**事件须已关闭**（未收口一律拒绝，先用 `ki_event_edit` 的 `action=stage` 走到末位「已关闭」）；关联文档去向按逐篇可见性自动判定 | `event`、`doc_action`（可选，缺省 `auto`：可检索保留 / 不可检索进回收站；也可传 `wiki` / `trash` 整批强制覆盖）、`dry_run`（可选：只返回逐篇计划，**不删任何数据**；建议先预览再执行） |
 | `ki_event_edit` | 事件编辑的唯一写工具，一次只做一类：改描述 / 改预期效果 / 上传结论 / 关联文档增删 / **单篇改档** / 参考文档增删 / 阶段流转。要点：`description` 与 `expectedEffect` 是两个独立 action（一次只改一栏，避免误覆盖另一栏）；关联文档 `remove` 是**解绑**（文档回长期保留、仍可检索，不删除）；**阶段流转只改档位、不搬文档**——到末位「已关闭」时文档仍留在事件上，去留推迟到删除事件时按逐篇可见性判定 | `event`、`action`（`description` / `expectedEffect` / `analysis` / `members` / `memberVisibility` / `references` / `stage`）、`description`、`expectedEffect`（≤4000 字）、`conclusion`、`chain[]`、`candidates[]`（`analysis` 必带）、`unconfirmed[]`、`dataFlow`（`analysis`：多行文本树，≤40 行 / ≤3000 字；**不传 = 这份结论没有链路**，覆盖时原链路随之清空；超限整批拒绝）、`docRefs[]`（每项可带 `visibility`：`stage` / `searchable` / `hidden`）+ `docAction`（≤50）、`visibility`（仅 `memberVisibility`，限 1 条 docRefs）、`stage` + `note` |
 
@@ -48,7 +48,7 @@
 
 MCP 不提供 scope / doc 级联删除，也不提供 `--force` 类操作：需要级联或强制操作时使用 CLI（见 [cli.md](./cli.md)）。删除事件同样没有后门——未收口事件一律拒绝删除（判定的语义基础是「关闭后的状态」，未收口时当前阶段的档位不代表文档的去留）。
 
-事件相关**不提供**：事件类型的增删改（阶段链、每阶段可见性、收口动作）、事件 AI 源码分析、参考文档的 AI 候选查找（`refs/search` 只有 Web 页面在用）。这些都在 Web「知识治理 → 事件」操作 —— 事件类型是全局元配置，改错会连带所有事件；参考文档候选要人逐个确认，不适合代理自动采纳。
+事件相关**不提供**：事件类型的增删改（阶段链、每阶段可见性、终态动作字段）、事件 AI 源码分析、参考文档的 AI 候选查找（`refs/search` 只有 Web 页面在用）。这些都在 Web「知识治理 → 事件」操作 —— 事件类型是全局元配置，改错会连带所有事件；参考文档候选要人逐个确认，不适合代理自动采纳。
 
 ## 与「长期记忆」的对应关系
 

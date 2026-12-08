@@ -78,7 +78,7 @@ const typeRecord: EventTypeRecord = {
   createdAt: Date.now(),
   updatedAt: Date.now(),
 };
-// 两个类型一次写好：`trash` 是对外必须回显的一条信息（产物文档会被收口动作清掉）
+// 两个类型一次写好：`trash` 是对外必须回显的一条信息（字段保留，收口不再执行）
 writeTypesDoc(scope, {
   version: 1,
   revision: 1,
@@ -141,7 +141,7 @@ describe('A. 单个事件：上传前预检要看到的字段', () => {
     assert.equal(r.body.event.shortId, openEvent.shortId);
   });
 
-  it('trash 类型回显 terminalAction=trash（产物文档会被收口动作清掉）', async () => {
+  it('trash 类型回显 terminalAction=trash（字段保留，收口不再执行）', async () => {
     const r = await query({ scope, event: `#${trashEvent.shortId}` });
     assert.equal(r.status, 200);
     assert.equal(r.body.event.terminalAction, 'trash');

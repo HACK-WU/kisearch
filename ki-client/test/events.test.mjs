@@ -2,7 +2,8 @@
  * `events` 子命令测试：起本地 server 复刻 `/open/v1/events` 的两种响应形状。
  *
  * 守的是四件容易坏且坏得不明显的事：
- *   1. 单个事件必须把「收口动作」和「阶段可见性」都打出来 —— 这是「能不能挂产物」的全部依据
+ *   1. 单个事件必须把「终态动作」和「阶段可见性」都打出来 —— 这是「能不能挂产物」的全部依据；
+ *      终态动作必须标明「当前不生效」（收口不搬文档，去留在删除时判定），不能承诺旧行为
  *   2. 事件不存在是**预期分支**：必须走 404 的 `available` 清单，退出码 1，且不能抛异常
  *   3. 别的 404（例如服务端太旧没这个端点）**不能**被当成「事件不存在」吞掉
  *   4. `--limit` / `--status` 在客户端就拦住非法值，不白跑一次请求
@@ -93,20 +94,22 @@ after(async () => {
 });
 
 describe('events：单个事件（上传前预检）', () => {
-  it('未收口事件要打出收口动作与阶段可见性', async () => {
+  it('未收口事件要打出终态动作（标注不生效）与阶段可见性', async () => {
     const { code, out } = await capture(() => runEvents(parseArgs(['--scope', 'kb', '--event', '#3']), remote()));
     assert.equal(code, 0);
     assert.match(out, /#3 登录页白屏/);
     assert.match(out, /未收口（可以挂）/);
-    assert.match(out, /收口动作：keep/);
+    assert.match(out, /终态动作：keep（当前不生效）/);
+    assert.match(out, /收口只改检索档位、不搬文档/);
     assert.match(out, /已定位（可见性 fts-only：只能全文搜到/);
   });
 
-  it('已收口事件必须明说挂不了，且 trash 收口动作要给出警告', async () => {
+  it('已收口事件必须明说挂不了，且终态动作同样标注不生效', async () => {
     const { code, out } = await capture(() => runEvents(parseArgs(['--scope', 'kb', '--event', '#7']), remote()));
     assert.equal(code, 0);
     assert.match(out, /已收口（挂不了文档/);
-    assert.match(out, /收口动作：trash —— .*回收站/);
+    assert.match(out, /终态动作：trash（当前不生效）/);
+    assert.match(out, /去留在删除事件时按逐篇可见性判定/);
   });
 
   it('--json 原样透出服务端结构，并标出 remote（多源下要知道查的是哪台）', async () => {

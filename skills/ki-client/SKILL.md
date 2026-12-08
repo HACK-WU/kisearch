@@ -50,7 +50,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 
 **分类与事件**：`upload` / `upload-dir` 都支持 `--lifecycle` —— 不传 = 长期保留；`--lifecycle temp --ttl-days <n>` 到期进回收站；`--lifecycle event --event '#N'` 上传即挂成该事件的 `docs`（分类随阶段变化）。
 
-> **挂事件前先 `events --event '#N'` 预检**：确认存在、未收口、当前阶段与可见性、收口动作（`keep` 收口后转长期保留 / `trash` **文档进回收站**，后者要先跟用户确认）。`upload` 自己**不查**事件状态，填错或已收口只会等整包传完被拒。判据见 `use_skill("event-report")` §5。
+> **挂事件前先 `events --event '#N'` 预检**：确认存在、未收口、当前阶段与可见性、终态动作（字段保留、**收口不执行**；文档去留在删除事件时按逐篇可见性判定）。`upload` 自己**不查**事件状态，填错或已收口只会等整包传完被拒。判据见 `use_skill("event-report")` §5。
 
 ## 前置自检（三步，别跳）
 

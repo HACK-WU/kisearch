@@ -525,7 +525,7 @@ async function handleReferences(args: EditArgs) {
   });
 }
 
-/** 阶段流转：终态按 `terminalAction` 处理成员文档，必须回显 visibility 与去向 */
+/** 阶段流转：收口**不**再按 `terminalAction` 搬文档（Q4）；回显 visibility 与去向说明 */
 async function handleStage(args: EditArgs) {
   const outcome = await withTimeout(
     transitionEvent(args.scope, {

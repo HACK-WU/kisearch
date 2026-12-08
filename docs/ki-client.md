@@ -200,7 +200,7 @@ ki-client upload-dir --scope kb ./docs --group wiki --prune
 挂产物到事件（`upload --lifecycle event --event '#N'`）之前，先确认这个事件能不能挂：
 
 ```bash
-# 查单个：存在 / 是否收口 / 阶段与可见性 / 收口时文档去留
+# 查单个：存在 / 是否收口 / 阶段与可见性 / 终态动作（字段保留，不生效）
 ki-client events --scope kb --event '#3'
 
 # 还不知道该挂哪个：列出未收口事件（默认 open，可 closed / all）
