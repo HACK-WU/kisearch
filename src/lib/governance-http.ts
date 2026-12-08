@@ -861,7 +861,10 @@ export async function handleGovernanceRoutes(
 
   /** scope 鉴权：查询串与 body 都可能是来源，先按查询串判，body 场景在下面补判 */
   const assertScope = (scope: string): void => {
-    if (ctx.authScopes && !ctx.authScopes.includes(scope)) {
+    // 会话身份（登录用户）的授权集合是 `['all']`（web-auth.ts），裸 includes 会把
+    // 「视图成员库」等具体库全判成越权 → 远程部署下管理员写操作恒 403。
+    // 统一走 isScopeAuthorized（识别 `all`，null 表示不限）。
+    if (!isScopeAuthorized(ctx.authScopes, scope)) {
       throw new GovernanceError('FORBIDDEN_SCOPE', `无权访问 scope「${scope}」`, { scope });
     }
   };

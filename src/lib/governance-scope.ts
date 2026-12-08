@@ -18,6 +18,7 @@
 import type { KiConfig } from './config.js';
 import { resolveScopeTargets, isViewRequest, isViewError } from './scope-view.js';
 import { isScopeAccessAllowed, missingViewMembers } from './scope-access.js';
+import { isScopeAuthorized } from './mcp-token.js';
 import { GovernanceError } from './governance-errors.js';
 
 /**
@@ -91,7 +92,9 @@ export function resolveGovernanceTargets(
 
   if (!isViewRequest(targets)) {
     const scope = targets.scopes[0] ?? requested;
-    if (opts.authScopes && !opts.authScopes.includes(scope)) {
+    // 此分支已由 resolveScopeTargets 判定为非视图，只需「名字是否被授权」且识别
+    // `all` 通配（登录会话的授权集合就是 `['all']`）；不再重复做视图成员展开。
+    if (!isScopeAuthorized(opts.authScopes, scope)) {
       throw new GovernanceError('FORBIDDEN_SCOPE', `无权访问 scope「${scope}」`, { scope });
     }
     return { requested: scope, view: null, members: [scope], skipped: [], truncated: false };

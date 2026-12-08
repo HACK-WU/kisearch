@@ -304,6 +304,45 @@ describe('⑤ 真实 HTTP 冒烟（body 只读一次）', () => {
     }
   });
 
+  it("登录会话的 ['all'] 通配可读写具体库（回归：裸 includes 曾让远程管理员恒 403）", { timeout: 10_000 }, async () => {
+    const allScope = `gov-http-all-${Date.now()}`;
+    registerTestScope(allScope);
+    created.push(allScope);
+    initScope(allScope);
+    const { base, close } = await startServer(['all']);
+    try {
+      const read = await fetch(`${base}/api/governance/events?scope=${allScope}`);
+      assert.equal(read.status, 200, '读具体库不应被 all 通配误拦');
+
+      const write = await fetch(`${base}/api/governance/trash/settings?scope=${allScope}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepDays: 14, expireAction: 'notify' }),
+      });
+      assert.equal(write.status, 200, '写具体库不应被 all 通配误拦');
+      const payload = await write.json() as { ok: boolean; settings: { keepDays: number } };
+      assert.equal(payload.ok, true);
+      assert.equal(payload.settings.keepDays, 14);
+
+      // 负向守护：修复不能顺带放开受限 Token（同一写端点、不同授权集合）
+      const limited = await startServer(['some-other-scope']);
+      try {
+        const denied = await fetch(`${limited.base}/api/governance/trash/settings?scope=${allScope}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keepDays: 7, expireAction: 'notify' }),
+        });
+        assert.equal(denied.status, 403, '受限 Token 写未授权库必须仍被拒绝');
+        const deniedBody = await denied.json() as { code?: string };
+        assert.equal(deniedBody.code, 'FORBIDDEN_SCOPE');
+      } finally {
+        await limited.close();
+      }
+    } finally {
+      await close();
+    }
+  });
+
   it('POST /lifecycle/presets：kind=event 被拒；scope 取请求体而非 query', { timeout: 10_000 }, async () => {
     const presetScope = `gov-http-preset-${Date.now()}`;
     registerTestScope(presetScope);
