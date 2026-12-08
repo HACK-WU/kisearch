@@ -25,7 +25,7 @@ description: 把越界发现、bug 与新增需求上报为 ki 事件并推进�
 - 任务做完，回看过程中"应该有人跟"的事没做
 - 用户说"这个记一下"、"上报一下"、"别等我提醒"
 - 接手某模块，想知道有哪些未收口事件在跟
-- 不适用：只是写一条结论 / 知识（走 `use_skill("ki-search")` 的 MCP 写入）；多步骤任务的执行台账（走 `plan-track`）；把文档绑到已存在的事件上（`use_skill("ki-client")` 的 `upload --lifecycle event --event '#N'`，或 MCP `ki_event_edit(action="members")` 事后补挂）
+- 不适用：只是写一条结论 / 知识（走 `use_skill("ki-memories")` 的 MCP 写入）；多步骤任务的执行台账（走 `plan-track`）；把文档绑到已存在的事件上（`use_skill("ki-client")` 的 `upload --lifecycle event --event '#N'`，或 MCP `ki_event_edit(action="members")` 事后补挂）
 
 ---
 
@@ -297,7 +297,7 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 | `code-review` / `debug` / `design-craft` / `auto-review` | 它们的收尾出口检测到越界发现时，调 `use_skill("event-report")` 继续；不复制判据 |
 | `ki_event_list` / `ki_event_get` | **list 用来找**（模糊 + 摘要），**get 用来读**（全文 + 按需裁剪）；判断结论 / 未确认点一律用 get |
 | `plan-track` | 台账记"这件事怎么做"；事件记"这件事有没有收口"。互不替代 |
-| `ki-search` | 上报前若不确定是否已有相关事件 / 相关文档，先查 |
+| `ki-memories` | 上报前若不确定是否已有相关事件 / 相关文档，先查 |
 
 ---
 

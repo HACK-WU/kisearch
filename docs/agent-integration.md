@@ -1,10 +1,10 @@
 # Agent 集成：Skill 与记忆规则
 
-kisearch 面向 AI Agent 提供三类资产：**检索 Skill**、**记忆行为 Skill**（`agents-md-init`，记忆规则也由它承载）、**外部配套 Skill**。
+kisearch 面向 AI Agent 提供三类资产：**记忆入口 Skill**（`ki-memories`，检索与写入的唯一入口）、**记忆行为 Skill**（`agents-md-init`，记忆规则也由它承载）、**外部配套 Skill**。
 
 | 资产 | 位置 | 作用 |
 |---|---|---|
-| `ki-search` | [`skills/ki-search/SKILL.md`](../skills/ki-search/SKILL.md) | 代码知识库检索/写入：四步走查询 + 白名单/黑名单 |
+| `ki-memories` | [`skills/ki-memories/SKILL.md`](../skills/ki-memories/SKILL.md) | 记忆唯一入口：`ki_recall` 预取该读哪几篇 → 读正文 → `ki_search` 四步走兜底 + scope 约定 / 落点白名单 / 写入边界（原 `ki-search` skill 已并入） |
 | `task-recall` | [`skills/task-recall/SKILL.md`](../skills/task-recall/SKILL.md) | 开工前预取：任务画像 → `ki_recall` → 按清单读正文；含触发判据与 6 条禁忌 |
 | `agents-md-init` | [`skills/agents-md-init/SKILL.md`](../skills/agents-md-init/SKILL.md) | 记忆行为口径真源：初始化 AGENTS.md 结构 + 主动沉淀（何时写、写哪、怎么查重）+ 代码片段格式 + 会话收尾自查与汇报四要素（+ 写工具返回 url 时的「文档链接」条件要素）+ 近期工作归档 |
 | `ki-search-first` | [HACK-WU/skills](https://github.com/HACK-WU/skills/tree/master/skills/ki-search-first) | 所有任务的记忆前置：先查项目记忆，再进入代码/专家/解决方案路径 |
@@ -97,9 +97,9 @@ ki_ask             → 读完了，要一个综合结论
 curl -fsSL https://raw.githubusercontent.com/HACK-WU/skills/master/scripts/skill-install.sh | \
   bash -s -- --repo HACK-WU/kisearch -t /path/to/your-project
 
-# 只安装指定 skill（如 ki-search）
+# 只安装指定 skill（如 ki-memories）
 curl -fsSL https://raw.githubusercontent.com/HACK-WU/skills/master/scripts/skill-install.sh | \
-  bash -s -- --repo HACK-WU/kisearch -n ki-search -t /path/to/your-project
+  bash -s -- --repo HACK-WU/kisearch -n ki-memories -t /path/to/your-project
 ```
 
 **三个 ki 配套 Skill**：

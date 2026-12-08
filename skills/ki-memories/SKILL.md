@@ -116,12 +116,12 @@ ki_recall(scope: "${scope}-memory", task: "<任务画像>", hints: ["<错误码/
 `ki_recall` 不可用（未配置模型 / 只读 Token / 无候选）时走这条：
 
 ```
-① ki_search(scope: "${scope}-memory", query, limit: 4, threshold: 0.02, tags: "ki-search")
+① ki_search(scope: "${scope}-memory", query, limit: 4, threshold: 0.02)
    ↓ 未命中
 ② ki_group_list(scope: "${scope}-memory", groups: "目标Group", mode: "hot,emerging")
    → ki_get_module_info 索引取原位
    ↓ 仍未命中
-③ ki_search(scope: "${scope}", query, limit: 4, threshold: 0.02, tags: "ki-search")   ← 宏观兜底
+③ ki_search(scope: "${scope}", query, limit: 4, threshold: 0.02)   ← 宏观兜底
    ↓ 仍未命中
 ④ 回问用户：请提供模块名 / 文件路径 / 功能描述
 ```

@@ -16,7 +16,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 - 跨机把一篇文档的正文与全部附件取回本地
 - 把本地文档 / 整个目录传到远端 ki（跨机场景 `ki import --source` 够不着）
 - 把知识地图图集包装到远端库并核对基线
-- **不适用**：单条知识读写 → `use_skill("ki-search")` 的 MCP 工具；文件已在 ki 同机 → `ki import --source`；只是想问问题 → `ki_ask`
+- **不适用**：单条知识读写 → `use_skill("ki-memories")` 的 MCP 工具；文件已在 ki 同机 → `ki import --source`；只是想问问题 → `ki_ask`
 
 **与产品内置 AI 对话的关系**：对话里的 `ki_get_image` **仍然存在**且返回真图片——那是服务端进程内直调，与「客户端命令行取件」是两条独立通道，不要混谈。
 
@@ -146,7 +146,7 @@ ki-client atlas get --remote prod --scope kb-atlas        # 默认落 <项目根
 2. **不要在有多个源时省略 `--remote`**：配置文件里刻意不设隐式默认源（`KI_REMOTE` 可用但属于显式指定）——最常见的误操作是把测试库的东西传进生产
 3. **不要把 token 写进命令行参数**（会进 shell history 与 `ps`）→ 用 `--token-stdin` 或环境变量
 4. **不要提交 `~/.ki-client/config.yaml`**：里面有明文 token（目录 `0700` / 文件 `0600`）
-5. **不要用 `ki-client` 做单条知识读写**：那是 MCP 工具的活，用 `use_skill("ki-search")`
+5. **不要用 `ki-client` 做单条知识读写**：那是 MCP 工具的活，用 `use_skill("ki-memories")`
 6. **不要因为退出码非 0 就整批重传**：先读输出分清「哪些失败、为什么」（`FILE_EXISTS` 与网络错的处理方式完全不同）
 7. **不要假设 multipart 带图能成功**：客户端已自动改走 tar.gz，但手工构造 HTTP 上传时必须自己避开
 

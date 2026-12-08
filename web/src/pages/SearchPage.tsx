@@ -1,7 +1,7 @@
 /**
  * SearchPage.tsx —— 语义搜索（ki-search-form + ki-qr-item 结果）
  *
- * 调 ki_search（include_original: true, tag: ki-search）→ 原文内容 + Group 路径。
+ * 调 ki_search（include_original: true；不传 tags 即不过滤）→ 原文内容 + Group 路径。
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -88,7 +88,7 @@ interface Result {
 interface SearchHistoryEntry {
   query: string;
   mode: 'hybrid' | 'fulltext';
-  /** 空数组表示使用默认 ki-search 标签。 */
+  /** 空数组 = 不传 tags = 不过滤（全部文档）。 */
   selectedTags: string[];
   threshold: number;
   limit: number;
@@ -781,7 +781,7 @@ export function SearchPage(): JSX.Element {
                     className="ki-search-history__query"
                     onClick={() => replaySearch(entry)}
                     disabled={loading}
-                    title={`${entry.query} · ${entry.mode === 'fulltext' ? '仅全文' : '语义 + 全文'}${entry.selectedTags.length > 0 ? ` · ${entry.selectedTags.join(', ')}` : ' · 默认标签'}`}
+                    title={`${entry.query} · ${entry.mode === 'fulltext' ? '仅全文' : '语义 + 全文'}${entry.selectedTags.length > 0 ? ` · ${entry.selectedTags.join(', ')}` : ' · 不限标签'}`}
                     aria-label={`重跑检索：${entry.query}`}
                   >{entry.query}</button>
                   <button

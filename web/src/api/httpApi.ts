@@ -1010,7 +1010,7 @@ export interface TagsResponse {
   degraded?: TagsDegraded;
 }
 
-/** 获取 tag 列表（排除 ki-search/ki-relation/ki-path 内部保留 tag） */
+/** 获取 tag 列表（向量库中实际出现的自定义标签；FIX-4 起已无内建保留 tag） */
 export async function fetchTags(scope?: string): Promise<TagsResponse> {
   const sp = scope ? `?scope=${encodeURIComponent(scope)}` : '';
   return req<TagsResponse>(`/api/tags${sp}`);

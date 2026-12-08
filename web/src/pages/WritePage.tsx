@@ -3,7 +3,7 @@
  *
  * scope 必选（default 兜底，顶栏全局选择）
  * 关系写入：ki_sync_relation（group + relation + module_info + vector）
- *   → 写 relations-cache（Group 树）+ local KB + 可选向量层（ki-relation / ki-search）
+ *   → 写 relations-cache（Group 树）+ local KB + 可选向量层（内容 / 关系 / 路径向量）
  */
 
 import { useEffect, useRef, useState } from 'react';

@@ -6,7 +6,7 @@
  *     记录（用户看不到区别，只能靠 hover tooltip 分辨）——即「混合 + 全文搜同一句话 = 重复」；
  *   - 使用视角：同一 query 的两种模式共享同一检索意图，保留**最近一次执行**的参数即可，
  *     想换模式直接点上方模式按钮，不需要靠历史区分。
- * 标签仍参与身份（但顺序归一）：它显著改变检索范围（精确过滤 vs 默认 ki-search），
+ * 标签仍参与身份（但顺序归一）：它显著改变检索范围（精确过滤 vs 不过滤），
  * 丢标签会让「重跑」变成另一条检索；而后端 tags 是 OR 集合语义，顺序本身无含义。
  *
  * 这些函数是纯函数，便于单测（见 web/test/search-history-dedupe.test.mjs）。
@@ -15,7 +15,7 @@
 /** 参与去重身份的最小字段集（mode / threshold / limit 只是执行参数，不参与） */
 export interface SearchHistoryIdentityShape {
   query: string;
-  /** 空数组表示使用默认 ki-search 标签。 */
+  /** 空数组 = 不传 tags = 不过滤（全部文档）。 */
   selectedTags: string[];
 }
 
