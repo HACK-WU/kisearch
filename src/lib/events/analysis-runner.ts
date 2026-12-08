@@ -40,7 +40,7 @@ import { resolveCodeRoots } from '../code-roots.js';
 import { getChatTool, type ChatToolDescribe } from '../chat/mcp-tool-registry.js';
 import { serializeToolResponse } from '../chat/retrieval/tool-response.js';
 // 取图结果分流（REQ-20261123-008 B5）：与对话链路同一套判据/转换，避免两处口径漂移
-import { isToolImageResult, toImageParts, toToolImageSummary, demoteOlderImages } from '../chat/retrieval/tool-image.js';
+import { streamTurn, packToolResult } from '../agent-turn.js';
 import { CHAT_BUDGET } from '../chat/chat-contract.js';
 import { executeGetImage } from '../asset-image.js';
 import { renderSkillLoadedBlock, USE_SKILL_TOOL_NAME } from '../chat/retrieval/tool-loop.js';
@@ -1982,53 +1982,52 @@ async function executeAnalysisBackground(input: {
 
       try {
         /*
-         * ★ 参数形状必须严格按 `streamChat(messages, opts)`（2026-11-16 修复）：
-         *   原先把整个 options 对象当成**第一个参数**传（`streamFn({ messages, tools, llm })`），
-         *   于是 `opts` 恒为 undefined ⇒ `llm` 恒为 undefined ⇒ streamChat 第一行就抛
-         *   「未配置模型：请在配置文件的 llm 段填写 baseURL / model / apiKey」，
-         *   而前置门禁（用同一个 cfg 调 resolveLlmStatus）明明是通的 —— 表现为
-         *   「LLM 配好了却报未配置模型」，后端 `/api/chat/config` 也显示 enabled:true。
-         *   类型上这里本该被 tsc 拦住，但根目录 `tsc --noEmit` 当时没跑。
+         * ★ 单轮请求的累加交给 `streamTurn`（与 AI 沉淀共用，见 `lib/agent-turn.ts`）：
+         *   超时 / abort 一律向上抛，由本函数的 catch 决定「重试同轮」还是 fatalError。
+         *   历史上这条调用曾经把整个 options 当第一个参数传（`streamFn({messages,tools,llm})`），
+         *   于是 `opts` 恒为 undefined ⇒ 「LLM 配好了却报未配置模型」—— 现在参数形状只在
+         *   `streamTurn` 里拼一次，两个调用方不再各写一遍。
          */
-        for await (const part of streamFn(messages, {
+        const turn = await streamTurn({
+          messages,
           tools: toolDefs,
-          signal: controller.signal,
-          requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-          firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-          idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
           llm: llmOpts,
-        })) {
-          if (part.type === 'content') roundContent += part.text;
-          else if (part.type === 'reasoning') {
-            roundThinking += part.text;
-            /*
-             * 增量落盘（2026-11-18）：此前 thinking 只在该轮工具跑完后随 step 一次性写，
-             * 长思考时过程区长时间一动不动（用户看到的是一轮跳一次）。
-             * 这里按 ~1s 节流写 `liveThinking`，由前端边跑边渲染。
-             *
-             * 失败**不能**影响分析本身（写盘异常会掉进外层 catch 变成 fatalError），
-             * 轮末还会随 step 再写一次完整的。
-             */
+          signal: controller.signal,
+          timeouts: {
+            requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+            firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
+            idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+          },
+          streamFn,
+          /*
+           * 增量落盘（2026-11-18）：此前 thinking 只在该轮工具跑完后随 step 一次性写，
+           * 长思考时过程区长时间一动不动（用户看到的是一轮跳一次）。
+           * 这里按 ~1s 节流写 `liveThinking`，由前端边跑边渲染。
+           *
+           * 失败**不能**影响分析本身（写盘异常会掉进外层 catch 变成 fatalError），
+           * 轮末还会随 step 再写一次完整的。
+           */
+          onThinking: async (_chunk, accumulated) => {
             const liveNow = nowFn();
-            if (liveNow - lastLiveWrite >= LIVE_THINKING_WRITE_MS) {
-              lastLiveWrite = liveNow;
-              try {
-                await updateDraftIfMatch(scope, event.id, runId, (cur) => ({
-                  ...cur,
-                  liveThinking: {
-                    round: round + 1,
-                    text: roundThinking.slice(0, THINKING_MAX_CHARS),
-                    chars: roundThinking.length,
-                  },
-                  updatedAt: liveNow,
-                }));
-              } catch { /* 增量落盘是尽力而为，不阻断分析 */ }
-            }
-          } else if (part.type === 'tool_calls') pendingCalls = part.calls;
-          else if (part.type === 'usage') {
-            tokens += (part.promptTokens ?? 0) + (part.completionTokens ?? 0);
-          }
-        }
+            if (liveNow - lastLiveWrite < LIVE_THINKING_WRITE_MS) return;
+            lastLiveWrite = liveNow;
+            try {
+              await updateDraftIfMatch(scope, event.id, runId, (cur) => ({
+                ...cur,
+                liveThinking: {
+                  round: round + 1,
+                  text: accumulated.slice(0, THINKING_MAX_CHARS),
+                  chars: accumulated.length,
+                },
+                updatedAt: liveNow,
+              }));
+            } catch { /* 增量落盘是尽力而为，不阻断分析 */ }
+          },
+        });
+        roundContent = turn.content;
+        roundThinking = turn.thinking;
+        pendingCalls = turn.calls;
+        tokens += turn.promptTokens + turn.completionTokens;
       } catch (err) {
         if (controller.signal.aborted) {
           // abort 只来自用户点「停止」（总超时已于 2026-11-18 取消）
@@ -2190,27 +2189,19 @@ async function executeAnalysisBackground(input: {
             ? 'kb_write_result'
             : 'kb_doc';
         /*
-         * ★ 图片结果分流（REQ-20261123-008 B5）：必须在 `serializeToolResponse` **之前**把
-         * base64 抽走。否则 `JSON.stringify` 出来的字符串会撞穿 `ANALYSIS_TOOL_RESPONSE_CHARS`
-         * 被截断，截断后的 base64 不可解码 —— 模型拿到坏图，过程区也显示一堆乱码。
+         * ★ 打包交给 `packToolResult`（与 AI 沉淀共用）：图片结果必须**先抽 base64 再序列化**，
+         *   否则 JSON 串会撞穿 `ANALYSIS_TOOL_RESPONSE_CHARS` 被截断 —— 截断后的 base64 不可解码，
+         *   模型拿到坏图、过程区显示乱码（2026-11 真机取证）。图片降级也在 push 前完成，
+         *   保证任何时刻最多一条消息带图。
          */
-        const imageResult = isToolImageResult(resultObj) ? resultObj : null;
-        const serialized = serializeToolResponse(
-          imageResult ? toToolImageSummary(imageResult) : resultObj,
-          ANALYSIS_TOOL_RESPONSE_CHARS,
-        );
-        const wrappedText = `<${tagWrap}>\n${serialized.text}\n</${tagWrap}>`;
-        if (imageResult) {
-          // 与对话链路同口径：先降级更早的图，保证任何时刻最多一条消息带图
-          demoteOlderImages(messages);
-          imagesUsedThisAnalysis += imageResult.images.length;
-        }
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          // 图片以 parts 追加到**同一条** tool 消息（实测上游接受，模型确实读取其中的图）
-          content: imageResult ? toImageParts(imageResult, wrappedText) : wrappedText,
+        const packed = packToolResult({
+          messages,
+          toolCallId: call.id,
+          result: resultObj,
+          tag: tagWrap,
+          maxChars: ANALYSIS_TOOL_RESPONSE_CHARS,
         });
+        if (packed.imageResult) imagesUsedThisAnalysis += packed.images;
         calls.push({
           kind: 'tool',
           name: entry.name,
@@ -2218,9 +2209,9 @@ async function executeAnalysisBackground(input: {
           ms: Math.max(0, nowFn() - t0),
           ...(callErr ? { note: callErr.slice(0, 80) } : {}),
           args: (call.arguments || '').slice(0, 300),
-          // 返回体已在 serializeToolResponse 里按 10k 截过一次；这里再按展示口径截 2000
-          response: serialized.text.slice(0, 2000),
-          responseChars: serialized.text.length,
+          // 返回体已在 packToolResult 里按 10k 截过一次；这里再按展示口径截 2000
+          response: packed.text.slice(0, 2000),
+          responseChars: packed.chars,
         });
       }
 

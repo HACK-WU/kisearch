@@ -185,10 +185,17 @@ export function PromptSection(props: {
   stale: boolean;
   hint: ReactNode;
   onEdit: () => void;
+  /**
+   * 区块标题 / 角标（可选）。
+   * 对话的「基础提示词 · 恒定生效」是默认值；能力级提示词（如沉淀）有自己的语义，
+   * 沿用默认会写成「基础提示词」而与卡片名冲突。
+   */
+  label?: string;
+  badge?: string;
 }): JSX.Element {
-  const { name, content, isDefault, stale, hint, onEdit } = props;
+  const { name, content, isDefault, stale, hint, onEdit, label, badge } = props;
   return (
-    <SectionShell label="基础提示词" badge="恒定生效" hint={hint}>
+    <SectionShell label={label ?? '基础提示词'} badge={badge ?? '恒定生效'} hint={hint}>
       <div className="ki-chat-cfg__list">
         <ItemCard
           group="prompt"
@@ -283,6 +290,39 @@ export function SkillSection(props: {
   );
 }
 
+/** 一行开关（工具行 / 行为开关共用；只读一律 disabled，不靠 CSS 拦截点击） */
+export function SwitchRow(props: {
+  name: string;
+  desc?: string;
+  on: boolean;
+  danger?: boolean;
+  readOnly: boolean;
+  /** `anchor` 供危险确认浮层定位 */
+  onToggle: (anchor: HTMLElement) => void;
+  /** data-tool 锚点（skill 依赖跳转用）；不传则不写 */
+  anchorName?: string;
+}): JSX.Element {
+  const { name, desc, on, danger, readOnly, onToggle, anchorName } = props;
+  return (
+    <div className="ki-chat-cfg__tool" {...(anchorName ? { 'data-tool': anchorName } : {})}>
+      <span className="ki-chat-cfg__tool-main">
+        <span className="ki-chat-cfg__tool-name" title={name}>{name}</span>
+        {desc ? <span className="ki-chat-cfg__tool-desc">{desc}</span> : null}
+      </span>
+      <span className="ki-chat-cfg__tool-sp" />
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={name}
+        disabled={readOnly}
+        className={`ki-chat-cfg__sw${danger ? ' ki-chat-cfg__sw--danger' : ''}`}
+        onClick={(e) => onToggle(e.currentTarget)}
+      />
+    </div>
+  );
+}
+
 /** 一行工具开关的已判定状态 */
 export interface ToolRowView {
   name: string;
@@ -330,23 +370,16 @@ export function ToolsSection(props: {
           {afterGroupHeader ? afterGroupHeader(g.key) : null}
           {g.rows.map((r) => (
             // data-tool：依赖它的 skill 点「去启用」时，靠它 scrollIntoView + 高亮（见 revealTool）
-            <div className="ki-chat-cfg__tool" key={r.name} data-tool={r.name}>
-              <span className="ki-chat-cfg__tool-main">
-                <span className="ki-chat-cfg__tool-name" title={r.name}>{r.name}</span>
-                {r.desc ? <span className="ki-chat-cfg__tool-desc">{r.desc}</span> : null}
-              </span>
-              <span className="ki-chat-cfg__tool-sp" />
-              <button
-                type="button"
-                role="switch"
-                aria-checked={r.on}
-                aria-label={r.name}
-                // ★ 只读账号必须禁用（2026-12-08 修复：对话页此前完全没判 readOnly）
-                disabled={readOnly}
-                className={`ki-chat-cfg__sw${g.danger ? ' ki-chat-cfg__sw--danger' : ''}`}
-                onClick={(e) => onToggle(r.name, !r.on, g, e.currentTarget)}
-              />
-            </div>
+            <SwitchRow
+              key={r.name}
+              name={r.name}
+              {...(r.desc ? { desc: r.desc } : {})}
+              on={r.on}
+              danger={g.danger}
+              readOnly={readOnly}
+              anchorName={r.name}
+              onToggle={(anchor) => onToggle(r.name, !r.on, g, anchor)}
+            />
           ))}
         </div>
       ))}

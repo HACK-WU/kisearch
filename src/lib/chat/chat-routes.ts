@@ -63,6 +63,7 @@ import {
   type LlmStatus,
 } from './llm-client.js';
 import { loadConfig, atomicWriteConfig, resetConfigCache, type KiConfig } from '../config.js';
+import { configLockKey, withConfigLock } from '../config-lock.js';
 import type { Capability } from '../auth/capabilities.js';
 import type { Role } from '../user-store.js';
 import { validateScope, ScopeError, listAllScopes } from '../scope.js';
@@ -915,7 +916,12 @@ export async function handlePromptConfigPut(
   const body = await readJsonBody(req);
   let saved: ReturnType<typeof savePromptConfig>;
   try {
-    saved = savePromptConfig(cfg, body);
+    /*
+     * 与 AI 沉淀的 `scopeLinks` 自动写入共用一把配置锁（REQ-20261208-001）。
+     * 没有它时两边都是「整份读写」：谁后写谁用旧快照覆盖对方 —— 表现为
+     * 「刚保存的提示词被回滚」或「关联库凭空消失」，且只在特定时序复现。
+     */
+    saved = await withConfigLock(configLockKey(cfg._configPath), () => savePromptConfig(cfg, body));
   } catch (err) {
     if (err instanceof PromptConfigError) {
       throw new ChatApiError(

@@ -212,6 +212,14 @@ export function ScopeSelect({ locked = false }: ScopeSelectProps): JSX.Element {
                     onClick={() => pick(item.scope)}
                   >
                     <span>{item.scope}</span>
+                    {item.aiSink && (
+                      <span
+                        className="ki-scope-picker__ai"
+                        title={`AI 沉淀专用库（来源：${item.aiSink.eventScope}），勿手动编辑`}
+                      >
+                        AI 沉淀
+                      </span>
+                    )}
                     {item.readonly === true && <span className="ki-scope-picker__ro">只读</span>}
                     {item.scope === scope && <span className="ki-scope-picker__check">✓</span>}
                   </button>

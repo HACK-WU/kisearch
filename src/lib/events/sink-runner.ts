@@ -1,0 +1,628 @@
+/**
+ * sink-runner.ts —— AI 沉淀的执行器（REQ-20261208-001 · S-01）
+ *
+ * ═══ 与 analysis-runner 的关系 ═══
+ * 骨架**独立**（分析主循环与草稿 CAS/候选校验交织 400+ 行，硬抽会在最热路径加一层间接），
+ * 但协议层共用 `lib/agent-turn.ts` 的两个原语：`streamTurn`（单轮流式）与
+ * `packToolResult`（工具结果打包）。这样不会再出现「一处忘了抽 base64 / 截断口径不一致」。
+ *
+ * ═══ 本文件只做三件事 ═══
+ *   1. 组装上下文（事件 + 分析结论 + 文档名 + 可写库 + 关联块 + 输出协议）；
+ *   2. 跑工具循环（fs 可选、KB 只读、写入受限到 sink 目标库）；
+ *   3. 校验并落盘决策（`decision/reason/summary/wiki/changes`）。
+ * 文档处置（待删除 / 跨事件解绑）不在这里执行 —— S-03 的 `DocDispositionService` 负责。
+ */
+
+import { loadConfig, type KiConfig } from '../config.js';
+import { resolveLlmStatus, streamChat, type ChatTurn, type LlmStatus, type ToolDef } from '../chat/llm-client.js';
+import {
+  defaultPromptConfig,
+  defaultSinkConfig,
+  isSinkToolOn,
+  readPromptConfig,
+  resolveAnalysisTargetDir,
+  type AnalysisConfig,
+  type SinkConfig,
+} from '../chat/prompt-config.js';
+import { streamTurn, packToolResult } from '../agent-turn.js';
+import { GovernanceError } from '../governance-errors.js';
+import { resolveWikiRootDir } from '../wiki-doc-path.js';
+import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
+import { expandViewScopes } from '../scope-view.js';
+import {
+  createFsToolEntries,
+  isSensitiveRelPath,
+  validateTargetRootDir,
+  FS_READ_MAX_FILE_BYTES,
+  type AnalysisCodeRoot,
+  type FsSandboxContext,
+} from './analysis-fs-tools.js';
+import { buildKbReadToolEntries, buildKbWriteToolEntries, buildLightEventContext, readNormalizedAnalysisDoc } from './analysis-runner.js';
+import { buildSinkDeleteToolEntry, guardWritableEntries, type SinkToolContext } from '../chat/sink-tools.js';
+import { collectMembers } from './event-service.js';
+import { readRefs } from './refs-store.js';
+import { readStageLogs } from './stage-log.js';
+import { getType } from './type-service.js';
+import { loadGroupCache } from '../group-cache.js';
+import { findEventIn, readAllEvents } from './store.js';
+import type { SinkChange, SinkDoc, SinkMetrics } from './sink-store.js';
+
+/** 工具循环轮次上限：到顶后移除 tools 强制作答（防止沉淀烧穿预算） */
+const SINK_MAX_TOOL_ROUNDS = 24;
+/** 单轮请求超时（与 analysis 同口径：只限单轮，不限整次） */
+const SINK_REQUEST_TIMEOUT_MS = 300_000;
+/** 工具响应序列化上限（与对话/分析一致） */
+const SINK_TOOL_RESPONSE_CHARS = 10_000;
+
+/** 输出协议（由代码追加，用户改提示词改不坏） */
+const SINK_OUTPUT_TAIL = [
+  '## 输出协议（必须遵守）',
+  '最后只输出一个 JSON 对象，不要 Markdown 围栏、不要解释文字。字段：',
+  '```json',
+  '{',
+  '  "decision": "sink | skip",',
+  '  "confidence": 0.0,',
+  '  "reason": "一句话说明为什么值得/不值得沉淀",',
+  '  "summary": "事件结论摘要（供卡片与 wiki 首段）",',
+  '  "wiki": { "group": "事件沉淀/故障", "name": "登录超时", "written": true },',
+  '  "changes": [{ "scope": "kisearch-wiki", "group": "事件沉淀/故障", "name": "登录超时", "action": "create", "reason": "事件结论" }],',
+  '  "pendingDeletions": [{ "scope": "kisearch", "group": "部署运维", "name": "旧版手册", "reason": "已被新结论取代" }]',
+  '}',
+  '```',
+  'decision=sink 时 `wiki.written` 必须为 true（确实写成功）；decision=skip 时 changes 不得含 create/update。',
+].join('\n');
+
+/** 输出协议解析结果（未校验的原始形状） */
+export interface SinkOutput {
+  decision: 'sink' | 'skip';
+  confidence?: number;
+  reason: string;
+  summary: string;
+  wiki: { group: string; name: string; written: boolean } | null;
+  changes: SinkChange[];
+  pendingDeletions: SinkChange[];
+}
+
+export interface SinkRunnerDeps {
+  loadConfigFn?: () => KiConfig;
+  resolveLlmStatusFn?: (cfg: KiConfig, configPath: string) => LlmStatus;
+  streamChatFn?: typeof streamChat;
+  nowFn?: () => number;
+}
+
+/** sink 目标（由 S-02 的 `resolveSinkTarget` 解析；此处只取执行需要的三项） */
+export interface SinkRunTarget {
+  eventScope: string;
+  writeScope: string;
+  wikiRoot: string;
+}
+
+/** 可写库清单（写进上下文，模型据此决定改哪个库的文档） */
+function listWritableScopes(cfg: KiConfig): Array<{ scope: string; wikiRoot: string }> {
+  const out: Array<{ scope: string; wikiRoot: string }> = [];
+  for (const scope of Object.keys(cfg.scopes)) {
+    try {
+      const root = resolveWikiRootDir(scope);
+      if (root.dir) out.push({ scope, wikiRoot: root.dir });
+    } catch { /* 单个库解析失败不影响其他库 */ }
+  }
+  return out;
+}
+
+/** 分析结论摘要（没有分析产物时返回空串，不阻断沉淀） */
+function renderAnalysisSummary(scope: string, eventId: string): string {
+  try {
+    const doc = readNormalizedAnalysisDoc(scope, eventId);
+    const draft = doc.draft;
+    const parts: string[] = [];
+    if (draft?.conclusion?.trim()) parts.push(`结论：${draft.conclusion.trim()}`);
+    const confirmed = doc.confirmed ?? [];
+    if (confirmed.length > 0) {
+      parts.push('已确认的代码位置：');
+      for (const c of confirmed.slice(0, 10)) {
+        parts.push(`- ${c.file}${c.startLine ? `:${c.startLine}` : ''}${c.summary ? ` —— ${c.summary}` : ''}`);
+      }
+    }
+    if (draft?.unconfirmed?.length) {
+      parts.push(`未确认点 ${draft.unconfirmed.length} 条（不要当成结论）`);
+    }
+    if (parts.length === 0) return '';
+    return `<analysis_conclusion>\n${parts.join('\n')}\n</analysis_conclusion>`;
+  } catch {
+    return '';
+  }
+}
+
+function buildSinkRuntimeEnv(args: {
+  writeScope: string;
+  wikiRoot: string;
+  writable: Array<{ scope: string; wikiRoot: string }>;
+  toolNames: string[];
+  scopeLinksBlock: string;
+}): string {
+  const lines = [
+    '## 运行环境',
+    `- 事件所属库：见 <event> 块；本次沉淀落点：${args.writeScope}`,
+    `- 沉淀 wiki 根目录：${args.wikiRoot}`,
+    `- 可写库（只有这些库允许写入/删除）：${args.writable.map((w) => w.scope).join('、') || '(无)'}`,
+    `- 已启用工具：${args.toolNames.join('、')}`,
+    '- 删除一律进回收站，不是物理删除；被其他事件引用的文档只解绑、不删除。',
+  ];
+  if (args.scopeLinksBlock) lines.push('', args.scopeLinksBlock);
+  return lines.join('\n');
+}
+
+/** 解析模型输出的 JSON（容忍 ```json 围栏与前后说明文字） */
+export function extractSinkJson(text: string): unknown {
+  const trimmed = text.trim();
+  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates = [fence?.[1], trimmed].filter((v): v is string => Boolean(v));
+  for (const raw of candidates) {
+    try {
+      return JSON.parse(raw);
+    } catch { /* 继续尝试下一个 */ }
+  }
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    } catch { /* 落到下面抛错 */ }
+  }
+  throw new GovernanceError('SINK_OUTPUT_INVALID', '模型输出不是合法 JSON', { excerpt: trimmed.slice(0, 400) });
+}
+
+function asString(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/**
+ * 校验输出协议（S-01 §3.5）。
+ *
+ * 两条硬规则**不静默修正**：
+ *   · `decision=sink` 但没写成功 → 产物不成立，直接失败（否则卡片说「已沉淀」而 wiki 是空的）；
+ *   · `decision=skip` 却发生了 create/update → 说明模型自相矛盾，写库不可信。
+ */
+export function validateSinkOutput(raw: unknown): SinkOutput {
+  if (!raw || typeof raw !== 'object') {
+    throw new GovernanceError('SINK_OUTPUT_INVALID', '输出不是对象');
+  }
+  const o = raw as Record<string, unknown>;
+  const decision = asString(o.decision);
+  if (decision !== 'sink' && decision !== 'skip') {
+    throw new GovernanceError('SINK_OUTPUT_INVALID', `decision 只能是 sink / skip，实际：${decision || '(空)'}`);
+  }
+
+  const wikiRaw = o.wiki && typeof o.wiki === 'object' ? o.wiki as Record<string, unknown> : null;
+  const wiki = wikiRaw
+    ? {
+        group: asString(wikiRaw.group),
+        name: asString(wikiRaw.name),
+        written: wikiRaw.written === true,
+      }
+    : null;
+
+  const toChanges = (value: unknown): SinkChange[] => {
+    if (!Array.isArray(value)) return [];
+    const out: SinkChange[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue;
+      const c = item as Record<string, unknown>;
+      const action = asString(c.action);
+      if (!['create', 'update', 'unlink', 'delete'].includes(action)) continue;
+      out.push({
+        scope: asString(c.scope),
+        group: asString(c.group),
+        name: asString(c.name),
+        action: action as SinkChange['action'],
+        reason: asString(c.reason),
+      });
+    }
+    return out;
+  };
+
+  const changes = toChanges(o.changes);
+  const pendingDeletions = toChanges(o.pendingDeletions);
+
+  if (decision === 'sink') {
+    if (!wiki || !wiki.written || !wiki.group || !wiki.name) {
+      throw new GovernanceError(
+        'SINK_WIKI_MISSING',
+        '决定沉淀但没有成功写出 wiki（wiki.written 必须为 true 且带 group / name）',
+      );
+    }
+  }
+  if (decision === 'skip' && changes.some((c) => c.action === 'create' || c.action === 'update')) {
+    throw new GovernanceError('SINK_DECISION_MISMATCH', '决定跳过却产生了创建/更新动作，已中止（不静默写库）');
+  }
+
+  const confidenceRaw = o.confidence;
+  const confidence = typeof confidenceRaw === 'number' && Number.isFinite(confidenceRaw)
+    ? Math.min(1, Math.max(0, confidenceRaw))
+    : undefined;
+
+  return {
+    decision,
+    ...(confidence !== undefined ? { confidence } : {}),
+    reason: asString(o.reason),
+    summary: asString(o.summary),
+    wiki,
+    changes,
+    pendingDeletions,
+  };
+}
+
+export interface RunSinkInput {
+  scope: string;
+  eventId: string;
+  runId: string;
+  target: SinkRunTarget;
+  closedAt: number | null;
+  controller: AbortController;
+  deps?: SinkRunnerDeps;
+  /** 是否允许读源码（默认 true；无可用代码目录时自动降级为 false） */
+  allowFs?: boolean;
+}
+
+export interface RunSinkResult {
+  status: 'ready' | 'skipped' | 'failed' | 'cancelled';
+  decision: 'sink' | 'skip' | null;
+  reason: string | null;
+  summary: string | null;
+  wiki: SinkDoc['wiki'];
+  changes: SinkChange[];
+  pendingDeletions: SinkChange[];
+  metrics: SinkMetrics;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+/** 线程内可见的取消标记（与 analysis 同模式，不额外穿参数） */
+export function runSink(input: RunSinkInput): Promise<RunSinkResult> {
+  return executeSink(input);
+}
+
+async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
+  const deps = input.deps;
+  const nowFn = deps?.nowFn ?? (() => Date.now());
+  const startedAt = nowFn();
+  const cfg = (deps?.loadConfigFn ?? loadConfig)();
+
+  const event = findEventIn(readAllEvents(input.scope), input.eventId);
+  if (!event) {
+    return {
+      status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+      metrics: { ms: 0, toolCalls: 0 },
+      errorCode: 'EVENT_NOT_FOUND', errorMessage: `事件 ${input.eventId} 不存在`,
+    };
+  }
+
+  // ── 前置门禁（LLM / 工具）──
+  const llmStatus = (deps?.resolveLlmStatusFn ?? resolveLlmStatus)(cfg, cfg._configPath ?? '');
+  if (llmStatus.ackRequired) {
+    throw new GovernanceError('SINK_DISCLOSURE_REQUIRED', '尚未确认知识库内容外发给上游模型，请先完成隐私确认');
+  }
+  if (!llmStatus.enabled) {
+    throw new GovernanceError('SINK_LLM_UNAVAILABLE', llmStatus.reason ?? '未配置 LLM 模型，无法执行 AI 沉淀');
+  }
+  if (!llmStatus.supportsTools) {
+    throw new GovernanceError('SINK_TOOLS_UNSUPPORTED', '当前模型未启用工具调用，无法执行 AI 沉淀');
+  }
+
+  const promptCfg = readPromptConfig(cfg).config;
+  const analysisCfg: AnalysisConfig = promptCfg.analysis ?? defaultPromptConfig().analysis!;
+  /** 沉淀配置域（缺省 = 内置默认：五组全开 / 自动开 / 删除需确认） */
+  const sinkCfg: SinkConfig = promptCfg.sink ?? defaultSinkConfig();
+
+  // ── 工具面 ──
+  const members = collectMembers(input.scope, event.id).map((m) => ({ group: m.group, name: m.name }));
+  const refs = readRefs(input.scope, event.id).map((r) => ({ group: r.group, name: r.name }));
+  const logs = readStageLogs(input.scope, event.id);
+  const eventType = getType(input.scope, event.typeId);
+
+  /*
+   * fs 工具**可选**（与 analysis 不同）：事件可能没有代码目录，沉淀仍然可跑。
+   * 只有配置了可用目录才挂 fs_*，否则模型看不到这些工具（而不是调用时逐个报错）。
+   */
+  let fsCtx: FsSandboxContext | null = null;
+  const allowFs = input.allowFs !== false;
+  if (allowFs) {
+    const rawTargetDir = resolveAnalysisTargetDir(analysisCfg.targetDirs, input.scope);
+    if (rawTargetDir) {
+      const check = validateTargetRootDir(rawTargetDir);
+      if (check.ok) {
+        const codeRoots: AnalysisCodeRoot[] = [{ label: input.scope, realRoot: check.realRoot, primary: true }];
+        fsCtx = {
+          rawRoot: check.realRoot,
+          realRoot: check.realRoot,
+          filesRead: new Set<string>(),
+          signal: input.controller.signal,
+          denyPath: isSensitiveRelPath,
+          maxFileBytes: FS_READ_MAX_FILE_BYTES,
+          ...(codeRoots.length > 1 ? { roots: codeRoots } : {}),
+        };
+      }
+    }
+  }
+
+  /*
+   * 只读工具的可查范围（S-02 §3.6）：事件库 + sink 写入库 + 视图成员 + 关联库。
+   * 必须显式放开到 sink 库 —— 否则模型读不到自己刚写的 wiki，也看不到 B5 要改/删的文档，
+   * 「先读证据再动手」会退化成盲写。`authScopes` 只开检索面，写工具仍锁 sink 目标库。
+   */
+  const readScopes = Array.from(new Set([
+    input.scope,
+    input.target.writeScope,
+    ...expandViewScopes(cfg, [input.scope]),
+  ]));
+
+  /**
+   * 本次 run 真正读过正文的文档键（`scope\0group\0relation`）。
+   * 只认 `ki_get_module_info`：`ki_search` 只给摘要，不足以支撑「这篇过时了」的判断。
+   */
+  const readByRun = new Set<string>();
+
+  /*
+   * 删除确认开关：读 `prompt-config.sink.confirmDelete`（默认 true）。
+   * 关闭也只是「不必人工确认」，provenance 护栏仍会把没读过的 / 手写的 / 超 20 篇的转人工。
+   */
+  const sinkCtx: SinkToolContext = {
+    scope: input.scope,
+    eventId: input.eventId,
+    runId: input.runId,
+    confirmDelete: sinkCfg.confirmDelete,
+    allowedScopes: readScopes,
+    readByRun,
+  };
+
+  const allEntries = [
+    ...(fsCtx ? createFsToolEntries(fsCtx) : []),
+    ...buildKbReadToolEntries(input.scope, cfg, undefined, { authScopes: readScopes }),
+    // 写入**只**发生在 sink 目标库：不做「多可写库自由选」，避免模型改错库
+    ...guardWritableEntries(buildKbWriteToolEntries(input.target.writeScope), input.scope),
+    // 删除只经此工具：提议 → 待确认（或护栏全过时直接进回收站）
+    buildSinkDeleteToolEntry(sinkCtx),
+  ];
+  if (allEntries.length === 0) {
+    throw new GovernanceError('SINK_TOOLS_ALL_DISABLED', '沉淀工具全部不可用，请检查配置');
+  }
+  /*
+   * 五组工具开关（S-05）：按组过滤而不是「逐工具开关」——
+   * 未知工具默认关（`isSinkToolOn` 返回 false），避免代码新增工具时绕过配置直接暴露。
+   */
+  const enabledEntries = allEntries.filter((e) => isSinkToolOn(sinkCfg, e.name));
+  if (enabledEntries.length === 0) {
+    throw new GovernanceError(
+      'SINK_TOOLS_ALL_DISABLED',
+      'AI 沉淀的工具分组已全部关闭，请在「AI 设置 → AI 沉淀」至少开启一组',
+    );
+  }
+  const entryMap = new Map(enabledEntries.map((e) => [e.name, e] as const));
+  const toolDefs: ToolDef[] = enabledEntries.map((e) => e.def);
+
+  const scopeLinksBlock = (() => {
+    try {
+      return renderScopeLinksBlock(resolveScopeLinks({
+        config: cfg,
+        effectiveScopes: expandViewScopes(cfg, [input.scope]),
+        authScopes: null,
+      }));
+    } catch {
+      return '';
+    }
+  })();
+
+  const systemParts = [
+    sinkCfg.prompt.content,
+    buildSinkRuntimeEnv({
+      writeScope: input.target.writeScope,
+      wikiRoot: input.target.wikiRoot,
+      writable: listWritableScopes(cfg),
+      toolNames: enabledEntries.map((e) => e.name),
+      scopeLinksBlock,
+    }),
+    SINK_OUTPUT_TAIL,
+  ];
+
+  const userBlocks = [
+    buildLightEventContext({ event, type: eventType, members, refs, logs }),
+    renderAnalysisSummary(input.scope, event.id),
+  ].filter(Boolean);
+
+  const messages: ChatTurn[] = [
+    { role: 'system', content: systemParts.filter(Boolean).join('\n\n') },
+    { role: 'user', content: userBlocks.join('\n\n') },
+  ];
+
+  const llmOpts = {
+    baseURL: cfg.llm?.baseURL ?? '',
+    apiKey: cfg.llm?.apiKey ?? '',
+    model: cfg.llm?.model ?? '',
+    temperature: cfg.llm?.temperature,
+    maxTokens: cfg.llm?.maxTokens,
+    reasoningEffort: analysisCfg.reasoningEffort ?? cfg.llm?.reasoningEffort,
+  };
+
+  let tokens = 0;
+  let toolCalls = 0;
+  let finalText = '';
+  let rounds = 0;
+  const streamFn = deps?.streamChatFn ?? streamChat;
+
+  try {
+    while (true) {
+      if (input.controller.signal.aborted) {
+        return {
+          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+          metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
+        };
+      }
+      if (rounds >= SINK_MAX_TOOL_ROUNDS) {
+        // 到顶：移除工具，要求立刻给结论（与工具循环的收口同义）
+        messages.push({
+          role: 'user',
+          content: '已达到工具调用轮次上限，请立即输出最终 JSON，不要再调用任何工具。',
+        });
+        const last = await streamTurn({
+          messages, tools: [], llm: llmOpts, signal: input.controller.signal,
+          timeouts: { requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
+          streamFn,
+        });
+        tokens += last.promptTokens + last.completionTokens;
+        finalText = last.content;
+        break;
+      }
+
+      const turn = await streamTurn({
+        messages,
+        tools: toolDefs,
+        llm: llmOpts,
+        signal: input.controller.signal,
+        timeouts: {
+          requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS,
+          firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
+          idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+        },
+        streamFn,
+      });
+      tokens += turn.promptTokens + turn.completionTokens;
+
+      if (turn.calls.length === 0) {
+        finalText = turn.content;
+        break;
+      }
+
+      rounds += 1;
+      messages.push({
+        role: 'assistant',
+        content: turn.content,
+        tool_calls: turn.calls.map((c) => ({
+          id: c.id,
+          type: 'function' as const,
+          function: { name: c.name, arguments: c.arguments },
+        })),
+      });
+
+      for (const call of turn.calls) {
+        if (input.controller.signal.aborted) break;
+        toolCalls += 1;
+        const entry = entryMap.get(call.name);
+        if (!entry) {
+          packToolResult({
+            messages,
+            toolCallId: call.id,
+            result: { error: `工具 ${call.name} 不在本次可用工具清单内` },
+            tag: 'sink_tool_error',
+            maxChars: SINK_TOOL_RESPONSE_CHARS,
+          });
+          continue;
+        }
+        let args: Record<string, unknown> = {};
+        try {
+          args = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
+        } catch {
+          packToolResult({
+            messages,
+            toolCallId: call.id,
+            result: { error: '工具参数不是合法 JSON' },
+            tag: 'sink_tool_error',
+            maxChars: SINK_TOOL_RESPONSE_CHARS,
+          });
+          continue;
+        }
+        let result: unknown;
+        try {
+          result = await entry.run(args);
+        } catch (err) {
+          result = { error: (err as Error).message };
+        }
+        // 读过正文才允许「这篇过时了」的删除判断（provenance 护栏的事实来源）
+        if (entry.name === 'ki_get_module_info' && !(result as Record<string, unknown>)?.error) {
+          const readScope = typeof args.scope === 'string' && args.scope.trim() ? args.scope.trim() : input.scope;
+          const group = typeof args.group === 'string' ? args.group.trim() : '';
+          const relation = typeof args.relation === 'string' ? args.relation.trim() : '';
+          if (group && relation) readByRun.add(`${readScope}\u0000${group}\u0000${relation}`);
+        }
+        const tag = entry.name.startsWith('fs_') ? 'source_code' : 'sink_tool_result';
+        packToolResult({
+          messages,
+          toolCallId: call.id,
+          result,
+          tag,
+          maxChars: SINK_TOOL_RESPONSE_CHARS,
+        });
+      }
+      if (input.controller.signal.aborted) {
+        return {
+          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+          metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
+        };
+      }
+    }
+
+    // ── 解析 + 一次格式重试 ──
+    let output: SinkOutput;
+    try {
+      output = validateSinkOutput(extractSinkJson(finalText));
+    } catch (firstErr) {
+      messages.push({ role: 'assistant', content: finalText || '(空)' });
+      messages.push({
+        role: 'user',
+        content: `上面的输出无法通过校验：${(firstErr as Error).message}\n请只输出符合协议的 JSON，不要任何解释。`,
+      });
+      const retry = await streamTurn({
+        messages, tools: [], llm: llmOpts, signal: input.controller.signal,
+        timeouts: { requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
+        streamFn,
+      });
+      tokens += retry.promptTokens + retry.completionTokens;
+      output = validateSinkOutput(extractSinkJson(retry.content));
+    }
+
+    /*
+     * ★ 声称写成功 ≠ 真写了（E2E 实测：mock 直接返回 written=true 而未调用任何工具）。
+     * 只信 `written` 会让卡片显示「已写入永久 wiki」而库/文件里什么都没有 ——
+     * 「可检索」这一核心目标静默落空。这里回查目标库缓存，缺文档即 SINK_WIKI_MISSING。
+     */
+    if (output.decision === 'sink' && output.wiki) {
+      const cache = loadGroupCache(input.target.writeScope, output.wiki.group);
+      const exists = cache?.hot_relations.some((r) => r.text === output.wiki!.name) === true;
+      if (!exists) {
+        return {
+          status: 'failed', decision: null, reason: output.reason || null, summary: output.summary || null,
+          wiki: null, changes: [], pendingDeletions: [],
+          metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+          errorCode: 'SINK_WIKI_MISSING',
+          errorMessage: `模型声称写了 wiki，但目标库「${input.target.writeScope}」里找不到「${output.wiki.group}/${output.wiki.name}」`,
+        };
+      }
+    }
+
+    return {
+      status: output.decision === 'sink' ? 'ready' : 'skipped',
+      decision: output.decision,
+      reason: output.reason || null,
+      summary: output.summary || null,
+      wiki: output.wiki
+        ? { group: output.wiki.group, name: output.wiki.name, path: '', lifecycle: 'wiki' as const }
+        : null,
+      changes: output.changes,
+      pendingDeletions: output.pendingDeletions,
+      metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+    };
+  } catch (err) {
+    if (input.controller.signal.aborted) {
+      return {
+        status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+        metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+      };
+    }
+    const code = err instanceof GovernanceError ? err.code : 'SINK_OUTPUT_INVALID';
+    return {
+      status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+      metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+      errorCode: code,
+      errorMessage: (err as Error).message,
+    };
+  }
+}

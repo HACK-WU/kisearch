@@ -76,4 +76,18 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
         },
       }
     : {}),
+  /**
+   * AI 沉淀域（REQ-20261208-001 · S-05）：漏搬任何一项，用户「改别的配置保存」时
+   * 都会被整体替换语义清空（工具组 / 自动开关 / 删除确认）。
+   */
+  ...(c.sink !== undefined
+    ? {
+        sink: {
+          prompt: { ...c.sink.prompt },
+          tools: { ...c.sink.tools },
+          autoRun: c.sink.autoRun,
+          confirmDelete: c.sink.confirmDelete,
+        },
+      }
+    : {}),
 });

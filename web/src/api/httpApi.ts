@@ -1033,6 +1033,11 @@ export interface DataSourcePendingItem {
   relation: string;
   sourcePath?: string;
   untouched?: boolean;
+  /**
+   * 物理库名（REQ-20261208-001）。数据源待删候选隐含单库，故缺省；
+   * AI 沉淀的待删除候选可能跨库，带上它才能「行内显示来源库 + 勾选键不串」。
+   */
+  scope?: string;
 }
 
 export interface DataSourcePendingDelete {

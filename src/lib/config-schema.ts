@@ -490,6 +490,15 @@ const CONFIG_SCHEMA: ConfigNode = {
         hardTimeoutMs: { type: 'number', validate: recallHardTimeoutRange },
       },
     },
+    // 【新增】wikiSink：AI 沉淀的 wiki 根目录（REQ-20261208-001 · S-02）
+    // 只放 rootDir：sink 库的命名 / 视图 / 关联链接全部由程序推导，不给用户配置面
+    // （可配置的东西越多，"为什么这个库叫这个名字"越难解释）。
+    wikiSink: {
+      type: 'object',
+      fields: {
+        rootDir: { type: 'string' },
+      },
+    },
   },
 };
 

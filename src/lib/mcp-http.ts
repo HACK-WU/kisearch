@@ -1313,6 +1313,33 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
     httpServer.listen(port, host, () => resolve());
   });
 
+  /*
+   * AI 沉淀的「事件关闭自动触发」（REQ-20261208-001 · S-04）。
+   *
+   * 显式安装而不是模块副作用：卸载/单测替换都需要一个明确入口；且这段代码要能失败降级
+   * （沉淀是附加能力，装不上不该让 HTTP 服务起不来）。
+   */
+  try {
+    const [{ installSinkAutoTrigger }, { loadConfig, resetConfigCache }, { readPromptConfig }] = await Promise.all([
+      import('./events/sink-auto.js'),
+      import('./config.js'),
+      import('./chat/prompt-config.js'),
+    ]);
+    // 全局自动开关来自 `prompt-config.sink.autoRun`（缺省开）；失败按默认开处理
+    installSinkAutoTrigger({
+      enabled: () => {
+        try {
+          resetConfigCache();
+          return readPromptConfig(loadConfig()).config.sink?.autoRun !== false;
+        } catch {
+          return true;
+        }
+      },
+    });
+  } catch (err) {
+    process.stderr.write(`警告：AI 沉淀自动触发未安装（检索与页面不受影响）：${(err as Error).message}\n`);
+  }
+
   /**
    * 运行时快照置位（REQ-20261123-003）：**必须在 listen 成功之后**——绑定失败时本进程并不
    * 对外服务，提前置位会留下误导性的残留快照（同进程重试绑定、单测复用端口都会踩到）。

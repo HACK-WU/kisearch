@@ -510,6 +510,8 @@ export interface PromptConfig {
    * 2026-11-25（批 3）：`ranges`（检索范围白名单）已删除 —— 模型按问题自行换库，逐次鉴权。
    */
   find?: FindConfig;
+  /** **AI 沉淀独立配置域**（REQ-20261208-001 · S-05）；旧版 daemon 不下发该字段 */
+  sink?: SinkConfig;
 }
 
 export interface AnalysisTargetConfig {
@@ -616,6 +618,75 @@ export interface FindConfig {
    */
   timeoutMs?: number;
 }
+
+/**
+ * AI 沉淀配置域（REQ-20261208-001 · S-05）。
+ *
+ * 与 `analysis` / `find` 同级；缺省（旧版 daemon 不返回）= 视为「内置默认」：
+ * 五组工具全开、自动沉淀开、删除需确认。
+ */
+export interface SinkConfig {
+  /** 沉淀提示词（输出协议由服务端追加，改提示词不影响协议） */
+  prompt: CapabilityPrompt;
+  /** 工具开关（工具名 → 是否可用，默认全开；与对话/分析/查找同粒度） */
+  tools: Record<string, boolean>;
+  /** 事件关闭后自动沉淀（全局唯一开关） */
+  autoRun: boolean;
+  /** 删除是否需人工确认（关闭也只对护栏全过的候选生效） */
+  confirmDelete: boolean;
+}
+
+export const SINK_TOOL_GROUP_KEYS = ['fs', 'kb-read', 'wiki-write', 'event-edit', 'delete'] as const;
+export type SinkToolGroupKey = (typeof SINK_TOOL_GROUP_KEYS)[number];
+
+/**
+ * 分组文案 + 组内工具名（与服务端 `SINK_TOOL_GROUPS` **手工同源**：
+ * 服务端是最终闸门，这里只用于渲染分组标题与行；两边同时增删工具需同步）。
+ */
+export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; description: string; tools: readonly string[] }> = {
+  fs: {
+    label: '源码只读',
+    description: '读事件相关源码（可选：未配置代码目录时不生效）',
+    tools: ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'],
+  },
+  'kb-read': {
+    label: '知识库检索',
+    description: '检索与读取知识库文档（沉淀的证据来源）',
+    tools: ['ki_search', 'ki_get_module_info', 'ki_group_list', 'ki_tag_list', 'ki_get_image'],
+  },
+  'wiki-write': {
+    label: '写入沉淀 wiki',
+    description: '写/改建沉淀 wiki 与新建分组',
+    tools: ['ki_sync_relation', 'ki_group_create'],
+  },
+  'event-edit': {
+    label: '事件绑定编辑',
+    description: '增删本事件的关联/参考文档（关闭后经旁路）',
+    tools: ['ki_event_edit'],
+  },
+  delete: {
+    label: '提出删除',
+    description: '只提议删除，进待确认列表；不会物理删除',
+    tools: ['ki_sink_delete'],
+  },
+};
+
+/** 各工具的一行说明（与设置页其它能力的「工具行」观感对齐） */
+export const SINK_TOOL_DESCRIPTIONS: Record<string, string> = {
+  fs_read: '读取目标目录下代码片段（≤200 行 / 64 KB）',
+  fs_grep: '按正则关键词检索源码（≤60 条）',
+  fs_find: '按文件名 / 路径模式查找文件（≤80 条）',
+  fs_ls: '列出目录结构（≤200 项）',
+  ki_search: '混合 / 全文检索知识库补充上下文',
+  ki_get_module_info: '按 group 与文档名读取知识库正文',
+  ki_group_list: '查看 Group 树结构与文档清单',
+  ki_tag_list: '查看知识库标签',
+  ki_get_image: '查看文档内图片的实际内容',
+  ki_sync_relation: '写入 / 更新沉淀 wiki（新建默认 lifecycle=wiki）',
+  ki_group_create: '在沉淀库内新建分组',
+  ki_event_edit: '增删本事件的关联 / 参考文档（关闭后经旁路）',
+  ki_sink_delete: '提出删除（进待确认列表；不会物理删除）',
+};
 
 export interface PromptConfigLimits {
   promptMaxChars: number;

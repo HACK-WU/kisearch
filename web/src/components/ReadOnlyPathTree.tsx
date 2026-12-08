@@ -23,6 +23,17 @@ const FOLDER_ICON = (
   </svg>
 );
 
+/**
+ * 勾选键：**带 scope 时**用三段键，避免两个库的同名同组文档互相勾选。
+ *
+ * 缺省（数据源待删）保持旧的两段键 —— 旧调用方的 `selected` 集合与行为逐字节不变。
+ */
+export function pathTreeDocKey(item: { scope?: string; group: string; relation: string }): string {
+  return item.scope
+    ? `${item.scope}\u0000${item.group}\u0000${item.relation}`
+    : `${item.group}\u0000${item.relation}`;
+}
+
 export function ReadOnlyPathTree({
   nodes,
   label,
@@ -30,6 +41,7 @@ export function ReadOnlyPathTree({
   selectable,
   selected,
   onToggleDoc,
+  docHint,
 }: {
   nodes: DataSourcePendingTreeNode[];
   label: string;
@@ -42,9 +54,14 @@ export function ReadOnlyPathTree({
    *   另起一个组件意味着两套样式要各自维护，必然漂移（这正是本次需求要消除的问题）。
    */
   selectable?: boolean;
-  /** 已勾选的 `group\0relation` 键集合 */
+  /** 已勾选的键集合（带 scope 的候选用 {@link pathTreeDocKey}） */
   selected?: Set<string>;
   onToggleDoc?: (item: { group: string; relation: string }) => void;
+  /**
+   * 行内补充说明（AI 沉淀的「逐篇理由」）。返回 undefined 则不渲染。
+   * 只加可选参数：旧调用方（数据源待删 / 任务详情）不传，结构不变。
+   */
+  docHint?: (item: { scope?: string; group: string; relation: string }) => string | undefined;
 }): JSX.Element {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggle = (key: string): void => {
@@ -64,7 +81,7 @@ export function ReadOnlyPathTree({
         if (onOpenDoc && node.item) onOpenDoc({ group: node.item.group, relation: node.item.relation });
       };
 const isChecked = canSelect && node.item
-      ? selected!.has(`${node.item.group}\u0000${node.item.relation}`)
+      ? selected!.has(pathTreeDocKey(node.item))
       : false;
     return (
       <div
@@ -94,6 +111,16 @@ const isChecked = canSelect && node.item
         <span className="ki-tree-arrow" aria-hidden="true" />
         <Icon name="file" className="ki-icon ki-icon--sm" />
         <span className="ki-tree-doc__name">{node.name}</span>
+        {(() => {
+          const hint = docHint && node.item ? docHint(node.item) : undefined;
+          return hint
+            ? <span className="ki-tree-doc__hint" title={hint}>{hint}</span>
+            : null;
+        })()}
+        {/* 跨库候选才有来源库标记；单库场景不显示，避免旧页面多出一列噪声 */}
+        {node.item?.scope ? (
+          <span className="ki-tree-doc__scope" title={`来源库：${node.item.scope}`}>{node.item.scope}</span>
+        ) : null}
       </div>
     );
     }

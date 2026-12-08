@@ -171,6 +171,13 @@ const RULES: Rule[] = [
   pattern('GET', /^\/governance\/events\/[^/]+\/refs\/find-summary$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/refs\/find-summary$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/events\/[^/]+\/refs$/, 'permission', 'knowledge.write'),
+  // AI 沉淀（REQ-20261208-001）：启动/停止/确认删除都是写操作；查询状态是读。
+  // 确认删除的服务端权限口径是 `knowledge.write` 或 `ops.write`；路由层取更严的
+  // `knowledge.write`（`ops.write` 账号在生产都是管理员，未被这条挡住）。
+  pattern('POST', /^\/governance\/events\/[^/]+\/sink$/, 'permission', 'knowledge.write'),
+  pattern('GET', /^\/governance\/events\/[^/]+\/sink$/, 'permission', 'knowledge.read'),
+  pattern('POST', /^\/governance\/events\/[^/]+\/sink\/cancel$/, 'permission', 'knowledge.write'),
+  pattern('POST', /^\/governance\/events\/[^/]+\/sink\/deletions\/confirm$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/analyze$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/analysis\/cancel$/, 'permission', 'knowledge.write'),
   pattern('GET', /^\/governance\/events\/[^/]+\/analysis$/, 'permission', 'knowledge.read'),

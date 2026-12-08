@@ -709,6 +709,14 @@ export function DashboardPage(): JSX.Element {
                               <span className="ki-reg-scope__name">
                                 <span className="ki-scope-name__text">{row.scope}</span>
                                 {row.scope === scope && <span className="ki-badge">当前</span>}
+                                {row.aiSink && (
+                                  <span
+                                    className="ki-badge ki-badge--sink"
+                                    title={`由 AI 自动生成，勿手动编辑；来源事件库 ${row.aiSink.eventScope}`}
+                                  >
+                                    AI 沉淀
+                                  </span>
+                                )}
                                 <span
                                   className={`ki-reg-scope__wiki-inline ki-reg-scope__wiki--${wiki.tone}`}
                                   title={wiki.title}

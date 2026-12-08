@@ -44,6 +44,8 @@ export interface ScopeRow {
   coveredDays: number | null;
   /** Wiki 回写状态（仅第二张「显示注册 scope」表用，主表不渲染） */
   wikiSync: ScopeWikiStatusInfo | null;
+  /** AI 沉淀专用库标记（REQ-20261208-001 · D16）：sink 库才有 */
+  aiSink: { eventScope: string } | null;
 }
 
 export interface BuildRowsOptions {
@@ -75,6 +77,7 @@ function toRow(item: ScopeInfo, days: WindowDays): ScopeRow {
     heat: win ? win.heat : null,
     coveredDays: win ? win.coveredDays : null,
     wikiSync: item.wikiSync ?? null,
+    aiSink: item.aiSink ?? null,
   };
 }
 

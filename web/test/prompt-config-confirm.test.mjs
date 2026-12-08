@@ -57,11 +57,14 @@ describe('对话配置 · 危险开关二次确认（行内浮层、无遮罩）
 
   it('开关把自己当锚点传进来（跨文件的 4 参契约）', () => {
     // ① 卡片侧：把被点的开关本身作为第 4 个实参交出去
+    // 2026-12-08：开关行抽成 `SwitchRow` 后，锚点在行内产生、由 ToolsSection 组装成 4 参；
+    // 契约不变：被点的按钮本身必须是 anchor。
     assert.match(
       sections,
-      /onClick=\{\(e\) => onToggle\(r\.name, !r\.on, g, e\.currentTarget\)\}/,
+      /onToggle=\{\(anchor\) => onToggle\(r\.name, !r\.on, g, anchor\)\}/,
       '工具开关必须把自己的 DOM 节点交给调用方（否则确认卡无处贴边）',
     );
+    assert.match(sections, /onClick=\{\(e\) => onToggle\(e\.currentTarget\)\}/, 'SwitchRow 必须把按钮节点交出去');
     // ② 层侧：两个能力的工具开关都要把它放进 setConfirm
     const anchors = (layer.match(/\n\s+anchor,\n/g) ?? []).length;
     assert.ok(anchors >= 3, `分析侧（关依赖 / 开危险）+ 对话侧（关依赖 / 开危险）都要传 anchor，实际 ${anchors} 处`);

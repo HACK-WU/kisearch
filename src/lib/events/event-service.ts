@@ -539,8 +539,81 @@ export interface TransitionOutcome {
   terminalAction?: 'keep' | 'trash';
 }
 
+/**
+ * 事件「刚收口」的提交后钩子 —— AI 沉淀自动触发的**唯一挂点**（REQ-20261208-001 · S-04）。
+ *
+ * 为什么用注册式钩子而不是直接 `import` 沉淀服务：`sink-service` 依赖事件存储与事件服务，
+ * 反向 import 会形成环；而且沉淀是**可选能力**（未接入 / 关闭开关时不应有任何副作用）。
+ *
+ * 语义边界（三条，改动前先看）：
+ *   1. **提交后**才触发：此时事件已落盘、索引已切换，钩子失败不回滚流转；
+ *   2. **不阻塞**：钩子以 fire-and-forget 方式跑，`transitionEvent` 的返回不等它；
+ *   3. **只在真正收口时触发**：`outcome.closed` 为 true；普通阶段流转不触发。
+ */
+export interface EventClosedPayload {
+  scope: string;
+  event: EventRecord;
+  /** 类型级终态动作（仅展示/审计用；收口已不再按它搬文档） */
+  terminalAction?: 'keep' | 'trash';
+  /** 收口时间（= `event.closedAt`，重开后重新计周期） */
+  at: number;
+}
+
+export type EventClosedHook = (payload: EventClosedPayload) => void | Promise<void>;
+
+/** 重开：取消进行中的沉淀、把产物 `closedAt` 清空（旧产物保留） */
+export type EventReopenedHook = (payload: { scope: string; eventId: string; at: number }) => void | Promise<void>;
+/** 删除：取消运行并清理 `.sink.json`（sink wiki 永久保留，D15） */
+export type EventDeletedHook = (payload: { scope: string; eventId: string; at: number }) => void | Promise<void>;
+
+let eventClosedHook: EventClosedHook | null = null;
+let eventReopenedHook: EventReopenedHook | null = null;
+let eventDeletedHook: EventDeletedHook | null = null;
+
+/** 注册/注销钩子（传 `null` 注销）。单进程只允许一个消费者，重复注册以后者为准。 */
+export function setEventClosedHook(hook: EventClosedHook | null): void {
+  eventClosedHook = hook;
+}
+
+export function setEventReopenedHook(hook: EventReopenedHook | null): void {
+  eventReopenedHook = hook;
+}
+
+export function setEventDeletedHook(hook: EventDeletedHook | null): void {
+  eventDeletedHook = hook;
+}
+
+function notifyHook(
+  hook: ((payload: never) => void | Promise<void>) | null,
+  payload: unknown,
+  label: string,
+): void {
+  if (hook === null) return;
+  void Promise.resolve()
+    .then(() => (hook as (p: unknown) => void | Promise<void>)(payload))
+    .catch((err: unknown) => {
+      console.warn(`[events] ${label} 钩子失败：`, (err as Error)?.message ?? err);
+    });
+}
+
+/** 通知钩子；任何异常只告警，绝不冒泡到流转链路 */
+function notifyEventClosed(scope: string, outcome: TransitionOutcome): void {
+  if (!outcome.closed || eventClosedHook === null) return;
+  const payload: EventClosedPayload = {
+    scope,
+    event: outcome.event,
+    ...(outcome.terminalAction ? { terminalAction: outcome.terminalAction } : {}),
+    at: outcome.event.closedAt ?? Date.now(),
+  };
+  void Promise.resolve()
+    .then(() => eventClosedHook?.(payload))
+    .catch((err: unknown) => {
+      console.warn(`[sink] 事件关闭钩子失败 (${scope}/${outcome.event.id}):`, (err as Error)?.message ?? err);
+    });
+}
+
 export async function transitionEvent(scope: string, input: TransitionInput): Promise<TransitionOutcome> {
-  return withScopeWriteLock(scope, 'event-transition', async () => {
+  const outcome = await withScopeWriteLock(scope, 'event-transition', async () => {
     const event = mustFindEvent(scope, input.event);
     if (isEventClosed(event)) {
       throw new GovernanceError(
@@ -669,6 +742,10 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
       ...(isTerminal ? { terminalAction: type.terminalAction } : {}),
     };
   });
+
+  // 提交后触发（不再持有 scope 写锁）：沉淀入队失败不能影响「事件已收口」这个事实
+  notifyEventClosed(scope, outcome);
+  return outcome;
 }
 
 function visibilityToFlags(mode: Visibility): { mode: Visibility; dense: boolean; fts: boolean } {
@@ -797,7 +874,7 @@ export interface DeleteEventOutcome {
 }
 
 export async function deleteEvent(scope: string, input: DeleteEventInput): Promise<DeleteEventOutcome> {
-  return withScopeWriteLock(scope, 'event-delete', async () => {
+  const outcome = await withScopeWriteLock(scope, 'event-delete', async () => {
     const event = mustFindEvent(scope, input.event);
     const closed = isEventClosed(event);
     const members = collectMembers(scope, event.id);
@@ -1054,6 +1131,10 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
       shortIdReleased: false,
     };
   });
+
+  // 删除后清理沉淀产物（锁外）：sink wiki 保留（D15），只删 `.sink.json` 与在跑任务
+  notifyHook(eventDeletedHook, { scope, eventId: outcome.event.id, at: Date.now() }, 'event-deleted');
+  return outcome;
 }
 
 /**
@@ -1144,6 +1225,8 @@ export async function reopenEvent(scope: string, eventRef: string): Promise<Reop
       note: '重新打开',
       status: 'committed',
     });
+    // 重开后旧沉淀进入「历史」：取消进行中的运行并清 closedAt（产物保留，见 S-01）
+    notifyHook(eventReopenedHook, { scope, eventId: next.id, at: now }, 'event-reopened');
     return {
       event: next,
       membersRestored: 0,

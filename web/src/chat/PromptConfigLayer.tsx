@@ -24,6 +24,7 @@ import {
 } from 'react';
 
 import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill } from '@/api/chatContract';
+import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import {
   EffortSection,
@@ -130,7 +131,9 @@ type ModalState =
   | { kind: 'analysis-skill'; id: string }
   | { kind: 'find' }
   /** AI 查找专属 skill 的正文编辑（二期补齐：一期只做了启停） */
-  | { kind: 'find-skill'; id: string };
+  | { kind: 'find-skill'; id: string }
+  /** AI 沉淀提示词（REQ-20261208-001）：与其它能力级提示词共用同一个编辑弹窗 */
+  | { kind: 'sink' };
 
 /** 条目类型图标已随 `ItemCard` 迁到 `promptConfigSections.tsx`（单一出处） */
 
@@ -188,7 +191,7 @@ function dirPathIssue(raw: string): string | null {
 }
 
 /** 设置页的能力分组（与 `/settings/ai` 左栏一一对应） */
-export type CapabilitySection = 'chat' | 'analysis' | 'find' | 'rules';
+export type CapabilitySection = 'chat' | 'analysis' | 'find' | 'sink' | 'rules';
 
 export interface PromptConfigLayerProps {
   onClose: () => void;
@@ -1456,6 +1459,15 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
         builtin: true,
       };
     }
+    if (modal.kind === 'sink') {
+      return {
+        id: 'sink-prompt',
+        name: '沉淀提示词',
+        description: '',
+        content: draft.sink?.prompt.content ?? data?.defaults.sink?.prompt.content ?? '',
+        builtin: true,
+      };
+    }
     if (modal.kind === 'find-skill') {
       const s = findCfg.skills.find((x) => x.id === modal.id);
       return s ? { id: s.id, name: s.name, description: s.description, content: s.content, builtin: s.builtin } : null;
@@ -2221,6 +2233,16 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
           </>
         )}
 
+        {capability === 'sink' && draft && data && (
+          <SinkConfigPanel
+            config={draft.sink}
+            defaultPromptContent={data.defaults.sink?.prompt.content ?? ''}
+            readOnly={readOnly}
+            onEditPrompt={() => setModal({ kind: 'sink' })}
+            onPatch={(mutate) => commit((d) => (d.sink ? { ...d, sink: mutate(d.sink) } : d))}
+          />
+        )}
+
         {capability === 'find' && draft && data && (
           <>
             {/* 2. 基础提示词 */}
@@ -2439,7 +2461,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               ? data!.limits.analysisPromptMaxChars ?? 4000
               : modal.kind === 'find'
                 ? data!.limits.findPromptMaxChars ?? 4000
-                : modal.kind === 'prompt'
+                : modal.kind === 'prompt' || modal.kind === 'sink'
                   ? data!.limits.promptMaxChars
                   : data!.limits.skillMaxChars
           }
@@ -2469,6 +2491,11 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             if (!modal.kind.includes('analysis')) {
               commit((d) => {
                 if (modal.kind === 'prompt') return { ...d, prompt: { ...d.prompt, content } };
+                if (modal.kind === 'sink') {
+                  // 沉淀提示词独立于对话/分析/查找；缺域时不动（旧 daemon 场景面板也不可写）
+                  if (!d.sink) return d;
+                  return { ...d, sink: { ...d.sink, prompt: { content, at: new Date().toISOString() } } };
+                }
                 if (modal.kind === 'find') {
                   /*
                    * 2026-11-25 修复：此前写的是 `d.findPrompt`（deprecated 镜像字段），

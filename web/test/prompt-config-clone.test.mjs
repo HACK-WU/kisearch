@@ -154,4 +154,35 @@ describe('clonePromptConfig · 白名单字段搬运', () => {
     const draft = clonePromptConfig(src);
     assert.equal('scopeLinks' in draft.analysis, false, '未配置时不该写出空数组（语义不同）');
   });
+
+  /**
+   * 2026-12-08（REQ-20261208-001 · S-05）：AI 沉淀域。
+   *
+   * 第 6 次同类坑 —— 漏搬 = 「改对话提示词一保存」把沉淀的工具组 / 自动开关清空。
+   */
+  it('sink 域必须被搬运，且 prompt / toolGroups 深拷', () => {
+    const src = {
+      ...base(),
+      sink: {
+        prompt: { content: '只写有证据的结论', at: 't' },
+        tools: { fs_read: false, ki_search: true, ki_sink_delete: false },
+        autoRun: false,
+        confirmDelete: false,
+      },
+    };
+    const draft = clonePromptConfig(src);
+    assert.equal(draft.sink.prompt.content, '只写有证据的结论');
+    assert.equal(draft.sink.autoRun, false);
+    assert.equal(draft.sink.tools.ki_sink_delete, false);
+
+    draft.sink.prompt.content = '改动后';
+    draft.sink.tools.ki_search = false;
+    assert.equal(src.sink.prompt.content, '只写有证据的结论', '基线被草稿污染');
+    assert.equal(src.sink.tools.ki_search, true);
+  });
+
+  it('无 sink 时不凭空造出该字段（旧 daemon 不下发）', () => {
+    const draft = clonePromptConfig(base());
+    assert.equal('sink' in draft, false);
+  });
 });

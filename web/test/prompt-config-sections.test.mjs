@@ -227,9 +227,11 @@ describe('③ 工具与权限的呈现', () => {
     // SSR 不派发事件（`renderToStaticMarkup` 没有 hydration 阶段），
     // 所以这里锚**渲染代码里的调用形状**：漏掉第 4 个实参 anchor，确认浮层就无处贴边；
     // 漏掉 g（分组），层里就没法判 danger，危险工具会静默开启。
+    // 2026-12-08：开关行抽成 `SwitchRow` 后，四参数在 ToolsSection 里组装；
+    // 形状变了但契约不变 —— 仍然必须把 (name, next, group, anchor) 四个都给出去。
     assert.match(
       sectionsSrc,
-      /onClick=\{\(e\) => onToggle\(r\.name, !r\.on, g, e\.currentTarget\)\}/,
+      /onToggle=\{\(anchor\) => onToggle\(r\.name, !r\.on, g, anchor\)\}/,
       '工具开关必须把 (name, next, group, anchor) 四个都给出去',
     );
     // 当前值必须在 DOM 上（next 由它取反，而不是靠内部 state）

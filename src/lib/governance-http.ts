@@ -58,13 +58,15 @@ import { toEventListView } from './events/event-view.js';
 import { bindMembers, unbindMember, setMemberVisibility, type BindMembersOutcome, type MemberVisibilityChoice } from './events/members.js';
 import { readLastFind, saveLastFind } from './events/refs-store.js';
 import { listRefs, addRefs, removeRef, searchRefCandidates, searchDocsForAdd, REF_LIMIT } from './events/refs-service.js';
+import { cancelSinkRun, getSinkDoc, recoverSinkScope, startSinkRun } from './events/sink-service.js';
+import { confirmSinkDispositions } from './events/sink-disposition.js';
 import { createSearchAdapter, type RefSearchFn } from './events/refs-search.js';
 import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './events/store.js';
 import { resolveFindTargets } from './events/find-targets.js';
 import { defaultFindConfig, readPromptConfig } from './chat/prompt-config.js';
 import { runDeepFindAsSearchResult } from './events/find-service.js';
 import { loadConfig, getScopeImportConfig, resolveImportExtensions } from './config.js';
-import { ALL_SCOPES } from './mcp-token.js';
+import { ALL_SCOPES, isScopeAuthorized } from './mcp-token.js';
 import { loadEventDetail } from './events/event-detail.js';
 import {
   confirmDraftLocations,
@@ -1410,6 +1412,81 @@ export async function handleGovernanceRoutes(
           canceled,
           analysis: { draft: analysisDoc.draft, confirmed: analysisDoc.confirmed },
         });
+      }
+
+      // ─── AI 沉淀（REQ-20261208-001 · S-01）───
+      // 语义与「AI 分析」对齐：已有在跑/排队 → 200 reused；新建 → 202。
+      if (id && segs[2] === 'sink' && !segs[3]) {
+        if (method === 'POST') {
+          const b = await body();
+          const scope = scopeFromBody(b);
+          const started = await startSinkRun(scope, id, {
+            mode: 'manual',
+            forceOverwrite: b.forceOverwrite === true,
+            actor: 'user',
+          });
+          return sendJson(res, started.reused ? 200 : 202, {
+            ok: true,
+            scope,
+            eventId: started.doc.eventId,
+            reused: started.reused,
+            sink: started.doc,
+          });
+        }
+        if (method === 'GET') {
+          const scope = scopeFromQuery();
+          const event = findEventIn(readAllEvents(scope), id);
+          if (!event) {
+            return sendJson(res, 404, { ok: false, code: 'EVENT_NOT_FOUND', error: `事件 ${id} 不存在` });
+          }
+          // 首次访问顺手做启动恢复：僵尸 running / 残留 queued 在这里被治成 failed
+          recoverSinkScope(scope);
+          return sendJson(res, 200, {
+            ok: true,
+            scope,
+            eventId: event.id,
+            sink: getSinkDoc(scope, event.id),
+          });
+        }
+      }
+
+      /*
+       * 确认删除（S-03）：token 由卡片带回，服务端重算比对；勾选项逐篇重校验。
+       * 权限（knowledge.write / ops.write）在路由权限层（B8）统一判定；
+       * 这里与其它治理写端点同口径，只校验 scope 授权。
+       */
+      if (id && segs[2] === 'sink' && segs[3] === 'deletions' && segs[4] === 'confirm' && method === 'POST' && !segs[5]) {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const selectedRaw = Array.isArray(b.selected) ? b.selected as Array<Record<string, unknown>> : [];
+        const res2 = await confirmSinkDispositions({
+          scope,
+          eventId: id,
+          token: str(b.token) ?? '',
+          selected: selectedRaw.map((item) => ({
+            scope: str(item.scope) ?? scope,
+            group: str(item.group) ?? '',
+            name: str(item.name ?? item.relation) ?? '',
+          })),
+          by: 'user',
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          scope,
+          eventId: id,
+          deleted: res2.report.deleted,
+          failed: res2.report.failed,
+          gone: res2.report.gone,
+          remaining: res2.remaining,
+        });
+      }
+
+      // 手动停止（幂等：没在跑返回 canceled:false，按钮点两次不该报错）
+      if (id && segs[2] === 'sink' && segs[3] === 'cancel' && method === 'POST' && !segs[4]) {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const canceled = await cancelSinkRun(scope, id);
+        return sendJson(res, 200, { ok: true, scope, eventId: id, canceled });
       }
 
       if (id && segs[2] === 'analysis') {

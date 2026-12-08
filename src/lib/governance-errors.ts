@@ -257,6 +257,55 @@ export const GOVERNANCE_CODE_NUMBERS = {
   VIEWS_CORRUPT: 1704,
   /** 视图下事件定位需要 `evt_…`：`#N` 是各库独立计数，跨库有歧义 */
   EVENT_SCOPE_REQUIRED: 1705,
+
+  // ── AI 沉淀（REQ-20261208-001，1630-1649；与事件分析同段：都属「事件域 AI 执行」）──
+  // ⚠️ 不得塞进 1500-1599（契约测试断言该段只放传输层错误）。
+  /** 已有 ready 产物、未显式 `forceOverwrite`：覆盖会整份重写上一版 wiki */
+  SINK_FORCE_CONFIRM_REQUIRED: 1630,
+  /** 建 sink 库要写 config.yaml：无配置文件 / 只读 / 写失败（fail-loud，不静默） */
+  SINK_SCOPE_CONFIG_FAILED: 1631,
+  /** `wikiSync.enabled=true` 但解析不出可写目录：配置坏了，不能当「未配置」处理 */
+  SINK_SCOPE_NOT_WRITABLE: 1632,
+  /** `{原库}-wiki` 已被用户占用且不在 registry：不劫持 */
+  SINK_SCOPE_NAME_CONFLICT: 1633,
+  /** sink 视图名与已有视图/scope 冲突 */
+  SINK_VIEW_CONFLICT: 1634,
+  /** `wikiSink.rootDir` 非法（非绝对路径 / 位于 KB 内 / 不可写） */
+  SINK_WIKI_ROOT_INVALID: 1635,
+  /** 沉淀 wiki 目标名已被其他事件占用：AI 应改名重试 */
+  SINK_TARGET_EXISTS: 1636,
+  /** 沉淀工具全关：至少要有 1 个可用工具 */
+  SINK_TOOLS_ALL_DISABLED: 1637,
+  /** 模型未启用工具调用：沉淀必须能读写知识库 */
+  SINK_TOOLS_UNSUPPORTED: 1638,
+  /** 最终输出 JSON 无法解析（格式重试后仍失败） */
+  SINK_OUTPUT_INVALID: 1639,
+  /** 决定沉淀但 wiki 没写成功（`wiki.written !== true` 或目标不存在） */
+  SINK_WIKI_MISSING: 1640,
+  /** 决定跳过却产生了写操作：不静默写库 */
+  SINK_DECISION_MISMATCH: 1641,
+  /** 僵尸运行（bootId 不同 / 超 120s 仍 running）已标记失败，可重试 */
+  SINK_INTERRUPTED: 1642,
+  /** 删除请求未带勾选，或计划要求确认 */
+  SINK_CONFIRM_REQUIRED: 1643,
+  /** 待删除 token 失配：候选已变化，需刷新 */
+  SINK_TOKEN_STALE: 1644,
+  /** 确认删除时 selected 为空 */
+  SINK_SELECTION_EMPTY: 1645,
+  /** 无 `knowledge.write` / `ops.write`：不能确认删除 */
+  SINK_PERMISSION_DENIED: 1646,
+  /** 数据源文档（`isImported`）只读：更新/删除/解绑一律拒绝 */
+  SINK_DATA_SOURCE_READONLY: 1647,
+  /** 删除执行异常（逐项结果仍返回） */
+  SINK_DELETE_FAILED: 1648,
+  /** `by=ai-sink` 但 runId 不活跃：关闭后的绑定旁路不成立 */
+  SINK_BYPASS_DENIED: 1649,
+  /** 写入时 run 已结束（取消/失败后仍有迟到写入） */
+  SINK_RUN_NOT_ACTIVE: 1650,
+  /** 未配置模型 / 模型不可用 */
+  SINK_LLM_UNAVAILABLE: 1651,
+  /** 尚未确认知识库内容外发 */
+  SINK_DISCLOSURE_REQUIRED: 1652,
 } as const;
 
 export type GovernanceErrorCode = keyof typeof GOVERNANCE_CODE_NUMBERS;
@@ -342,6 +391,31 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   TRASH_WRITE_FAILED: 500,
   /** 视图定义损坏：服务端数据问题，不能按 400「契约错误」处理 */
   VIEWS_CORRUPT: 500,
+  // ── AI 沉淀（REQ-20261208-001）──
+  // 409 用于「状态冲突、重试能变」；500 只给「服务端执行失败 / 产物不成立」。
+  SINK_FORCE_CONFIRM_REQUIRED: 409,
+  SINK_SCOPE_CONFIG_FAILED: 500,
+  SINK_SCOPE_NOT_WRITABLE: 400,
+  SINK_SCOPE_NAME_CONFLICT: 409,
+  SINK_VIEW_CONFLICT: 409,
+  SINK_WIKI_ROOT_INVALID: 400,
+  SINK_TARGET_EXISTS: 409,
+  SINK_TOOLS_ALL_DISABLED: 400,
+  SINK_TOOLS_UNSUPPORTED: 409,
+  SINK_OUTPUT_INVALID: 500,
+  SINK_WIKI_MISSING: 500,
+  SINK_DECISION_MISMATCH: 500,
+  SINK_INTERRUPTED: 409,
+  SINK_CONFIRM_REQUIRED: 400,
+  SINK_TOKEN_STALE: 409,
+  SINK_SELECTION_EMPTY: 400,
+  SINK_PERMISSION_DENIED: 403,
+  SINK_DATA_SOURCE_READONLY: 400,
+  SINK_DELETE_FAILED: 500,
+  SINK_BYPASS_DENIED: 403,
+  SINK_RUN_NOT_ACTIVE: 409,
+  SINK_LLM_UNAVAILABLE: 503,
+  SINK_DISCLOSURE_REQUIRED: 403,
 };
 
 /**

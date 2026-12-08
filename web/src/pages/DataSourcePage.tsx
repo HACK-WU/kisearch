@@ -47,6 +47,7 @@ import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { Notice } from '@/components/Notice';
 import { DetailDrawer, DetailSection, DetailStatus } from '@/components/DetailDrawer';
 import { ReadOnlyPathTree } from '@/components/ReadOnlyPathTree';
+import { GroupCheckbox } from '@/components/GroupCheckbox';
 import { DetailHero, DetailMetrics, DetailParams } from '@/components/DetailParts';
 import { Icon } from '@/components/icons';
 import { DatasourceMappingsEditor } from '@/components/DatasourceMappingsEditor';
@@ -141,29 +142,6 @@ function formatDateTime(ts: number): string {
   const d = new Date(ts);
   const p = (n: number): string => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function GroupCheckbox({ checked, indeterminate, disabled, onChange, label }: {
-  checked: boolean;
-  indeterminate: boolean;
-  disabled?: boolean;
-  onChange: () => void;
-  label: string;
-}): JSX.Element {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate;
-  }, [indeterminate]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      checked={checked}
-      disabled={disabled}
-      onChange={onChange}
-      aria-label={label}
-    />
-  );
 }
 
 export function DataSourcePage(): JSX.Element {

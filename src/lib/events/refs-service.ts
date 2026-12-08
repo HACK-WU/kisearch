@@ -27,6 +27,7 @@ import { getType, listTypes, resolveStageVisibility } from './type-service.js';
 import { collectMembers } from './members.js';
 import { resolveVisibility, resolveVisibilityOfRelation, applyVisibility } from '../visibility-index.js';
 import { GovernanceError } from '../governance-errors.js';
+import { isSinkBypassActive } from './sink-run-registry.js';
 import type { EventRefDoc, Visibility } from './types.js';
 
 const TOP_K_DEFAULT = 12;
@@ -783,7 +784,8 @@ export async function removeRef(
    * 与 `addRefs` 的 `EVENT_CLOSED` 对称。收口后事件是「定格的记录」，删一条引用
    * 会让复盘时看到的证据链与当时不一致；需要调整先「重新打开」。
    */
-  if (isEventClosed(event)) {
+  // AI 沉淀的可写窗口（REQ-20261208-001 · S-04）：双条件旁路，见 `isSinkBypassActive`
+  if (isEventClosed(event) && !isSinkBypassActive(scope, event.id)) {
     throw new GovernanceError(
       'EVENT_CLOSED',
       `事件「#${event.shortId} ${event.title}」已收口，不能再移除参考文档；如需修改请先「重新打开」`,

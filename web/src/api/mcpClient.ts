@@ -31,6 +31,11 @@ export interface ScopeInfo {
   /** Wiki 回写可用性（2026-10-27 新增；旧版 daemon 不返回该字段） */
   wikiSync?: ScopeWikiStatusInfo;
   /**
+   * AI 沉淀专用库标记（REQ-20261208-001 · D16；旧版 daemon 不返回该字段）。
+   * 仅 registry 里登记过的 `{原库}-wiki` 带值 —— 前端据此显示「AI 沉淀」徽标。
+   */
+  aiSink?: { eventScope: string };
+  /**
    * 调用量与冷热（REQ-20261112-001）。
    *
    * - `undefined` / `null` = **统计不可用**（旧版 daemon 未实现 / 统计文件缺失或损坏）

@@ -30,6 +30,7 @@ import { EventRefUploadModal } from '@/components/governance/EventRefUploadModal
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { EventSummaryCard } from '@/components/governance/event-detail/EventSummaryCard';
 import { EventAnalysisCard } from '@/components/governance/event-detail/EventAnalysisCard';
+import { EventSinkCard } from '@/components/governance/event-detail/SinkCard';
 import { EventDocsCard } from '@/components/governance/event-detail/EventDocsCard';
 import type { VisTone } from '@/components/governance/event-detail/types';
 import { getDocContent } from '@/api/httpApi';
@@ -2024,6 +2025,20 @@ export function EventsPage(): JSX.Element {
                     setStartSignal(0);
                     return '已重置 AI 分析：结论与已确认代码位置都已清空';
                   })}
+                />
+
+                {/*
+                  * AI 沉淀（REQ-20261208-001）：结果卡 + 待确认删除。
+                  * 自带取数与轮询（运行中 1.5s），收口后自动触发的结果也在这里展示。
+                  */}
+                <EventSinkCard
+                  key={`sink:${active.id}`}
+                  scope={eventScope}
+                  eventId={active.id}
+                  closed={closed}
+                  canWrite={canWrite}
+                  onNotify={(text, tone) => setMessage({ tone: tone === 'warn' ? 'err' : 'ok', text })}
+                  onDeleted={() => { void loadDetail(active.id); }}
                 />
 
                 {/* 关联文档：未指定时随阶段，指定后不再随阶段变化（行内可改） */}

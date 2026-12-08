@@ -113,8 +113,13 @@ export interface WikiSyncConfig {
   autoBackfill?: boolean;
 }
 
-/** scopes.<scope>.clean：数据清洗配置（REQ-06/07/08） */
-export interface CleanConfig {
+/** AI 沉淀专用（REQ-20261208-001）：sink 库的 wiki 根目录 */
+export interface WikiSinkConfig {
+  /** 绝对路径；缺省 `{dataDir}/../ki-wiki`（见 `resolveWikiSinkRootDir`） */
+  rootDir?: string;
+}
+
+/** scopes.<scope>.clean：数据清洗配置（REQ-06/07/08） */export interface CleanConfig {
   enabled: boolean;                       // 总开关（false 等效 --no-clean，连 hooks 一起关闭）
   rules?: {
     bom?: boolean;
@@ -341,6 +346,11 @@ export interface KiConfig {
   llm?: LlmConfig;                       // 【新增】模型配置段（REQ-20260924-001）；缺失 = 未配置（fail-loud）
   chatDir?: string;                      // 【新增】会话存储根目录（默认 ~/.ki/chat，独立于 kb/）
   recall?: RecallConfig;                 // 【新增】ki_recall 运行期预算（REQ-20261118-003）
+  /**
+   * AI 沉淀的 wiki 根目录（REQ-20261208-001 · S-02）。
+   * 缺省 = `{dataDir}/../ki-wiki`；显式配置必须是绝对路径（相对路径按配置文件目录展开）。
+   */
+  wikiSink?: WikiSinkConfig;
   /** 字段校验告警（废弃字段 / null scope 条目等）：不阻断加载，由 ki doctor 报告 */
   _fieldWarnings?: ConfigIssue[];
   _configPath?: string;                  // 配置文件路径（内部）
@@ -930,6 +940,22 @@ function parseAndExpand(configFile: string): KiConfig {
       }
     : undefined;
 
+  /*
+   * REQ-20261208-001 · S-02：AI 沉淀的 wiki 根目录。
+   * 与 `scopes[x].wikiSync.sourceDir` 一样按「配置文件所在目录」展开相对路径 ——
+   * 但语义不同：这里是**所有** sink 库的父目录，落点再拼一个 `{原库}-wiki`。
+   */
+  const rawWikiSink = (raw.wikiSink && typeof raw.wikiSink === 'object' && !Array.isArray(raw.wikiSink))
+    ? raw.wikiSink as Record<string, unknown>
+    : undefined;
+  const wikiSink: WikiSinkConfig | undefined = rawWikiSink
+    ? {
+        rootDir: typeof rawWikiSink.rootDir === 'string' && rawWikiSink.rootDir.trim()
+          ? expandPath(rawWikiSink.rootDir.trim(), path.dirname(configFile))
+          : undefined,
+      }
+    : undefined;
+
   /**
    * REQ-20261204-001 · S-05：wiki 回写与数据源双向互斥（先有数据源 → 后配 wikiSync）。
    *
@@ -952,7 +978,7 @@ function parseAndExpand(configFile: string): KiConfig {
   }
 
   return {
-    dataDir, backupDir, vectorDir, embedding, scopeMode, scopes, scopeReadonly, atlas, vector, mcp, llm, chatDir, recall,
+    dataDir, backupDir, vectorDir, embedding, scopeMode, scopes, scopeReadonly, atlas, vector, mcp, llm, chatDir, recall, wikiSink,
     _fieldWarnings: fieldWarns,
     _configPath: configFile,
   };
@@ -1002,6 +1028,18 @@ export function getBackupDir(config: KiConfig): string {
  */
 export function getScopeWikiSync(config: KiConfig, scope: string): WikiSyncConfig | null {
   return config.scopes[scope]?.wikiSync ?? null;
+}
+
+/**
+ * AI 沉淀的 wiki 根目录（**唯一解析入口**）。
+ *
+ * 缺省刻意放在 `dataDir` **同级**（`{dataDir}/../ki-wiki`）而不是 `dataDir` 内：
+ * `ki backup` 会打包 `dataDir`，而沉淀 wiki 是「永久 wiki」，体积大且用户应自行 git/外部备份
+ * （设计 R13）。放进 dataDir 会让备份无故膨胀，也让「备份恢复」把 wiki 一起回滚。
+ */
+export function resolveWikiSinkRootDir(config: KiConfig): string {
+  if (config.wikiSink?.rootDir) return path.resolve(config.wikiSink.rootDir);
+  return path.resolve(config.dataDir, '..', 'ki-wiki');
 }
 
 /**
@@ -1283,5 +1321,76 @@ export function atomicWriteConfig(configPath: string, content: string): void {
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* 临时文件残留无害 */ }
     throw err;
+  }
+}
+
+// ─── 配置写回（AI 沉淀用：给 scope 开 wikiSync） ───
+
+export type SetScopeWikiSyncResult =
+  | { ok: true; scope: string; changed: boolean; configPath: string }
+  | { ok: false; error: string; code: 'NO_CONFIG_FILE' | 'WRITE_FAILED' | 'BAD_SCOPE' };
+
+/**
+ * 给 scope 写入 / 覆盖 `wikiSync` 段（AI 沉淀自动建 `{原库}-wiki` 时用）。
+ *
+ * 与 `setScopeReadonlyInConfigFile` 同范式：YAML 走 Document API **保留注释**、
+ * JSON 走解析写回，均经 `atomicWriteConfig`（临时文件 + rename + 沿用 mode）。
+ *
+ * 三条硬约束（缺一条就会在真机上表现为「配置看起来改了，但写回仍失败」）：
+ *   1. **无配置文件 → fail-loud**（`NO_CONFIG_FILE`）：不自动建文件，不静默成功；
+ *   2. 写后必须 `resetConfigCache()` + `bumpConfigMtime()`：前者让本进程立刻看到新值，
+ *      后者防「等长改写落在同一毫秒」时别的进程按 mtime+size 命中旧缓存；
+ *   3. 只写 `enabled` / `sourceDir` / `autoBackfill` 三个键，不把整个 `scopes[scope]`
+ *      覆盖掉（那里还有 import/clean/kbDir 等用户配置）。
+ */
+export function setScopeWikiSyncInConfigFile(scope: string, wikiSync: WikiSyncConfig): SetScopeWikiSyncResult {
+  const name = scope?.trim();
+  if (!name) return { ok: false, code: 'BAD_SCOPE', error: 'scope 不能为空' };
+
+  const config = loadConfig();
+  const configPath = config._configPath;
+  if (!configPath || !fs.existsSync(configPath)) {
+    return {
+      ok: false,
+      code: 'NO_CONFIG_FILE',
+      error: '未找到配置文件，无处记录 wiki 回写配置；请先执行 ki config init',
+    };
+  }
+
+  // 只保留契约内的三个键：调用方多传字段不应被写进用户的 config.yaml
+  const normalized: WikiSyncConfig = {
+    enabled: wikiSync.enabled !== false,
+    ...(wikiSync.sourceDir !== undefined ? { sourceDir: wikiSync.sourceDir } : {}),
+    ...(wikiSync.autoBackfill !== undefined ? { autoBackfill: wikiSync.autoBackfill } : {}),
+  };
+  const before = getScopeWikiSync(config, name);
+  const changed = JSON.stringify(before) !== JSON.stringify(normalized);
+
+  const ext = path.extname(configPath).toLowerCase();
+  try {
+    const text = fs.readFileSync(configPath, 'utf-8');
+
+    if (ext === '.yaml' || ext === '.yml') {
+      const doc = YAML.parseDocument(text);
+      // `setIn` 会自动补齐缺失的中间层级（scopes / scopes[name]），不会覆盖兄弟键
+      doc.setIn(['scopes', name, 'wikiSync'], normalized);
+      atomicWriteConfig(configPath, doc.toString());
+    } else {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const scopes = (parsed.scopes && typeof parsed.scopes === 'object' && !Array.isArray(parsed.scopes))
+        ? parsed.scopes as Record<string, unknown>
+        : (parsed.scopes = {} as Record<string, unknown>);
+      const entry = (scopes[name] && typeof scopes[name] === 'object' && !Array.isArray(scopes[name]))
+        ? scopes[name] as Record<string, unknown>
+        : (scopes[name] = {} as Record<string, unknown>);
+      entry.wikiSync = normalized;
+      atomicWriteConfig(configPath, JSON.stringify(parsed, null, 2) + '\n');
+    }
+
+    resetConfigCache();
+    bumpConfigMtime(configPath);
+    return { ok: true, scope: name, changed, configPath };
+  } catch (err) {
+    return { ok: false, code: 'WRITE_FAILED', error: (err as Error).message };
   }
 }

@@ -14,6 +14,7 @@
 
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { GovernanceError } from '../governance-errors.js';
+import { isSinkBypassActive } from './sink-run-registry.js';
 import {
   loadGroupCache, writeGroupCache, writeGroupCacheBatch,
   readAllGroupCaches, type GroupCacheDoc,
@@ -379,7 +380,12 @@ export async function unbindMember(
      * 删一篇会让「删除事件时的逐篇判定」与用户看到的列表不一致。
      * 需要调整时先「重新打开」。
      */
-    if (isEventClosed(event)) {
+    /*
+     * AI 沉淀的可写窗口（REQ-20261208-001 · S-04）：事件刚收口时沉淀需要解绑/改绑成员，
+     * 而普通用户路径必须继续被拦。旁路条件见 `isSinkBypassActive`（actor + 活跃 runId 双条件），
+     * 它只在该事件某次沉淀的调用栈内成立。
+     */
+    if (isEventClosed(event) && !isSinkBypassActive(scope, event.id)) {
       throw new GovernanceError(
         'EVENT_CLOSED',
         `事件「#${event.shortId} ${event.title}」已收口，不能再移除关联文档；如需修改请先「重新打开」`,

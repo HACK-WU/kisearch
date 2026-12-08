@@ -1611,3 +1611,104 @@ export function removeRef(
   if (sourceScope) params.set('sourceScope', sourceScope);
   return req(`/api/governance/events/${encodeURIComponent(eventId)}/refs?${params.toString()}`, { method: 'DELETE' });
 }
+
+// ─── AI 沉淀（REQ-20261208-001 · S-01/S-03） ───
+
+export type SinkStatus = 'queued' | 'running' | 'ready' | 'skipped' | 'failed' | 'cancelled';
+export type SinkChangeAction = 'create' | 'update' | 'unlink' | 'delete';
+
+export interface SinkChangeDto {
+  scope: string;
+  group: string;
+  name: string;
+  action: SinkChangeAction;
+  reason: string;
+}
+
+/** 待删除项（比 SinkChangeDto 多护栏字段；卡片只用展示需要的部分） */
+export interface SinkDispositionDto extends SinkChangeDto {
+  contentHash?: string;
+  readByRun?: boolean;
+  isHandWrittenWiki?: boolean;
+  /** 数据源托管文档：卡片里不可勾选（后端也会拒） */
+  isImported?: boolean;
+  /** 被其他事件引用：只解绑不删（正常不会出现在候选里，兜底展示） */
+  referencedByOtherEvent?: boolean;
+}
+
+export interface SinkPendingDeleteDto {
+  token: string;
+  computedAt: number;
+  items: SinkDispositionDto[];
+  warnings: string[];
+  confirmRequired: boolean;
+  executed?: boolean;
+  executedAt?: number;
+}
+
+export interface SinkDto {
+  version: 1;
+  eventId: string;
+  scope: string;
+  runId: string;
+  mode: 'manual' | 'auto';
+  status: SinkStatus;
+  closedAt: number | null;
+  startedAt: number;
+  finishedAt?: number;
+  decision: 'sink' | 'skip' | null;
+  confidence?: number;
+  reason: string | null;
+  summary: string | null;
+  targetScope: string;
+  wikiRoot: string;
+  wiki: { group: string; name: string; path: string; lifecycle: 'wiki' } | null;
+  view: string | null;
+  changes: SinkChangeDto[];
+  metrics?: { ms: number; toolCalls: number; tokens?: number };
+  pendingDelete: SinkPendingDeleteDto | null;
+  errorCode?: string;
+  errorMessage?: string;
+  actor: 'user' | 'auto' | 'ai-sink';
+}
+
+export async function getEventSink(scope: string, eventId: string): Promise<SinkDto | null> {
+  const res = await req<{ ok: true; sink: SinkDto | null }>(
+    `/api/governance/events/${encodeURIComponent(eventId)}/sink?scope=${encodeURIComponent(scope)}`,
+    { method: 'GET' },
+  );
+  return res.sink ?? null;
+}
+
+export async function startEventSink(
+  scope: string,
+  eventId: string,
+  opts?: { forceOverwrite?: boolean },
+): Promise<{ reused: boolean; sink: SinkDto }> {
+  return req<{ ok: true; reused: boolean; sink: SinkDto }>(
+    `/api/governance/events/${encodeURIComponent(eventId)}/sink`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ scope, ...(opts?.forceOverwrite ? { forceOverwrite: true } : {}) }),
+    },
+  );
+}
+
+export async function cancelEventSink(scope: string, eventId: string): Promise<boolean> {
+  const res = await req<{ ok: true; canceled: boolean }>(
+    `/api/governance/events/${encodeURIComponent(eventId)}/sink/cancel`,
+    { method: 'POST', body: JSON.stringify({ scope }) },
+  );
+  return res.canceled === true;
+}
+
+export async function confirmSinkDeletions(
+  scope: string,
+  eventId: string,
+  input: { token: string; selected: Array<{ scope: string; group: string; name: string }> },
+): Promise<{ deleted: number; failed: Array<{ key: string; code: string; message: string }>; gone: string[]; remaining: number }> {
+  return req<{ ok: true; deleted: number; failed: Array<{ key: string; code: string; message: string }>; gone: string[]; remaining: number }>(
+    `/api/governance/events/${encodeURIComponent(eventId)}/sink/deletions/confirm`,
+    { method: 'POST', body: JSON.stringify({ scope, token: input.token, selected: input.selected }) },
+  );
+}

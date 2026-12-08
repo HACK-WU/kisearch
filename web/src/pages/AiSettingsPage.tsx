@@ -34,6 +34,7 @@ const CAPABILITIES: ReadonlyArray<{ key: CapabilitySection; label: string; state
   // 2026-11-25（A 方案）：本域同时是 MCP 工具 ki_recall 的配置（同一链路）。
   // 标注放在标题括号里而非副标题：副标题会被省略号截断（216px 卡宽），标题不会。
   { key: 'find', label: 'AI 查找（ki_recall）', state: '范围 · 提示词 · Skill · 工具', icon: 'search' },
+  { key: 'sink', label: 'AI 沉淀', state: '提示词 · 工具分组 · 自动 / 确认', icon: 'spark' },
   { key: 'rules', label: 'AI 规则', state: '全局 · 按库 · 人工 / AI', icon: 'edit' },
 ];
 

@@ -32,6 +32,7 @@ import {
 } from './lib/config.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
 import { readViews, isViewName, getViewMembers } from './lib/scope-view.js';
+import { findSinkRecordBySinkScope } from './lib/sink-registry.js';
 import {
   buildScopeUsageMap,
   makeEmptyScopeUsage,
@@ -143,6 +144,13 @@ export interface ScopeEntry {
    * 因此这里给出**解析后的实际可用目录**，与 `resolveWikiRootDir` 同源。
    */
   wikiSync: ScopeWikiStatus;
+  /**
+   * AI 沉淀专用库标记（REQ-20261208-001 · D16）。
+   *
+   * 只有 registry 里登记过的 sink 库才带该字段。前端据此显示「AI 沉淀」徽标 +
+   * 「勿手动编辑」提示 —— 否则用户会把它当普通库改，AI 下次沉淀会覆盖。
+   */
+  aiSink?: { eventScope: string };
 }
 
 /** 单个 scope 的 wiki 写回可用性（`ki_scope_list` 输出，见 {@link ScopeEntry.wikiSync}） */
@@ -573,6 +581,9 @@ export async function executeScopeListLocal(): Promise<ScopeListResult> {
       console.warn(`⚠️ scope "${s}" 的 wiki 写回目录解析失败，按不可用处理：${(err as Error).message}`);
     }
 
+    // AI 沉淀专用库标记：registry 里能反查到才带（读失败 → 不标记，列表照常返回）
+    const sinkRecord = findSinkRecordBySinkScope(config, s);
+
     return {
       scope: s,
       kb: kbScopes.has(s),
@@ -583,6 +594,7 @@ export async function executeScopeListLocal(): Promise<ScopeListResult> {
       topGroups,
       topGroupsStale,
       wikiSync,
+      ...(sinkRecord ? { aiSink: { eventScope: sinkRecord.eventScope } } : {}),
       // 统计不可用 → null（前端 `—`）；可用但该 scope 无记录 → 全 0（前端「无调用」）
       usage: usageBundle
         ? (usageBundle.byScope.get(s) ?? makeEmptyScopeUsage(usageBundle.meta, now))

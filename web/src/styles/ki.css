@@ -975,8 +975,12 @@ a:hover { text-decoration: underline; }
 .ki-badge--fts { background: color-mix(in srgb, var(--ki-color-warning, #d97706) 10%, transparent); color: var(--ki-color-warning, #b45309); }
 /* 只读 scope 角标（REQ-20261029-001）：保护态用警示色系，**不用红色**（红色语义是错误） */
 .ki-badge--readonly { background: var(--ki-color-warning-soft); color: var(--ki-color-warning); }
+/* AI 沉淀专用库（REQ-20261208-001 · D16）：主色淡底，提示「勿手动编辑」 */
+.ki-badge--sink { background: var(--ki-color-primary-soft); color: var(--ki-color-primary); }
 /* 选择器内的只读后缀：纯文本、弱化色，不新增图标 */
 .ki-scope-picker__ro { font-size: 11px; color: var(--ki-color-warning); margin-left: 6px; }
+/* AI 沉淀专用库标记（REQ-20261208-001 · D16）：与「只读」同位置，但用主色区分语义 */
+.ki-scope-picker__ai { font-size: 11px; color: var(--ki-color-primary); margin-left: 6px; }
 .ki-badge-group { display: flex; gap: 4px; flex-wrap: wrap; }
 
 .ki-num { font-family: var(--ki-font-mono); font-size: var(--ki-font-size-sm); }
@@ -1754,6 +1758,21 @@ a:hover { text-decoration: underline; }
 .ki-tree-doc .ki-icon { color: var(--ki-color-text-subtle); }
 .ki-tree-doc--active .ki-icon { color: var(--ki-color-primary); }
 .ki-tree-doc__name { flex: 1 0 auto; white-space: nowrap; }
+/* 跨库候选的来源库（REQ-20261208-001）：弱化显示，只在带了 scope 时出现 */
+.ki-tree-doc__scope { margin-left: 8px; font-size: 11px; color: var(--ki-color-text-subtle); font-family: var(--ki-font-mono); }
+/* 逐篇理由（AI 沉淀的待删候选）：与文件名同行、可截断，完整文本在 title 里 */
+.ki-tree-doc__hint {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--ki-color-text-subtle);
+}
+/* 待确认删除卡（AI 沉淀）：标题略强，其余复用 .ki-ds-pending 体系 */
+.ki-sink-pending__title { font-weight: 600; }
 
 .ki-browse-reader { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .ki-split__side .ki-card__head { min-height: 52px; padding: 0 12px; gap: 6px; }
@@ -9780,3 +9799,15 @@ select.ki-chat-cfg__ta--select {
   border-radius: 8px; border: 1px solid var(--ki-color-border-strong);
   display: block;
 }
+
+/* ── AI 沉淀卡（REQ-20261208-001 · S-05）── */
+.ki-sink-card { margin-top: var(--ki-space-4); padding: var(--ki-space-4); border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-md); background: var(--ki-color-surface); }
+.ki-sink-card__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ki-sink-card__title { font-weight: 600; }
+.ki-sink-card__actions { margin-left: auto; display: flex; gap: 8px; }
+.ki-sink-card__hint { margin: 8px 0 0; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm); }
+.ki-sink-card__body { margin-top: 8px; }
+.ki-sink-card__wiki { margin: 0; font-size: var(--ki-font-size-sm); }
+.ki-sink-card__summary { margin: 6px 0 0; color: var(--ki-color-text-muted); font-size: var(--ki-font-size-sm); }
+.ki-sink-card__sub { color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); }
+.ki-sink-card__metrics { margin: 8px 0 0; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); }

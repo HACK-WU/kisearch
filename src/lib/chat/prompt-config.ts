@@ -480,6 +480,8 @@ export interface PromptConfig {
    * 老字段 `findPrompt` 存在时承接为 `find.prompt`，优先级低于 `find`。
    */
   find?: FindConfig;
+  /** **AI 沉淀独立配置域**（REQ-20261208-001）；缺失时读取按 `defaultSinkConfig()` 补齐 */
+  sink?: SinkConfig;
 }
 
 export interface AnalysisTargetConfig {
@@ -549,6 +551,100 @@ export interface AnalysisConfig {
    */
   scopeLinks?: ScopeLink[];
 }
+
+/**
+ * **AI 沉淀独立配置域**（REQ-20261208-001 · S-05）。
+ *
+ * 与 `analysis` / `find` 同级、物理独立：沉淀有自己的提示词、工具分组、自动开关与删除确认开关。
+ * 缺省（磁盘没有该域）由 `defaultSinkConfig()` 补齐，**不报 issue** —— 报 issue 会触发
+ * 「任一字段非法 → 整份回退默认」，把对话/分析/查找的配置一起打回内置值。
+ */
+export interface SinkConfig {
+  /** 用户可改的提示词；输出协议由代码追加，改提示词改不坏协议 */
+  prompt: CapabilityPrompt;
+  /**
+   * 工具开关（**工具名 → 是否可用**，默认全开）。
+   *
+   * ★ 2026-12-08 返工：配置粒度与「AI 对话 / AI 分析 / AI 查找」对齐为**单个工具** ——
+   *   分组（`SINK_TOOL_GROUPS`）只用于界面分组标题，不再承载开关状态。
+   *   旧配置的 `toolGroups` 仍然**可读**（按组 false 展开成组内工具 false），
+   *   但保存时只写 `tools`，避免双写漂移。
+   */
+  tools: Record<string, boolean>;
+  /** 事件关闭后自动沉淀（全局唯一开关，默认开） */
+  autoRun: boolean;
+  /** 删除是否要人工确认（默认开；关闭也只对护栏全过的候选生效） */
+  confirmDelete: boolean;
+}
+
+export const SINK_TOOL_GROUP_KEYS = ['fs', 'kb-read', 'wiki-write', 'event-edit', 'delete'] as const;
+export type SinkToolGroupKey = (typeof SINK_TOOL_GROUP_KEYS)[number];
+
+/** 五组工具：`tools` 是该组包含的工具名（与实现里的工具名一一对应） */
+export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; description: string; tools: readonly string[] }> = {
+  fs: {
+    label: '源码只读',
+    description: '读事件相关源码（可选：未配置代码目录时不生效）',
+    tools: ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'],
+  },
+  'kb-read': {
+    label: '知识库检索',
+    description: '检索与读取知识库文档（沉淀的证据来源）',
+    tools: ['ki_search', 'ki_get_module_info', 'ki_group_list', 'ki_tag_list', 'ki_get_image'],
+  },
+  'wiki-write': {
+    label: '写入沉淀 wiki',
+    description: '写/改建沉淀 wiki 与新建分组',
+    tools: ['ki_sync_relation', 'ki_group_create'],
+  },
+  'event-edit': {
+    label: '事件绑定编辑',
+    description: '增删本事件的关联/参考文档（关闭后经旁路）',
+    tools: ['ki_event_edit'],
+  },
+  delete: {
+    label: '提出删除',
+    description: '只提议删除，进待确认列表；不会物理删除',
+    tools: ['ki_sink_delete'],
+  },
+};
+
+/** 各工具的界面说明（与对话/分析的「一行工具」观感对齐；SSOT 在此，前端只读） */
+export const SINK_TOOL_DESCRIPTIONS: Record<string, string> = {
+  fs_read: '读取目标目录下代码片段（≤200 行 / 64 KB）',
+  fs_grep: '按正则关键词检索源码（≤60 条）',
+  fs_find: '按文件名 / 路径模式查找文件（≤80 条）',
+  fs_ls: '列出目录结构（≤200 项）',
+  ki_search: '混合 / 全文检索知识库补充上下文',
+  ki_get_module_info: '按 group 与文档名读取知识库正文',
+  ki_group_list: '查看 Group 树结构与文档清单',
+  ki_tag_list: '查看知识库标签',
+  ki_get_image: '查看文档内图片的实际内容',
+  ki_sync_relation: '写入 / 更新沉淀 wiki（新建默认 lifecycle=wiki）',
+  ki_group_create: '在沉淀库内新建分组',
+  ki_event_edit: '增删本事件的关联 / 参考文档（关闭后经旁路）',
+  ki_sink_delete: '提出删除（进待确认列表；不会物理删除）',
+};
+
+/** 全部沉淀工具的扁平清单（默认全开；分组见 `SINK_TOOL_GROUPS`） */
+export const SINK_ALL_TOOL_NAMES: readonly string[] = SINK_TOOL_GROUP_KEYS.flatMap(
+  (key) => SINK_TOOL_GROUPS[key].tools,
+);
+
+/** 内置沉淀提示词（用户可在设置页覆盖） */
+export const DEFAULT_SINK_PROMPT = [
+  '你是知识库的事件沉淀助手。事件已收口，请判断它的结论是否值得写进**永久 wiki**，并整理相关文档。',
+  '',
+  '判断门槛：值得沉淀 = 有可复用的结论（根因 / 方案 / 决策 / 踩坑），且对未来检索有价值。',
+  '纯配置变更、一次性操作、没有明确结论的事件可以 skip，并在 reason 里说清理由。',
+  '',
+  '写入要求：',
+  '1. 只写 1 篇独立 wiki：首段是事件摘要，随后结论、证据链、关键代码位置、来源文档、时间。',
+  '2. 不粘贴大段代码；引用文档用 group/name。',
+  '3. 证据只能来自本轮读到的内容，不得编造路径、结论或文档名。',
+  '4. hidden（阶段不可检索）≠ 过时；删除或改写必须有内容证据，不能只写「搜不到」。',
+  '5. 被其他事件引用的文档只解绑、不删除；数据源文档只读。',
+].join('\n');
 
 /**
  * **AI 查找独立配置域**（REQ-20261116-005），与 `analysis` 同级、物理独立。
@@ -908,6 +1004,27 @@ export function defaultFindConfig(): FindConfig {
   };
 }
 
+/** AI 沉淀的默认配置：全部工具开启、自动开启、删除确认开启 */
+export function defaultSinkConfig(): SinkConfig {
+  return {
+    prompt: { content: DEFAULT_SINK_PROMPT, at: BUILTIN_AT },
+    tools: Object.fromEntries(SINK_ALL_TOOL_NAMES.map((name) => [name, true])),
+    autoRun: true,
+    confirmDelete: true,
+  };
+}
+
+/**
+ * 某工具名在沉淀配置里是否开启。
+ *
+ * 判据与对话/分析同口径：**缺键 = 开**（默认全开，旧配置缺项不会意外禁用工具）；
+ * 不在沉淀工具清单里的名字一律关（代码新增工具必须先登记分组，不能凭空暴露）。
+ */
+export function isSinkToolOn(config: SinkConfig, toolName: string): boolean {
+  if (!SINK_ALL_TOOL_NAMES.includes(toolName)) return false;
+  return config.tools[toolName] !== false;
+}
+
 export function defaultPromptConfig(): PromptConfig {
   return {
     version: 1,
@@ -921,6 +1038,7 @@ export function defaultPromptConfig(): PromptConfig {
     findPrompt: { content: DEFAULT_FIND_PROMPT, at: BUILTIN_AT },
     analysis: defaultAnalysisConfig(),
     find: defaultFindConfig(),
+    sink: defaultSinkConfig(),
   };
 }
 
@@ -1140,6 +1258,8 @@ export function readPromptConfig(config: KiConfig): ReadPromptConfigResult {
     capabilityPromptSoft: true,
     analysisSoft: true,
     findSoft: true,
+    // AI 沉淀域同样是「新增可选域」：读取时字段坏了只忽略该项，不连累对话/分析/查找
+    sinkSoft: true,
   });
   if (issues.length > 0) {
     return { config: defaultPromptConfig(), issue: `配置字段非法（已回退默认）：${issues.map((i) => i.path).join('、')}` };
@@ -1226,6 +1346,10 @@ export interface NormalizePromptConfigOptions {
    * 用户先前关掉的工具开关悄悄打开（工具默认全开），属静默丢失（S-01 D-01-5）。
    */
   existingFind?: FindConfig;
+  /** `true` = **读取路径**：`sink` 域内字段非法时只忽略该项并写 `softNotes`（同 `analysisSoft`） */
+  sinkSoft?: boolean;
+  /** 磁盘上既有的 `sink` 域（保存路径传入）：字段级增量基底，避免"只提交提示词"把工具组全部复位 */
+  existingSink?: SinkConfig;
 }
 
 const FORBIDDEN_TARGET_ROOTS = new Set(['/', '/proc', '/sys', '/dev']);
@@ -1288,6 +1412,106 @@ export const FIND_DEFAULT_TIMEOUT_MS = 60_000;
  * 2026-11-25：`ranges`（检索范围静态白名单）已删除 —— 老配置里若还带 `ranges` 键，
  * 读取时**静默忽略**（不报 issue，否则会整份回退默认把提示词/工具打回）；保存时不再写出。
  */
+/**
+ * `sink` 域归一化（REQ-20261208-001）。
+ *
+ * 读取路径（`sinkSoft`）里非法字段只回退该项；保存路径严格（进 issues → 400）。
+ * 基底传 `existingSink` 时做字段级增量：只提交 prompt 不会把用户关掉的工具组打开。
+ */
+function normalizeSinkSection(
+  raw: unknown,
+  issues: PromptConfigIssue[],
+  opts?: NormalizePromptConfigOptions,
+): SinkConfig {
+  const out: SinkConfig = opts?.existingSink
+    ? {
+      prompt: { ...opts.existingSink.prompt },
+      tools: { ...opts.existingSink.tools },
+      autoRun: opts.existingSink.autoRun,
+      confirmDelete: opts.existingSink.confirmDelete,
+    }
+    : defaultSinkConfig();
+  const soft = opts?.sinkSoft === true;
+  const failField = (fieldPath: string, message: string): void => {
+    if (soft) {
+      opts?.softNotes?.push(`${fieldPath}：${message}（已忽略该项，其余配置照常读取）`);
+      return;
+    }
+    issues.push({ path: fieldPath, message });
+  };
+
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    failField('sink', '应为对象');
+    return out;
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (obj.prompt !== undefined) {
+    const p = obj.prompt;
+    if (p === null || typeof p !== 'object' || Array.isArray(p)) {
+      failField('sink.prompt', '应为对象 { content }');
+    } else {
+      const content = (p as Record<string, unknown>).content;
+      if (typeof content !== 'string') {
+        failField('sink.prompt.content', '应为字符串');
+      } else if (content.length > PROMPT_MAX_CHARS) {
+        failField('sink.prompt.content', `不得超过 ${PROMPT_MAX_CHARS} 字，实际 ${content.length}`);
+      } else {
+        out.prompt = { content, at: BUILTIN_AT };
+      }
+    }
+  }
+
+  /*
+   * 旧配置兼容（2026-12-08 前的 `toolGroups`）：按组 false 展开成组内工具 false。
+   * 只读兼容、不再写出 —— 新配置只认 `tools`，避免「组开关」与「工具开关」两套语义并存。
+   */
+  if (obj.toolGroups !== undefined) {
+    const g = obj.toolGroups;
+    if (g === null || typeof g !== 'object' || Array.isArray(g)) {
+      failField('sink.toolGroups', '应为对象（旧字段，仅兼容读取）');
+    } else {
+      const rawGroups = g as Record<string, unknown>;
+      for (const key of SINK_TOOL_GROUP_KEYS) {
+        const v = rawGroups[key];
+        if (v !== false) continue;   // 只处理显式关闭；true/缺失都按默认开
+        for (const name of SINK_TOOL_GROUPS[key].tools) out.tools[name] = false;
+      }
+    }
+  }
+
+  if (obj.tools !== undefined) {
+    const t = obj.tools;
+    if (t === null || typeof t !== 'object' || Array.isArray(t)) {
+      failField('sink.tools', '应为对象（工具名 → 布尔）');
+    } else {
+      const raw = t as Record<string, unknown>;
+      for (const name of SINK_ALL_TOOL_NAMES) {
+        const v = raw[name];
+        if (v === undefined) continue;
+        if (typeof v !== 'boolean') {
+          failField(`sink.tools.${name}`, '应为布尔值');
+          continue;
+        }
+        out.tools[name] = v;
+      }
+      // 未知工具名静默忽略：代码删工具后旧配置不该整体报错
+    }
+  }
+
+  for (const key of ['autoRun', 'confirmDelete'] as const) {
+    const v = obj[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'boolean') {
+      failField(`sink.${key}`, '应为布尔值');
+      continue;
+    }
+    out[key] = v;
+  }
+
+  return out;
+}
+
 function normalizeFindSection(
   raw: unknown,
   issues: PromptConfigIssue[],
@@ -2203,6 +2427,11 @@ export function normalizePromptConfig(
     }
   }
 
+  // AI 沉淀域（2026-12-08）：缺省时保留 defaultPromptConfig() 给的默认，不报 issue
+  if (obj.sink !== undefined) {
+    out.sink = normalizeSinkSection(obj.sink, issues, opts);
+  }
+
   return out;
 }
 
@@ -2226,6 +2455,7 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
     existingFindSkillNames: new Set((existing.find?.skills ?? []).map((s) => s.name)),
     existingFindEffort: existing.find?.reasoningEffort,
     ...(existing.find ? { existingFind: existing.find } : {}),
+    ...(existing.sink ? { existingSink: existing.sink } : {}),
     effortOptions: config.llm?.reasoningEfforts,
   });
   if (issues.length > 0) throw new PromptConfigError(issues);
@@ -2252,6 +2482,10 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
       ...existing.analysis,
       ...(rawInput.analysisPrompt !== undefined && next.analysisPrompt ? { prompt: { ...next.analysisPrompt } } : {}),
     };
+  }
+  // 旧前端不认识 sink：未提交该键时沿用磁盘既有域（否则整份替换会把用户开关复位）
+  if (rawInput.sink === undefined && existing.sink) {
+    next.sink = existing.sink;
   }
   if (rawInput.find === undefined && existing.find) {
     // 未提交 find 时沿用既有域；若本次只改了老字段 findPrompt，则把提示词承接到 find.prompt
