@@ -4,8 +4,8 @@
  * 运行：env -u NODE_OPTIONS -u BASH_ENV npx jiti test/events-sr02.test.ts
  *
  * 覆盖：内置类型 / 阶段只追加 / 末位不可停用 / 乐观锁 / shortId 不复用 /
- *       收口 keep 与 trash 两条去向 / 已收口拒绝流转 / 删除前置与 docAction /
- *       重开后成员为 0 / 列表分页与 docsPreview 限额
+ *       收口不再搬文档（2026-12-08 语义变更）/ 已收口拒绝流转 / 删除前置与 docAction /
+ *       重开后成员保持绑定且档位跟随阶段 / 列表分页与 docsPreview 限额
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -24,6 +24,7 @@ import {
 import { readAllEvents } from '../src/lib/events/store.js';
 import { readStageLogs } from '../src/lib/events/stage-log.js';
 import { listTrash } from '../src/lib/trash-store.js';
+import { resolveVisibilityOfRelation } from '../src/lib/visibility-index.js';
 import type { Relation } from '../src/lib/scoring.js';
 
 const scope = `events-test-${Date.now()}`;
@@ -300,7 +301,15 @@ describe('② 事件创建与流转', () => {
 });
 
 describe('③ 收口与终态动作', () => {
-  it('keep：成员文档回 wiki 且清掉 eventId', async () => {
+  /*
+   * ★ 2026-12-08 语义变更（REQ-20261207-001 · 拍板 D2 / Q4）：
+   *   收口**不再搬文档** —— 原实现按类型级 `terminalAction` 整批处理
+   *   （keep → 全部解绑成 wiki；trash → 全部进回收站），新语义是「收口只结算
+   *   现在能不能被搜到」，文档去留推迟到删除事件时按逐篇有效档位判定。
+   *   因此原「keep 回 wiki / trash 进回收站」两条断言已随语义作废，
+   *   改为断言「成员仍在事件上（绑定未被清）」+「档位已按末位阶段切换」。
+   */
+  it('keep 类型收口：成员仍绑定在事件上，不再被解绑成 wiki', async () => {
     const doc = seedDoc('收口保留文档');
     const event = await createEvent(scope, {
       title: '收口 keep', typeId: 'et_1', docs: [{ group: GROUP, name: doc.text }],
@@ -309,15 +318,16 @@ describe('③ 收口与终态动作', () => {
 
     const closed = await transitionEvent(scope, { event: event.id, stage: '已关闭' });
     assert.equal(closed.closed, true);
-    assert.equal(closed.terminalAction, 'keep');
-    assert.equal(closed.affected.docs, 1);
+    assert.equal(closed.terminalAction, 'keep', '字段仍透出（类型配置未变），只是不再执行');
+    assert.equal(closed.affected.docs, 0, '收口不再处理文档');
 
     const rec = loadGroupCache(scope, GROUP)!.hot_relations.find((r) => r.text === doc.text)!;
-    assert.equal(rec.lifecycle, undefined, 'keep 应回 wiki');
-    assert.equal(rec.eventId, undefined, 'keep 应清空绑定');
+    assert.equal(rec.lifecycle, 'event', '成员分类保持 event（不再回 wiki）');
+    assert.equal(rec.eventId, event.id, '绑定保持（不再清空）');
+    assert.equal(collectMembers(scope, event.id).length, 1, '收口后成员仍在事件上');
   });
 
-  it('trash：成员进回收站并从分片移除', async () => {
+  it('trash 类型收口：成员留在库里，不再进回收站', async () => {
     const doc = seedDoc('收口回收文档');
     const event = await createEvent(scope, {
       title: '收口 trash', typeId: 'et_2', docs: [{ group: GROUP, name: doc.text }],
@@ -325,11 +335,21 @@ describe('③ 收口与终态动作', () => {
 
     // 2026-11-26 起「已完成」不再是终态，收口统一走末位「已关闭」
     const closed = await transitionEvent(scope, { event: event.id, stage: '已关闭' });
-    assert.equal(closed.terminalAction, 'trash');
-    assert.equal(closed.affected.docs, 1);
+    assert.equal(closed.terminalAction, 'trash', '字段仍透出，但不再执行');
+    assert.equal(closed.affected.docs, 0, '收口不再处理文档');
 
-    assert.equal(loadGroupCache(scope, GROUP)!.hot_relations.some((r) => r.text === doc.text), false);
-    assert.ok(listTrash(scope).items.some((i) => i.name === doc.text && i.reason === 'event-closed'));
+    assert.equal(
+      loadGroupCache(scope, GROUP)!.hot_relations.some((r) => r.text === doc.text), true,
+      '文档仍在库里（旧语义会把它搬进回收站）',
+    );
+    assert.equal(
+      listTrash(scope).items.some((i) => i.name === doc.text), false,
+      '收口不进回收站',
+    );
+    /* 末位阶段是 full，所以收口后应当可检索 —— 索引不应被摘 */
+    const rec = loadGroupCache(scope, GROUP)!.hot_relations.find((r) => r.text === doc.text)!;
+    assert.equal(rec.lifecycle, 'event', '仍属该事件');
+    assert.equal(rec.eventId, event.id, '绑定保持');
   });
 
   it('已收口事件拒绝再流转', async () => {
@@ -343,7 +363,13 @@ describe('③ 收口与终态动作', () => {
 });
 
 describe('④ 删除与重开', () => {
-  it('未收口不能删；收口后必须指定 docAction', async () => {
+  /*
+   * ★ 2026-12-08 契约变更（REQ-20261207-001 · Q2）：
+   *   `docAction` 由「必填、无默认」改为「可选，缺省 auto」——
+   *   auto 表示按逐篇有效档位自动判定（可检索保留 / 不可检索进回收站）。
+   *   原「不传 docAction 必须报 DOC_ACTION_REQUIRED」的断言已随语义作废。
+   */
+  it('未收口不能删；收口后 docAction 缺省按 auto 逐篇判定', async () => {
     const event = await createEvent(scope, { title: '删除前置', typeId: 'et_1' });
     await assert.rejects(
       () => deleteEvent(scope, { event: event.id, docAction: 'wiki' }),
@@ -351,10 +377,11 @@ describe('④ 删除与重开', () => {
     );
 
     await transitionEvent(scope, { event: event.id, stage: '已关闭' });
-    await assert.rejects(
-      () => deleteEvent(scope, { event: event.id }),
-      (err: { code?: string }) => err.code === 'DOC_ACTION_REQUIRED',
-    );
+    /* 缺省 = auto，不再要求显式指定去向 */
+    const outcome = await deleteEvent(scope, { event: event.id });
+    assert.equal(outcome.docAction, 'auto');
+    assert.equal(outcome.affected.failed, 0);
+    assert.equal(outcome.event.id, event.id);
   });
 
   it('删除后事件文件与日志都消失', async () => {
@@ -366,7 +393,12 @@ describe('④ 删除与重开', () => {
     assert.equal(readStageLogs(scope, event.id).length, 0);
   });
 
-  it('重开：回到首阶段、closedAt 清空、membersRestored=0', async () => {
+  /*
+   * ★ 2026-12-08 语义变更（REQ-20261207-001）：收口不再解绑，重开后成员仍在事件上。
+   *   重开把阶段从末位（full）拨回首阶段（hidden），因此必须同步切换索引档位 ——
+   *   否则「界面说不可检索、ki_search 照样召回」。原断言「重开后成员为 0」已作废。
+   */
+  it('重开：回到首阶段、closedAt 清空、成员保持绑定且档位跟随阶段回拨', async () => {
     const doc = seedDoc('重开文档');
     const event = await createEvent(scope, { title: '重开', typeId: 'et_1', docs: [{ group: GROUP, name: doc.text }] });
     await transitionEvent(scope, { event: event.id, stage: '已关闭' });
@@ -375,8 +407,17 @@ describe('④ 删除与重开', () => {
     assert.equal(reopened.event.stageKey, 'st_1');
     assert.equal(reopened.event.closedAt, null);
     assert.equal(reopened.membersRestored, 0);
-    assert.match(reopened.hint, /重新绑定/);
-    assert.equal(collectMembers(scope, event.id).length, 0, '收口时已清绑定，重开不自动恢复');
+    /* hint 不再承诺"需重新绑定"——绑定并未丢失 */
+    assert.doesNotMatch(reopened.hint, /重新绑定/);
+    assert.equal(collectMembers(scope, event.id).length, 1, '收口不再解绑，成员保持绑定');
+
+    /* 首阶段（st_1）是 hidden：重开后有效档位必须是 hidden（不能停在收口时的 full） */
+    const resolved = resolveVisibilityOfRelation(
+      scope,
+      loadGroupCache(scope, GROUP)!.hot_relations.find((r) => r.text === doc.text)!,
+    );
+    assert.equal(resolved.mode, 'hidden', '重开后档位必须跟随首阶段，否则索引与声明不一致');
+    assert.equal(resolved.source, 'event-stage');
   });
 });
 

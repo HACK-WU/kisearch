@@ -2123,9 +2123,13 @@ async function handleDirectImportUnlocked(
      * Phase 4 已经把内容重新写进 dense/FTS，于是「排查中（hidden）」的文档被一次普通
      * 覆盖悄悄索引回来，阶段语义被静默推翻。这正是 `sync-relation` 里那条
      * 「hidden 文档不能被任何写入路径重新索引回去」的镜像，两处判据必须同构。
-     * 先判 `lifecycle`，非 event 文档不读事件表（纯 wiki 导入零额外读盘）。
+     *
+     * ★ 2026-12-08 放宽（REQ-20261207-001）：上传的**参考文档**不是事件成员
+     *   （`lifecycle` 仍是 wiki），靠 `visibilityOverride` 表达「不可检索」。
+     *   只判 `'event'` 会让这类文档在导入后带着刚写好的 dense 索引直接可被召回 ——
+     *   与需求完全相反且没有任何报错。因此门改为「事件文档 **或** 带可见性指定」。
      */
-    if (rel.lifecycle !== 'event') continue;
+    if (rel.lifecycle !== 'event' && rel.visibilityOverride === undefined) continue;
     const visibility = resolveVisibilityOfRelation(scope, rel);
     if (visibility.mode !== 'hidden') continue;
     try {

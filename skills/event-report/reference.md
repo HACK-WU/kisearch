@@ -6,12 +6,14 @@
 
 ## 1. 内置事件类型与阶段链
 
-| id | 名称 | 阶段链 | 可见性递进 | 收口动作 |
+| id | 名称 | 阶段链 | 可见性递进 | `terminalAction`（历史字段，不执行） |
 |---|---|---|---|---|
-| `et_1` | bug 排查 | 排查中 → 已定位 → 修复中 → 已关闭 | hidden → fts-only → fts-only → full | `keep`（回长期保留并解绑） |
-| `et_2` | 性能优化 | 分析中 → 优化中 → 已验证 → 已完成 → 已关闭 | 按类型配置，用 `ki_event_type_list` 查 | **`trash`（关联文档进回收站）** |
+| `et_1` | bug 排查 | 排查中 → 已定位 → 修复中 → 已关闭 | hidden → fts-only → fts-only → full | `keep` |
+| `et_2` | 性能优化 | 分析中 → 优化中 → 已验证 → 已完成 → 已关闭 | 按类型配置，用 `ki_event_type_list` 查 | `trash` |
 | `et_3` | 需求实现 | 实施中 → 联调中 → 已上线 → 已关闭 | 按类型配置，用 `ki_event_type_list` 查 | `keep` |
 | `et_4` | 技术债 | 待处理 → 已排期 → 偿还中 → 已收敛 → 已关闭 | 按类型配置，用 `ki_event_type_list` 查 | `keep` |
+
+> **`terminalAction` 已不参与任何行为**（2026-12-08 起）：推到末位「已关闭」只改检索档位，文档仍留在事件上；去留推迟到**删除事件**时按逐篇可见性判定（可检索 → 保留；不可检索 → 进回收站）。
 
 **四条读法**：
 
@@ -28,17 +30,17 @@
 
 | 工具 | 必填 | 可选 / 限制 | 关键副作用 |
 |---|---|---|---|
-| `ki_event_type_list` | — | — | 只读，返回阶段链 + 收口动作 |
+| `ki_event_type_list` | — | — | 只读，返回阶段链 + 每阶段可见性（`terminalAction` 仍回显但不执行） |
 | `ki_event_list` | — | `status`(open/closed/all) / `type` / `q` / `limit`≤100 / `offset` / `docs_preview_limit`≤10 / `locations_preview_limit`≤10 | 只读 |
 | `ki_event_get` | `event` | `members_limit` / `refs_limit` / `logs_limit` / `locations_limit` / `location_snippet_limit`（均 0 = 不返回该块） | 只读；**list 用来找，get 用来读**。返回描述全文、结论全文、未确认点、已确认位置、文档三元组（scope+group+name，可直接 `ki_get_module_info` 取正文）；过程与候选正文不返回 |
 | `ki_event_create` | `title` / `type` | `description`≤4000 / `expectedEffect`≤4000 / `stage` / `docs`≤50 / `refs`≤50 | 写事件 + 阶段日志（`by: 'ai'`）；`expectedEffect` = 「修好之后应当看到什么」，想不出就留空不编造 |
 | `ki_event_edit(action=analysis)` | `event` / `action` / `candidates` | `conclusion` / `chain[]`≤5 / `unconfirmed[]`≤20 / `dataFlow`（多行树，≤40 行 / ≤3000 字）/ `targetDir` / `overwrite` / `skipInvalidCandidates` / `expectedRunId` | 覆盖 AI 结论须 `overwrite=true`（不可恢复）；**不传 `dataFlow` = 该结论没有链路**（覆盖时随之清空）；超限整批拒绝不截断；候选逐条验真，`skipInvalidCandidates` 才剔除失败项 |
 | `ki_event_edit(action=description)` | `event` / `description` | — | 改描述正文；与 `expectedEffect` **一次只能改一个**（同传被判调用方式错误） |
 | `ki_event_edit(action=expectedEffect)` | `event` / `expectedEffect` | — | 补写 / 改「预期效果」；空串 = 清除该字段；同样与 `description` 互斥 |
-| `ki_event_edit(action=stage)` | `event` / `stage` | `note` | 唯一的状态写工具；到终态按 `terminalAction` 处理成员文档 |
+| `ki_event_edit(action=stage)` | `event` / `stage` | `note` | 唯一的状态写工具；到末位只改检索档位，**不搬文档**（去留在删除事件时判定） |
 | `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | **add 会把文档分类改为 `event`，可见性随阶段走**；只用于产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除） |
 | `ki_event_edit(action=references)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | 只建引用；与关联文档冲突的项会被拒 |
-| `ki_event_delete` | `event` / `doc_action` | `doc_action`: `wiki` \| `trash`；`force` + `confirm_title`（仅**无关联文档**的事件） | **事件须已收口**；清理测试空事件可 `force` + 标题逐字一致；有成员文档时拒绝（先解绑或先收口） |
+| `ki_event_delete` | `event` | `doc_action`（可选，缺省 `auto`：按每篇可见性自动判定；`wiki` / `trash` 整批覆盖） | **事件须已关闭**；未收口一律拒绝（先走到末位「已关闭」）；已有参考文档只解除引用、正文保留 |
 
 - `event` 两种写法都行：事件 id（`evt_…`）或 `#shortId`（如 `#37`）。
 - `stage` 两种写法都行：阶段 key（`st_3`）或阶段名（`已定位`）；**名称重名时不猜**，报错请改传 key。
@@ -60,9 +62,6 @@
 | `EVENT_EXPECTED_EFFECT_TOO_LONG` | 预期效果 > 4000 字（编号 1628，与描述分开计） | 压缩成"修好后看到什么"的一两句，不搬现象与证据 |
 | `EVENT_MEMBER_LIMIT_EXCEEDED` | docs > 50 | 拆成多次或减少关联 |
 | `REF_LIMIT_EXCEEDED` | refs > 50 | 同上 |
-| `EVENT_FORCE_CONFIRM_REQUIRED` | 传了 `force` 但没带 `confirm_title` | 按报错回显的标题原样传 |
-| `EVENT_FORCE_CONFIRM_MISMATCH` | `confirm_title` 与标题不一致（一条都没删） | 用报错里的真实标题重试 |
-| `EVENT_FORCE_NOT_EMPTY` | 事件还有关联文档，`force` 不适用 | 先 `ki_event_edit(action=members) + docAction=remove` 解绑，或走正常收口 |
 | 403 权限 | 无 `knowledge.write` | 明确告知，不绕过 |
 | 工具不存在 | 只读会话（写工具不注册） | 列"应上报项"，不重试 |
 
@@ -92,7 +91,7 @@
 ```
 ① ki_event_list(status: "open", limit: 100)
 ② 逐条对照真实工作状态（项目台账 / git log / 报告目录）
-③ 已完成 → ki_event_edit(action=stage) 推到终态（先看 terminalAction 是否是 trash）
+③ 已完成 → ki_event_edit(action=stage) 推到末位「已关闭」（只改档位，不搬文档）
 ④ 已废弃 → 在 description 补一句原因 + 推到终态说明"不做"；不静默删
 ⑤ 长期停在同一阶段 → 要么推进一步，要么写清"暂缓原因"
 ⑥ 清账后回一行：本次推进 N 条、发现状态失真 M 条

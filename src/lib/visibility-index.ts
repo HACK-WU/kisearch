@@ -54,6 +54,11 @@ export interface VisibilitySubject {
   lifecycle?: string;
   expiresAt?: number;
   eventId?: string;
+  /**
+   * 文档级可见性指定（REQ-20261207-001）。两档，`undefined` = 跟随事件阶段。
+   * 见 `scoring.ts::Relation.visibilityOverride` 的不变量说明。
+   */
+  visibilityOverride?: 'full' | 'hidden';
 }
 
 export interface ResolveVisibilityInput {
@@ -65,7 +70,14 @@ export interface ResolveVisibilityInput {
 
 export interface ResolvedVisibility {
   mode: Visibility;
-  source: 'lifecycle' | 'event-stage' | 'fallback';
+  /**
+   * 档位来源（2026-12-08 增 `override`）：
+   *   · `override`    = 文档级指定，优先于一切
+   *   · `lifecycle`   = 非事件文档（恒 full）
+   *   · `event-stage` = 按事件当前阶段
+   *   · `fallback`    = 事件/类型/阶段悬空，按 wiki 处理
+   */
+  source: 'lifecycle' | 'event-stage' | 'override' | 'fallback';
   /** 事件/类型缺失时的可读原因（N13：按 wiki 处理但要报诊断） */
   warning?: string;
 }
@@ -148,9 +160,51 @@ export function failureFilePath(scope: string): string {
   return path.join(getKbDir(scope), '.visibility-failures.json');
 }
 
-/** 判定文档应处的档位（纯查询，不碰索引） */
+/**
+ * 判定文档应处的档位（纯查询，不碰索引）。
+ *
+ * ★ **优先级链（REQ-20261207-001）**：
+ *   ① `visibilityOverride` —— 文档级指定，**优先于一切**
+ *   ② `lifecycle !== 'event'` → full
+ *   ③ eventId / 事件 / 类型 / 阶段 逐层校验，悬空则 fallback full + warning
+ *   ④ `stage.visibility`
+ *
+ * 为什么 override 放在 ① 而不是 ② 之后：指定是文档级事实，事件档案丢失（历史脏数据、
+ * 手工删文件）不应把用户明确设为「不可检索」的内容重新暴露。反之，事件存在时的阶段
+ * 变化也不应覆盖指定 —— 这正是需求本体。
+ *
+ * ⚠️ 本函数是判据的**唯一出口**。`resolveVisibilityOfRelation` / `resolveVisibilityBatch`
+ * 都调用它，且**不得各自再加与 override 冲突的早退**（历史上 `resolveVisibilityOfRelation`
+ * 就有一个 `lifecycle !== 'event'` 的早退，会让非成员文档的 override 全部失效）。
+ */
 export function resolveVisibility(input: ResolveVisibilityInput): ResolvedVisibility {
   const { relation } = input;
+
+  // ① 文档级指定优先
+  const override = relation.visibilityOverride;
+  if (override === 'full' || override === 'hidden') {
+    /*
+     * 非事件文档带 override 属脏数据（解绑/删除漏清）：仍按 override 判定（不静默改成
+     * 可检索，否则用户设的「不可检索」被悄悄推翻），但要给 warning 让诊断能捞出来。
+     */
+    if (relation.lifecycle !== 'event') {
+      return {
+        mode: override,
+        source: 'override',
+        warning: '文档带可见性指定但已不是事件文档（绑定清理可能被绕过），建议在诊断页清除',
+      };
+    }
+    return { mode: override, source: 'override' };
+  }
+  if (override !== undefined) {
+    // 手改坏的 JSON：按未指定处理，但必须报出来（静默忽略会让人以为设置生效了）
+    return {
+      mode: 'full',
+      source: 'fallback',
+      warning: `未知的 visibilityOverride 值「${String(override)}」，已按跟随阶段处理`,
+    };
+  }
+
   if (relation.lifecycle !== 'event') return { mode: 'full', source: 'lifecycle' };
 
   const eventId = relation.eventId;
@@ -170,6 +224,16 @@ export function resolveVisibility(input: ResolveVisibilityInput): ResolvedVisibi
     return { mode: 'full', source: 'fallback', warning: `阶段 ${event.stageKey} 不在类型中（悬空引用），按 wiki 处理` };
   }
   return { mode: stage.visibility, source: 'event-stage' };
+}
+
+/**
+ * 可检索 = 不是 hidden。`full` 与 `fts-only` 都算（删除判定用，Q1）。
+ *
+ * ★ 唯一出处：界面文案、删除计划、MCP hint 都调它，不要各写 `!== 'hidden'`
+ * —— 三处以上重复判断必然漂移（界面说保留、删除却进站）。
+ */
+export function isSearchable(mode: Visibility): boolean {
+  return mode !== 'hidden';
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -504,6 +568,14 @@ export interface ApplyBatchItem {
   relation: string;
   /** 必须是**改字段前**的快照（改完再算会把自己算成新档位） */
   from: Visibility;
+  /**
+   * 本条的单独目标档位（REQ-20261207-001）。
+   *
+   * 缺省 = 使用批量参数 `to`。绑定时每篇文档的可见性指定可能不同（跟随阶段 / 可检索 /
+   * 不可检索），全批同一个 `to` 无法表达 —— 而按目标分组多次调用会让「一次分片快照 +
+   * 一次 lookups」退化成 N 次（50 篇扫 50 遍全库）。
+   */
+  to?: Visibility;
 }
 
 export interface ApplyBatchFailure {
@@ -545,7 +617,12 @@ export function resolveVisibilityBatch(
   return out;
 }
 
-/** 批量档位切换：共享一次分片快照与 lookups，逐条执行「摘除 + 入队」 */
+/**
+ * 批量档位切换：共享一次分片快照与 lookups，逐条执行「摘除 + 入队」。
+ *
+ * `to` 是**批量缺省目标**（保持既有调用方逐字兼容）；`item.to` 存在时**该条单独按它切**
+ * （REQ-20261207-001：绑定时每篇的可见性指定可能不同）。
+ */
 export async function applyVisibilityBatch(
   scope: string,
   items: ApplyBatchItem[],
@@ -564,7 +641,8 @@ export async function applyVisibilityBatch(
 
   for (const item of items) {
     const res = await applyVisibilityCore(
-      { scope, group: item.group, relation: item.relation, from: item.from, to },
+      // item.to 优先：逐篇指定覆盖批量缺省
+      { scope, group: item.group, relation: item.relation, from: item.from, to: item.to ?? to },
       ctx,
     );
     applied += 1;
@@ -590,7 +668,20 @@ export async function applyVisibilityBatch(
  * 「这份文档现在能不能被检索」，否则一次编辑就把 hidden 文档重新索引回可检索。
  */
 export function resolveVisibilityOfRelation(scope: string, rel: Relation | undefined): ResolvedVisibility {
-  if (!rel || rel.lifecycle !== 'event') return { mode: 'full', source: 'lifecycle' };
+  /*
+   * ★ 早退判据必须与 `resolveVisibility` 的优先级链同构（2026-12-08 评审修正）：
+   *   原实现是 `rel.lifecycle !== 'event'` 直接返回 full —— 而**上传的参考文档
+   *   `lifecycle` 仍是 wiki**，于是 override 在走本函数的 8 个消费方（sync-relation /
+   *   edit-publish / refs-service / fast-recall / deep-find / relation-lifecycle /
+   *   members 解绑）上全部失效，用户设的「不可检索」形同虚设。
+   *
+   *   文档不存在（`!rel`）时没有 override 可读，按 full（与 `resolveVisibility` 传 `{}`
+   *   的结论一致），可以安全早退。
+   */
+  if (!rel) return { mode: 'full', source: 'lifecycle' };
+  if (rel.lifecycle !== 'event' && rel.visibilityOverride === undefined) {
+    return { mode: 'full', source: 'lifecycle' };
+  }
   const lookups = buildLookups(scope);
   return resolveVisibility({
     relation: rel,
@@ -624,7 +715,8 @@ export function collectHiddenRelations(scope: string): Set<string> {
 /**
  * 按当前档位重建（rebuild-vector / restore 用）。
  *
- * 只处理「事件文档」：wiki 文档本来就该 full，重建时不需要额外动作。
+ * 处理「事件文档」与「带可见性指定的文档」（REQ-20261207-001）：
+ * 纯 wiki 文档本来就该 full，重建时不需要额外动作。
  * `hidden` 的跳过并计数，交给调用方在重建结果里说明"跳过了 N 篇不可见文档"。
  */
 export async function rebuildVisibility(args: RebuildArgs): Promise<RebuildResult> {
@@ -635,7 +727,12 @@ export async function rebuildVisibility(args: RebuildArgs): Promise<RebuildResul
     if (args.filter?.group && args.filter.group !== group) continue;
     for (const rel of doc.hot_relations) {
       if (args.filter?.relations && !args.filter.relations.includes(rel.text)) continue;
-      if (rel.lifecycle !== 'event') continue;
+      /*
+       * ★ 门必须放宽（2026-12-08 评审）：上传的参考文档 lifecycle 仍是 wiki，
+       *   只判 `'event'` 会让它们的 override 在重建时被无视 —— 重建把 hidden 文档
+       *   重新索引回可检索，且结果看起来完全正常（"重建成功 N 篇"）。
+       */
+      if (rel.lifecycle !== 'event' && rel.visibilityOverride === undefined) continue;
       const resolved = resolveVisibility({
         relation: rel,
         lookupEvent: (id) => lookups.events.get(id) ?? null,

@@ -289,9 +289,9 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
            "closed": false, "updatedAt": 1763000000000}}
 ```
 
-- `closed: true` 表示已收口，**不能再挂文档**（上传会返回 `OPEN_API_EVENT_CLOSED`）。
+- `closed: true` 表示已关闭，**不能再挂文档**（上传会返回 `OPEN_API_EVENT_CLOSED`）；关闭后也不能删除事件以外的任何变更，需要先「重新打开」。
 - `stage.visibility` 是挂上去之后这批文档的检索档位：`hidden` = 语义与全文都搜不到，`fts-only` = 只能全文搜到，`full` = 都能搜到。
-- `terminalAction` 是事件收口时这批文档的去留：`keep` = 转长期保留、继续可检索；`trash` = 进回收站。
+- `terminalAction` 字段仍在返回体里，但**已不参与任何行为**：收口不再搬文档，文档去留推迟到删除事件时按逐篇可见性判定。历史上「`trash` = 进回收站」的口径已作废。
 - 列表最多 50 条（`limit` 取值 1–50）。
 
 这个接口是只读的：**只读 Token 也能用**；关闭上传通道后它仍然可用（与 `ping` 同理，属诊断入口）。

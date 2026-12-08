@@ -606,6 +606,20 @@ async function uploadEventRefDocs(args: {
         .map((e) => ({ id: e.id, shortId: e.shortId, title: e.title })),
     });
   }
+  /*
+   * ★ 已收口事件不允许再上传参考文档（2026-12-08 用户拍板）。
+   *
+   * **必须在这里拦**（收流与起导入 job 之前）：本函数的硬约束是"全部校验通过之前
+   * 一个字节都不落盘"。若留给下游 `addRefs` 抛，文件早已导入成库内文档、却没进
+   * 参考文档 —— 用户看到「上传失败」，库里却多出几篇无人认领的孤儿。
+   */
+  if (isEventClosed(event)) {
+    throw new GovernanceError(
+      'EVENT_CLOSED',
+      `事件「#${event.shortId} ${event.title}」已收口，不能再上传参考文档；如需继续请先「重新打开」`,
+      { closedAt: event.closedAt },
+    );
+  }
 
   const rawFiles = Array.isArray(body.files) ? body.files : [];
   const files = rawFiles.map((f) => (f && typeof f === 'object' ? (f as { name?: string; content?: string }) : {}));
@@ -1671,7 +1685,11 @@ export async function handleGovernanceRoutes(
       if (id && method === 'DELETE' && !segs[2]) {
         const b = await body();
         const scope = scopeFromBody(b);
-        const outcome = await deleteEvent(scope, { event: id, docAction: str(b.docAction) as 'wiki' | 'trash' | undefined });
+        /* `docAction` 三值（2026-12-08 增 `auto`）：缺省 auto 由服务层补 */
+        const outcome = await deleteEvent(scope, {
+          event: id,
+          ...(str(b.docAction) ? { docAction: str(b.docAction) as 'auto' | 'wiki' | 'trash' } : {}),
+        });
         /*
          * 清掉进程内「已结束分析 / 追问」登记（2026-11-25 / 2026-11-30）：事件删掉后
          * 列表行随之消失，但侧栏「事件」红点读的正是这份缓存 —— 不清它，那条会一直算

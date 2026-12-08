@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { GovernanceError } from '../governance-errors.js';
-import { loadGroupCache, listGroupPaths, readAllGroupCaches, writeGroupCacheBatch, type GroupCacheDoc } from '../group-cache.js';
+import { loadGroupCache, listGroupPaths, readAllGroupCaches, writeGroupCache, writeGroupCacheBatch, type GroupCacheDoc } from '../group-cache.js';
 import { getKbDir } from '../scope.js';
 import { readJson, writeJson } from '../store.js';
 import { moveToTrash } from '../trash-service.js';
@@ -34,6 +34,8 @@ import { bindMembersLocked, collectMembers, MEMBER_LIMIT, type BindMembersOutcom
 import { removeAnalysisFile } from './analysis-store.js';
 import { removeAskFile } from './analysis-ask-store.js';
 import { getType, listTypes, resolveStageVisibility } from './type-service.js';
+import { applyVisibility, applyVisibilityBatch, resolveVisibilityOfRelation, type IndexKind } from '../visibility-index.js';
+import { planEventDeletion, type DeletionAction, type DeletionPlan, type DeletionPlanItem } from './deletion-plan.js';
 import {
   EVENT_DESCRIPTION_MAX_CHARS,
   EVENT_EXPECTED_EFFECT_MAX_CHARS,
@@ -514,6 +516,13 @@ export interface TransitionOutcome {
   affected: { docs: number; failed: number };
   visibility: { mode: Visibility; dense: boolean; fts: boolean };
   pending: string[];
+  /**
+   * 因带可见性指定而未随本次流转调整档位的成员数（REQ-20261207-001）。
+   * 不透出的话，用户看到「流转成功但某篇档位没变」会以为是故障。
+   */
+  skippedOverridden?: number;
+  /** 索引档位切换失败（文档仍可能被检索到）—— 必须透出，不得静默 */
+  visibilityFailed?: Array<{ group: string; name: string; kind: string; error: string }>;
   logWarning: string | null;
   terminalAction?: 'keep' | 'trash';
 }
@@ -565,12 +574,61 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
     writeEvent(scope, next);
 
     const members = collectMembers(scope, next.id);
-    const affected = isTerminal
-      ? applyTerminalAction(scope, next, type, members, now)
-      : { docs: members.length, failed: 0 };
+    /*
+     * ★ 收口不再搬文档（REQ-20261207-001 · 2026-12-08 拍板 D2 / Q4）。
+     *
+     * 原实现在流转到末位阶段时按类型级 `terminalAction` 整批处理（keep → 全部解绑成
+     * wiki；trash → 全部进回收站）。新语义是：**收口只结算「现在能不能被搜到」**，
+     * 文档去留推迟到删除事件时按逐篇有效档位判定。
+     *
+     * `terminalAction` 字段保留（类型管理页仍在展示），但**不再执行**
+     * —— 见 `applyTerminalAction` 上的 deprecated 说明。
+     */
+    const affected = { docs: 0, failed: 0 };
 
-    // 索引档位交给 B4：这里只登记目标
-    enqueueVisibility(scope, members.map((m) => ({ group: m.group, relation: m.name })), target.visibility, now);
+    /*
+     * ── 档位切换（REQ-20261207-001 修正，2026-12-08）─────────────────
+     *
+     * ★ 原实现只调 `enqueueVisibility`（只登记 pending、**不摘索引**），而
+     *   `consumePending` 对 dense/fts 只有写入分支、没有删除分支 —— 于是从
+     *   `full` 流转到 `hidden` 时索引原样留在库里，`ki_search`（主链路无读侧过滤）
+     *   仍能召回。用户以为生效，是因为绑定/上传路径走了 `applyVisibilityBatch`。
+     *   这里改为走同一出口，保证「声明 hidden」= 「索引里真的没有」。
+     *
+     * ★ 带可见性指定的成员**跳过**：指定优先于阶段，流转不应改写它。
+     */
+    const overridden = members.filter((m) => m.relation.visibilityOverride !== undefined);
+    const adjustable = members.filter((m) => m.relation.visibilityOverride === undefined);
+
+    let visibilityFailed: Array<{ group: string; name: string; kind: IndexKind; error: string }> = [];
+    let pendingKinds: IndexKind[] = [];
+    if (adjustable.length > 0) {
+      /*
+       * `from` 必须是**流转前**的档位。此时事件已落盘（stageKey 已是目标阶段），
+       * 按当前语义现算会得到新档位 → `planTransition(from===to)` 空操作、索引一条都不摘。
+       * 原阶段的档位由调用方已知（`event.stageKey` 是流转前的值）。
+       */
+      const fromVis = resolveStageVisibility(type, event.stageKey).visibility;
+      try {
+        const applied = await applyVisibilityBatch(
+          scope,
+          adjustable.map((m) => ({ group: m.group, relation: m.name, from: fromVis })),
+          target.visibility,
+        );
+        pendingKinds = applied.pending;
+        visibilityFailed = applied.failed.map((f) => ({
+          group: f.group, name: f.relation, kind: f.kind, error: f.error,
+        }));
+      } catch (err) {
+        /*
+         * 索引切换失败不回滚事件（与「事件先落盘、文档失败不回滚」的既有事务边界一致），
+         * 但必须透出，不能假装成功。
+         */
+        visibilityFailed = adjustable.map((m) => ({
+          group: m.group, name: m.name, kind: 'dense' as IndexKind, error: (err as Error).message,
+        }));
+      }
+    }
 
     const logged = appendStageLog(scope, {
       eventId: next.id,
@@ -590,7 +648,11 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
       closed: isTerminal,
       affected,
       visibility: visibilityToFlags(target.visibility),
-      pending: target.visibility === 'full' ? ['dense', 'fts', 'relation', 'path'] : [],
+      /* 实际待补索引类别（来自 applyVisibilityBatch）；旧实现在这里写死了已废弃的 relation/path */
+      pending: pendingKinds as string[],
+      /* 指定优先的成员（本次流转未调整档位）—— 不透出的话用户会以为"流转了但档位没变"是故障 */
+      ...(overridden.length > 0 ? { skippedOverridden: overridden.length } : {}),
+      ...(visibilityFailed.length > 0 ? { visibilityFailed } : {}),
       logWarning: logged.warning ?? null,
       ...(isTerminal ? { terminalAction: type.terminalAction } : {}),
     };
@@ -685,29 +747,31 @@ function applyTerminalAction(
 
 export interface DeleteEventInput {
   event: string;
-  /** 成员文档去向：改长期保留 / 移入回收站（必选，无默认） */
-  docAction?: 'wiki' | 'trash';
   /**
-   * 强制删除**未收口**事件（默认 false）。定位是清理测试 / 废弃事件。
+   * 成员文档去向（REQ-20261207-001）。
    *
-   * 只对**无关联文档**的事件开放，原因是三个副作用都落在本项目出过事故的区域：
-   *   · 未收口事件的成员多半处于 hidden / fts-only，删除后要恢复可见性 → 得改索引；
-   *   · `trash` 去向要搬回收站，而 `moveToTrash` 只写回收站条目、不摘索引；
-   *   · 可见性与索引一旦不同步，就是「hidden 仍可召回」那一类静默故障。
-   * 有成员的场景有明确出路：先 `ki_event_edit members remove` 解绑（文档回 wiki），再强制删；
-   * 或走正常收口（`applyTerminalAction` 会把文档与索引一起处理）。
+   *   · `'auto'`（**缺省**）= 按逐篇有效档位判定：可检索解绑保留、不可检索进回收站
+   *   · `'wiki'`  = 整批强制改长期保留（老的逃生口）
+   *   · `'trash'` = 整批强制进回收站（老的逃生口）
+   *
+   * 为什么保留强制值：删除是破坏性操作，`auto` 之外需要一个人工兜底手段；
+   * 老调用方传 wiki/trash 时行为与改造前一致。
    */
-  force?: boolean;
-  /** `force` 时必填，且须与事件标题完全一致 —— 逼调用方先读出这条事件的标题 */
-  confirmTitle?: string;
+  docAction?: 'auto' | 'wiki' | 'trash';
 }
 
 export interface DeleteEventOutcome {
   event: EventRecord;
-  docAction: 'wiki' | 'trash';
-  affected: { docs: number; failed: number };
-  /** 本次是否为强制删除未收口事件 */
-  forced: boolean;
+  docAction: 'auto' | 'wiki' | 'trash';
+  /**
+   * 处置计数。
+   *
+   * `docs` 保留为「实际处置的文档数」（= retained + trashed），**不含仅解引用的参考文档**
+   * —— 老消费方（`ki_event_delete` 的 hint、页面回执）读的是它，删除会变成 undefined。
+   */
+  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number };
+  /** 逐篇计划（dry_run 与执行同源）；调用方可据此向用户说明每篇的去向 */
+  plan: DeletionPlan;
   shortIdReleased: false;
 }
 
@@ -717,43 +781,49 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     const closed = isEventClosed(event);
     const members = collectMembers(scope, event.id);
 
+    /*
+     * ★ 未收口事件一律不允许删除（2026-12-08 用户拍板，B 方案）。
+     *
+     * 原实现有一个 `force` + `confirm_title` 后门（用于清理测试 / 废弃事件），本次**移除**：
+     * 删除判定的语义基础是「关闭后的状态 = 末位阶段的档位」，未收口时事件还在中途，
+     * 当前阶段的档位不是用户对文档去留的表达。留一个能绕过它的后门，等于留一条
+     * 「按中途档位处理文档」的路径。清理测试事件的正确做法是先在页面/工具里走到末位。
+     */
     if (!closed) {
-      if (!input.force) {
-        throw new GovernanceError(
-          'EVENT_NOT_CLOSED',
-          `事件「#${event.shortId} ${event.title}」尚未收口，不能删除；请先流转到终态阶段，或（仅清理测试/废弃事件）传 force 与 confirm_title`,
-          { stageKey: event.stageKey, title: event.title, shortId: `#${event.shortId}` },
-        );
-      }
-      if (!input.confirmTitle) {
-        throw new GovernanceError(
-          'EVENT_FORCE_CONFIRM_REQUIRED',
-          `强制删除未收口事件必须传 confirm_title，且与事件标题完全一致：「#${event.shortId} ${event.title}」`,
-          { title: event.title, shortId: `#${event.shortId}` },
-        );
-      }
-      // 两边都 trim：标题若带首尾空格，只 trim 一侧会让它永远匹配不上（死锁，没有别的出路）
-      if (input.confirmTitle.trim() !== event.title.trim()) {
-        throw new GovernanceError(
-          'EVENT_FORCE_CONFIRM_MISMATCH',
-          `confirm_title 与事件标题不一致：该 #${event.shortId} 的实际标题是「${event.title}」；未删除任何数据`,
-          { title: event.title, shortId: `#${event.shortId}` },
-        );
-      }
-      if (members.length > 0) {
-        throw new GovernanceError(
-          'EVENT_FORCE_NOT_EMPTY',
-          `事件「#${event.shortId} ${event.title}」还有 ${members.length} 篇关联文档，force 只用于清理空事件；`
-            + '请先 ki_event_edit members remove 解绑（文档回长期保留），或走正常收口后再删',
-          { members: members.length },
-        );
-      }
+      throw new GovernanceError(
+        'EVENT_NOT_CLOSED',
+        `事件「#${event.shortId} ${event.title}」尚未收口，不能删除；请先流转到末位阶段「已关闭」`,
+        { stageKey: event.stageKey, title: event.title, shortId: `#${event.shortId}` },
+      );
     }
-    if (!input.docAction) {
-      throw new GovernanceError('DOC_ACTION_REQUIRED', '删除事件必须指定成员文档去向：wiki（改长期保留）或 trash（移入回收站）');
+    const requested = input.docAction ?? 'auto';
+    const now = Date.now();
+
+    /*
+     * ★ 逐篇判定（REQ-20261207-001 · S-03）：计划由 `planEventDeletion` 产出，
+     *   与 `dry_run` 同源 —— 预览说"保留 2 篇"、执行删了 3 篇是数据事故。
+     *
+     * `docAction='wiki'|'trash'` 是**整批强制覆盖**（老的逃生口）：
+     * 把计划里的成员动作统一改写，但**已有参考文档永远只解引用**（不属于本事件）。
+     */
+    const plan = planEventDeletion(scope, event.id);
+    if (requested !== 'auto') {
+      for (const item of plan.members) {
+        item.action = requested === 'trash' && item.isImported !== true ? 'trash' : 'retain';
+      }
+      for (const item of plan.refs) {
+        if (item.createdByEvent !== true) { item.action = 'unlink'; continue; }
+        item.action = requested === 'trash' && item.isImported !== true ? 'trash' : 'retain';
+      }
+      const recount = (list: DeletionPlanItem[], a: DeletionAction): number => list.filter((i) => i.action === a).length;
+      plan.summary = {
+        retain: recount(plan.members, 'retain') + recount(plan.refs, 'retain'),
+        trash: recount(plan.members, 'trash') + recount(plan.refs, 'trash'),
+        unlink: recount(plan.refs, 'unlink'),
+        failed: 0,
+      };
     }
 
-    const now = Date.now();
     const byGroup = new Map<string, MemberDoc[]>();
     for (const m of members) {
       const list = byGroup.get(m.group) ?? [];
@@ -761,56 +831,209 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
       byGroup.set(m.group, list);
     }
     const docs = loadFullDocs(scope, byGroup.keys());
-    let done = 0;
+    let retained = 0;
+    let trashed = 0;
+    let unlinked = 0;
     let failed = 0;
 
-    for (const [group, groupMembers] of byGroup) {
-      const doc = docs.get(group);
-      if (!doc) continue;
-      const names = new Set(groupMembers.map((m) => m.name));
-      if (input.docAction === 'trash') {
-        /**
-         * REQ-20261116-006（R8）：与 `applyTerminalAction` 同一口径 ——
-         * 数据源成员不搬回收站（源文件仍在，下次同步必复活），改为清空分类回 wiki。
+    /* 关联文档：按计划执行（retain 解绑 / trash 进站） */
+    /*
+     * ★ `moveToTrash` **只写回收站条目、不碰分片**（`trash-service.ts:86-123`），
+     *   从库中删条目必须由调用方自己做。因此这里必须**记录真正搬成功的名字**：
+     *   失败的文档若也按 `trashNames` 剔除，就会出现「库里没了、回收站也没有」
+     *   —— 文档凭空消失，且不可恢复（2026-12-08 审查发现）。
+     */
+    const trashedNames = new Map<string, Set<string>>();
+    for (const item of plan.members) {
+      const doc = docs.get(item.group);
+      if (!doc) { failed += 1; continue; }
+      const rel = doc.hot_relations.find((r) => r.text === item.name && r.eventId === event.id);
+      if (!rel) { failed += 1; continue; }
+
+      if (item.action === 'trash') {
+        /* ★ 顺序是硬约束：**先摘索引，再搬正文**。
+         *   `moveToTrash` 不摘索引，搬走之后正文已不在原路径，摘除链路读不到内容会删不干净。
+         *
+         * ★ 强制 `from: 'full'`：本篇有效档位是 hidden，按 hidden→hidden 计算
+         *   `planTransition` 会短路成空操作 —— 而需要摘的恰恰是"声明 hidden 但索引
+         *   仍残留"的那批（历史摘除失败 / 旁路写入）。有索引才摘，没索引不白跑。
          */
-        for (const m of groupMembers) {
-          if (m.relation.isImported === true) continue;
-          const moved = moveToTrash({ scope, group, relation: m.name, reason: 'event-closed', now, relationSnapshot: m.relation });
-          if (moved.ok) done += 1;
-          else failed += 1;
+        const hasIndex = (rel.memoryIds?.length ?? 0) > 0 || Boolean(rel.memoryId) || (rel.ftsIds?.length ?? 0) > 0;
+        if (hasIndex) {
+          try {
+            await applyVisibility({ scope, group: item.group, relation: item.name, from: 'full', to: 'hidden', now });
+          } catch (err) {
+            // 摘不掉就不搬：否则留下"回收站有条目 + 检索仍命中"的更糟状态
+            console.warn(`[events] 删除前摘索引失败（${item.group}/${item.name}）：${(err as Error).message}`);
+            failed += 1;
+            continue;
+          }
         }
-        for (const rel of doc.hot_relations) {
-          if (!names.has(rel.text) || rel.eventId !== event.id || rel.isImported !== true) continue;
-          delete rel.lifecycle;
-          delete rel.eventId;
-          delete rel.expiresAt;
-          delete rel.ttlDays;
-          done += 1;
+        const moved = moveToTrash({
+          scope,
+          group: item.group,
+          relation: item.name,
+          reason: 'event-closed',
+          now,
+          // 快照剥掉事件字段：恢复后不该复活死 eventId / 永久不可检索
+          relationSnapshot: sanitizeSnapshotForEventDeletion(rel),
+        });
+        if (moved.ok) {
+          trashed += 1;
+          const set = trashedNames.get(item.group) ?? new Set<string>();
+          set.add(item.name);
+          trashedNames.set(item.group, set);
+        } else {
+          // 进站失败 → **保留在库**（后续按 retain 处理，不能从分片删掉）
+          failed += 1;
+          retained += 1;
+          item.action = 'retain';
         }
-        // 摘除口径与 `applyTerminalAction` 同源：成员一律脱离该事件，只给数据源成员开例外
-        doc.hot_relations = doc.hot_relations.filter(
-          (r) => !(names.has(r.text) && r.eventId === event.id && r.isImported !== true),
-        );
       } else {
-        for (const rel of doc.hot_relations) {
-          if (rel.eventId !== event.id) continue;
-          delete rel.lifecycle;
-          delete rel.eventId;
-          delete rel.expiresAt;
-          delete rel.ttlDays;
-          done += 1;
-        }
+        retained += 1;
       }
     }
+
+    /* 关联文档：落字段（retain 解绑并清 override；trash 的已由 moveToTrash 摘走） */
+    for (const [group] of byGroup) {
+      const doc = docs.get(group);
+      if (!doc) continue;
+      const trashNames = trashedNames.get(group) ?? new Set<string>();
+      const retainNames = new Set(
+        plan.members.filter((i) => i.action === 'retain' && i.group === group).map((i) => i.name),
+      );
+      for (const rel of doc.hot_relations) {
+        if (rel.eventId !== event.id) continue;
+        if (trashNames.has(rel.text)) continue;      // 已搬进回收站，条目整体消失
+        if (!retainNames.has(rel.text)) continue;
+        delete rel.lifecycle;
+        delete rel.eventId;
+        delete rel.expiresAt;
+        delete rel.ttlDays;
+        /* ★ 解绑必须清 override，否则留下永久搜不到的孤儿（界面显示为普通 wiki，无法自愈） */
+        delete rel.visibilityOverride;
+      }
+      /* 只剔除**确实搬进回收站**的条目；失败的留在库里 */
+      doc.hot_relations = doc.hot_relations.filter((r) => !(r.eventId === event.id && trashNames.has(r.text)));
+    }
+
+    /*
+     * ★ 顺序：**先把成员字段落盘，再补索引**。
+     *
+     * `applyVisibility` 只读自己的分片快照、且摘除成功后会 `clearDenseIdsInCache`
+     * 回写分片。若在落盘前调用，它会读到「仍带 eventId 的旧条目」并把这批旧 id 写回，
+     * 随后我的 `writeGroupCacheBatch` 又会用内存快照（含旧 memoryIds）覆盖一次 ——
+     * 结果是「已解绑但 memoryIds 仍非空」的谎报状态。
+     */
     if (docs.size > 0) writeGroupCacheBatch(scope, docs);
+
+    /*
+     * 解绑后补索引：成员可能原本处于 `hidden` / `fts-only`（例如数据源成员判 retain，
+     * 而它当时正被 hidden 阶段锁住），清掉事件字段后有效档位变 `full` —— 不补索引就会
+     * 「库里能读到、语义检索搜不到」。
+     */
+    const toRestore: Array<{ group: string; name: string; from: Visibility }> = [];
+    for (const item of plan.members) {
+      if (item.action !== 'retain') continue;
+      if (item.visibility !== 'full') {
+        toRestore.push({ group: item.group, name: item.name, from: item.visibility });
+      }
+    }
+    if (toRestore.length > 0) {
+      try {
+        await applyVisibilityBatch(
+          scope,
+          toRestore.map((r) => ({ group: r.group, relation: r.name, from: r.from })),
+          'full',
+        );
+      } catch (err) {
+        console.warn(`[events] 解绑后补索引失败：${(err as Error).message}`);
+      }
+    }
+
+    /* 参考文档：本事件上传的可随事件清理；已有文档只解引用（正文一律保留） */
+    for (const item of plan.refs) {
+      if (item.action === 'unlink') { unlinked += 1; continue; }
+      if (item.action === 'retain') {
+        /* 转普通文档：清 override 并补索引（它已不属于任何事件上下文） */
+        const rel = loadGroupCache(item.scope, item.group)?.hot_relations.find((r) => r.text === item.name);
+        if (rel && rel.visibilityOverride !== undefined) {
+          const from = resolveVisibilityOfRelation(item.scope, rel).mode;
+          delete rel.visibilityOverride;
+          const cache = loadGroupCache(item.scope, item.group);
+          if (cache) writeGroupCache(item.scope, item.group, cache);
+          if (from !== 'full') {
+            await applyVisibility({ scope: item.scope, group: item.group, relation: item.name, from, to: 'full', now });
+          }
+        }
+        retained += 1;
+        continue;
+      }
+      /* trash */
+      const rel = loadGroupCache(item.scope, item.group)?.hot_relations.find((r) => r.text === item.name);
+      if (rel) {
+        const hasIndex = (rel.memoryIds?.length ?? 0) > 0 || Boolean(rel.memoryId) || (rel.ftsIds?.length ?? 0) > 0;
+        if (hasIndex) {
+          try {
+            await applyVisibility({ scope: item.scope, group: item.group, relation: item.name, from: 'full', to: 'hidden', now });
+          } catch (err) {
+            console.warn(`[events] 删除参考文档前摘索引失败（${item.group}/${item.name}）：${(err as Error).message}`);
+            failed += 1;
+            continue;
+          }
+        }
+      }
+      const moved = moveToTrash({
+        scope: item.scope,
+        group: item.group,
+        relation: item.name,
+        reason: 'event-closed',
+        now,
+        ...(rel ? { relationSnapshot: sanitizeSnapshotForEventDeletion(rel) } : {}),
+      });
+      if (moved.ok) trashed += 1;
+      else failed += 1;
+    }
+
+    /* ★ 分片已在成员处理阶段落盘过（见上方顺序说明）；此处不再重复刷盘 ——
+       内存快照此时可能已被 `applyVisibility` 的 `clearDenseIdsInCache` 更新，
+       再用它覆盖一次会把刚清掉的索引 id 写回。 */
 
     removeEventFile(scope, event.id);
     removeStageLog(scope, event.id);
     removeRefsFile(scope, event.id);
     removeAnalysisFile(scope, event.id);
 
-    return { event, docAction: input.docAction, affected: { docs: done, failed }, forced: !closed, shortIdReleased: false };
+    plan.summary.failed = failed;
+    return {
+      event,
+      docAction: requested,
+      // 保留旧字段（`docs` = 实际处置的文档数，不含仅解引用的），避免老消费方读到 undefined
+      affected: { docs: retained + trashed, failed, retained, trashed, unlinked },
+      plan,
+      shortIdReleased: false,
+    };
   });
+}
+
+/**
+ * 进回收站前的快照净化（REQ-20261207-001）。
+ *
+ * 必须剥掉事件相关字段，否则恢复后：
+ *   · `lifecycle='event'` + `eventId` → 复活一个指向**已删除事件**的死引用；
+ *   · `visibilityOverride` → 恢复出来永久搜不到，而界面上它是一篇普通 wiki。
+ *
+ * ★ 放在**入站侧**而不是恢复侧：恢复路径有 wiki / temp / event 三条分支 + 两种时序
+ *   （手动删除 / 自动过期），每加一处判据都要重审全部；入站剥一次，恢复侧零改动。
+ */
+function sanitizeSnapshotForEventDeletion(rel: Relation): Relation {
+  const next = { ...rel };
+  delete next.lifecycle;
+  delete next.eventId;
+  delete next.visibilityOverride;
+  delete next.expiresAt;
+  delete next.ttlDays;
+  return next;
 }
 
 export interface ReopenOutcome {
@@ -822,8 +1045,13 @@ export interface ReopenOutcome {
 /**
  * 重新打开已收口事件。
  *
- * **不自动恢复文档绑定**：收口时成员已按终态动作处理（可能已进回收站甚至已清理），
- * 反向恢复要重建索引且可能捞不回原文。重开后事件是空壳，成员需重新绑定 —— UI 必须明示。
+ * **不自动恢复文档绑定**（历史语义）：收口时成员已按终态动作处理（可能已进回收站
+ * 甚至已清理），反向恢复要重建索引且可能捞不回原文。
+ *
+ * ★ 2026-12-08 变更（REQ-20261207-001）：收口**不再搬文档**，成员留在事件上。
+ *   于是重开会把阶段从末位（内置类型均为 `full`）拨回首阶段（均为 `hidden`）——
+ *   必须**同步切换索引档位**，否则「界面说不可检索、`ki_search` 照样召回」。
+ *   带可见性指定的成员跳过（指定优先于阶段）。
  */
 export async function reopenEvent(scope: string, eventRef: string): Promise<ReopenOutcome> {
   return withScopeWriteLock(scope, 'event-reopen', async () => {
@@ -837,6 +1065,7 @@ export async function reopenEvent(scope: string, eventRef: string): Promise<Reop
       throw new GovernanceError('TYPE_NOT_FOUND', `事件所属类型「${event.typeId}」已不存在，无法重开`);
     }
     const now = Date.now();
+    const fromVis = resolveStageVisibility(type, event.stageKey).visibility;
     const next: EventRecord = {
       ...event,
       stageKey: first.key,
@@ -846,16 +1075,42 @@ export async function reopenEvent(scope: string, eventRef: string): Promise<Reop
       updatedAt: now,
     };
     writeEvent(scope, next);
+
+    /*
+     * 档位跟随阶段回拨（同 `transitionEvent` 的口径）。
+     * 事件已落盘、stageKey 已是首阶段，因此 `from` 必须显式用**重开前**的档位。
+     */
+    const members = collectMembers(scope, next.id);
+    const adjustable = members.filter((m) => m.relation.visibilityOverride === undefined);
+    if (adjustable.length > 0) {
+      try {
+        await applyVisibilityBatch(
+          scope,
+          adjustable.map((m) => ({ group: m.group, relation: m.name, from: fromVis })),
+          first.visibility,
+        );
+      } catch (err) {
+        // 与 transitionEvent 同口径：不回滚事件，但索引失败不应静默（hint 里说明）
+        console.warn(`[events] 重开后档位切换失败（#${next.shortId}）：${(err as Error).message}`);
+      }
+    }
+
     appendStageLog(scope, {
       eventId: next.id,
       fromKey: event.stageKey,
       toKey: first.key,
       at: now,
       by: 'user',
-      note: '重新打开（成员需重新绑定）',
+      note: '重新打开',
       status: 'committed',
     });
-    return { event: next, membersRestored: 0, hint: '事件已重开，成员文档需重新绑定（收口时已按终态动作处理）' };
+    return {
+      event: next,
+      membersRestored: 0,
+      hint: adjustable.length > 0
+        ? `事件已重开；${adjustable.length} 篇成员文档的可见性已按新阶段调整，文档绑定保持原样`
+        : '事件已重开；成员文档的可见性保持原样（均为显式指定）',
+    };
   });
 }
 

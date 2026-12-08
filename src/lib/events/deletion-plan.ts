@@ -1,0 +1,218 @@
+/**
+ * 事件删除的逐篇处置计划（REQ-20261207-001 · S-03）
+ *
+ * 为什么单独成文件且做成纯函数：
+ *   1. **`dry_run` 与真实执行必须给同一份清单** —— 预览说"保留 2 篇"、执行删了 3 篇
+ *      是数据事故，两份实现必然漂移；
+ *   2. 纯函数可被单测穷举（数据源例外、跨事件引用、本事件新建与否）。
+ *
+ * ★ 判定规则（用户 2026-12-07 拍板，2026-12-08 Q1~Q7 细化）：
+ *
+ *   ┌ 关联文档
+ *   │   ├ 有效档位可检索（!== 'hidden'） → retain（解绑成 wiki，正文保留）
+ *   │   ├ 不可检索 + 数据源文档          → retain（源文件仍在，搬走后下次同步会复活）
+ *   │   └ 不可检索 + 普通文档            → trash
+ *   └ 参考文档
+ *       ├ 非本事件上传（createdByEvent!==true） → unlink（只移引用，正文一律保留）
+ *       ├ 本事件上传 + 不可检索              → trash
+ *       └ 本事件上传 + 可检索                → retain（清 override 转普通 wiki）
+ *
+ * ⚠️ 本函数**只读**，不改任何数据；写动作由 `deleteEvent` 按计划执行。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { collectMembers } from './members.js';
+import { readRefs } from './refs-store.js';
+import { mustFindEvent, isEventClosed, getEventsDir } from './store.js';
+import { resolveVisibilityBatch, resolveVisibilityOfRelation, isSearchable } from '../visibility-index.js';
+import { loadGroupCache } from '../group-cache.js';
+import type { EventRecord, Visibility } from './types.js';
+
+export type DeletionAction = 'retain' | 'trash' | 'unlink';
+
+export interface DeletionPlanItem {
+  /** 文档实际所在库（参考文档可能跨库） */
+  scope: string;
+  group: string;
+  name: string;
+  /** 有效档位（override 优先，否则阶段） */
+  visibility: Visibility;
+  /** 档位来源，界面据此显示「已指定 / 跟随阶段」 */
+  visibilitySource: 'override' | 'event-stage' | 'lifecycle' | 'fallback';
+  action: DeletionAction;
+  /** 为什么是这个动作（给页面与 AI 看的短句） */
+  reason: string;
+  /** 数据源文档标记（不搬回收站） */
+  isImported?: boolean;
+  /** 由本次事件上传产生的参考文档 */
+  createdByEvent?: boolean;
+}
+
+export interface DeletionPlan {
+  event: { id: string; shortId: number; title: string };
+  closed: boolean;
+  members: DeletionPlanItem[];
+  refs: DeletionPlanItem[];
+  summary: { retain: number; trash: number; unlink: number; failed: number };
+  /**
+   * 计划生成时发现的、需要用户知情但**不阻断**的情况。
+   * 目前只有一类：文档还被其他事件引用（删除会让那些引用失效）。
+   */
+  warnings: string[];
+}
+
+/**
+ * 生成删除计划（只读）。
+ *
+ * @param eventRef 事件 id / `#3` / `3`
+ */
+export function planEventDeletion(scope: string, eventRef: string): DeletionPlan {
+  const event = mustFindEvent(scope, eventRef);
+  const closed = isEventClosed(event);
+
+  // ── 关联文档 ────────────────────────────────────────────
+  const members = collectMembers(scope, event.id);
+  const memberVis = resolveVisibilityBatch(
+    scope,
+    members.map((m) => ({ group: m.group, relation: m.name })),
+  );
+
+  const memberItems: DeletionPlanItem[] = members.map((m) => {
+    const key = `${m.group}\u0000${m.name}`;
+    const mode = memberVis.get(key) ?? 'full';
+    const source = resolveVisibilityOfRelation(scope, m.relation).source;
+    const base = {
+      scope,
+      group: m.group,
+      name: m.name,
+      visibility: mode,
+      visibilitySource: source,
+      ...(m.relation.isImported === true ? { isImported: true as const } : {}),
+    };
+    if (isSearchable(mode)) {
+      return { ...base, action: 'retain', reason: source === 'override' ? '已指定为可检索' : '当前阶段可检索' };
+    }
+    if (m.relation.isImported === true) {
+      /*
+       * 数据源文档不搬回收站（沿用 REQ-20261116-006 的 R8 口径）：
+       * 正文由源侧文件托管，搬走后源文件还在、下次同步会重新导入，
+       * 形成「回收站有条目 + 检索又能命中」并存的更糟状态。
+       */
+      return { ...base, action: 'retain', reason: '数据源文档不搬回收站（正文由源侧托管）' };
+    }
+    return { ...base, action: 'trash', reason: source === 'override' ? '已指定为不可检索' : '当前阶段不可检索' };
+  });
+
+  // ── 参考文档 ────────────────────────────────────────────
+  const refs = readRefs(scope, event.id);
+  const refItems: DeletionPlanItem[] = refs.map((r) => {
+    const src = r.sourceScope ?? scope;
+    const base = {
+      scope: src,
+      group: r.group,
+      name: r.name,
+      ...(r.createdByEvent === true ? { createdByEvent: true as const } : {}),
+    };
+    if (r.createdByEvent !== true) {
+      /*
+       * 从库里挑来的已有文档：**只解除引用，正文一律保留**。
+       * 这是参考文档「加入/移除不改被引文档」红线的延续（D3）。
+       */
+      return {
+        ...base,
+        visibility: 'full' as Visibility,
+        visibilitySource: 'lifecycle' as const,
+        action: 'unlink',
+        reason: '已有参考文档，正文保留',
+      };
+    }
+    const rel = loadGroupCache(src, r.group)?.hot_relations.find((x) => x.text === r.name);
+    const resolved = resolveVisibilityOfRelation(src, rel);
+    if (isSearchable(resolved.mode)) {
+      return {
+        ...base,
+        visibility: resolved.mode,
+        visibilitySource: resolved.source,
+        action: 'retain',
+        reason: '本事件上传、可检索，保留为普通文档',
+      };
+    }
+    // 本事件上传 + 不可检索 → 随事件清理
+    if (rel?.isImported === true) {
+      return {
+        ...base,
+        visibility: resolved.mode,
+        visibilitySource: resolved.source,
+        action: 'retain',
+        reason: '数据源文档不搬回收站（正文由源侧托管）',
+        isImported: true,
+      };
+    }
+    return {
+      ...base,
+      visibility: resolved.mode,
+      visibilitySource: resolved.source,
+      action: 'trash',
+      reason: '本事件上传且不可检索',
+    };
+  });
+
+  // ── 跨事件引用告警（不阻断，但用户必须知情）──────────────
+  const warnings: string[] = [];
+  const doomed = [...memberItems, ...refItems].filter((i) => i.action === 'trash');
+  if (doomed.length > 0) {
+    const externallyUsed = doomed.filter((i) => isReferencedByOtherEvent(scope, event.id, i.scope, i.group, i.name));
+    if (externallyUsed.length > 0) {
+      warnings.push(
+        `${externallyUsed.length} 篇文档还被其他事件引用，删除后那些引用会显示为「文档已不存在」`,
+      );
+    }
+  }
+
+  const count = (list: DeletionPlanItem[], a: DeletionAction): number => list.filter((i) => i.action === a).length;
+
+  return {
+    event: { id: event.id, shortId: event.shortId, title: event.title },
+    closed,
+    members: memberItems,
+    refs: refItems,
+    summary: {
+      retain: count(memberItems, 'retain') + count(refItems, 'retain'),
+      trash: count(memberItems, 'trash') + count(refItems, 'trash'),
+      unlink: count(refItems, 'unlink'),
+      failed: 0,
+    },
+    warnings,
+  };
+}
+
+/**
+ * 该文档是否还被**其他**事件引用（成员或参考）。
+ *
+ * 只用于生成告警文案；读 refs 文件是低频操作，而删除事件本身也是低频动作。
+ */
+function isReferencedByOtherEvent(
+  scope: string,
+  selfEventId: string,
+  docScope: string,
+  group: string,
+  name: string,
+): boolean {
+  try {
+    /* 参考文档：扫全库 refs 文件（事件数量有限，单机可接受） */
+    const dir = getEventsDir(docScope);
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.refs.json')) continue;
+      const eventId = file.replace(/\.refs\.json$/, '');
+      if (eventId === selfEventId) continue;
+      const list = readRefs(docScope, eventId);
+      if (list.some((r) => r.group === group && r.name === name && (r.sourceScope ?? docScope) === docScope)) {
+        return true;
+      }
+    }
+  } catch {
+    /* 读不到就当没有：这只是告警，不该阻断删除 */
+  }
+  return false;
+}

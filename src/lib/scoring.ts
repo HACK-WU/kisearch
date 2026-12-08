@@ -85,6 +85,21 @@ export interface Relation {
    */
   ttlDays?: number;
   /**
+   * 文档级可见性指定（REQ-20261207-001）。缺省 = 跟随事件阶段。
+   *
+   * 取值刻意只有两档：
+   *   · 'full'   = 用户选「可检索」
+   *   · 'hidden' = 用户选「不可检索」
+   * **不含 'fts-only'** —— 那是阶段才有的中间态，用户界面不提供（Q1）。
+   *
+   * ★ 不变量：只允许存在于「事件上下文」里的文档 —— ① 事件成员（`lifecycle === 'event'`）；
+   *   ② 由事件「上传文件」入口产出的参考文档（`lifecycle` 仍是 wiki，靠 refs.json 的
+   *   `createdByEvent` 标记归属）。任何"退出事件上下文"的路径（解绑 / 改分类 / 删除事件 /
+   *   移除 createdByEvent 引用）都必须清除本字段，否则留下永久搜不到的孤儿文档。
+   * ★ 读取唯一入口：`visibility-index.ts` 的 `resolveVisibility*`，禁止各消费方自行判断。
+   */
+  visibilityOverride?: 'full' | 'hidden';
+  /**
    * 恢复次数（S-04 §3.4）：仅诊断用，不进对外契约。
    * 用途：同一文档反复过期时给「建议改为长期保留」的提示。
    */

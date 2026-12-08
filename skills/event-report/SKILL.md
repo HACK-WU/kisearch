@@ -86,7 +86,7 @@ description: 把越界发现、bug 与新增需求上报为 ki 事件并推进�
 ## 4. 建事件：操作序列
 
 ```
-① ki_event_type_list(scope)            # 首次用 / 不确定类型时；拿阶段链与 terminalAction
+① ki_event_type_list(scope)            # 首次用 / 不确定类型时；拿阶段链与每阶段可见性
 ② ki_event_list(scope, q: 关键词, status: "open", limit: 10)   # 找同题（门 3）
 ③ ② 命中 → ki_event_get(event: "#N") 读详情，确认是不是同一件事
      ├─ 同一件 → 补挂文档：产物 ki_event_edit(action=members, docAction=add|remove) / 证据 ki_event_edit(action=references, docAction=add|remove)（§5）   # 结束，不新建
@@ -106,7 +106,7 @@ description: 把越界发现、bug 与新增需求上报为 ki 事件并推进�
 | `stage` | **不传**（缺省首阶段） | 从中间阶段起步会让文档可见性提前放开；阶段可从首阶段逐步推进，类型不能 |
 | `description` | 三段固定模板（见下），≤ 4000 字 | 会注入事件 AI 分析的上下文 |
 | `expectedEffect` | 「修好之后应当看到什么」——期望现象 / 验收口径，≤ 4000 字；**想不出就留空，不要编造** | 与 `description`（现状与证据）是两个面；同样注入分析上下文，缺了模型只能按现象盲找、收口时也没有对照物 |
-| `docs` | 只传**产物文档**（这次任务产出的 debug 报告 / 需求报告 / 复盘 / 验收等，`group` + `name`）；没有就留空 | 会把文档分类改成 `event`、可见性随阶段；挂前按 §5 看 `terminalAction` 与数据源锁 |
+| `docs` | 只传**产物文档**（这次任务产出的 debug 报告 / 需求报告 / 复盘 / 验收等，`group` + `name`）；没有就留空 | 会把文档分类改成 `event`、可见性随阶段；挂前按 §5 看数据源锁（数据源文档不能改分类） |
 | `refs` | 只在**已有**证据文档时传（`group` + `name`，各 ≤50）；没有就留空 | 不要为了填 refs 现造文档；证据与产物是两种东西（§5） |
 
 `description` 三段模板：
@@ -163,7 +163,7 @@ ki_event_edit(event: "#N", action: "description",   description: "<新描述>")
 ### 挂 `docs` 前必须知道的四件事
 
 1. **可见性由阶段决定**：`hidden` = 语义与全文都搜不到（仍可按 `group`+`name` 精确读）、`fts-only` = 只能全文搜到、`full` = 都能搜到。工具返回的 `hint` 会说明当前档位，**必须转告用户**，不能只说"已关联"。
-2. **收口动作决定终局**：先 `ki_event_type_list` 看 `terminalAction` —— `keep` 在收口时把文档转回长期保留（继续可检索），`trash` 会把文档**送进回收站**（如「性能优化」）。后者挂之前要跟用户确认一句。
+2. **收口不再搬文档**：`terminalAction` 字段仍在 `ki_event_type_list` 的返回里，但**已不参与任何行为** —— 推到末位「已关闭」只改检索档位，文档仍留在事件上。去留推迟到**删除事件**时按逐篇可见性判定（可检索 → 保留；不可检索 → 进回收站）。所以不必在挂文档前跟用户确认"会不会进回收站"。
 3. **顺序铁律：先挂文档，再推终态**。已收口的事件挂不了文档（`EVENT_CLOSED`），所以「推到终态之后再补挂产物」这条路走不通。
    产物晚于收口才写完时（复盘报告常见），两条出路：让用户**在页面重新打开**该事件 → 挂 docs → 再推终态；或退一步挂 `refs`（不改分类，但不随阶段流转）。
 4. **数据源文档挂不了**：`isImported=true` 的文档分类固定为长期保留，改分类会被拒（`DATASOURCE_LIFECYCLE_LOCKED`）；这类文档只能走 `refs`。
@@ -177,7 +177,7 @@ ki_event_edit(event: "#N", action: "description",   description: "<新描述>")
 产物文档通常几百行，不要塞进 `ki_sync_relation`：用 `use_skill("ki-client")` 的
 `ki-client upload <文件> --scope <库> --group <组> --lifecycle event --event '#N'`。它绑定的是 `docs`（归属），不是 `refs`（引用）。
 
-> **事件预检自己先做**：`ki-client upload` 上传前不查事件状态，所以挂事件前先 `ki-client events --scope <库> --event '#N'`（或用 MCP `ki_event_get`）确认**存在 / 未收口 / 当前阶段 / 收口动作**，再上传。已收口的事件挂不了文档（`EVENT_CLOSED`）。
+> **事件预检自己先做**：`ki-client upload` 上传前不查事件状态，所以挂事件前先 `ki-client events --scope <库> --event '#N'`（或用 MCP `ki_event_get`）确认**存在 / 未关闭 / 当前阶段可见性**，再上传。已关闭的事件挂不了文档（`EVENT_CLOSED`）。
 
 ---
 
@@ -202,7 +202,7 @@ ki_event_edit(event: "#N", action: "description",   description: "<新描述>")
 |---|---|
 | 只定位到根因，未修 | 推到「已定位」 |
 | 已修完，未验证 | 推到「修复中」/ 对应阶段 |
-| 已修完且验证通过 | **先把产物文档挂成 `docs`（§5），再推到终态** —— 顺序不能反：已收口的事件挂不了文档。推终态前先看 `terminalAction`（`trash` 会把文档送进回收站） |
+| 已修完且验证通过 | **先把产物文档挂成 `docs`（§5），再推到终态** —— 顺序不能反：已关闭的事件挂不了文档。收口只改档位、不搬文档，文档去留在删除事件时才按逐篇可见性判定 |
 | 已收口但还需返工 | `EVENT_CLOSED` 会被拒 → 告知用户"需在页面重新打开"，不重试 |
 
 **硬判据**：不要让"已修复"和"修复中"同时存在。事件页停在中间阶段 = 这个闭环断了，下次没人知道它到底做完没有。
@@ -269,7 +269,7 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 - ❌ **把证据文档挂成 `docs`**（改掉它的分类与可见性，库里凭空少一篇可检索知识）—— 产物才挂 `docs`，见 §5
 - ❌ **推到终态之后才补挂产物文档**（`EVENT_CLOSED`，必然失败）
 - ❌ **直接从中间阶段起步**（可见性提前放开，且回退要再动一次）
-- ❌ **推到终态前不问用户**（`trash` 类型会把文档送进回收站）
+- ❌ **收口后还去增删文档**（`EVENT_CLOSED` 必然失败；需先在页面「重新打开」）
 - ❌ **上报后跑去调研该问题**（越界发现只登记，不接管；当前任务继续）
 - ❌ **静默写库**、或只在收尾时飘一句"顺手记了一下"
 - ❌ **已修复不流转**（事件页失真，等于没闭环）
@@ -293,7 +293,7 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 |---|---|
 | `agents-md-init` | 它负责把**触发约定**写进 AGENTS.md（第二原则）与模板；本 skill 负责**执行**。判据真源在本 skill §1，AGENTS.md 只留指针 |
 | `agents-md-init` skill（记忆口径） | 分流表里"结论 / 知识"分支由它执行（`ki_sync_relation` / `ki-client`，见其 §2.5 / §2.6）；本 skill 只管"一件事"分支 |
-| `ki-client` | **成篇的产物文档走它**：`upload --lifecycle event --event '#N'`。它**不做事件预检**——先用 `ki-client events --event '#N'`（或 `ki_event_get`）确认存在 / 未收口 / 收口动作。它绑定的是 `docs`（归属），不是 `refs`（引用）—— 选哪个看 §5 |
+| `ki-client` | **成篇的产物文档走它**：`upload --lifecycle event --event '#N'`。它**不做事件预检**——先用 `ki-client events --event '#N'`（或 `ki_event_get`）确认存在 / 未关闭 / 阶段可见性。它绑定的是 `docs`（归属），不是 `refs`（引用）—— 选哪个看 §5 |
 | `code-review` / `debug` / `design-craft` / `auto-review` | 它们的收尾出口检测到越界发现时，调 `use_skill("event-report")` 继续；不复制判据 |
 | `ki_event_list` / `ki_event_get` | **list 用来找**（模糊 + 摘要），**get 用来读**（全文 + 按需裁剪）；判断结论 / 未确认点一律用 get |
 | `plan-track` | 台账记"这件事怎么做"；事件记"这件事有没有收口"。互不替代 |
@@ -308,7 +308,7 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 | 🔴 1 | 把知识 / 结论建造成事件（应进 `${scope}-memory`） |
 | 🔴 2 | 建前不做 `ki_event_list` 查重 |
 | 🔴 3 | 把**证据文档**挂成 `docs`（改了它的分类与可见性）；产物文档才挂 docs，判据见 §5 |
-| 🔴 4 | 推到终态前不检查 `terminalAction`、不告知用户 |
+| 🔴 4 | 收口后还去改文档（增/删/改可见性都会被 `EVENT_CLOSED` 拒，需先「重新打开」） |
 | 🔴 5 | 从中间阶段起步建事件 |
 | 🔴 6 | 事件建到非目标 scope、或猜 scope 名 |
 | 🔴 7 | 静默写库、无对话回执 |

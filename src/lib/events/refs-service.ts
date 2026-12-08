@@ -609,6 +609,21 @@ export interface AddRefsInput {
 
 export function addRefs(scope: string, eventRef: string, input: AddRefsInput): { added: number; skipped: string[] } {
   const event = mustFindEvent(scope, eventRef);
+  /*
+   * ★ 已收口事件不允许再挂参考文档（2026-12-08 用户拍板）。
+   *
+   * 为什么必须拦在这里而不是只在页面拦：收口后文档去留已按末位阶段的档位定格
+   * （删除事件时按它判定）。收口后再加进来的文档，用户无法通过任何界面调档
+   * ——「重新打开」会改变整个事件的阶段语义，代价远大于"加一篇文档"。
+   * 这与 `bindMembersLocked` 的 `EVENT_CLOSED` 是同一道闸，两个入口必须同口径。
+   */
+  if (isEventClosed(event)) {
+    throw new GovernanceError(
+      'EVENT_CLOSED',
+      `事件「#${event.shortId} ${event.title}」已收口，不能再添加参考文档；如需继续请先「重新打开」`,
+      { closedAt: event.closedAt },
+    );
+  }
   const existing = readRefs(scope, event.id);
   if (existing.length + input.docs.length > REF_LIMIT) {
     throw new GovernanceError(
@@ -724,6 +739,19 @@ export function removeRef(
     ? { group: targetOrGroup, name: name ?? '' }
     : targetOrGroup;
   const event = mustFindEvent(scope, eventRef);
+  /*
+   * ★ 已收口事件不允许再移除参考文档（2026-12-08 用户拍板：关闭后不可增删）。
+   *
+   * 与 `addRefs` 的 `EVENT_CLOSED` 对称。收口后事件是「定格的记录」，删一条引用
+   * 会让复盘时看到的证据链与当时不一致；需要调整先「重新打开」。
+   */
+  if (isEventClosed(event)) {
+    throw new GovernanceError(
+      'EVENT_CLOSED',
+      `事件「#${event.shortId} ${event.title}」已收口，不能再移除参考文档；如需修改请先「重新打开」`,
+      { closedAt: event.closedAt },
+    );
+  }
   const removed = removeRefDoc(scope, event.id, target, Date.now());
   if (!removed) {
     throw new GovernanceError('REF_NOT_FOUND', `引用不存在：${target.group}/${target.name}`);

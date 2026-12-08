@@ -66,12 +66,12 @@ export const GOVERNANCE_CODE_NUMBERS = {
   EVENT_MEMBER_LIMIT_EXCEEDED: 1118,
   /** `docs` 参数非法（缺失/非数组/元素缺字段）；空数组不算错 */
   EVENT_DOCS_INVALID: 1119,
-  /** `ki_event_delete` 传了 `force` 却没带 `confirm_title`（强制删未收口事件必须显式确认标题） */
-  EVENT_FORCE_CONFIRM_REQUIRED: 1120,
-  /** `confirm_title` 与事件标题不一致：防止按错的 id 删掉别的事件（一条数据都没删） */
-  EVENT_FORCE_CONFIRM_MISMATCH: 1121,
-  /** `force` 只开放给**无关联文档**的事件：有成员时必须先收口或先解绑，否则会留下可见性与索引不一致 */
-  EVENT_FORCE_NOT_EMPTY: 1122,
+  /*
+   * 1120 / 1121 / 1122 曾用于 `ki_event_delete` 的 `force` + `confirm_title` 后门
+   * （强制删除未收口事件）。2026-12-08 用户拍板移除该后门：未收口事件一律不允许删除，
+   * 删除判定的语义基础是「关闭后的状态 = 末位阶段的档位」。
+   * 码位**不复用**，留给历史日志/错误码字典对齐，避免旧记录被解释成别的含义。
+   */
   /**
    * 末位阶段不是「已关闭」（2026-11-26）：阶段链的收口入口被统一，末位固定为该名字。
    * 触发面两条：① 提交的阶段数组末位是别的名字（改名 / 后移）；
@@ -296,9 +296,6 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   TYPE_BUILTIN: 409,
   EVENT_CLOSED: 409,
   EVENT_NOT_CLOSED: 409,
-  EVENT_FORCE_CONFIRM_REQUIRED: 400,
-  EVENT_FORCE_CONFIRM_MISMATCH: 400,
-  EVENT_FORCE_NOT_EMPTY: 409,
   DATASOURCE_LIFECYCLE_LOCKED: 403,
   ANALYSIS_ALREADY_RUNNING: 409,
   ANALYSIS_TARGET_SYNCING: 409,

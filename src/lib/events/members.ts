@@ -34,6 +34,37 @@ export const MEMBER_LIMIT = 50;
 export interface MemberRef {
   group: string;
   name: string;
+  /**
+   * 该篇的可见性指定（REQ-20261207-001）。
+   *   · 'stage'（缺省）= 跟随事件阶段
+   *   · 'searchable'   = 可检索（盖过阶段；删事件后保留）
+   *   · 'hidden'       = 不可检索（盖过阶段；删事件时进回收站）
+   *
+   * 放在 `MemberRef` 上而不是独立的 `visibilityByKey`：HTTP / MCP 的入参本来就是
+   * 文档数组，逐项带字段是最自然、也最不容易在层间转换时丢信息的形状。
+   */
+  visibility?: MemberVisibilityChoice;
+}
+
+/** API 层三选一；与 `governance-contract.ts` 的 `DocVisibilityChoiceDto` 同义 */
+export type MemberVisibilityChoice = 'stage' | 'searchable' | 'hidden';
+
+/**
+ * 把 API 的三选一翻成落库取值。
+ *
+ * `stage` → `undefined`（**不写字段**，与"从未设置"等价，避免冗余且让解绑清理有明确语义）
+ */
+export function toVisibilityOverride(choice: MemberVisibilityChoice | undefined): 'full' | 'hidden' | undefined {
+  if (choice === 'searchable') return 'full';
+  if (choice === 'hidden') return 'hidden';
+  return undefined;
+}
+
+/** 落库取值反解成 API 三选一（页面回显 / 行内改档用） */
+export function fromVisibilityOverride(override: 'full' | 'hidden' | undefined): MemberVisibilityChoice {
+  if (override === 'full') return 'searchable';
+  if (override === 'hidden') return 'hidden';
+  return 'stage';
 }
 
 export interface MemberDoc {
@@ -256,6 +287,13 @@ export async function bindMembersLocked(
     item.rel.eventId = event.id;
     delete item.rel.expiresAt;
     delete item.rel.ttlDays;
+    /*
+     * 可见性指定（REQ-20261207-001）：显式选了才落字段；选「跟随阶段」时**必须清掉**
+     * 历史值 —— 否则用户从「不可检索」改回「跟随阶段」后行为不变（字段还在）。
+     */
+    const override = toVisibilityOverride(item.ref.visibility);
+    if (override) item.rel.visibilityOverride = override;
+    else delete item.rel.visibilityOverride;
   }
   if (touchedGroups.size > 0) {
     const batch = new Map<string, GroupCacheDoc>();
@@ -266,10 +304,19 @@ export async function bindMembersLocked(
     writeGroupCacheBatch(scope, batch);
   }
 
-  // ── 档位切换（批量：一次快照 / 一次 lookups）────────────
+  // ── 档位切换（批量：一次快照 / 一次 lookups；逐篇目标档）────────────
   const applied = await applyVisibilityBatch(
     scope,
-    accepted.map((item) => ({ group: item.ref.group, relation: item.ref.name, from: item.from })),
+    accepted.map((item) => {
+      const override = toVisibilityOverride(item.ref.visibility);
+      return {
+        group: item.ref.group,
+        relation: item.ref.name,
+        from: item.from,
+        // 指定优先，否则落到当前阶段档位（批量缺省 to）
+        ...(override ? { to: override } : {}),
+      };
+    }),
     to,
   );
 
@@ -305,6 +352,20 @@ export async function unbindMember(
 ): Promise<UnbindMemberOutcome> {
   return withScopeWriteLock(scope, 'event-update', async () => {
     const event = mustFindEvent(scope, eventRef);
+    /*
+     * ★ 已收口事件不允许再移除文档（2026-12-08 用户拍板：关闭后不可增删）。
+     *
+     * 与 `bindMembersLocked` 的 `EVENT_CLOSED` 对称：收口后文档去留已定格，
+     * 删一篇会让「删除事件时的逐篇判定」与用户看到的列表不一致。
+     * 需要调整时先「重新打开」。
+     */
+    if (isEventClosed(event)) {
+      throw new GovernanceError(
+        'EVENT_CLOSED',
+        `事件「#${event.shortId} ${event.title}」已收口，不能再移除关联文档；如需修改请先「重新打开」`,
+        { closedAt: event.closedAt },
+      );
+    }
     const doc = loadGroupCache(scope, group);
     const rel = doc?.hot_relations.find((r) => r.text === name);
     if (!doc || !rel) {
@@ -319,13 +380,20 @@ export async function unbindMember(
     }
 
     const now = Date.now();
-    // from 必须在改字段前算
+    /**
+     * from 必须在改字段前算。
+     *
+     * ★ 解绑必须**同时清掉可见性指定**（REQ-20261207-001）：否则文档转成 wiki 后
+     * `visibilityOverride='hidden'` 仍在 → 判据照旧返回 hidden → 留下一篇**永久搜不到**
+     * 的孤儿文档，而界面上它显示为普通 wiki，用户无法解释也无法自愈。
+     */
     const from = resolveVisibilityOfRelation(scope, rel).mode;
 
     delete rel.lifecycle;
     delete rel.eventId;
     delete rel.expiresAt;
     delete rel.ttlDays;
+    delete rel.visibilityOverride;
     writeGroupCache(scope, group, doc);
 
     const applied = from === 'full'
@@ -341,6 +409,89 @@ export async function unbindMember(
       lifecycle: 'wiki',
       visibility: { mode: 'full' as const, dense: true as const, fts: true as const },
       pending: applied.pending,
+    };
+  });
+}
+
+export interface SetMemberVisibilityOutcome {
+  event: EventRecord;
+  doc: { group: string; name: string };
+  /** 改档后的有效档位 */
+  visibility: { mode: Visibility; source: 'override' | 'event-stage' | 'lifecycle' | 'fallback' };
+  pending: IndexKind[];
+  /** 摘除失败（文档仍可能被检索到）—— 调用方必须透出，不得静默 */
+  visibilityFailed: Array<{ group: string; name: string; kind: IndexKind; error: string }>;
+}
+
+/**
+ * 行内改档：给**已有成员**改可见性指定（REQ-20261207-001 · S-02 §3.2）。
+ *
+ * 与「解绑再绑定」的区别（为什么单独开一个入口）：
+ *   · 解绑会把文档转成 wiki 并补索引，再绑定又摘一次 —— 两次档位切换 + **中间态可检索**；
+ *   · 解绑会丢失 `eventId` 的连续性，且是用户可见的破坏性动作（可能被别处引用）。
+ *
+ * 已收口事件拒绝：收口后事件不可变是既有语义（`EVENT_CLOSED`），改档需要先「重新打开」。
+ */
+export async function setMemberVisibility(
+  scope: string,
+  eventRef: string,
+  doc: MemberRef,
+  choice: MemberVisibilityChoice,
+): Promise<SetMemberVisibilityOutcome> {
+  return withScopeWriteLock(scope, 'event-update', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    if (isEventClosed(event)) {
+      throw new GovernanceError(
+        'EVENT_CLOSED',
+        `事件「#${event.shortId} ${event.title}」已收口，不能再改文档可见性；如需修改请先「重新打开」`,
+        { closedAt: event.closedAt },
+      );
+    }
+
+    const cache = loadGroupCache(scope, doc.group);
+    const rel = cache?.hot_relations.find((r) => r.text === doc.name);
+    if (!cache || !rel) {
+      throw new GovernanceError('DOC_NOT_FOUND', `文档不存在：${doc.group}/${doc.name}`, { memberOf: null });
+    }
+    if (rel.eventId !== event.id) {
+      throw new GovernanceError(
+        'DOC_NOT_FOUND',
+        `「${doc.name}」不是事件 #${event.shortId} 的关联文档`,
+        { memberOf: rel.eventId ?? null },
+      );
+    }
+
+    const now = Date.now();
+    // from 必须在改字段前算（改完再算会把自己算成新档位）
+    const from = resolveVisibilityOfRelation(scope, rel).mode;
+
+    const override = toVisibilityOverride(choice);
+    if (override) rel.visibilityOverride = override;
+    else delete rel.visibilityOverride;
+
+    // ★ 必须落盘：`applyVisibility` 只读自己的分片快照，不回写 Relation。
+    //   少了这一句，override 改动会在响应结束前丢失，而接口仍返回成功。
+    writeGroupCache(scope, doc.group, cache);
+
+    const to = resolveVisibilityOfRelation(scope, rel);
+    const applied = from === to.mode
+      ? { pending: [] as IndexKind[], failedDetails: [] as Array<{ kind: IndexKind; error: string }> }
+      : await applyVisibility({ scope, group: doc.group, relation: doc.name, from, to: to.mode, now });
+
+    const next: EventRecord = { ...event, updatedAt: now };
+    writeEvent(scope, next);
+
+    return {
+      event: next,
+      doc: { group: doc.group, name: doc.name },
+      visibility: { mode: to.mode, source: to.source },
+      pending: applied.pending,
+      visibilityFailed: (applied.failedDetails ?? []).map((d) => ({
+        group: doc.group,
+        name: doc.name,
+        kind: d.kind,
+        error: d.error,
+      })),
     };
   });
 }
