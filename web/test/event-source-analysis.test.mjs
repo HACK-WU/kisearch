@@ -231,6 +231,15 @@ describe('S-05c · 过程可观测（去重 + 工具明细）', () => {
     assert.match(toolCallSrc, /useState\(false\)/, '默认收起');
   });
 
+  it('过程区默认折叠（2026-12-08）：进详情先看结论，点折叠头再展开', () => {
+    // 外部上传无候选，按旧「已确认才折叠」判据永远默认展开，一进详情就铺满一屏过程
+    assert.match(modalSrc, /const \[procOpen, setProcOpen\] = useState\(false\)/, '过程区初值必须是折叠');
+    assert.doesNotMatch(modalSrc, /useState\(!initialCommitted\)/, '不得回到「按已确认态决定初值」的旧写法');
+    // 折叠只改初值：发起分析仍要展开看进度，跑完仍要自动折叠（E-10）
+    assert.match(modalSrc, /setProcOpen\(true\)/, '发起分析时仍要自动展开');
+    assert.match(modalSrc, /if \(finishedNow\) setProcOpen\(false\)/, '跑完自动折叠');
+  });
+
   it('未确认点是卡片级独立区块：不随已确认与过程折叠消失（2026-11-18 走查）', () => {
     assert.match(analysisCardSrc, /className="gov-unconfirmed"/, '要有独立的未确认点区块');
     // 2026-11-23：兜底改造后列表来源是 `const unconfirmed = draft?.unconfirmed ?? []`，

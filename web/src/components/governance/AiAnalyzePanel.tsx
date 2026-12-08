@@ -98,15 +98,13 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
   const [submitting, setSubmitting] = useState(false);
   const [stopping, setStopping] = useState(false);
   /*
-   * 过程区默认展开；**已确认过的结果默认折叠**（G-04/G-11）：
-   * 否则用户每次打开事件都要先滚过一整屏步骤才能看到底栏。
+   * 过程区**默认折叠**（2026-12-08 用户要求）：此前默认展开，外部上传（无候选）
+   * 每进一次详情都要先铺开一整屏过程才看到底栏。折叠只是收起初值，不影响流程：
+   * · 发起 / 继续分析时 `triggerStart` 仍会展开（运行中要能看进度）；
+   * · 轮询结束、确认结果后仍会折叠（E-10 / G-04 / G-11）；
+   * · 已确认态只改折叠行文案（E-04 的「查看详情」），不另设初值。
    */
-  const initialCommitted = (() => {
-    const cands = analysis?.draft?.candidates ?? [];
-    const conf = analysis?.confirmed ?? [];
-    return cands.length > 0 && cands.every((c) => conf.some((x) => x.file === c.file && x.line === c.line));
-  })();
-  const [procOpen, setProcOpen] = useState(!initialCommitted);
+  const [procOpen, setProcOpen] = useState(false);
   const [openStep, setOpenStep] = useState<number | null>(null);
   const [openCands, setOpenCands] = useState<string[]>([]);
   const [picked, setPicked] = useState<Set<string>>(() => defaultPickedOf(analysis?.draft ?? null));
