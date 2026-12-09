@@ -321,6 +321,27 @@ export function SinkCardView({
 
       <div className="gov-dcard__body">
 
+      {/*
+       * 自动触发的一行归属（2026-12-09 用户拍板「卡内一行」）：
+       * 只在 mode='auto' 时出现；运行中用它替代下面那行通用提示，避免两行状态重复。
+       */}
+      {sink?.mode === 'auto' ? (
+        <p className="ki-sink-card__auto">
+          事件关闭后自动触发
+          {sink.status === 'queued'
+            ? ' · 已排队'
+            : sink.status === 'running'
+              ? ' · 正在整理…'
+              : sink.status === 'ready'
+                ? ' · 已沉淀'
+                : sink.status === 'failed'
+                  ? ' · 沉淀失败'
+                  : sink.status === 'skipped'
+                    ? ' · 无需沉淀'
+                    : ''}
+        </p>
+      ) : null}
+
       {!sink ? (
         <p className="ki-sink-card__hint">
           {starting
@@ -331,7 +352,7 @@ export function SinkCardView({
         </p>
       ) : null}
 
-      {running ? (
+      {running && sink?.mode !== 'auto' ? (
         <p className="ki-sink-card__hint">
           {sink!.status === 'queued' ? '已排队，等待开始…' : '正在整理结论与文档，完成后这里会显示结果。'}
         </p>
@@ -449,6 +470,8 @@ export interface EventSinkCardProps {
   onOpenDoc?: (item: { group: string; relation: string; scope?: string }) => void;
   /** 删除确认成功后回调：父级要重拉事件详情（成员/参考文档列表） */
   onDeleted?: () => void;
+  /** 沉淀状态变化（供概要卡显示「AI 沉淀中」；运行中 / 失败 / 完成都回调） */
+  onSinkStateChange?: (sink: SinkDto | null) => void;
 }
 
 /** 收口后探测自动沉淀的节奏：每 2s 一次，最多 15 次（≈30s） */
@@ -465,6 +488,7 @@ export function EventSinkCard({
   onNotify,
   onOpenDoc,
   onDeleted,
+  onSinkStateChange,
 }: EventSinkCardProps): JSX.Element | null {
   const [sink, setSink] = useState<SinkDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -511,6 +535,11 @@ export function EventSinkCard({
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, [load]);
+
+  // 把当前沉淀状态交给概要卡（「AI 沉淀中」pill）；回调必须由父级 useCallback 稳定
+  useEffect(() => {
+    onSinkStateChange?.(sink);
+  }, [sink, onSinkStateChange]);
 
   // 运行中轮询（同一条链只挂一个定时器）
   useEffect(() => {

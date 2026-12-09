@@ -26,6 +26,7 @@ import {
   withSinkLock,
   writeSinkDocUnlocked,
   type SinkDoc,
+  type SinkStatus,
 } from './sink-store.js';
 import { resolveSinkTarget } from '../sink-scope.js';
 import { registerActiveSinkRun, unregisterActiveSinkRun } from './sink-run-registry.js';
@@ -53,6 +54,165 @@ export function isSinkActive(scope: string, eventId: string): boolean {
 export function listActiveSinkIds(scope: string): string[] {
   const prefix = `sink:${scope}:`;
   return [...activeSinks.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+}
+
+/**
+ * 最近结束的沉淀（列表行「已沉淀 / 沉淀失败」）。
+ *
+ * 与分析的 `finishedRuns` 同款：进程内 Map 快速命中，首次查询按 scope 从磁盘
+ * `.sink.json` 预热一次 —— 否则 daemon 重启后「跑完但没看」的提示会全部消失。
+ *
+ * 只存终态（ready / skipped / failed）；cancelled 不提示，queued/running 由
+ * `listActiveSinkIds` 负责。
+ */
+export interface FinishedSinkView {
+  eventId: string;
+  status: 'ready' | 'skipped' | 'failed';
+  runId: string;
+  mode: 'manual' | 'auto';
+  closedAt: number | null;
+  finishedAt: number;
+}
+
+const FINISHED_SINK_STATUSES = new Set<SinkStatus>(['ready', 'skipped', 'failed']);
+const finishedSinks = new Map<string, FinishedSinkView>();
+const FINISHED_SINKS_MAX = 200;
+const primedFinishedSinkScopes = new Set<string>();
+
+function finishedSinkKey(scope: string, eventId: string): string {
+  return `${scope}\u0000${eventId}`;
+}
+
+/** 该 sink 产物是否属于事件**当前**的收口周期 / 手动未收口运行 */
+function isCurrentSinkCycle(
+  doc: Pick<SinkDoc, 'closedAt'>,
+  event: { closedAt: number | null } | undefined,
+): boolean {
+  if (!event) return false;
+  // 重开后事件 closedAt=null，旧产物的非空 closedAt 属历史，不该在列表亮终态
+  if (doc.closedAt === null) return event.closedAt === null;
+  return event.closedAt === doc.closedAt;
+}
+
+function rememberFinishedSink(
+  scope: string,
+  doc: SinkDoc,
+  events?: Map<string, { closedAt: number | null }>,
+): void {
+  if (!FINISHED_SINK_STATUSES.has(doc.status)) return;
+  /*
+   * 只在**当前收口周期**记入：重开后旧产物（closedAt 非空、事件 closedAt=null）
+   * 或跨周期旧 ready 不该占列表终态。`events` 由磁盘预热一次传入，避免逐条读盘。
+   */
+  const eventMap = events ?? new Map(readAllEvents(scope).map((e) => [e.id, e] as const));
+  if (!isCurrentSinkCycle(doc, eventMap.get(doc.eventId))) return;
+  const key = finishedSinkKey(scope, doc.eventId);
+  finishedSinks.delete(key);
+  finishedSinks.set(key, {
+    eventId: doc.eventId,
+    status: doc.status as FinishedSinkView['status'],
+    runId: doc.runId,
+    mode: doc.mode,
+    closedAt: doc.closedAt,
+    finishedAt: doc.finishedAt ?? doc.startedAt,
+  });
+  while (finishedSinks.size > FINISHED_SINKS_MAX) {
+    const oldest = finishedSinks.keys().next().value;
+    if (!oldest) break;
+    finishedSinks.delete(oldest);
+  }
+}
+
+/** 新一轮开跑 / 重开 / 删除时清掉旧终态，避免列表残留「已沉淀」 */
+export function forgetFinishedSink(scope: string, eventId: string): void {
+  finishedSinks.delete(finishedSinkKey(scope, eventId));
+}
+
+function primeFinishedSinksFromDisk(scope: string): void {
+  if (primedFinishedSinkScopes.has(scope)) return;
+  primedFinishedSinkScopes.add(scope);
+  const events = new Map<string, { closedAt: number | null }>(
+    readAllEvents(scope).map((e) => [e.id, { closedAt: e.closedAt }] as const),
+  );
+  for (const doc of listSinkDocs(scope)) {
+    if (!FINISHED_SINK_STATUSES.has(doc.status)) continue;
+    rememberFinishedSink(scope, doc, events);
+  }
+}
+
+/** 列表行「已沉淀 / 沉淀失败」的数据源（进程内缓存；首次查盘一次） */
+export function listFinishedSinks(scope: string): FinishedSinkView[] {
+  // 先把启动遗留的 queued/running 僵尸治成 failed（写盘 + 记入终态），否则列表永远缺这条
+  recoverSinkScope(scope);
+  primeFinishedSinksFromDisk(scope);
+  const prefix = `${scope}\u0000`;
+  const out: FinishedSinkView[] = [];
+  for (const [key, item] of finishedSinks) {
+    if (!key.startsWith(prefix)) continue;
+    out.push(item);
+  }
+  return out.sort((a, b) => b.finishedAt - a.finishedAt).slice(0, FINISHED_SINKS_MAX);
+}
+
+/**
+ * 自动触发在**写产物之前**失败（LLM 未配置 / 目标不可写 / 入队异常）时补一条 failed 产物。
+ *
+ * `startSinkRun` 的门禁顺序决定了这类错误发生在 `.sink.json` 之前；不补的话
+ * 列表和详情都以为“从没触发过”。只在事件仍是同一收口周期时补，重开后不写历史。
+ */
+export async function recordSinkAutoFailure(
+  scope: string,
+  event: { id: string; closedAt: number | null },
+  err: unknown,
+): Promise<void> {
+  if (event.closedAt === null) return;
+  const current = findEventIn(readAllEvents(scope), event.id);
+  if (!current || current.closedAt === null || current.closedAt !== event.closedAt) return;
+
+  const code = err instanceof GovernanceError ? err.code : 'SINK_FAILED';
+  const message = err instanceof Error ? err.message : String(err);
+  const now = Date.now();
+  const doc: SinkDoc = {
+    version: 1,
+    eventId: event.id,
+    scope,
+    runId: `sink_failed_${now.toString(36)}`,
+    bootId: CURRENT_BOOT_ID,
+    mode: 'auto',
+    status: 'failed',
+    closedAt: event.closedAt,
+    startedAt: now,
+    finishedAt: now,
+    decision: null,
+    reason: null,
+    summary: null,
+    targetScope: scope,
+    wikiRoot: '',
+    wiki: null,
+    view: null,
+    scopeLink: null,
+    changes: [],
+    pendingDelete: null,
+    actor: 'auto',
+    errorCode: code,
+    errorMessage: message,
+  };
+
+  const created = await withSinkLock(scope, event.id, 'sink-auto-fail', async () => {
+    const existing = readSinkDoc(scope, event.id);
+    /*
+     * 已有在跑 / 已收尾的产物一律不覆盖（哪怕属于上一收口周期）：
+     * 旧 ready 是有效产物，自动路径没拿到覆盖确认时不能把它改成 failed；
+     * 真实冲突（旧 ready 需 forceOverwrite）由 startSinkRun 抛 409 / 钩子日志暴露。
+     */
+    if (existing && (existing.status === 'queued' || existing.status === 'running'
+      || existing.status === 'ready' || existing.status === 'skipped')) {
+      return null;
+    }
+    writeSinkDocUnlocked(scope, event.id, doc);
+    return doc;
+  }).catch(() => null);
+  if (created) rememberFinishedSink(scope, created);
 }
 
 function deps(d?: SinkRunnerDeps): SinkRunnerDeps {
@@ -88,6 +248,9 @@ export async function startSinkRun(
   // 读侧顺手治僵尸：否则下面的 reused 分支会把死掉的运行当成"在跑"
   const healed = healZombie(scope, event.id);
   const existing = healed ?? readSinkDoc(scope, event.id);
+  // 已收尾的产物顺手记入列表终态缓存（重启预热 / 幂等复用都走这里）
+  if (healed) rememberFinishedSink(scope, healed);
+  else if (existing && FINISHED_SINK_STATUSES.has(existing.status)) rememberFinishedSink(scope, existing);
 
   const key = sinkKey(scope, event.id);
   if (activeSinks.has(key) || existing?.status === 'queued' || existing?.status === 'running') {
@@ -132,6 +295,9 @@ export async function startSinkRun(
   /** 记录是哪一次分析结论被沉淀（排查「沉淀内容与分析不一致」时的一级线索） */
   const analysisRunId = readNormalizedAnalysisDoc(scope, event.id).draft?.runId ?? null;
 
+  // 新一轮开始：旧的终态提示先作废，列表应显示「沉淀中」而不是上一轮的「已沉淀」
+  forgetFinishedSink(scope, event.id);
+
   const doc: SinkDoc = {
     version: 1,
     eventId: event.id,
@@ -164,6 +330,7 @@ export async function startSinkRun(
     return doc;
   });
   if (created.runId !== runId) {
+    if (FINISHED_SINK_STATUSES.has(created.status)) rememberFinishedSink(scope, created);
     return { doc: created, reused: true };
   }
 
@@ -213,7 +380,7 @@ async function executeBackground(input: {
   } catch (err) {
     // 前置门禁（LLM / 工具 / 目标）在 runner 里抛治理错误：落到 failed，错误码透出给卡片
     const code = err instanceof GovernanceError ? err.code : 'SINK_OUTPUT_INVALID';
-    await patchSinkDoc(scope, eventId, 'sink-fail', (cur) => (
+    const failed = await patchSinkDoc(scope, eventId, 'sink-fail', (cur) => (
       cur.runId === runId
         ? {
             ...cur,
@@ -224,13 +391,14 @@ async function executeBackground(input: {
           }
         : null
     )).catch(() => null);
+    if (failed) rememberFinishedSink(scope, failed);
     activeSinks.delete(key);
     unregisterActiveSinkRun(scope, eventId, runId);
     return;
   }
 
   const finishedAt = input.deps.nowFn ? input.deps.nowFn() : Date.now();
-  await patchSinkDoc(scope, eventId, 'sink-finish', (cur) => {
+  const finishedDoc = await patchSinkDoc(scope, eventId, 'sink-finish', (cur) => {
     if (cur.runId !== runId) return null;
     return {
       ...cur,
@@ -249,6 +417,7 @@ async function executeBackground(input: {
     };
   }).catch(() => null);
 
+  if (finishedDoc) rememberFinishedSink(scope, finishedDoc);
   activeSinks.delete(key);
   unregisterActiveSinkRun(scope, eventId, runId);
 }
@@ -309,12 +478,14 @@ export async function cancelSinkRun(scope: string, eventId: string): Promise<boo
   const key = sinkKey(scope, eventId);
   const active = activeSinks.get(key);
   if (active) {
+    forgetFinishedSink(scope, eventId);
     active.canceledByUser = true;
     active.controller.abort();
     return true;
   }
   const doc = getSinkDoc(scope, eventId);
   if (doc?.status === 'queued') {
+    forgetFinishedSink(scope, eventId);
     await patchSinkDoc(scope, eventId, 'sink-cancel', (cur) => (
       cur.status === 'queued' ? { ...cur, status: 'cancelled', finishedAt: Date.now() } : null
     )).catch(() => null);
@@ -343,16 +514,21 @@ export function recoverSinkScope(scope: string): void {
   for (const doc of docs) {
     if (isSinkActive(scope, doc.eventId)) continue;
     const healed = healZombie(scope, doc.eventId);
-    if (healed) continue;
+    if (healed) {
+      rememberFinishedSink(scope, healed);
+      continue;
+    }
     if (doc.status === 'queued') {
       try {
-        writeSinkDocUnlocked(scope, doc.eventId, {
+        const failed: SinkDoc = {
           ...doc,
           status: 'failed',
           finishedAt: Date.now(),
           errorCode: 'SINK_INTERRUPTED',
           errorMessage: '排队时进程重启，已标记中断；请重试',
-        });
+        };
+        writeSinkDocUnlocked(scope, doc.eventId, failed);
+        rememberFinishedSink(scope, failed);
       } catch { /* 单条失败不影响其他条目 */ }
     }
   }

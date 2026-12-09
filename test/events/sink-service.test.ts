@@ -237,6 +237,32 @@ describe('SinkService · 输出协议硬规则', () => {
   });
 });
 
+describe('SinkService · 列表状态源（运行中 / 终态）', () => {
+  it('运行中 → listActiveSinkIds；结束后 → listFinishedSinks（ready）', async () => {
+    const ev = await createEvent(scope, { title: '列表状态 ready', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, { deps: depsWith([SINK_OK]) });
+    assert.ok(listActiveSinkIds(scope).includes(ev.id), '启动后必须能查到运行中');
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(listActiveSinkIds(scope).includes(ev.id), false, '收尾后必须移出运行中');
+    const finished = listFinishedSinks(scope).find((item) => item.eventId === ev.id);
+    assert.ok(finished, '终态必须进入列表状态源');
+    assert.equal(finished.status, 'ready');
+    assert.equal(finished.runId, doc.runId);
+    assert.equal(finished.mode, 'manual');
+  });
+
+  it('失败 → listFinishedSinks（failed）', async () => {
+    const ev = await createEvent(scope, { title: '列表状态 failed', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, { deps: depsWith(['不是 JSON', '还不是 JSON']) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'failed');
+    const finished = listFinishedSinks(scope).find((item) => item.eventId === ev.id);
+    assert.ok(finished, '失败终态也要进入列表状态源');
+    assert.equal(finished.status, 'failed');
+  });
+});
+
 describe('SinkService · 单飞与覆盖保护', () => {
   it('已有 ready 且未 forceOverwrite → SINK_FORCE_CONFIRM_REQUIRED；force 后重跑', async () => {
     const ev = await createEvent(scope, { title: '覆盖保护', typeId: 'et_1' });

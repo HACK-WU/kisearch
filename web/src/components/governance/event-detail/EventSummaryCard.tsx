@@ -17,11 +17,15 @@ import type { EventSummaryCardProps } from './types';
 export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
     event, typeName, stageName, memberCount, refCount, closed, pinned, canWrite, busy, delConfirm,
-    descEdit, expectEdit, stageSlot, showAnalyzeGuide,
+    descEdit, expectEdit, stageSlot, showAnalyzeGuide, sinkStatus,
     onAnalyze, onSink, onTogglePin, onReopen, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
   } = props;
+
+  const sinkRunning = sinkStatus?.status === 'queued' || sinkStatus?.status === 'running';
+  const sinkReady = sinkStatus?.status === 'ready';
+  const sinkFailed = sinkStatus?.status === 'failed';
 
   const readOnlyTitle = canWrite ? undefined : '只读账号无法修改事件';
 
@@ -206,6 +210,22 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
           <span>{typeName}</span>
           <span className="gov-summary__dot">·</span>
           <span>当前「{stageName}」</span>
+          {sinkRunning || sinkReady || sinkFailed ? (
+            <>
+              <span className="gov-summary__dot">·</span>
+              <span
+                className={`gov-summary__sink${sinkFailed ? ' gov-summary__sink--failed' : sinkReady ? ' gov-summary__sink--done' : ''}`}
+                title={sinkRunning
+                  ? 'AI 沉淀正在执行：事件关闭后自动触发，完成后这里会显示结果'
+                  : sinkFailed
+                    ? 'AI 沉淀失败：下方沉淀卡可看原因并重试'
+                    : 'AI 沉淀已完成'}
+              >
+                <span className="gov-summary__sink-dot" aria-hidden="true" />
+                {sinkRunning ? 'AI 沉淀中' : sinkFailed ? '沉淀失败' : '已沉淀'}
+              </span>
+            </>
+          ) : null}
           <span className="gov-summary__dot">·</span>
           <span>关联 {memberCount} 篇</span>
           <span className="gov-summary__dot">·</span>

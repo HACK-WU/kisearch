@@ -441,6 +441,8 @@ export interface TransitionResult {
   visibility: { mode: Visibility; dense: boolean; fts: boolean };
   pending: string[];
   terminalAction?: 'keep' | 'trash';
+  /** 仅收口时下发：自动沉淀开关是否开启（前端据此提示「AI 沉淀已自动触发」） */
+  sinkAutoEnabled?: boolean;
 }
 
 export function setEventStage(scope: string, event: string, stage: string, note?: string): Promise<TransitionResult> {
@@ -732,6 +734,15 @@ export interface FinishedAskView {
   at: number;
 }
 
+export interface FinishedSinkView {
+  eventId: string;
+  status: 'ready' | 'skipped' | 'failed';
+  runId: string;
+  mode: 'manual' | 'auto';
+  closedAt: number | null;
+  finishedAt: number;
+}
+
 export function listRunningAnalyses(
   scope: string,
 ): Promise<{
@@ -743,6 +754,10 @@ export function listRunningAnalyses(
   asking?: string[];
   /** 最近结束的追问（2026-11-23） */
   finishedAsks?: FinishedAskView[];
+  /** 正在跑的 AI 沉淀（2026-12-09） */
+  sinkIds?: string[];
+  /** 最近结束的 AI 沉淀（ready / skipped / failed；列表只用 ready / failed） */
+  finishedSinks?: FinishedSinkView[];
 }> {
   return req(`/api/governance/events/running?${new URLSearchParams({ scope }).toString()}`);
 }

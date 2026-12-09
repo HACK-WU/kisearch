@@ -21,6 +21,10 @@ const page = fs.readFileSync(path.join(webRoot, 'src/pages/EventsPage.tsx'), 'ut
 const api = fs.readFileSync(path.join(webRoot, 'src/api/governanceApi.ts'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'src/styles/governance.css'), 'utf8');
 const notices = fs.readFileSync(path.join(webRoot, 'src/lib/eventsNotice.ts'), 'utf8');
+const summaryCard = fs.readFileSync(
+  path.join(webRoot, 'src/components/governance/event-detail/EventSummaryCard.tsx'), 'utf8');
+const sinkCard = fs.readFileSync(
+  path.join(webRoot, 'src/components/governance/event-detail/SinkCard.tsx'), 'utf8');
 
 describe('事件列表「分析中」标记', () => {
   it('端点路径与调用方对齐', () => {
@@ -44,8 +48,8 @@ describe('事件列表「分析中」标记', () => {
 
   it('只对正在跑 / 刚结束的行加类，避免其它行布局变化', () => {
     assert.ok(
-      page.includes("runningIds.has(event.id) || askingIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] ? ' gov-ev--running' : ''"),
-      '行类必须按 runningIds / askingIds / finished* 条件添加',
+      page.includes("runningIds.has(event.id) || askingIds.has(event.id) || sinkIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] || finishedSinks[event.id] ? ' gov-ev--running' : ''"),
+      '行类必须按 running / asking / sink / finished* 条件添加',
     );
   });
 });
@@ -77,5 +81,51 @@ describe('事件列表「追问中 / 追问完成」标记（2026-11-23）', () 
     assert.ok(notices.includes("SEEN_ASK_KEY = 'ki-web:events:seen-ask'"), '追问已读键必须与侧栏共用（lib）');
     assert.ok(page.includes('activeAskSeenKey'), '点开事件即记为已读');
     assert.ok(page.includes('finishedAskSeenKey(activeAskDone)'), '失败没有 turnId，用结束时间当已读键（统一走 lib）');
+  });
+});
+
+describe('事件列表「沉淀中 / 已沉淀 / 沉淀失败」标记（2026-12-09）', () => {
+  it('活动态与终态来自同一次 /events/running 轮询', () => {
+    assert.ok(page.includes('res.sinkIds'), '沉淀中清单来自同一次轮询');
+    assert.ok(page.includes('res.finishedSinks'), '沉淀结束态来自同一次轮询');
+    assert.ok(api.includes('sinkIds?: string[]'), '接口类型要声明 sinkIds');
+    assert.ok(api.includes('finishedSinks?: FinishedSinkView[]'), '接口类型要声明 finishedSinks');
+  });
+
+  it('同槽位顺序：追问中 > 分析中 > 沉淀中 > 完成态', () => {
+    assert.ok(
+      page.indexOf('askingIds.has(event.id) ? (') < page.indexOf('runningIds.has(event.id) ? ('),
+      '追问中必须先判',
+    );
+    assert.ok(
+      page.indexOf('runningIds.has(event.id) ? (') < page.indexOf('sinkIds.has(event.id) ? ('),
+      '分析中先于沉淀中（沉淀发生在收口后，正常不会并存）',
+    );
+    assert.ok(
+      page.indexOf('sinkIds.has(event.id) ? (') < page.indexOf('const done = finishedRuns[event.id]'),
+      '运行中浮标必须先于完成态判定',
+    );
+  });
+
+  it('终态文案与已读键独立，skipped 不进列表', () => {
+    assert.ok(page.includes('沉淀中'));
+    assert.ok(page.includes('已沉淀'));
+    assert.ok(page.includes('沉淀失败'));
+    assert.ok(page.includes('isNoticeSinkStatus'), 'skipped 不能显示「已沉淀」');
+    assert.ok(notices.includes("SEEN_SINK_KEY = 'ki-web:events:seen-sink'"), '沉淀已读键必须与侧栏共用（lib）');
+    assert.ok(page.includes('persistSeenSink'), '点开事件即记为已读');
+  });
+
+  it('关闭提示不再只说「已收口」：自动沉淀开启时带 AI 沉淀已自动触发', () => {
+    assert.ok(page.includes('AI 沉淀已自动触发'), '关闭成功提示必须说明自动沉淀已触发');
+    assert.ok(api.includes('sinkAutoEnabled?: boolean'), '流转响应要回传自动沉淀开关');
+  });
+
+  it('详情概要卡有「AI 沉淀中」胶囊，由 SinkCard 回传状态', () => {
+    assert.ok(summaryCard.includes('AI 沉淀中'), '概要卡必须显示运行中状态');
+    assert.ok(summaryCard.includes('gov-summary__sink'), '胶囊样式钩子缺失');
+    assert.ok(page.includes('sinkStatus={sinkState}'), '概要卡未接状态');
+    assert.ok(page.includes('onSinkStateChange={handleSinkStateChange}'), '沉淀卡未回传状态');
+    assert.ok(sinkCard.includes('onSinkStateChange'), 'EventSinkCard 缺状态回调');
   });
 });

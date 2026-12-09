@@ -18,7 +18,7 @@ import {
   setEventDeletedHook,
   setEventReopenedHook,
 } from './event-service.js';
-import { cancelSinkRun, startSinkRun } from './sink-service.js';
+import { cancelSinkRun, forgetFinishedSink, recordSinkAutoFailure, startSinkRun } from './sink-service.js';
 import { patchSinkDoc, readSinkDoc, removeSinkDoc } from './sink-store.js';
 import type { SinkRunnerDeps } from './sink-runner.js';
 
@@ -61,21 +61,26 @@ export function installSinkAutoTrigger(opts?: InstallSinkAutoOptions): void {
       /*
        * 自动沉淀失败**不能**影响关闭结果（钩子是 fire-and-forget 的），
        * 但必须留下可排查的日志：错误码 + 事件，不打印堆栈里的用户数据。
+       * 前置门禁失败（LLM 未配置 / 目标不可写）发生在写 `.sink.json` 之前，
+       * 补一条 failed 产物，列表与详情才能显示「沉淀失败」而不是当没触发过。
        */
       const code = err instanceof GovernanceError ? err.code : 'SINK_FAILED';
       console.warn(`[sink] 自动沉淀入队失败 (${scope}/${event.id})：${code} ${(err as Error).message}`);
+      void recordSinkAutoFailure(scope, event, err).catch(() => null);
     });
   });
 
   setEventReopenedHook(({ scope, eventId }) => {
     // 取消在跑的任务（如果有），旧产物保留但脱离当前收口周期
     void cancelSinkRun(scope, eventId).catch(() => false);
+    forgetFinishedSink(scope, eventId);
     if (!readSinkDoc(scope, eventId)) return;
     void patchSinkDoc(scope, eventId, 'sink-reopen', (doc) => ({ ...doc, closedAt: null })).catch(() => null);
   });
 
   setEventDeletedHook(({ scope, eventId }) => {
     void cancelSinkRun(scope, eventId).catch(() => false);
+    forgetFinishedSink(scope, eventId);
     // 只删产物登记；sink wiki 是「永久 wiki」，不随事件删除（D15）
     void removeSinkDoc(scope, eventId).catch((err: unknown) => {
       console.warn(`[sink] 删除事件后清理产物失败 (${scope}/${eventId})：${(err as Error).message}`);

@@ -26,7 +26,7 @@ import { govFailedMembers } from '@/lib/governanceView';
 import { listRunningAnalyses } from '@/api/governanceApi';
 import {
   EVENTS_UNREAD_CHANGED_EVENT, EVENT_NOTICE_POLL_MS, hasEventNotice, isStorageAvailable,
-  readEventsSeenAt, readEventsUnreadCount, readSeenAnalysis, readSeenAsk,
+  readEventsSeenAt, readEventsUnreadCount, readSeenAnalysis, readSeenAsk, readSeenSink,
 } from '@/lib/eventsNotice';
 import {
   DOCS_UNREAD_CHANGED_EVENT, ensureDocsFloor, hasDocsNotice, readDocsFloor,
@@ -388,12 +388,14 @@ export function AppShell(): JSX.Element {
         seenAt: readEventsSeenAt(scope) || bootAtRef.current,
         finished: running?.finished ?? [],
         finishedAsks: running?.finishedAsks ?? [],
+        finishedSinks: running?.finishedSinks ?? [],
         /*
          * 现读而不是用 state：事件页写完已读后靠广播通知，但广播可能丢 / 多标签不同步，
          * 存储才是最新事实。
          */
         seenAnalysis: readSeenAnalysis(),
         seenAsk: readSeenAsk(),
+        seenSink: readSeenSink(),
         unreadCount: readEventsUnreadCount(scope),
       }));
     };

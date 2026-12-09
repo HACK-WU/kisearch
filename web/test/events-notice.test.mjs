@@ -21,7 +21,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const {
   hasEventNotice, finishedAskSeenKey, isContentUnread, hasEventUnread, EVENT_NOTICE_POLL_MS,
-  SEEN_ANALYSIS_KEY, SEEN_ASK_KEY, SEEN_UPDATED_KEY,
+  isNoticeSinkStatus,
+  SEEN_ANALYSIS_KEY, SEEN_ASK_KEY, SEEN_SINK_KEY, SEEN_UPDATED_KEY,
   EVENTS_SEEN_AT_KEY, EVENTS_FLOOR_KEY, EVENTS_UNREAD_KEY, EVENTS_UNREAD_CHANGED_EVENT,
 } = await import(pathToFileURL(path.join(webRoot, 'src/lib/eventsNotice.ts')).href);
 
@@ -34,6 +35,7 @@ const mcpDeleteSrc = readFileSync(path.join(webRoot, '../src/lib/mcp-tools/event
 
 const finished = (eventId, runId, status) => ({ eventId, runId, status });
 const ask = (eventId, turnId, at = 10) => ({ eventId, turnId, at });
+const sinkDone = (eventId, runId, status) => ({ eventId, runId, status });
 
 describe('hasEventNotice 真值表', () => {
   it('三路都没有 → 不亮', () => {
@@ -122,6 +124,22 @@ describe('hasEventNotice 真值表', () => {
     );
   });
 
+  it('未看的沉淀（ready / failed）→ 亮；看过同一 runId → 不亮；skipped / cancelled 不算', () => {
+    assert.equal(hasEventNotice({ finishedSinks: [sinkDone('evt_1', 'sink_1', 'ready')], seenSink: {} }), true);
+    assert.equal(
+      hasEventNotice({ finishedSinks: [sinkDone('evt_1', 'sink_1', 'ready')], seenSink: { evt_1: 'sink_1' } }),
+      false,
+    );
+    assert.equal(hasEventNotice({ finishedSinks: [sinkDone('evt_1', 'sink_1', 'failed')], seenSink: {} }), true);
+    for (const status of ['skipped', 'cancelled']) {
+      assert.equal(
+        hasEventNotice({ finishedSinks: [sinkDone('evt_1', 'sink_1', status)], seenSink: {} }),
+        false,
+        `${status} 不应点亮侧栏红点`,
+      );
+    }
+  });
+
   it('内容未读数 > 0 → 亮；0 / 缺省 → 不亮（与「上次进页面时间」无关）', () => {
     assert.equal(hasEventNotice({ maxUpdatedAt: 100, seenAt: 100, unreadCount: 2 }), true);
     assert.equal(hasEventNotice({ maxUpdatedAt: 100, seenAt: 100, unreadCount: 0 }), false);
@@ -174,25 +192,51 @@ describe('isContentUnread / hasEventUnread（行级未读）', () => {
     assert.equal(hasEventUnread({ ...base, ask: { turnId: null, at: 9 }, seenAskKey: 'failed:9' }), false);
   });
 
-  it('三路全已读 → 行未读为 false（红点与行圆点同口径）', () => {
+  it('沉淀未读：ready / failed 且 runId 未看过；skipped / cancelled 不算', () => {
+    const base = { updatedAt: 100, floor: 100 };
+    assert.equal(hasEventUnread({ ...base, sink: { runId: 'sink_1', status: 'ready' } }), true);
+    assert.equal(
+      hasEventUnread({ ...base, sink: { runId: 'sink_1', status: 'ready' }, seenSinkRunId: 'sink_1' }),
+      false,
+    );
+    assert.equal(
+      hasEventUnread({ ...base, sink: { runId: 'sink_2', status: 'failed' }, seenSinkRunId: 'sink_1' }),
+      true,
+      '重新沉淀换了 runId → 再读',
+    );
+    for (const status of ['skipped', 'cancelled']) {
+      assert.equal(hasEventUnread({ ...base, sink: { runId: 'sink_1', status } }), false);
+    }
+  });
+
+  it('四路全已读 → 行未读为 false（红点与行圆点同口径）', () => {
     assert.equal(hasEventUnread({
       updatedAt: 100, floor: 100,
       analysis: { runId: 'run_1', status: 'failed' }, seenAnalysisRunId: 'run_1',
       ask: { turnId: 'turn_1', at: 1 }, seenAskKey: 'turn_1',
+      sink: { runId: 'sink_1', status: 'ready' }, seenSinkRunId: 'sink_1',
     }), false);
   });
 });
 
 describe('存储键与常量', () => {
-  it('三类已读键 + 两个 scope 级时间戳 + 未读计数键各自独立', () => {
+  it('四类已读键 + 两个 scope 级时间戳 + 未读计数键各自独立', () => {
     assert.equal(SEEN_ANALYSIS_KEY, 'ki-web:analysis-seen');
     assert.equal(SEEN_ASK_KEY, 'ki-web:events:seen-ask');
+    assert.equal(SEEN_SINK_KEY, 'ki-web:events:seen-sink');
     assert.equal(SEEN_UPDATED_KEY, 'ki-web:events:seen-updated');
     assert.equal(EVENTS_SEEN_AT_KEY, 'ki-web:events-seen-at');
     assert.equal(EVENTS_FLOOR_KEY, 'ki-web:events:floor');
     assert.equal(EVENTS_UNREAD_KEY, 'ki-web:events:unread');
     assert.equal(EVENTS_UNREAD_CHANGED_EVENT, 'ki-events-unread-changed');
     assert.ok(EVENT_NOTICE_POLL_MS >= 10_000, '轮询不能比 10s 更密：counts 在视图下要扫事件目录');
+  });
+
+  it('沉淀终态判据：ready / failed 才算，skipped / cancelled 不算', () => {
+    assert.equal(isNoticeSinkStatus('ready'), true);
+    assert.equal(isNoticeSinkStatus('failed'), true);
+    assert.equal(isNoticeSinkStatus('skipped'), false);
+    assert.equal(isNoticeSinkStatus('cancelled'), false);
   });
 });
 
@@ -219,8 +263,10 @@ describe('侧栏接线（AppShell）', () => {
     assert.ok(shellSrc.includes("readEventsSeenAt(scope) || bootAtRef.current"), '无记录时用挂载时刻兜底（否则首次打开误亮）');
     assert.ok(shellSrc.includes('readSeenAnalysis()'), '已读必须现读存储：事件页写入后本组件收不到通知');
     assert.ok(shellSrc.includes('readSeenAsk()'), '追问已读也要现读');
+    assert.ok(shellSrc.includes('readSeenSink()'), '沉淀已读也要现读');
     assert.ok(shellSrc.includes('readEventsUnreadCount(scope)'), '内容未读计数由事件页算好缓存');
     assert.ok(shellSrc.includes('finishedAsks: running?.finishedAsks ?? []'), '追问完成必须参与红点');
+    assert.ok(shellSrc.includes('finishedSinks: running?.finishedSinks ?? []'), '沉淀完成必须参与红点');
     assert.ok(
       shellSrc.includes('window.addEventListener(EVENTS_UNREAD_CHANGED_EVENT, onReadChanged)'),
       '事件页点开一条后要即时重算（否则 30s 才灭，看起来像卡住）',
@@ -278,10 +324,18 @@ describe('事件页接线（EventsPage）', () => {
     assert.ok(govCssSrc.includes('.gov-pane__unread-jump'), '缺少计数按钮样式');
   });
 
-  it('分析/追问/内容三类已读都在「打开该条」时写入', () => {
+  it('分析 / 追问 / 沉淀 / 内容四类已读都在「打开该条」时写入', () => {
     assert.ok(eventsPageSrc.includes('persistSeenAnalysis(next)'), '分析已读未落盘');
     assert.ok(eventsPageSrc.includes('persistSeenAsk(next)'), '追问已读未落盘');
+    assert.ok(eventsPageSrc.includes('persistSeenSink(next)'), '沉淀已读未落盘');
     assert.ok(!/const SEEN_ASK_KEY\s*=/.test(eventsPageSrc), '键必须留在 lib，两处各定义一份会分叉');
+    assert.ok(!/const SEEN_SINK_KEY\s*=/.test(eventsPageSrc), '沉淀键也必须留在 lib');
+  });
+
+  it('沉淀活动态 / 终态都来自同一次 /events/running 轮询', () => {
+    assert.ok(eventsPageSrc.includes('setSinkIds(new Set(res.sinkIds ?? []))'), '运行中未接线');
+    assert.ok(eventsPageSrc.includes('for (const f of res.finishedSinks ?? [])'), '终态未接线');
+    assert.ok(eventsPageSrc.includes('isNoticeSinkStatus(sinkDone.status)'), 'skipped 不得显示为已沉淀');
   });
 });
 

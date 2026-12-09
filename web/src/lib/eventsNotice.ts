@@ -3,14 +3,16 @@
  *
  * 需求：事件有**任何动态**时侧栏「事件」入口亮一个红点；**逐条点开才熄灭**，
  * 全部未读清零后才真正灭。动态 = 事件本体变更（新建/编辑/流转/收口/参考文档）
- * + AI 分析完成/失败 + 追问完成/失败；分析中 / 追问中 / 主动取消不算。
+ * + AI 分析完成/失败 + 追问完成/失败 + AI 沉淀完成/失败；分析中 / 追问中 / 沉淀中 /
+ * 主动取消不算。
  *
  * 为什么放 localStorage：与事件列表行内徽标同一套口径，跨设备不同步可接受；
  * 放后端就要按账号存游标、改契约与 DTO，代价远大于收益。
  *
- * 三类已读**必须分开存**，否则互相覆盖：
+ * 四类已读**必须分开存**，否则互相覆盖：
  *   · `seenAnalysis` —— 按条：`eventId → runId`（重新分析换 runId）
  *   · `seenAsk`      —— 按条：`eventId → turnId`（失败用 `failed:<at>` 当键）
+ *   · `seenSink`     —— 按条：`eventId → runId`（重新沉淀换 runId）
  *   · `seenUpdated`  —— 按条：`eventId → updatedAt`（内容变更）
  *
  * 两个 scope 级时间戳职责不同，**不能合并**：
@@ -35,6 +37,9 @@ export const SEEN_ANALYSIS_KEY = 'ki-web:analysis-seen';
 
 /** 「这条事件的追问结果我看过了」的本地记录（`eventId → turnId`） */
 export const SEEN_ASK_KEY = 'ki-web:events:seen-ask';
+
+/** 「这条事件的 AI 沉淀结果我看过了」的本地记录（`eventId → sink runId`） */
+export const SEEN_SINK_KEY = 'ki-web:events:seen-sink';
 
 /** 「这条事件的内容我看到了哪个版本」（`eventId → updatedAt`） */
 export const SEEN_UPDATED_KEY = 'ki-web:events:seen-updated';
@@ -62,9 +67,20 @@ export const EVENT_NOTICE_POLL_MS = 30_000;
 /** 算作「有未看结论」的分析终态。`cancelled` 用户主动取消，不给提示 */
 const NOTICE_ANALYSIS_STATUS = new Set(['ready', 'partial', 'failed']);
 
+/**
+ * 算作「有未看沉淀」的终态。
+ * `skipped` 是「本次没有值得沉淀的内容」，不算让人去查看的结果；`cancelled` 同理。
+ */
+const NOTICE_SINK_STATUS = new Set(['ready', 'failed']);
+
 /** 该分析终态是否算「未读动态」；事件页行圆点与侧栏红点共用，避免口径分叉 */
 export function isNoticeAnalysisStatus(status: string | undefined | null): boolean {
   return NOTICE_ANALYSIS_STATUS.has(String(status));
+}
+
+/** 该沉淀终态是否算「未读动态」（列表浮标用 ready / failed；skipped 只进详情卡） */
+export function isNoticeSinkStatus(status: string | undefined | null): boolean {
+  return NOTICE_SINK_STATUS.has(String(status));
 }
 
 /**
@@ -125,6 +141,14 @@ export function persistSeenAsk(map: Record<string, string>): void {
   writeJson(SEEN_ASK_KEY, map);
 }
 
+export function readSeenSink(): Record<string, string> {
+  return readJson<Record<string, string>>(SEEN_SINK_KEY, {});
+}
+
+export function persistSeenSink(map: Record<string, string>): void {
+  writeJson(SEEN_SINK_KEY, map);
+}
+
 export function readSeenUpdated(): Record<string, number> {
   return readJson<Record<string, number>>(SEEN_UPDATED_KEY, {});
 }
@@ -177,12 +201,16 @@ export interface EventUnreadInput {
   ask?: { turnId?: string | null; at?: number } | null;
   /** 已看过的追问键 */
   seenAskKey?: string | null;
+  /** 当前终态沉淀（null = 没有；只接受 ready / failed） */
+  sink?: { runId?: string | null; status?: string | null } | null;
+  /** 已看过的沉淀 runId */
+  seenSinkRunId?: string | null;
 }
 
 /**
- * 某条事件是否有未读动态（内容 / 分析 / 追问任一成立）。
+ * 某条事件是否有未读动态（内容 / 分析 / 追问 / 沉淀任一成立）。
  *
- * 事件页行圆点与未读计数共用本函数 —— 三路口径只在这里定义一次，
+ * 事件页行圆点与未读计数共用本函数 —— 四路口径只在这里定义一次，
  * 否则「计数说 2 条、行上只有 1 个点」这类偏差迟早出现。
  */
 export function hasEventUnread(input: EventUnreadInput): boolean {
@@ -195,6 +223,12 @@ export function hasEventUnread(input: EventUnreadInput): boolean {
     if (!seen) return true;
   }
   if (input.ask && input.seenAskKey !== finishedAskSeenKey(input.ask)) return true;
+  if (input.sink && isNoticeSinkStatus(input.sink.status)) {
+    const seen = input.sink.runId
+      ? input.seenSinkRunId === input.sink.runId
+      : Boolean(input.seenSinkRunId);
+    if (!seen) return true;
+  }
   return false;
 }
 
@@ -276,6 +310,10 @@ export interface EventNoticeInput {
   finishedAsks?: ReadonlyArray<{ eventId: string; turnId?: string | null; at?: number }> | null;
   /** 已看过的追问（`eventId → turnId` 或 `failed:<at>`） */
   seenAsk?: Record<string, string> | null;
+  /** `/governance/events/running` 的 `finishedSinks`（沉淀完成/失败） */
+  finishedSinks?: ReadonlyArray<{ eventId: string; runId?: string; status?: string }> | null;
+  /** 已看过的沉淀（`eventId → runId`） */
+  seenSink?: Record<string, string> | null;
   /** 事件页算好的内容未读数（见 `EVENTS_UNREAD_KEY`） */
   unreadCount?: number | null;
 }
@@ -286,8 +324,9 @@ export interface EventNoticeInput {
  * 任一路未读即亮：
  *   ① 有终态分析（ready / partial / failed）且该 `runId` 没被点开过
  *   ② 有终态追问且该 `turnId` 没被点开过
- *   ③ 事件页算出的内容未读数 > 0
- *   ④ 最近一次事件改动晚于「上次进事件页」（离开期间又变了）
+ *   ③ 有终态沉淀（ready / failed）且该 sink `runId` 没被点开过
+ *   ④ 事件页算出的内容未读数 > 0
+ *   ⑤ 最近一次事件改动晚于「上次进事件页」（离开期间又变了）
  *
  * ① 对 `failed` 也按「看过即消」判：列表徽标对失败是常亮的，但侧栏红点若常亮就再也不会灭。
  */
@@ -305,6 +344,14 @@ export function hasEventNotice(input: EventNoticeInput): boolean {
   for (const ask of input.finishedAsks ?? []) {
     if (!ask?.eventId) continue;
     if (seenAsk[ask.eventId] !== finishedAskSeenKey(ask)) return true;
+  }
+  const seenSink = input.seenSink ?? {};
+  for (const sink of input.finishedSinks ?? []) {
+    if (!sink?.eventId || !isNoticeSinkStatus(sink.status)) continue;
+    const seen = sink.runId
+      ? seenSink[sink.eventId] === sink.runId
+      : Boolean(seenSink[sink.eventId]);
+    if (!seen) return true;
   }
   if (typeof input.unreadCount === 'number' && input.unreadCount > 0) return true;
   const max = typeof input.maxUpdatedAt === 'number' ? input.maxUpdatedAt : 0;

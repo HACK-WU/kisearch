@@ -2613,6 +2613,11 @@
 }
 .gov-summary__row { display: flex; align-items: center; gap: var(--ki-space-2); flex-wrap: wrap; }
 .gov-summary__meta { display: flex; align-items: center; gap: 6px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); flex-wrap: wrap; }
+/* 概要卡里的沉淀状态胶囊（2026-12-09）：运行中是主色、失败是危险色、完成弱化 */
+.gov-summary__sink { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: var(--ki-font-size-xs); font-weight: 600; color: var(--ki-color-primary); background: var(--ki-color-primary-soft); }
+.gov-summary__sink--failed { color: var(--ki-color-danger); background: var(--ki-color-danger-soft); }
+.gov-summary__sink--done { color: var(--ki-color-text-muted); background: var(--ki-color-bg-subtle); }
+.gov-summary__sink-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .gov-summary__dot { color: var(--ki-color-border-strong); }
 /* 描述块：与上方阶段线/提示条用虚线隔开，标题行右侧收「编辑」 */
 .gov-summary__desc {

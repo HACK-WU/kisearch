@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { AnalysisDraft, ConfirmedCodeLocation, EventView } from '@/api/governanceApi';
+import type { AnalysisDraft, ConfirmedCodeLocation, EventView, SinkStatus } from '@/api/governanceApi';
 import type { DocVisibilityChoiceDto } from '@/api/governanceContract';
 
 /**
@@ -81,6 +81,8 @@ export interface EventSummaryCardProps {
   memberCount: number;
   refCount: number;
   closed: boolean;
+  /** 当前事件的沉淀状态（由 EventSinkCard 回传；running/queued 时概要卡显示「AI 沉淀中」） */
+  sinkStatus?: { status: SinkStatus; mode: 'manual' | 'auto' } | null;
   /** 已置顶（pinnedAt 有值）：决定按钮文案与 aria-pressed（2026-11-19） */
   pinned: boolean;
   canWrite: boolean;

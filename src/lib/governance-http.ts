@@ -64,8 +64,16 @@ import { toEventListView } from './events/event-view.js';
 import { bindMembers, unbindMember, setMemberVisibility, type BindMembersOutcome, type MemberVisibilityChoice } from './events/members.js';
 import { readLastFind, saveLastFind } from './events/refs-store.js';
 import { listRefs, addRefs, removeRef, searchRefCandidates, searchDocsForAdd, REF_LIMIT } from './events/refs-service.js';
-import { cancelSinkRun, getSinkDoc, recoverSinkScope, startSinkRun } from './events/sink-service.js';
+import {
+  cancelSinkRun,
+  getSinkDoc,
+  listActiveSinkIds,
+  listFinishedSinks,
+  recoverSinkScope,
+  startSinkRun,
+} from './events/sink-service.js';
 import { confirmSinkDispositions } from './events/sink-disposition.js';
+import { isSinkAutoEnabled } from './events/sink-auto.js';
 import { createSearchAdapter, type RefSearchFn } from './events/refs-search.js';
 import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './events/store.js';
 import { resolveFindTargets } from './events/find-targets.js';
@@ -1258,6 +1266,12 @@ export async function handleGovernanceRoutes(
          */
         const asking = targets.members.flatMap((member) => listActiveAskIds(member));
         const finishedAsks = targets.members.flatMap((member) => listFinishedAsks(member));
+        /*
+         * AI 沉淀（2026-12-09）：活动态同样只读进程内 Map；终态从 `.sink.json` 预热，
+         * 供列表行显示「沉淀中 / 已沉淀 / 沉淀失败」。自动开关关闭时无产物 → 天然为空。
+         */
+        const sinkIds = targets.members.flatMap((member) => listActiveSinkIds(member));
+        const finishedSinks = targets.members.flatMap((member) => listFinishedSinks(member));
         return sendJson(res, 200, {
           ok: true,
           scope: targets.requested,
@@ -1266,6 +1280,8 @@ export async function handleGovernanceRoutes(
           finished,
           asking,
           finishedAsks,
+          sinkIds,
+          finishedSinks,
         });
       }
 
@@ -1872,7 +1888,17 @@ export async function handleGovernanceRoutes(
           ...(str(b.note) ? { note: str(b.note)! } : {}),
           by: 'user',
         });
-        return sendJson(res, 200, { ok: true, scope, ...outcome });
+        return sendJson(res, 200, {
+          ok: true,
+          scope,
+          ...outcome,
+          /*
+           * 收口后是否会自动沉淀：前端据此把流转成功提示写成
+           * 「事件已关闭；AI 沉淀已自动触发」，而不是只报一句「已收口」。
+           * 只读配置，不触发任何沉淀；真正的入队仍由 sink-auto 的关闭钩子负责。
+           */
+          ...(outcome.closed ? { sinkAutoEnabled: isSinkAutoEnabled() } : {}),
+        });
       }
 
       if (id && segs[2] === 'reopen' && method === 'POST') {

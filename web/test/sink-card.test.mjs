@@ -159,6 +159,26 @@ describe('shouldOpenSinkProcess · 过程区默认展开态（2026-12-09）', ()
   });
 });
 
+describe('SinkCardView · 自动触发归属（2026-12-09）', () => {
+  it('auto + 运行中：卡内一行「事件关闭后自动触发 · 正在整理…」', () => {
+    const html = render({ sink: base({ status: 'running', decision: null, wiki: null }) });
+    assert.match(html, /事件关闭后自动触发/);
+    assert.match(html, /正在整理/);
+    assert.match(html, /ki-sink-card__auto/);
+  });
+
+  it('auto + 终态：同一行带「已沉淀 / 沉淀失败 / 无需沉淀」', () => {
+    assert.match(render({ sink: base() }), /事件关闭后自动触发 · 已沉淀/);
+    assert.match(render({ sink: base({ status: 'failed', errorCode: 'SINK_FAILED', errorMessage: 'x' }) }), /事件关闭后自动触发 · 沉淀失败/);
+    assert.match(render({ sink: base({ status: 'skipped', decision: 'skip' }) }), /事件关闭后自动触发 · 无需沉淀/);
+  });
+
+  it('manual：不显示自动归属行', () => {
+    const html = render({ sink: base({ mode: 'manual' }) });
+    assert.doesNotMatch(html, /事件关闭后自动触发/);
+  });
+});
+
 describe('SinkCardView · 终态', () => {
   it('完成：结论块 + wiki 落点 + 改动清单 + 指标 + 重新沉淀；过程默认折叠但可展开', () => {
     const html = render({

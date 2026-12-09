@@ -23,12 +23,11 @@ import { getKbDir } from '../../src/lib/scope.js';
 import { loadConfig, resetConfigCache, setScopeWikiSyncInConfigFile } from '../../src/lib/config.js';
 import { createEvent, deleteEvent, reopenEvent, transitionEvent } from '../../src/lib/events/event-service.js';
 import { listTypes } from '../../src/lib/events/type-service.js';
-import { getSinkDoc, startSinkRun } from '../../src/lib/events/sink-service.js';
+import { getSinkDoc, listFinishedSinks, startSinkRun } from '../../src/lib/events/sink-service.js';
 import { getSinkPath, readSinkDoc, writeSinkDocUnlocked, CURRENT_BOOT_ID } from '../../src/lib/events/sink-store.js';
-import {
-  installSinkAutoTrigger,
-  resetSinkAutoTrigger,
-} from '../../src/lib/events/sink-auto.js';
+import { installSinkAutoTrigger, resetSinkAutoTrigger } from '../../src/lib/events/sink-auto.js';
+import { handleGovernanceRoutes } from '../../src/lib/governance-http.js';
+import { EventEmitter } from 'node:events';
 import type { SinkRunnerDeps } from '../../src/lib/events/sink-runner.js';
 import type { ChatTurn, LlmStreamPart, StreamChatOptions } from '../../src/lib/chat/llm-client.js';
 
@@ -69,6 +68,27 @@ async function waitSettled(eventId: string, timeoutMs = 4000) {
 async function closeEvent(evId: string): Promise<void> {
   const type = listTypes(scope)[0]!;
   await transitionEvent(scope, { event: evId, stage: type.stages.at(-1)!.name });
+}
+
+/** 直接调路由（不启 HTTP server）：核对 /events/running 的沉淀字段接线 */
+async function callRunning(): Promise<Record<string, unknown>> {
+  const req = new EventEmitter() as unknown as Record<string, unknown>;
+  Object.assign(req, { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } });
+  setImmediate(() => (req as unknown as EventEmitter).emit('end'));
+  let raw = '';
+  const res = {
+    writeHead: () => res,
+    setHeader: () => res,
+    end: (chunk?: string) => { if (chunk) raw += chunk; },
+  };
+  const handled = await handleGovernanceRoutes(
+    req as never,
+    res as never,
+    new URL(`/api/governance/events/running?scope=${encodeURIComponent(scope)}`, 'http://127.0.0.1'),
+    { authScopes: null },
+  );
+  assert.equal(handled, true);
+  return JSON.parse(raw) as Record<string, unknown>;
 }
 
 function seedSinkDoc(eventId: string, closedAt: number | null): void {
@@ -118,6 +138,16 @@ describe('自动触发', () => {
     assert.equal(doc.actor, 'auto');
     assert.equal(doc.status, 'skipped');
     assert.equal(doc.closedAt, readSinkDoc(scope, ev.id)?.closedAt);
+
+    // 路由接线：活动态与终态同一次 /events/running 下发
+    const running = await callRunning();
+    assert.ok(Array.isArray(running.sinkIds), '响应必须带 sinkIds 数组');
+    const finishedSinks = running.finishedSinks as Array<{ eventId: string; status: string; runId: string }>;
+    assert.ok(Array.isArray(finishedSinks), '响应必须带 finishedSinks 数组');
+    const item = finishedSinks.find((f) => f.eventId === ev.id);
+    assert.ok(item, '刚结束的沉淀必须进入 finishedSinks');
+    assert.equal(item!.status, 'skipped');
+    assert.equal(item!.runId, doc.runId);
   });
 
   it('自动路径幂等：同 closedAt 已有结论 → reused，不抛覆盖错误', async () => {
@@ -139,6 +169,31 @@ describe('自动触发', () => {
     await closeEvent(ev.id);
     await new Promise<void>((r) => setTimeout(r, 300));
     assert.equal(getSinkDoc(scope, ev.id), null);
+  });
+
+  it('自动开关开启但 LLM 不可用 → 落 failed，列表终态可读（不能当没触发过）', async () => {
+    installSinkAutoTrigger({
+      deps: {
+        ...skipDeps(),
+        resolveLlmStatusFn: () => ({ ...okLlmStatus(), enabled: false, reason: '未配置 LLM' }),
+      },
+    });
+    const type = listTypes(scope)[0]!;
+    const ev = await createEvent(scope, { title: '自动前置失败', typeId: type.id });
+    await closeEvent(ev.id);
+
+    const t0 = Date.now();
+    let doc = getSinkDoc(scope, ev.id);
+    while (Date.now() - t0 < 2000 && (!doc || (doc.status !== 'failed'))) {
+      await new Promise<void>((r) => setTimeout(r, 20));
+      doc = getSinkDoc(scope, ev.id);
+    }
+    assert.ok(doc, '前置失败也必须留下 failed 产物');
+    assert.equal(doc!.status, 'failed');
+    assert.equal(doc!.errorCode, 'SINK_LLM_UNAVAILABLE');
+    const finished = listFinishedSinks(scope).find((item) => item.eventId === ev.id);
+    assert.ok(finished, '列表终态源必须包含这条 failed');
+    assert.equal(finished!.status, 'failed');
   });
 });
 

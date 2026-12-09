@@ -9834,6 +9834,8 @@ select.ki-chat-cfg__ta--select {
 .ki-sink-card__title { font-weight: 600; }
 .ki-sink-card__actions { margin-left: auto; display: flex; gap: 8px; }
 .ki-sink-card__hint { margin: 8px 0 0; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm); }
+/* 自动触发归属行（mode='auto'）：卡内一行，不抢结果区层级 */
+.ki-sink-card__auto { margin: 0 0 8px; color: var(--ki-color-primary); font-size: var(--ki-font-size-sm); }
 .ki-sink-card__body { margin-top: 8px; }
 .ki-sink-card__wiki { margin: 0; font-size: var(--ki-font-size-sm); }
 .ki-sink-card__summary { margin: 6px 0 0; color: var(--ki-color-text-muted); font-size: var(--ki-font-size-sm); }

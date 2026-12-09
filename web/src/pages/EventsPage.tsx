@@ -36,9 +36,9 @@ import type { VisTone } from '@/components/governance/event-detail/types';
 import { getDocContent } from '@/api/httpApi';
 import { pickInitialEventId, readLastEventId, rememberLastEventId } from '@/lib/eventsSelection';
 import {
-  ensureEventsFloor, finishedAskSeenKey, hasEventUnread, isContentUnread, isStorageAvailable,
-  notifyEventsReadChanged, persistSeenAnalysis, persistSeenAsk, persistSeenUpdated,
-  readEventsFloor, readEventsSeenAt, readSeenAnalysis, readSeenAsk, readSeenUpdated,
+  ensureEventsFloor, finishedAskSeenKey, hasEventUnread, isContentUnread, isNoticeSinkStatus, isStorageAvailable,
+  notifyEventsReadChanged, persistSeenAnalysis, persistSeenAsk, persistSeenSink, persistSeenUpdated,
+  readEventsFloor, readEventsSeenAt, readSeenAnalysis, readSeenAsk, readSeenSink, readSeenUpdated,
   writeEventsSeenAt, writeEventsUnreadCount,
 } from '@/lib/eventsNotice';
 import {
@@ -47,7 +47,7 @@ import {
   reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, updateEvent, updateEventType,
   REF_LIMIT,
   GovernanceApiError,
-  type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type StagePatch,
+  type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type SinkStatus, type StagePatch,
   type Visibility,
 } from '@/api/governanceApi';
 import type { DeletionPlanDto, DocVisibilityChoiceDto } from '@/api/governanceContract';
@@ -297,6 +297,22 @@ export function EventsPage(): JSX.Element {
     Record<string, { turnId: string | null; status: string; at: number }>
   >({});
   /**
+   * 正在跑 AI 沉淀的事件 id（2026-12-09）：与「分析中」共用 /events/running 的 4s 轮询。
+   * 自动沉淀关闭时后端无 sink 产物，这里天然为空 —— 不另做开关判断。
+   */
+  const [sinkIds, setSinkIds] = useState<Set<string>>(() => new Set());
+  /** 最近结束的沉淀（ready / skipped / failed；列表只展示 ready / failed） */
+  const [finishedSinks, setFinishedSinks] = useState<
+    Record<string, { status: string; runId: string; mode: string; finishedAt: number }>
+  >({});
+  /** 当前详情事件的沉淀状态（由 EventSinkCard 回传，供概要卡「AI 沉淀中」pill） */
+  const [sinkState, setSinkState] = useState<{ status: SinkStatus; mode: 'manual' | 'auto' } | null>(null);
+  /**
+   * 用户已经「看过」的沉淀结果：`eventId → sink runId`，存 localStorage。
+   * 与分析/追问分开存：同一 eventId 只能存一个值，合在一起会互相覆盖。
+   */
+  const [seenSink, setSeenSink] = useState<Record<string, string>>(() => readSeenSink());
+  /**
    * 用户已经「看过」的分析结果：`eventId → runId`，存 localStorage。
    * 只有 `runId` 相同才算看过 —— 重新分析会产生新 runId，提示自动回来。
    */
@@ -323,6 +339,7 @@ export function EventsPage(): JSX.Element {
     setSeenUpdated(readSeenUpdated());
     setSeenAnalysis(readSeenAnalysis());
     setSeenAsk(readSeenAsk());
+    setSeenSink(readSeenSink());
     setListLoaded(false);
   }, [scope]);
   useEffect(() => {
@@ -341,6 +358,15 @@ export function EventsPage(): JSX.Element {
         const nextAsk: Record<string, { turnId: string | null; status: string; at: number }> = {};
         for (const f of res.finishedAsks ?? []) nextAsk[f.eventId] = { turnId: f.turnId, status: f.status, at: f.at };
         setFinishedAsks(nextAsk);
+        // AI 沉淀（2026-12-09）：活动态 / 终态同一次轮询取回，列表行不再另发请求
+        setSinkIds(new Set(res.sinkIds ?? []));
+        const nextSink: Record<string, { status: string; runId: string; mode: string; finishedAt: number }> = {};
+        for (const f of res.finishedSinks ?? []) {
+          // 列表只认「已沉淀 / 沉淀失败」；skipped 不占浮标槽位（详情卡里仍看得到）
+          if (!isNoticeSinkStatus(f.status)) continue;
+          nextSink[f.eventId] = { status: f.status, runId: f.runId, mode: f.mode, finishedAt: f.finishedAt };
+        }
+        setFinishedSinks(nextSink);
       } catch {
         // 轮询失败不打扰用户：下一轮会重试（刚重启 daemon 时这里会短暂为空）
       }
@@ -940,6 +966,36 @@ export function EventsPage(): JSX.Element {
   }, [active?.id, activeAskSeenKey, seenAsk, scope]);
 
   /**
+   * 沉淀结果已读（2026-12-09）：点开事件即记为看过，行上「已沉淀 / 沉淀失败」随即消失。
+   * 只认 sink `runId`（重新沉淀会换 runId）；与分析/追问分开存。
+   * 运行中打开详情时，等这一轮收尾进入 finishedSinks 后同样记已读（用户已经看到结果区）。
+   */
+  const activeSinkDone = active?.id ? finishedSinks[active.id] : undefined;
+  useEffect(() => {
+    const eventId = active?.id;
+    const runId = activeSinkDone?.runId;
+    if (!eventId || !runId || !isNoticeSinkStatus(activeSinkDone?.status)) return;
+    if (seenSink[eventId] === runId) return;
+    const next = { ...seenSink, [eventId]: runId };
+    persistSeenSink(next);
+    setSeenSink(next);
+    notifyEventsReadChanged(scope);
+  }, [active?.id, activeSinkDone?.runId, activeSinkDone?.status, seenSink, scope]);
+
+  // 切事件先清空概要卡的沉淀 pill；新卡片加载后会重新回传
+  useEffect(() => {
+    setSinkState(null);
+  }, [active?.id]);
+  const handleSinkStateChange = useCallback((next: { status: SinkStatus; mode: 'manual' | 'auto' } | null): void => {
+    setSinkState((prev) => {
+      if (!next) return prev === null ? prev : null;
+      // 轮询每次都会回传新对象：状态与模式没变时返回原引用，避免整页无谓重渲染
+      if (prev?.status === next.status && prev?.mode === next.mode) return prev;
+      return { status: next.status, mode: next.mode };
+    });
+  }, []);
+
+  /**
    * 内容变更已读（2026-11-30）：**详情真正呈现的那一条**才算看到（含自动选中 / 深链）。
    *
    * 与「上次进页面时间」严格分开：进页面本身不写这里，只有这条被打开才前进 ——
@@ -959,9 +1015,9 @@ export function EventsPage(): JSX.Element {
   /**
    * 行级未读与内容未读计数（2026-11-30）。
    *
-   * 三路任一成立即该行未读：内容版本（`updatedAt`）、分析结论、追问结果。
+   * 四路任一成立即该行未读：内容版本（`updatedAt`）、分析结论、追问结果、沉淀结果。
    * 侧栏只拿得到 counts / running，拿不到事件列表，所以「内容未读」单独计数缓存给它；
-   * 分析/追问侧栏自己按 `finished` / `finishedAsks` 判，不在这里重复算。
+   * 分析/追问/沉淀侧栏自己按 `finished` / `finishedAsks` / `finishedSinks` 判，不在这里重复算。
    */
   const unread = useMemo(() => {
     const ids = new Set<string>();
@@ -970,6 +1026,7 @@ export function EventsPage(): JSX.Element {
     for (const e of events) {
       const done = finishedRuns[e.id] ?? null;
       const ask = finishedAsks[e.id] ?? null;
+      const sink = finishedSinks[e.id] ?? null;
       if (isContentUnread(e.updatedAt, floor, seenUpdated[e.id])) content += 1;
       if (hasEventUnread({
         updatedAt: e.updatedAt,
@@ -979,10 +1036,12 @@ export function EventsPage(): JSX.Element {
         seenAnalysisRunId: seenAnalysis[e.id],
         ask,
         seenAskKey: seenAsk[e.id],
+        sink,
+        seenSinkRunId: seenSink[e.id],
       })) ids.add(e.id);
     }
     return { ids, content };
-  }, [events, floor, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, storageOk]);
+  }, [events, floor, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, finishedSinks, seenSink, storageOk]);
   useEffect(() => {
     if (!storageOk || !listLoaded) return;
     writeEventsUnreadCount(scope, unread.content);
@@ -1009,12 +1068,18 @@ export function EventsPage(): JSX.Element {
     for (const [id, run] of Object.entries(finishedRuns)) nextAnalysis[id] = run.runId;
     const nextAsk = { ...seenAsk };
     for (const [id, ask] of Object.entries(finishedAsks)) nextAsk[id] = finishedAskSeenKey(ask);
+    const nextSink = { ...seenSink };
+    for (const [id, sink] of Object.entries(finishedSinks)) {
+      if (isNoticeSinkStatus(sink.status)) nextSink[id] = sink.runId;
+    }
     persistSeenUpdated(nextUpdated);
     persistSeenAnalysis(nextAnalysis);
     persistSeenAsk(nextAsk);
+    persistSeenSink(nextSink);
     setSeenUpdated(nextUpdated);
     setSeenAnalysis(nextAnalysis);
     setSeenAsk(nextAsk);
+    setSeenSink(nextSink);
     /*
      * 先写 0 再广播：state 更新后的计数 effect 还会再写一次，但侧栏可能在这一帧
      * 就被广播唤醒，读到旧计数会短暂保持亮着。
@@ -1215,7 +1280,7 @@ export function EventsPage(): JSX.Element {
       <div
         key={`${event.scope ?? ''}:${event.id}`}
         data-event-id={event.id}
-        className={`gov-ev${isClosed ? ' gov-ev--closed' : ''}${event.id === activeId ? ' gov-ev--active' : ''}${pinned ? ' gov-ev--pinned' : ''}${runningIds.has(event.id) || askingIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] ? ' gov-ev--running' : ''}`}
+        className={`gov-ev${isClosed ? ' gov-ev--closed' : ''}${event.id === activeId ? ' gov-ev--active' : ''}${pinned ? ' gov-ev--pinned' : ''}${runningIds.has(event.id) || askingIds.has(event.id) || sinkIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] || finishedSinks[event.id] ? ' gov-ev--running' : ''}`}
         onClick={() => selectEvent(event.id)}
       >
         <div className="gov-ev__title">
@@ -1323,6 +1388,11 @@ export function EventsPage(): JSX.Element {
             <span className="gov-ev__running-dot" aria-hidden="true" />
             分析中
           </span>
+        ) : sinkIds.has(event.id) ? (
+          <span className="gov-ev__running" title="AI 沉淀进行中：事件关闭后自动触发，完成后这里会显示结果">
+            <span className="gov-ev__running-dot" aria-hidden="true" />
+            沉淀中
+          </span>
         ) : (() => {
           /*
            * 「追问完成 / 追问失败」（2026-11-23）：与「分析完成」同一个位置、同一套已读口径，
@@ -1351,36 +1421,57 @@ export function EventsPage(): JSX.Element {
            * 否则跑完与本就没分析过长一个样。点开详情即记为已读（runId 相同就不再提示）。
            */
           const done = finishedRuns[event.id];
-          if (!done) return null;
-          const seen = seenAnalysis[event.id] === done.runId;
-          if (done.status === 'ready' || done.status === 'partial') {
-            if (seen) return null;
-            /*
-             * 外部上传的结论（2026-11-23 · 走查 #2）：后端补的是同一条 finished 标记，
-             * 来源用 `ext_` runId 前缀区分（与 `run_` / `manual_` 并列）。
-             * 文案必须与「分析完成」区分，否则会让人以为站内又跑了一次分析。
-             */
-            const external = done.runId.startsWith('ext_');
+          if (done) {
+            const seen = seenAnalysis[event.id] === done.runId;
+            if (done.status === 'ready' || done.status === 'partial') {
+              if (seen) return null;
+              /*
+               * 外部上传的结论（2026-11-23 · 走查 #2）：后端补的是同一条 finished 标记，
+               * 来源用 `ext_` runId 前缀区分（与 `run_` / `manual_` 并列）。
+               * 文案必须与「分析完成」区分，否则会让人以为站内又跑了一次分析。
+               */
+              const external = done.runId.startsWith('ext_');
+              return (
+                <span
+                  className="gov-ev__running gov-ev__running--done"
+                  title={external
+                    ? '外部上传的结论（MCP），尚未查看'
+                    : done.status === 'partial'
+                      ? '分析已完成（有未定位到的部分），结果未查看'
+                      : '分析已完成，结果未查看'}
+                >
+                  <span className="gov-ev__running-dot" aria-hidden="true" />
+                  {/* 行内用 4 字以内，完整语义放 title：浮标压在标题右侧，文案越长标题让位越多 */}
+                  {external ? '外部结论' : done.status === 'partial' ? '部分完成' : '分析完成'}
+                </span>
+              );
+            }
+            if (done.status === 'failed') {
+              return (
+                <span className="gov-ev__running gov-ev__running--failed" title="分析失败：点开详情可看失败原因">
+                  <span className="gov-ev__running-dot" aria-hidden="true" />
+                  分析失败
+                </span>
+              );
+            }
+          }
+
+          /*
+           * 「已沉淀 / 沉淀失败」（2026-12-09）：与分析完成同一个槽位；
+           * 点开详情即记 `seenSink`，只认 sink runId。skipped 不进列表（只在详情卡说明）。
+           */
+          const sinkDone = finishedSinks[event.id];
+          if (sinkDone && isNoticeSinkStatus(sinkDone.status)) {
+            if (seenSink[event.id] === sinkDone.runId) return null;
             return (
               <span
-                className="gov-ev__running gov-ev__running--done"
-                title={external
-                  ? '外部上传的结论（MCP），尚未查看'
-                  : done.status === 'partial'
-                    ? '分析已完成（有未定位到的部分），结果未查看'
-                    : '分析已完成，结果未查看'}
+                className={`gov-ev__running gov-ev__running--${sinkDone.status === 'failed' ? 'failed' : 'done'}`}
+                title={sinkDone.status === 'failed'
+                  ? 'AI 沉淀失败：点开详情可看原因并重试'
+                  : 'AI 沉淀已完成，结果未查看'}
               >
                 <span className="gov-ev__running-dot" aria-hidden="true" />
-                {/* 行内用 4 字以内，完整语义放 title：浮标压在标题右侧，文案越长标题让位越多 */}
-                {external ? '外部结论' : done.status === 'partial' ? '部分完成' : '分析完成'}
-              </span>
-            );
-          }
-          if (done.status === 'failed') {
-            return (
-              <span className="gov-ev__running gov-ev__running--failed" title="分析失败：点开详情可看失败原因">
-                <span className="gov-ev__running-dot" aria-hidden="true" />
-                分析失败
+                {sinkDone.status === 'failed' ? '沉淀失败' : '已沉淀'}
               </span>
             );
           }
@@ -1882,6 +1973,7 @@ export function EventsPage(): JSX.Element {
                   refCount={refs.length}
                   closed={closed}
                   pinned={isPinnedEvent(active)}
+                  sinkStatus={sinkState}
                   canWrite={canWrite}
                   busy={busy}
                   delConfirm={delConfirm}
@@ -2057,6 +2149,7 @@ export function EventsPage(): JSX.Element {
                   closed={closed}
                   canWrite={canWrite}
                   startSignal={sinkStartSignal}
+                  onSinkStateChange={handleSinkStateChange}
                   onNotify={(text, tone) => setMessage({ tone: tone === 'warn' ? 'err' : 'ok', text })}
                   /* 文档名带 scope 打开：沉淀产物常落在 `{原库}-wiki`，只按事件库打开会串库 */
                   onOpenDoc={(item) => setDocTarget({ scope: item.scope ?? eventScope, group: item.group, name: item.relation })}
@@ -2352,7 +2445,12 @@ export function EventsPage(): JSX.Element {
           onConfirm={(stage) => void run(async () => {
             const r = await setEventStage(eventScope, active.id, stage);
             const pending = r.pending.length > 0 ? `；索引重建中（${r.pending.join('/')}）` : '';
-            return `已流转到「${r.to.name}」${r.closed ? '（已收口）' : ''}${pending}`;
+            if (r.closed) {
+              return `事件已关闭（已收口）${r.sinkAutoEnabled
+                ? '；AI 沉淀已自动触发，进度见事件详情 / 列表「沉淀中」'
+                : ''}${pending}`;
+            }
+            return `已流转到「${r.to.name}」${pending}`;
           })}
         />
       ) : null}
