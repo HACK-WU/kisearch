@@ -451,6 +451,10 @@ export interface EventSinkCardProps {
   onDeleted?: () => void;
 }
 
+/** 收口后探测自动沉淀的节奏：每 2s 一次，最多 15 次（≈30s） */
+const PROBE_INTERVAL_MS = 2000;
+const PROBE_MAX_TRIES = 15;
+
 /** 取数 + 轮询：运行中每 1.5s 拉一次，回到终态立即停（避免后台空转） */
 export function EventSinkCard({
   scope,
@@ -549,6 +553,33 @@ export function EventSinkCard({
     lastSignal.current = startSignal;
     void start(false);
   }, [startSignal, start]);
+
+  /**
+   * 收口后探测自动沉淀（2026-12-09）：自动沉淀是后端 fire-and-forget 入队，
+   * 产物文件可能晚几秒才出现；而卡片只在挂载时读一次、之后只在运行中轮询 ——
+   * 不探测的话，用户停在详情页把事件收口后**看不到**沉淀开始，过程区也不会展开。
+   *
+   * 只在「本次会话内 closed 由 false 变 true」时启动（打开一个早已收口的事件不探测）；
+   * 拿到 queued/running 就交给运行中轮询，30s 仍无在跑的产物就停（可能关了自动开关）。
+   */
+  const prevClosedRef = useRef(closed);
+  useEffect(() => {
+    const becameClosed = prevClosedRef.current === false && closed === true;
+    prevClosedRef.current = closed;
+    if (!becameClosed) return undefined;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = (): void => {
+      tries += 1;
+      void load().then((next) => {
+        const running = next?.status === 'queued' || next?.status === 'running';
+        if (running || tries >= PROBE_MAX_TRIES) return;
+        timer = setTimeout(tick, PROBE_INTERVAL_MS);
+      });
+    };
+    timer = setTimeout(tick, PROBE_INTERVAL_MS);
+    return () => { if (timer) clearTimeout(timer); };
+  }, [closed, load]);
 
   const cancel = useCallback(async (): Promise<void> => {
     setBusy(true);
