@@ -163,7 +163,7 @@ ki-client upload-dir --scope kb ./docs --group wiki           # 整个目录，�
 | `--tags` | 逗号分隔的标签 |
 | `--lifecycle` / `--ttl-days` | 文档分类与保留期 |
 | `--event` | 把上传的文档挂到某个事件上（**先 `ki-client events --event '#N'` 确认能挂**） |
-| `--visibility` | 仅配合 `--event`：`stage`（跟随事件阶段，缺省）/ `searchable`（可检索，删事件后保留）/ `hidden`（不可检索，删事件时进回收站）。**必须同时带 `--event`**，否则本地直接报错 |
+| `--visibility` | 可检索性：`stage`（跟随事件阶段，可单独传）/ `searchable`（可检索，删事件后保留）/ `hidden`（不可检索，删事件时进回收站）。**`searchable` / `hidden` 必须同时带 `--event`**，否则本地直接报错；`stage` 无此限制。不传 = 保留原值（覆盖已有事件文档时旧的指定原样留着） |
 | `--wait` | 传完等导入跑完再返回（并据此判断成功与否） |
 | `--batch-bytes` | 每批上限，默认 64MB（单批超 32MB 时改用打包通道） |
 | `--archive` | 强制走打包通道 |

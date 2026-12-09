@@ -127,7 +127,8 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
   /*
    * 可见性指定（REQ-20261207-001）：只对**带 event** 的上传有意义 ——
    * 不在任何事件里的文档没有"阶段"可跟随，强制写 hidden 会造出一篇永久搜不到的孤儿。
-   * 必须参与 `lifecycleSpecified`：否则只传 visibility 时整段校验被跳过，参数静默失效。
+   * 不参与 `lifecycleSpecified`：`searchable` / `hidden` 缺 event 已在下方 400 拦下，
+   * `stage` 单独传落成 `visibilityOverride = undefined`（不写指定），两种情况都无副作用。
    */
   const visibilityRaw = (q.get('visibility') ?? '').trim().toLowerCase();
   if (visibilityRaw && !['stage', 'searchable', 'hidden'].includes(visibilityRaw)) {

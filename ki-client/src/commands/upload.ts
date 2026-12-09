@@ -539,8 +539,8 @@ export async function runUpload(args: ParsedArgs, remote: ResolvedRemote): Promi
   /*
    * 可见性指定（REQ-20261207-001）：
    *   · 只接受 stage / searchable / hidden；
-   *   · **必须同时带 --event** —— 不在事件里的文档没有"关闭后是否保留"这回事，
-   *     写成 hidden 会留下一篇永久搜不到的孤儿。
+   *   · **searchable / hidden 必须同时带 --event** —— 不在事件里的文档没有"关闭后是否保留"
+   *     这回事，写成 hidden 会留下一篇永久搜不到的孤儿；stage 可单独传（落成"不写指定"）。
    * 在本地先拦而不是等服务端 400：能给"要带 --event"这种可执行的话。
    */
   const visibility = args.string('visibility')?.trim().toLowerCase();
