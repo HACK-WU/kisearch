@@ -18,7 +18,7 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
     event, typeName, stageName, memberCount, refCount, closed, pinned, canWrite, busy, delConfirm,
     descEdit, expectEdit, stageSlot, showAnalyzeGuide,
-    onAnalyze, onTogglePin, onReopen, onDelete, onTransition,
+    onAnalyze, onSink, onTogglePin, onReopen, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
   } = props;
@@ -133,6 +133,27 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             </svg>
             {pinned ? '取消置顶' : '置顶'}
           </button>
+          {/*
+            两个 AI 入口收成一组（2026-12-09）：原先各自左右 9px 内边距 + 容器 6px 间距，
+            文字到文字 24px，看起来像两个互不相干的按钮；成组后 12px，一眼是「AI 能力」这一组。
+            顺序不变：沉淀在分析左侧（既有契约测试钉着）。
+          */}
+          <span className="gov-btn-group--ai">
+          {onSink ? (
+            <button
+              type="button"
+              className="gov-btn gov-btn--sm gov-btn--ai"
+              disabled={busy || !canWrite}
+              title={readOnlyTitle ?? 'AI 沉淀：点一下即开始，把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）'}
+              onClick={onSink}
+            >
+              <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M6.4 1.6c.28 2.4 1.72 3.84 4.12 4.12-2.4.28-3.84 1.72-4.12 4.12C6.12 7.44 4.68 6 2.28 5.72 4.68 5.44 6.12 4 6.4 1.6Z" />
+                <path d="M11.9 9.2c.17 1.45 1.05 2.33 2.5 2.5-1.45.17-2.33 1.05-2.5 2.5-.17-1.45-1.05-2.33-2.5-2.5 1.45-.17 2.33-1.05 2.5-2.5Z" opacity=".62" />
+              </svg>
+              AI 沉淀
+            </button>
+          ) : null}
           <button
             type="button"
             className="gov-btn gov-btn--sm gov-btn--ai"
@@ -146,6 +167,7 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             </svg>
             AI 分析
           </button>
+          </span>
           {closed ? (
             <button type="button" className="gov-btn gov-btn--sm" disabled={busy || !canWrite} title={readOnlyTitle ?? '重新打开事件：回到首阶段；未指定的文档按新阶段调整可见性'} onClick={onReopen}>
               重新打开

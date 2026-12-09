@@ -16,6 +16,7 @@ import {
 import type { AnalysisAskRunningDto } from '@/api/governanceContract';
 import { MarkdownPreview } from '@/components/MarkdownPreview';
 import { ThinkingBlock } from '../ToolCallRow';
+import { AiProcessHead } from './AiProcessHead';
 import { AnalysisProposalModal } from './AnalysisProposalModal';
 
 /**
@@ -612,21 +613,15 @@ function AskProcess({ steps, running }: { steps: AskStep[]; running: boolean }):
 
   return (
     <div className="gov-ask__proc">
-      <button
-        type="button"
-        className="gov-ai-proc__head"
-        aria-expanded={open}
-        title={open ? '收起过程' : '展开过程'}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="gov-ai-proc__spin" data-done={running ? undefined : ''} />
-        <span className="gov-ai-proc__title">{running ? '正在核对结论与证据…' : '本轮过程'}</span>
-        <span className="gov-ai-proc__time">
-          {running ? `已走 ${visible.length} 步` : `${visible.length} 步 · ${toolCount} 次工具调用`}
-        </span>
-        <span className="gov-ai-proc__toggle">{open ? '收起' : '查看过程'}</span>
-        <span className="gov-ai-proc__chev" aria-hidden="true">▾</span>
-      </button>
+      <AiProcessHead
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        done={!running}
+        title={running ? '正在核对结论与证据…' : '本轮过程'}
+        time={running ? `已走 ${visible.length} 步` : `${visible.length} 步 · ${toolCount} 次工具调用`}
+        toggleText={open ? '收起' : '查看过程'}
+        titleAttr={open ? '收起过程' : '展开过程'}
+      />
 
       {open ? (
         visible.length > 0 ? (

@@ -18,6 +18,9 @@ import { fileURLToPath } from 'node:url';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const panel = fs.readFileSync(path.join(webRoot, 'src/components/governance/AiAnalyzePanel.tsx'), 'utf8');
+/** 2026-12-08：步骤渲染抽到共享组件（分析 / 沉淀共用） */
+const stepsList = fs.readFileSync(
+  path.join(webRoot, 'src/components/governance/event-detail/AnalysisStepsList.tsx'), 'utf8');
 const metrics = fs.readFileSync(path.join(webRoot, 'src/components/governance/StepMetrics.tsx'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'src/styles/governance.css'), 'utf8');
 
@@ -29,9 +32,9 @@ describe('分析过程区的预取步骤', () => {
   });
 
   it('预取的「建议先读」清单与 summary 会渲染（不是只显示数字）', () => {
-    assert.ok(panel.includes('step.detail?.docs'), '必须读 detail.docs');
-    assert.ok(panel.includes('gov-step-docs__list'), '清单要有列表结构');
-    assert.ok(panel.includes('step.detail?.summary'), 'summary 也要展示（0 篇时它是唯一的信息）');
+    assert.ok(stepsList.includes('step.detail?.docs'), '必须读 detail.docs');
+    assert.ok(stepsList.includes('gov-step-docs__list'), '清单要有列表结构');
+    assert.ok(stepsList.includes('step.detail?.summary'), 'summary 也要展示（0 篇时它是唯一的信息）');
     assert.ok(css.includes('.gov-step-docs__list'), 'CSS 未定义清单样式');
   });
 

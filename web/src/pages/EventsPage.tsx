@@ -268,6 +268,8 @@ export function EventsPage(): JSX.Element {
   const [descDraft, setDescDraft] = useState<string | null>(null);
   /** 递增触发一次 AI 分析（面板用 useRef 比对上次值，挂载时不会误触发） */
   const [startSignal, setStartSignal] = useState(0);
+  /** 递增触发一次 AI 沉淀（顶栏按钮驱动；卡片按「无产物且信号为 0」整卡不渲染） */
+  const [sinkStartSignal, setSinkStartSignal] = useState(0);
   /**
    * 正在跑分析的事件 id（2026-11-19 用户要求：列表行要能看出哪条在分析）。
    *
@@ -437,6 +439,13 @@ export function EventsPage(): JSX.Element {
    * 留在屏上会让「确认删除」作用到错误的 id 上，所以一并清掉。
    */
   useEffect(() => { setUploadRefOpen(false); setDelPlan(null); }, [scope, activeId]);
+
+  /**
+   * 沉淀启动信号同样必须归零（2026-12-09）：`EventSinkCard` 的 key 随事件重挂，
+   * 残留信号会让新事件一进来就被启动一次沉淀。
+   * 单独一个 effect：上面那个收抽屉的 effect 有「首句必须是 setDocTarget(null)」的既有契约测试钉着。
+   */
+  useEffect(() => { setSinkStartSignal(0); }, [scope, activeId]);
 
   /**
    * 换库 = 换一批事件（2026-11-19）。事件 id 只在本库内有效，留着上一个库的选中态会有两处后果：
@@ -1902,6 +1911,15 @@ export function EventsPage(): JSX.Element {
                 </div>
                     </>
                   )}
+                  onSink={() => {
+                    /*
+                     * 2026-12-09：顶栏即**唯一启动入口**（原先只滚动定位到卡片）。
+                     * 立刻给一次反馈：卡片要等信号生效才挂载，期间用户会以为"点了没反应"。
+                     * 已有 ready 产物时后端 409 → 卡片就地弹覆盖确认（见 EventSinkCard.start）。
+                     */
+                    setMessage({ tone: 'ok', text: '正在启动沉淀…' });
+                    setSinkStartSignal((n) => n + 1);
+                  }}
                   onAnalyze={() => {
                     // G-08：已分析过再点只提示；重跑走卡片内的「重新分析」
                     if (activeAnalysis?.draft || (activeAnalysis?.confirmed.length ?? 0) > 0) {
@@ -2030,6 +2048,7 @@ export function EventsPage(): JSX.Element {
                 {/*
                   * AI 沉淀（REQ-20261208-001）：结果卡 + 待确认删除。
                   * 自带取数与轮询（运行中 1.5s），收口后自动触发的结果也在这里展示。
+                  * 2026-12-09：未沉淀过的事件整卡不渲染；顶栏「AI 沉淀」直接启动（startSignal）。
                   */}
                 <EventSinkCard
                   key={`sink:${active.id}`}
@@ -2037,7 +2056,10 @@ export function EventsPage(): JSX.Element {
                   eventId={active.id}
                   closed={closed}
                   canWrite={canWrite}
+                  startSignal={sinkStartSignal}
                   onNotify={(text, tone) => setMessage({ tone: tone === 'warn' ? 'err' : 'ok', text })}
+                  /* 文档名带 scope 打开：沉淀产物常落在 `{原库}-wiki`，只按事件库打开会串库 */
+                  onOpenDoc={(item) => setDocTarget({ scope: item.scope ?? eventScope, group: item.group, name: item.relation })}
                   onDeleted={() => { void loadDetail(active.id); }}
                 />
 

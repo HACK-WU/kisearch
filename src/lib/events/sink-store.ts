@@ -21,6 +21,7 @@ import { GovernanceError } from '../governance-errors.js';
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { readJson, writeJson } from '../store.js';
 import type { DocDispositionItem } from '../doc-disposition.js';
+import type { AnalysisStepRecord } from './types.js';
 import { getEventsDir } from './store.js';
 import { CURRENT_BOOT_ID } from './analysis-store.js';
 
@@ -92,6 +93,11 @@ export interface SinkDoc {
   view: string | null;
   scopeLink: { from: string; to: string; description: string } | null;
   changes: SinkChange[];
+  /**
+   * 执行过程（与分析同一套步骤形状）：上下文 / 每轮工具调用 / 格式重试。
+   * 前端复用 `AnalysisStepsList` 渲染，运行中轮询即可看到「第 N 轮探索 · 调了哪些工具」。
+   */
+  steps?: AnalysisStepRecord[];
   metrics?: SinkMetrics;
   pendingDelete: SinkPendingDelete | null;
   analysisRunId?: string;

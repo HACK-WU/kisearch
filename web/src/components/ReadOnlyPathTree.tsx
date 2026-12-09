@@ -4,7 +4,7 @@
  * 复用数据源「待删除」卡的目录形态（`ki-tree-dir` / `ki-tree-group` / `ki-tree-doc` + 折叠 + 计数），
  * 去掉勾选；传 `onOpenDoc` 时**点文件名直接打开正文**（不另设按钮）。
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Icon } from '@/components/icons';
 import type { DataSourcePendingTreeNode } from '@/lib/dataSourceDetailModel';
 
@@ -42,11 +42,18 @@ export function ReadOnlyPathTree({
   selected,
   onToggleDoc,
   docHint,
+  docBadge,
 }: {
   nodes: DataSourcePendingTreeNode[];
   label: string;
-  /** 给了就点文件名打开正文（键盘 Enter/Space 同样可用） */
-  onOpenDoc?: (item: { group: string; relation: string }) => void;
+  /**
+   * 给了就点文件名打开正文（键盘 Enter/Space 同样可用）。
+   *
+   * 载荷带 `scope`（2026-12-09）：AI 沉淀的候选可能落在 `{原库}-wiki`，
+   * 只传 group + relation 会让调用方按事件库去打开同名文档（打开错的或 404）。
+   * 单库树（数据源待删）没有 scope，字段缺省即可 —— 旧调用方不受影响。
+   */
+  onOpenDoc?: (item: { group: string; relation: string; scope?: string }) => void;
   /**
    * REQ-20261204-001 · S-04：勾选模式。给了 `selected` + `onToggleDoc` 才生效。
    *
@@ -62,6 +69,11 @@ export function ReadOnlyPathTree({
    * 只加可选参数：旧调用方（数据源待删 / 任务详情）不传，结构不变。
    */
   docHint?: (item: { scope?: string; group: string; relation: string }) => string | undefined;
+  /**
+   * 文件名右侧的行内徽标（AI 沉淀「本次改动」的动作：新增 / 更新 / 解绑 / 待删除）。
+   * 返回 undefined 则不渲染 —— 与 `docHint` 同一套可选扩展，不改旧调用方结构。
+   */
+  docBadge?: (item: { scope?: string; group: string; relation: string }) => ReactNode | undefined;
 }): JSX.Element {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggle = (key: string): void => {
@@ -78,7 +90,13 @@ export function ReadOnlyPathTree({
     if (node.kind === 'file') {
       const clickable = Boolean(onOpenDoc && node.item);
       const open = (): void => {
-        if (onOpenDoc && node.item) onOpenDoc({ group: node.item.group, relation: node.item.relation });
+        if (onOpenDoc && node.item) {
+          onOpenDoc({
+            group: node.item.group,
+            relation: node.item.relation,
+            ...(node.item.scope ? { scope: node.item.scope } : {}),
+          });
+        }
       };
 const isChecked = canSelect && node.item
       ? selected!.has(pathTreeDocKey(node.item))
@@ -111,6 +129,10 @@ const isChecked = canSelect && node.item
         <span className="ki-tree-arrow" aria-hidden="true" />
         <Icon name="file" className="ki-icon ki-icon--sm" />
         <span className="ki-tree-doc__name">{node.name}</span>
+        {(() => {
+          const badge = docBadge && node.item ? docBadge(node.item) : undefined;
+          return badge ?? null;
+        })()}
         {(() => {
           const hint = docHint && node.item ? docHint(node.item) : undefined;
           return hint

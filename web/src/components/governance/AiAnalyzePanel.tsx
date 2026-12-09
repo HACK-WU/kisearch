@@ -11,8 +11,9 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ThinkingBlock, ToolCallRow } from './ToolCallRow';
-import { StepMetrics } from './StepMetrics';
+import { ThinkingBlock } from './ToolCallRow';
+import { AiProcessHead } from './event-detail/AiProcessHead';
+import { AnalysisStepsList } from './event-detail/AnalysisStepsList';
 import { ConclusionChain } from './event-detail/ConclusionChain';
 import { DataFlowBlock } from './event-detail/DataFlowBlock';
 import { formatDurationMs } from '@/lib/duration';
@@ -105,7 +106,6 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
    * · 已确认态只改折叠行文案（E-04 的「查看详情」），不另设初值。
    */
   const [procOpen, setProcOpen] = useState(false);
-  const [openStep, setOpenStep] = useState<number | null>(null);
   const [openCands, setOpenCands] = useState<string[]>([]);
   const [picked, setPicked] = useState<Set<string>>(() => defaultPickedOf(analysis?.draft ?? null));
   /** G-12：后端报已有草稿冲突时，先就地确认再带 forceOverwrite 重发 */
@@ -409,28 +409,22 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
 
       {draft ? (
         <>
-          <button
-            type="button"
-            className="gov-ai-proc__head"
-            aria-expanded={procOpen}
-            title={procOpen ? '收起过程' : '展开过程'}
-            onClick={() => setProcOpen((v) => !v)}
-          >
-            <span className="gov-ai-proc__spin" data-done={!isRunning ? '' : undefined} />
-            <span className="gov-ai-proc__title">{procTitle}</span>
-            <span className="gov-ai-proc__time">
-              {isRunning
+          <AiProcessHead
+            open={procOpen}
+            onToggle={() => setProcOpen((v) => !v)}
+            done={!isRunning}
+            title={procTitle}
+            time={
+              isRunning
                 ? `已跑 ${steps.length} 步`
                 : isExternal
                   ? '无分析过程'
-                  : `${steps.length} 步 · ${callCount} 次调用 · ${elapsedSec}s`}
-            </span>
-            {!stick && isRunning ? <span className="gov-ai-proc__badge">有新步骤</span> : null}
-            <span className="gov-ai-proc__toggle">
-              {committed ? (procOpen ? '收起详情' : '查看详情') : (procOpen ? '收起' : '查看过程')}
-            </span>
-            <span className="gov-ai-proc__chev" aria-hidden="true">▾</span>
-          </button>
+                  : `${steps.length} 步 · ${callCount} 次调用 · ${elapsedSec}s`
+            }
+            {...(!stick && isRunning ? { badge: '有新步骤' } : {})}
+            toggleText={committed ? (procOpen ? '收起详情' : '查看详情') : (procOpen ? '收起' : '查看过程')}
+            titleAttr={procOpen ? '收起过程' : '展开过程'}
+          />
 
           {draft.errorMessage ? (
             <p className="gov-ai-proc__degraded">
@@ -448,83 +442,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
                 setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 8);
               }}
             >
-              {steps.length > 0 ? (
-                <ol className="gov-ai-proc__steps">
-                  {steps.map((step, i) => {
-                    const expandable = step.detail !== undefined || Object.keys(step.metrics ?? {}).length > 0;
-                    const expanded = openStep === i;
-                    return (
-                      <li key={`${step.name}-${i}`} className="gov-ai-step is-done">
-                        <span className="gov-ai-step__mark">✓</span>
-                        <div className="gov-ai-step__body">
-                          <button
-                            type="button"
-                            className="gov-ai-step__head"
-                            aria-expanded={expanded}
-                            disabled={!expandable}
-                            onClick={() => setOpenStep(expanded ? null : i)}
-                          >
-                            <span className="gov-ai-step__text">
-                              <b>{step.title}</b>
-                              <span className="gov-ai-step__ms">{formatAnalysisMs(step.ms)}</span>
-                            </span>
-                            {expandable ? <span className="gov-ai-step__chev" aria-hidden="true">▾</span> : null}
-                          </button>
-
-                          {step.calls && step.calls.length > 0 ? (
-                            <div className="gov-ai-calls">
-                              {step.calls.map((call, ci) => (
-                                <ToolCallRow key={`${step.name}-${call.name}-${ci}`} call={call} />
-                              ))}
-                            </div>
-                          ) : null}
-
-                          {/* 已完成的轮：思考随 step 一起定稿，这里不再标「思考中」 */}
-                          {step.thinking ? (
-                            <ThinkingBlock text={step.thinking} truncated={step.thinkingChars} />
-                          ) : null}
-
-                          {expandable && expanded ? (
-                            <div className="gov-ai-step__detail">
-                              {/*
-                               * 2026-11-25：本面板只把 `metrics` 交给 StepMetrics（不像查找面板会合并
-                               * `detail`），所以「实际检索范围」存在 `detail.scopes` 时必须显式合并，
-                               * 否则后端有数据、前端也不显示（真机就踩了这一下）。
-                               */}
-                              <StepMetrics
-                                data={{
-                                  ...(step.metrics ?? {}),
-                                  ...(Array.isArray(step.detail?.scopes) ? { scopes: step.detail.scopes } : {}),
-                                }}
-                              />
-                              {/*
-                               * 预取步骤的「建议先读」清单存在 detail 里（docs / summary）：
-                               * 只渲染 metrics 的话用户只能看到一个数字，不知道建议读的是哪篇
-                               * （2026-11-19 真机反馈「recall 的内容怎么看不到」）。
-                               */}
-                              {Array.isArray(step.detail?.docs) && step.detail.docs.length > 0 ? (
-                                <div className="gov-step-docs">
-                                  <span className="gov-step-docs__label">建议先读</span>
-                                  <ul className="gov-step-docs__list">
-                                    {(step.detail.docs as unknown[]).map((doc, di) => (
-                                      <li key={di}>{String(doc)}</li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              ) : null}
-                              {typeof step.detail?.summary === 'string' && step.detail.summary ? (
-                                <p className="gov-step-docs__sum">{step.detail.summary}</p>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ol>
-              ) : (
-                <p className="gov-hint" style={{ padding: '10px 12px' }}>正在读取事件上下文…</p>
-              )}
+              <AnalysisStepsList steps={steps} />
 
               {/*
                * 运行中当前这一轮的思考（2026-11-18）：后端按 ~1s 节流把 reasoning 增量写进

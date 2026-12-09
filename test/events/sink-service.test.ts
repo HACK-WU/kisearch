@@ -153,6 +153,9 @@ describe('SinkService · 正常收尾', () => {
     assert.equal(doc.changes.length, 1);
     assert.equal(doc.metrics?.tokens, 14);
     assert.equal(doc.metrics?.toolCalls, 0);
+    // 执行过程落盘：上下文步骤（前端复用 AnalysisStepsList 渲染）
+    assert.equal(doc.steps?.[0]?.name, 'context');
+    assert.match(doc.steps?.[0]?.title ?? '', /组装事件上下文/);
   });
 
   it('decision=skip：skipped（无 changes 时合法）', async () => {

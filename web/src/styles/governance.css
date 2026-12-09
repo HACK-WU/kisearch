@@ -328,6 +328,10 @@
 .gov-btn--ai { gap: 5px; padding-left: 9px; border-color: transparent; background: none; color: var(--ki-color-purple); }
 .gov-btn--ai:hover:not(:disabled) { background: color-mix(in srgb, var(--ki-color-purple) 10%, transparent); }
 .gov-btn--ai__icon { width: 13px; height: 13px; flex: none; }
+/* 两个 AI 入口成组（2026-12-09）：各自内边距 9px + 容器 gap 6px ⇒ 文字到文字 24px，
+   看起来像两个互不相干的按钮；成组后收到 12px，一眼是「AI 能力」这一组。 */
+.gov-btn-group--ai { display: inline-flex; align-items: center; gap: 0; }
+.gov-btn-group--ai .gov-btn--ai { padding-left: 6px; padding-right: 6px; }
 
 /* ════════ 卡片 + 表格（demo .card / .tbl）════════ */
 

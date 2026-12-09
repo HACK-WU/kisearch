@@ -97,6 +97,8 @@ export interface EventSummaryCardProps {
   /** C-15：未分析态入口引导（`draft === null && confirmed.length === 0`） */
   showAnalyzeGuide: boolean;
   onAnalyze: () => void;
+  /** 「AI 沉淀」入口（REQ-20261208-001）：与 AI 分析同级、排在其左侧 */
+  onSink?: () => void;
   /** 置顶 / 取消置顶（2026-11-19）：置顶项不受列表筛选与排序影响 */
   onTogglePin: () => void;
   onReopen: () => void;

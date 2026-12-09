@@ -1773,6 +1773,30 @@ a:hover { text-decoration: underline; }
 }
 /* 待确认删除卡（AI 沉淀）：标题略强，其余复用 .ki-ds-pending 体系 */
 .ki-sink-pending__title { font-weight: 600; }
+/* AI 沉淀「本次改动」清单（2026-12-09）：段头 + 逐篇动作徽标；树与理由复用 .ki-ds-tree / .ki-tree-doc__hint */
+.ki-sink-changes { display: flex; flex-direction: column; gap: 6px; }
+.ki-sink-changes__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ki-sink-changes__legend { font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); }
+.ki-tree-doc__act {
+  flex: none; padding: 0 5px; border-radius: var(--ki-radius-tag);
+  font-size: 10.5px; font-weight: 600; line-height: 1.6; white-space: nowrap;
+}
+.ki-tree-doc__act--create { color: var(--ki-color-success); background: color-mix(in srgb, var(--ki-color-success) 13%, transparent); }
+.ki-tree-doc__act--update { color: var(--ki-color-primary); background: var(--ki-color-primary-soft); }
+.ki-tree-doc__act--unlink { color: var(--ki-color-text-subtle); background: var(--ki-color-bg-muted); }
+/* 待删除 ≠ 已删除：删除只发生在「待确认删除」区确认之后，用警告色避免读成"已经删了" */
+.ki-tree-doc__act--delete { color: var(--ki-color-warning); background: var(--ki-color-warning-soft); }
+/* 窄屏：文件名优先完整，理由让位并省略；来源库已由树根目录体现，行内不再重复。
+   只限 AI 沉淀的两棵树（改动清单 / 待删除）：它们的树根就是来源库；
+   任务页 / 数据源页的树没有 scope 根，隐藏行内标注会丢信息，故不纳入。 */
+@media (max-width: 640px) {
+  .ki-sink-changes .ki-tree-doc__scope,
+  .ki-sink-pending .ki-tree-doc__scope { display: none; }
+  .ki-sink-changes .ki-ds-tree .ki-tree-doc__name,
+  .ki-sink-pending .ki-ds-tree .ki-tree-doc__name { flex: 0 0 auto; max-width: 62%; }
+  .ki-sink-changes .ki-tree-doc__hint,
+  .ki-sink-pending .ki-tree-doc__hint { flex: 1 1 0; min-width: 0; }
+}
 
 .ki-browse-reader { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .ki-split__side .ki-card__head { min-height: 52px; padding: 0 12px; gap: 6px; }

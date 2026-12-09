@@ -13,6 +13,7 @@
 import { useEffect, useState } from 'react';
 import { ThinkingBlock, ToolCallRow } from './ToolCallRow';
 import { StepMetrics } from './StepMetrics';
+import { AiProcessHead } from './event-detail/AiProcessHead';
 import type { RefSearchReason, RefSearchStep } from '@/api/governanceApi';
 import { formatDurationMs } from '@/lib/duration';
 
@@ -164,20 +165,14 @@ export function AiProcessPanel(args: AiProcessPanelProps): JSX.Element {
 
   return (
     <div className="gov-ai-proc">
-      <button
-        type="button"
-        className="gov-ai-proc__head"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+      <AiProcessHead
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        done={args.state === 'done'}
+        title={title}
+        time={args.state === 'done' ? `${args.steps.length} 步 · ${callCount} 次调用 · ${seconds}s` : ''}
         disabled={args.state === 'loading'}
-      >
-        <span className="gov-ai-proc__spin" data-done={args.state === 'done' ? '' : undefined} />
-        <span className="gov-ai-proc__title">{title}</span>
-        <span className="gov-ai-proc__time">
-          {args.state === 'done' ? `${args.steps.length} 步 · ${callCount} 次调用 · ${seconds}s` : ''}
-        </span>
-        <span className="gov-ai-proc__chev" aria-hidden="true">▾</span>
-      </button>
+      />
 
       {args.mode === 'fulltext' ? (
         <p className="gov-ai-proc__degraded">

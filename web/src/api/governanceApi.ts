@@ -1646,6 +1646,27 @@ export interface SinkPendingDeleteDto {
   executedAt?: number;
 }
 
+/** 沉淀执行步骤（与后端 `AnalysisStepRecord` 同形，复用分析过程渲染） */
+export interface SinkStepDto {
+  name: string;
+  title: string;
+  ms: number;
+  metrics?: Record<string, unknown>;
+  thinking?: string;
+  thinkingChars?: number;
+  calls?: Array<{
+    kind: 'tool' | 'skill';
+    name: string;
+    label: string;
+    ms: number;
+    note?: string;
+    args?: string;
+    response?: string;
+    responseChars?: number;
+  }>;
+  detail?: { scopes?: unknown; docs?: unknown; summary?: unknown };
+}
+
 export interface SinkDto {
   version: 1;
   eventId: string;
@@ -1665,6 +1686,8 @@ export interface SinkDto {
   wiki: { group: string; name: string; path: string; lifecycle: 'wiki' } | null;
   view: string | null;
   changes: SinkChangeDto[];
+  /** 执行过程（上下文 / 每轮工具调用 / 格式重试）；运行中轮询可看到进度 */
+  steps?: SinkStepDto[];
   metrics?: { ms: number; toolCalls: number; tokens?: number };
   pendingDelete: SinkPendingDeleteDto | null;
   errorCode?: string;

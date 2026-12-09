@@ -41,7 +41,8 @@ export interface PendingDeleteCardProps {
   onConfirm: (selected: PendingDeleteItemView[]) => void;
   /** 取消整个计划（候选保留，下次仍可确认） */
   onCancelPlan?: () => void;
-  onOpenDoc?: (item: { group: string; relation: string }) => void;
+  /** 载荷带 `scope`（2026-12-09）：跨库候选要按来源库打开，否则会打开事件库里的同名文档 */
+  onOpenDoc?: (item: { group: string; relation: string; scope?: string }) => void;
 }
 
 export function PendingDeleteCard({

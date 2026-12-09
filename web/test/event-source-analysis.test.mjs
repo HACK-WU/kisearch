@@ -31,6 +31,9 @@ const eventsSrc = fs.readFileSync(path.join(webRoot, 'src/pages/EventsPage.tsx')
 const aiSettingsSrc = fs.readFileSync(path.join(webRoot, 'src/pages/AiSettingsPage.tsx'), 'utf8');
 const layerSrc = fs.readFileSync(path.join(webRoot, 'src/chat/PromptConfigLayer.tsx'), 'utf8');
 const modalSrc = fs.readFileSync(path.join(webRoot, 'src/components/governance/AiAnalyzePanel.tsx'), 'utf8');
+/** 2026-12-08：过程步骤渲染抽成共享组件（分析 / 沉淀共用） */
+const stepsListSrc = fs.readFileSync(
+  path.join(webRoot, 'src/components/governance/event-detail/AnalysisStepsList.tsx'), 'utf8');
 /** 改版后「AI 分析」挂在 event-detail/EventAnalysisCard 上（批 2） */
 const processPanelSrc = fs.readFileSync(
   path.join(webRoot, 'src/components/governance/AiProcessPanel.tsx'), 'utf8');
@@ -47,6 +50,11 @@ const scopePickerSrc = fs.readFileSync(path.join(webRoot, 'src/components/ScopeM
 /** 追问区（2026-11-19 改版：过程与回答复用 AI 分析排版，不再套对话气泡） */
 const askBlockSrc = fs.readFileSync(
   path.join(webRoot, 'src/components/governance/event-detail/AskBlock.tsx'), 'utf8');
+/** 2026-12-09：过程折叠头抽成公共组件（分析 / 查找 / 追问 / 沉淀共用） */
+const processHeadSrc = fs.readFileSync(
+  path.join(webRoot, 'src/components/governance/event-detail/AiProcessHead.tsx'), 'utf8');
+const sinkCardSrc = fs.readFileSync(
+  path.join(webRoot, 'src/components/governance/event-detail/SinkCard.tsx'), 'utf8');
 const kiCss = fs.readFileSync(path.join(webRoot, 'src/styles/ki.css'), 'utf8');
 const govCss = fs.readFileSync(path.join(webRoot, 'src/styles/governance.css'), 'utf8');
 const pickerCss = fs.readFileSync(path.join(webRoot, 'src/styles/scope-picker.css'), 'utf8');
@@ -68,8 +76,14 @@ describe('S-05 · AiAnalyzeModal 辅助逻辑与前端守卫', () => {
   });
 
   it('概要卡：「AI 分析」按钮仅受 write 权限禁用（已收口事件放行），含描述区；详情页保留代码位置区', () => {
-    const aiBtnStart = summaryCardSrc.indexOf('gov-btn--ai"');
-    const aiBtnBlock = summaryCardSrc.slice(aiBtnStart, summaryCardSrc.indexOf('</button>', aiBtnStart));
+    // 2026-12-08：「AI 沉淀」与「AI 分析」同为 gov-btn--ai，按 onClick 锚点取分析按钮块
+    const analyzeClick = summaryCardSrc.indexOf('onClick={onAnalyze}');
+    const aiBtnStart = summaryCardSrc.lastIndexOf('gov-btn--ai"', analyzeClick);
+    const aiBtnBlock = summaryCardSrc.slice(aiBtnStart, summaryCardSrc.indexOf('</button>', analyzeClick));
+    // 沉淀按钮必须在其左侧、且复用同一套样式类
+    const sinkClick = summaryCardSrc.indexOf('onClick={onSink}');
+    assert.ok(sinkClick > 0 && sinkClick < analyzeClick, '「AI 沉淀」应排在「AI 分析」之前');
+    assert.match(summaryCardSrc.slice(summaryCardSrc.lastIndexOf('gov-btn--ai"', sinkClick), sinkClick), /gov-btn--ai/, '沉淀按钮复用 AI 分析的按钮样式');
     assert.match(aiBtnBlock, /disabled=\{busy \|\| !canWrite\}/, 'AI 分析按钮必须受 canWrite 门禁');
     assert.match(aiBtnBlock, /AI 分析/);
     assert.match(summaryCardSrc, /事件描述/, '概要卡需包含事件描述区块（C-06：描述并入概要卡）');
@@ -215,7 +229,7 @@ describe('S-05c · 过程可观测（去重 + 工具明细）', () => {
   });
 
   it('分析与查找共用 ToolCallRow，含 MCP/本地标签与截断提示', () => {
-    assert.match(modalSrc, /<ToolCallRow/, '分析面板必须用共用行组件');
+    assert.match(stepsListSrc, /<ToolCallRow/, '分析步骤列表必须用共用行组件');
     assert.match(processPanelSrc, /<ToolCallRow/, '查找面板必须用同一个行组件');
     assert.match(toolCallSrc, /startsWith\('ki_'\)/, 'MCP 判定按 ki_ 前缀');
     assert.match(toolCallSrc, /已截断（原文/, '截断必须显式告知原文长度');
@@ -312,7 +326,7 @@ describe('S-05c · 过程可观测（去重 + 工具明细）', () => {
   });
 
   it('步骤明细用中文标签（不再直接铺英文 key）', () => {
-    assert.match(modalSrc, /<StepMetrics/, '分析面板必须用中文标签渲染 metrics');
+    assert.match(stepsListSrc, /<StepMetrics/, '分析步骤列表必须用中文标签渲染 metrics');
     assert.match(processPanelSrc, /<StepMetrics/, '查找面板同');
     assert.match(stepMetricsSrc, /members: '关联文档'/, 'members → 关联文档');
     assert.match(stepMetricsSrc, /verified: '保留候选'/, 'verified → 保留候选');
@@ -324,11 +338,13 @@ describe('S-05c · 过程可观测（去重 + 工具明细）', () => {
 
   it('追问区复用 AI 分析的展示与逻辑，不套对话气泡（2026-11-19）', () => {
     // 过程：折叠头 + 步骤列表 + 思考块，与 AI 分析同款（类名照搬，样式跟着分析卡走）
-    assert.match(askBlockSrc, /className="gov-ai-proc__head"/, '过程区要用 AI 分析的折叠头');
+    assert.match(processHeadSrc, /className="gov-ai-proc__head"/, '公共折叠头必须沿用 AI 分析的折叠头类名');
+    assert.match(askBlockSrc, /<AiProcessHead/, '追问过程区必须用公共折叠头（不自己再写一份）');
     assert.match(askBlockSrc, /gov-ai-proc__steps/, '步骤列表复用 AI 分析的过程列表');
     assert.match(askBlockSrc, /gov-ai-step__mark/, '每步带已完成标记（与分析卡一致）');
     assert.match(askBlockSrc, /<ThinkingBlock/, '思考复用思考块组件（不自己铺长文本）');
-    assert.match(askBlockSrc, /gov-ai-proc__toggle/, '折叠头要有「查看过程 / 收起」入口');
+    assert.match(processHeadSrc, /gov-ai-proc__toggle/, '公共折叠头要有「查看过程 / 收起」入口');
+    assert.match(askBlockSrc, /toggleText=/, '追问区要把「查看过程 / 收起」文案传给公共折叠头');
     assert.match(askBlockSrc, /stickRef/, '运行中贴底跟随，回看时不打断');
     // 回答：复用「最终结论」块
     assert.match(askBlockSrc, /gov-ai-final gov-ask__answer/, '回答复用 AI 分析的结论块');
@@ -495,3 +511,32 @@ describe('追问补丁覆盖结论（S03 · 批 5）', () => {
 });
 
 
+
+/**
+ * 2026-12-09：过程折叠头必须是**一个**公共组件（`AiProcessHead`）。
+ *
+ * 此前 `.gov-ai-proc__head` 这段结构在 4 个文件里各写一份，差异（徽标 / 禁用 /
+ * 「查看过程」入口 / 原生 title）全靠复制粘贴维护 —— 改一处漏三处是必然的。
+ */
+describe('过程折叠头必须共用（2026-12-09）', () => {
+  const sites = [
+    ['AiAnalyzePanel', modalSrc],
+    ['AiProcessPanel', processPanelSrc],
+    ['AskBlock', askBlockSrc],
+    ['SinkCard', sinkCardSrc],
+  ];
+
+  for (const [name, src] of sites) {
+    it(`${name} 用公共折叠头，不再自写`, () => {
+      assert.match(src, /<AiProcessHead/, `${name} 必须用 AiProcessHead`);
+      assert.doesNotMatch(src, /className="gov-ai-proc__head"/, `${name} 不得再自写折叠头结构`);
+    });
+  }
+
+  it('公共折叠头保留四处各自的差异开关', () => {
+    assert.match(processHeadSrc, /badge\?: string/, '「有新步骤」徽标（分析卡）');
+    assert.match(processHeadSrc, /disabled\?: boolean/, '加载中禁用（查找面板）');
+    assert.match(processHeadSrc, /toggleText\?: string/, '「查看过程 / 收起」入口可选（查找面板没有）');
+    assert.match(processHeadSrc, /titleAttr\?: string/, '原生 title 可选（查找面板没有）');
+  });
+});

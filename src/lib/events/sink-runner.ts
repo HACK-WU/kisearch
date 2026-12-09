@@ -45,7 +45,8 @@ import { readStageLogs } from './stage-log.js';
 import { getType } from './type-service.js';
 import { loadGroupCache } from '../group-cache.js';
 import { findEventIn, readAllEvents } from './store.js';
-import type { SinkChange, SinkDoc, SinkMetrics } from './sink-store.js';
+import { patchSinkDoc, type SinkChange, type SinkDoc, type SinkMetrics } from './sink-store.js';
+import type { AnalysisStepCall, AnalysisStepRecord } from './types.js';
 
 /** 工具循环轮次上限：到顶后移除 tools 强制作答（防止沉淀烧穿预算） */
 const SINK_MAX_TOOL_ROUNDS = 24;
@@ -449,6 +450,34 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
   let rounds = 0;
   const streamFn = deps?.streamChatFn ?? streamChat;
 
+  /*
+   * 执行过程（与分析同一套步骤形状）：前端 `AnalysisStepsList` 直接渲染。
+   * 运行中每完成一步就落盘，卡片轮询即可看到进度 —— 这与分析的过程区是同一体验。
+   */
+  const steps: AnalysisStepRecord[] = [{
+    name: 'context',
+    title: `组装事件上下文：${members.length} 篇关联 · ${refs.length} 篇参考`,
+    ms: nowFn() - startedAt,
+    metrics: {
+      members: members.length,
+      refs: refs.length,
+      targetScope: input.target.writeScope,
+      hasAnalysis: readNormalizedAnalysisDoc(input.scope, event.id).draft ? 'yes' : 'no',
+    },
+  }];
+  const persistSteps = async (): Promise<void> => {
+    await patchSinkDoc(input.scope, input.eventId, 'sink-steps', (doc) => (
+      doc.runId === input.runId
+        ? {
+            ...doc,
+            steps: [...steps],
+            metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+          }
+        : null
+    )).catch(() => null);
+  };
+  await persistSteps();
+
   try {
     while (true) {
       if (input.controller.signal.aborted) {
@@ -493,6 +522,8 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       }
 
       rounds += 1;
+      const roundStarted = nowFn();
+      const stepCalls: AnalysisStepCall[] = [];
       messages.push({
         role: 'assistant',
         content: turn.content,
@@ -505,15 +536,21 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
 
       for (const call of turn.calls) {
         if (input.controller.signal.aborted) break;
+        const t0 = nowFn();
         toolCalls += 1;
         const entry = entryMap.get(call.name);
         if (!entry) {
-          packToolResult({
+          const packedError = packToolResult({
             messages,
             toolCallId: call.id,
             result: { error: `工具 ${call.name} 不在本次可用工具清单内` },
             tag: 'sink_tool_error',
             maxChars: SINK_TOOL_RESPONSE_CHARS,
+          });
+          stepCalls.push({
+            kind: 'tool', name: call.name, label: '未授权工具', ms: nowFn() - t0,
+            note: '未启用', args: (call.arguments || '').slice(0, 300),
+            response: packedError.text.slice(0, 2000), responseChars: packedError.chars,
           });
           continue;
         }
@@ -521,12 +558,17 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
         try {
           args = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
         } catch {
-          packToolResult({
+          const packedError = packToolResult({
             messages,
             toolCallId: call.id,
             result: { error: '工具参数不是合法 JSON' },
             tag: 'sink_tool_error',
             maxChars: SINK_TOOL_RESPONSE_CHARS,
+          });
+          stepCalls.push({
+            kind: 'tool', name: entry.name, label: '参数解析失败', ms: nowFn() - t0,
+            note: 'JSON 非法', args: (call.arguments || '').slice(0, 300),
+            response: packedError.text.slice(0, 2000), responseChars: packedError.chars,
           });
           continue;
         }
@@ -544,14 +586,40 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
           if (group && relation) readByRun.add(`${readScope}\u0000${group}\u0000${relation}`);
         }
         const tag = entry.name.startsWith('fs_') ? 'source_code' : 'sink_tool_result';
-        packToolResult({
+        const packed = packToolResult({
           messages,
           toolCallId: call.id,
           result,
           tag,
           maxChars: SINK_TOOL_RESPONSE_CHARS,
         });
+        const desc = (() => {
+          try { return entry.describe(args); } catch { return { label: entry.name, summary: '' }; }
+        })();
+        const callErr = (result as Record<string, unknown>)?.error;
+        stepCalls.push({
+          kind: 'tool',
+          name: entry.name,
+          label: `${desc.label}：${desc.summary}`,
+          ms: Math.max(0, nowFn() - t0),
+          ...(typeof callErr === 'string' ? { note: callErr.slice(0, 80) } : {}),
+          args: (call.arguments || '').slice(0, 300),
+          response: packed.text.slice(0, 2000),
+          responseChars: packed.chars,
+        });
       }
+
+      steps.push({
+        name: `round-${rounds}`,
+        title: `第 ${rounds} 轮探索：${stepCalls.map((c) => c.name).join('、') || '(无工具)'}`,
+        ms: Math.max(0, nowFn() - roundStarted),
+        ...(turn.thinking.trim()
+          ? { thinking: turn.thinking.trim().slice(0, 20_000), thinkingChars: turn.thinking.trim().length }
+          : {}),
+        metrics: { calls: stepCalls.length, filesRead: fsCtx?.filesRead.size ?? 0 },
+        calls: stepCalls,
+      });
+      await persistSteps();
       if (input.controller.signal.aborted) {
         return {
           status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
@@ -576,6 +644,13 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
         streamFn,
       });
       tokens += retry.promptTokens + retry.completionTokens;
+      steps.push({
+        name: 'format-retry',
+        title: '输出格式不合规，已按协议重试一次',
+        ms: 0,
+        metrics: { round: rounds },
+      });
+      await persistSteps();
       output = validateSinkOutput(extractSinkJson(retry.content));
     }
 
