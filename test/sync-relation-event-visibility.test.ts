@@ -355,3 +355,92 @@ describe('⑥ 摘除失败必须上报', () => {
     }
   });
 });
+
+describe('⑦ 批量写入按有效档位分流（#135）', () => {
+  it('覆盖写 hidden override 文档：不写 dense/FTS，回执带 visibilitySkipped', async () => {
+    const scope = makeScope('bulk-hidden');
+    try {
+      const eventId = await makeEvent(scope);
+      await syncModule.executeSyncRelation({
+        scope, group: GROUP, relation: RELATION, moduleInfo: '# v1',
+        lifecycle: 'event', eventId, visibility: 'hidden', vector: false,
+      });
+      vectorStoreCalls = 0;
+      ftsStoreCalls = 0;
+
+      const r = await syncModule.executeBulkSyncRelation({
+        scope,
+        items: [{ group: GROUP, relation: RELATION, module_info: '# v2' }],
+        vector: true,
+      });
+
+      assert.equal(r.ok, true);
+      if (!r.ok) return;
+      assert.equal(r.visibilitySkipped, 1, '应报告 1 篇因不可检索跳过');
+      assert.equal(r.results[0]?.visibility, 'hidden');
+      assert.equal(r.results[0]?.visibilitySkipped, true);
+      assert.equal(vectorStoreCalls, 0, 'hidden 不得写 dense');
+      assert.equal(ftsStoreCalls, 0, 'hidden 不得写 FTS');
+      const rel = findRel(scope);
+      assert.equal(rel?.visibilityOverride, 'hidden', '覆盖正文不得清除用户指定');
+      assert.equal(visibilityIndex.resolveVisibilityOfRelation(scope, rel).mode, 'hidden');
+      assert.equal((rel?.memoryIds ?? []).length, 0, '不得留下 dense id');
+    } finally {
+      dropScope(scope);
+    }
+  });
+
+  it('覆盖写 fts-only 文档：不写 dense，只写 FTS', async () => {
+    const scope = makeScope('bulk-fts');
+    try {
+      const eventId = await makeEvent(scope, 'st_2');
+      await syncModule.executeSyncRelation({
+        scope, group: GROUP, relation: RELATION, moduleInfo: '# v1',
+        lifecycle: 'event', eventId, vector: false,
+      });
+      vectorStoreCalls = 0;
+      ftsStoreCalls = 0;
+
+      const r = await syncModule.executeBulkSyncRelation({
+        scope,
+        items: [{ group: GROUP, relation: RELATION, module_info: '# v2' }],
+        vector: true,
+      });
+
+      assert.equal(r.ok, true);
+      if (!r.ok) return;
+      assert.equal(r.results[0]?.visibility, 'fts-only');
+      assert.equal(vectorStoreCalls, 0, 'fts-only 不得写 dense');
+      assert.equal(ftsStoreCalls, 1, 'fts-only 必须写 FTS');
+    } finally {
+      dropScope(scope);
+    }
+  });
+
+  it('批量把事件文档改成 wiki：清掉残留 override', async () => {
+    const scope = makeScope('bulk-unbind');
+    try {
+      const eventId = await makeEvent(scope);
+      await syncModule.executeSyncRelation({
+        scope, group: GROUP, relation: RELATION, moduleInfo: '# v1',
+        lifecycle: 'event', eventId, visibility: 'hidden', vector: false,
+      });
+      assert.equal(findRel(scope)?.visibilityOverride, 'hidden', '前置：应先有 override');
+
+      const r = await syncModule.executeBulkSyncRelation({
+        scope,
+        items: [{ group: GROUP, relation: RELATION, module_info: '# v2', lifecycle: 'wiki' }],
+        vector: false,
+      });
+
+      assert.equal(r.ok, true);
+      if (!r.ok) return;
+      const rel = findRel(scope);
+      assert.equal(rel?.visibilityOverride, undefined, '转 wiki 必须清 override');
+      assert.equal(rel?.eventId, undefined);
+      assert.equal(visibilityIndex.resolveVisibilityOfRelation(scope, rel).mode, 'full');
+    } finally {
+      dropScope(scope);
+    }
+  });
+});

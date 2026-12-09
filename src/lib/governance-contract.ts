@@ -44,6 +44,8 @@ export interface VisibilitySummary {
   full: number;
   ftsOnly: number;
   hidden: number;
+  /** 其中带文档级可见性指定（override）的篇数；0 也返回，保持字段稳定 */
+  overridden: number;
 }
 
 /**
@@ -964,6 +966,8 @@ export interface DeletionPlanDto {
   members: DeletionPlanItemDto[];
   refs: DeletionPlanItemDto[];
   summary: { retain: number; trash: number; unlink: number; failed: number };
+  /** 计划指纹（#137）：预览拿到后，真删时回传给服务端比对 */
+  planHash?: string;
   /** 需要用户知情但不阻断的告警（如「N 篇文档还被其他事件引用」） */
   warnings: string[];
 }

@@ -1860,6 +1860,8 @@ export async function handleGovernanceRoutes(
           ...(docActionRaw ? { docAction: docActionRaw } : {}),
           /* 预览：只算不删（REQ-20261207-001 · Q5）；页面删除弹窗靠它列「保留 N / 删除 M」 */
           ...(b.dryRun === true || b.dry_run === true ? { dryRun: true } : {}),
+          /* 计划指纹（#137）：预览返回后由页面回传，服务端重算比对 */
+          ...((str(b.planHash) ?? str(b.plan_hash)) ? { planHash: str(b.planHash) ?? str(b.plan_hash) } : {}),
         });
         /*
          * ★ 预览时不清理进程内「已结束分析 / 追问」登记：事件还在，清了会让侧栏红点

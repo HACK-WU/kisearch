@@ -86,6 +86,10 @@ export const GOVERNANCE_CODE_NUMBERS = {
    * ② 存量类型尚未迁移却要写阶段链 —— 文案带 `ki event-types migrate` 的出路。
    */
   TERMINAL_STAGE_REQUIRED: 1123,
+  /** 删除事件的强制覆盖会推翻用户显式可见性指定（REQ-20261207-001 · #138） */
+  EVENT_DELETE_FORCE_CONFLICT: 1124,
+  /** 删除预览与执行之间计划已变化（REQ-20261207-001 · #137） */
+  EVENT_DELETE_PLAN_STALE: 1125,
 
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
@@ -387,6 +391,8 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   REF_LIMIT_EXCEEDED: 409,
   DOC_BOUND_TO_OTHER_EVENT: 409,
   EVENT_MEMBER_LIMIT_EXCEEDED: 409,
+  EVENT_DELETE_FORCE_CONFLICT: 409,
+  EVENT_DELETE_PLAN_STALE: 409,
   SEARCH_UNAVAILABLE: 503,
   TRASH_WRITE_FAILED: 500,
   /** 视图定义损坏：服务端数据问题，不能按 400「契约错误」处理 */

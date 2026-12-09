@@ -22,6 +22,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { collectMembers } from './members.js';
 import { readRefs } from './refs-store.js';
 import { mustFindEvent, isEventClosed, getEventsDir } from './store.js';
@@ -56,10 +57,34 @@ export interface DeletionPlan {
   refs: DeletionPlanItem[];
   summary: { retain: number; trash: number; unlink: number; failed: number };
   /**
+   * 计划指纹（#137）：对「每篇 scope+group+name+action」稳定排序后取 sha256 前 16 位。
+   * `dryRun` 返回、真删时回传比对；不一致即拒绝，防止预览与执行之间计划漂移。
+   */
+  planHash?: string;
+  /**
    * 计划生成时发现的、需要用户知情但**不阻断**的情况。
    * 目前只有一类：文档还被其他事件引用（删除会让那些引用失效）。
    */
   warnings: string[];
+}
+
+/**
+ * 计算删除计划指纹（#137）。
+ *
+ * 只纳入「身份 + 动作」，不纳入 reason / visibilitySource 等展示文案：
+ * 文案变化不应阻断删除，但任何一篇的去向变化都必须阻断。
+ * 与 `import-prune.ts::computePruneToken` 同口径：稳定排序 + sha256 前 16 位。
+ */
+export function computeDeletionPlanHash(plan: DeletionPlan): string {
+  const lines = [...plan.members, ...plan.refs]
+    .sort((a, b) => {
+      const ka = `${a.scope}\u0000${a.group}\u0000${a.name}`;
+      const kb = `${b.scope}\u0000${b.group}\u0000${b.name}`;
+      return ka.localeCompare(kb);
+    })
+    .map((item) => `${item.scope}\u0000${item.group}\u0000${item.name}\u0000${item.action}`)
+    .join('\n');
+  return createHash('sha256').update(lines).digest('hex').slice(0, 16);
 }
 
 /**

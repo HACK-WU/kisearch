@@ -34,8 +34,8 @@ import { bindMembersLocked, collectMembers, MEMBER_LIMIT, type BindMembersOutcom
 import { removeAnalysisFile } from './analysis-store.js';
 import { removeAskFile } from './analysis-ask-store.js';
 import { getType, listTypes, resolveStageVisibility } from './type-service.js';
-import { applyVisibility, applyVisibilityBatch, resolveVisibilityOfRelation, type IndexKind } from '../visibility-index.js';
-import { planEventDeletion, type DeletionAction, type DeletionPlan, type DeletionPlanItem } from './deletion-plan.js';
+import { applyVisibility, applyVisibilityBatch, buildLookups, resolveVisibility, resolveVisibilityOfRelation, type IndexKind } from '../visibility-index.js';
+import { planEventDeletion, computeDeletionPlanHash, type DeletionAction, type DeletionPlan, type DeletionPlanItem } from './deletion-plan.js';
 import {
   EVENT_DESCRIPTION_MAX_CHARS,
   EVENT_EXPECTED_EFFECT_MAX_CHARS,
@@ -99,7 +99,7 @@ export interface EventListItemView {
   stage: { key: string; name: string; index: number; visibility: Visibility };
   members: MemberDoc[];
   memberTotal: number;
-  visibilitySummary: { full: number; ftsOnly: number; hidden: number };
+  visibilitySummary: { full: number; ftsOnly: number; hidden: number; overridden: number };
 }
 
 export function listEvents(scope: string, opts: ListEventsOptions = {}): {
@@ -123,6 +123,12 @@ export function listEvents(scope: string, opts: ListEventsOptions = {}): {
       membersByEvent.set(rel.eventId, list);
     }
   }
+
+  /*
+   * 可见性汇总必须逐篇算（REQ-20261207-001）：成员可带 override，不再共享阶段档位。
+   * 一次读事件/类型供全部成员复用，避免逐篇 buildLookups 造成 N 次读盘。
+   */
+  const visibilityLookups = buildLookups(scope);
 
   const types = new Map<string, EventTypeRecord | null>();
   const all = readAllEvents(scope)
@@ -173,7 +179,7 @@ export function listEvents(scope: string, opts: ListEventsOptions = {}): {
       },
       members: members.slice(0, previewLimit),
       memberTotal: members.length,
-      visibilitySummary: summarizeVisibility(members.length, visibility),
+      visibilitySummary: summarizeVisibility(members, visibilityLookups),
     };
   });
 
@@ -185,11 +191,33 @@ export function listEvents(scope: string, opts: ListEventsOptions = {}): {
   return { items: page, total: all.length, hasMore: offset + page.length < all.length };
 }
 
-/** 同一事件的全部成员共享该事件当前阶段的可见性，故按成员数直接归类 */
-function summarizeVisibility(memberTotal: number, visibility: Visibility): { full: number; ftsOnly: number; hidden: number } {
-  if (visibility === 'full') return { full: memberTotal, ftsOnly: 0, hidden: 0 };
-  if (visibility === 'fts-only') return { full: 0, ftsOnly: memberTotal, hidden: 0 };
-  return { full: 0, ftsOnly: 0, hidden: memberTotal };
+/**
+ * 逐篇按有效档位汇总（REQ-20261207-001 · #136）。
+ *
+ * 旧实现假设「同一事件所有成员共享阶段档位」，override 引入后该假设不成立：
+ * 一个事件里可能同时有 hidden 指定与跟随阶段的成员。这里复用唯一判据
+ * `resolveVisibility`，lookups 由调用方一次性建好，避免 N 次读盘。
+ */
+function summarizeVisibility(
+  members: readonly MemberDoc[],
+  lookups: ReturnType<typeof buildLookups>,
+): { full: number; ftsOnly: number; hidden: number; overridden: number } {
+  let full = 0;
+  let ftsOnly = 0;
+  let hidden = 0;
+  let overridden = 0;
+  for (const member of members) {
+    const resolved = resolveVisibility({
+      relation: member.relation,
+      lookupEvent: (id) => lookups.events.get(id) ?? null,
+      lookupType: (id) => lookups.types.get(id) ?? null,
+    });
+    if (resolved.source === 'override') overridden += 1;
+    if (resolved.mode === 'full') full += 1;
+    else if (resolved.mode === 'fts-only') ftsOnly += 1;
+    else hidden += 1;
+  }
+  return { full, ftsOnly, hidden, overridden };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -854,6 +882,12 @@ export interface DeleteEventInput {
    * 是数据事故，两份实现必然漂移。
    */
   dryRun?: boolean;
+  /**
+   * 预览返回的计划指纹（#137）：真删时回传，服务端重算后比对；
+   * 不一致则拒绝并返回新计划（`EVENT_DELETE_PLAN_STALE`，409）。
+   * 不传 = 不做比对（保持旧调用方向后兼容）。
+   */
+  planHash?: string;
 }
 
 export interface DeleteEventOutcome {
@@ -906,6 +940,41 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
      */
     const plan = planEventDeletion(scope, event.id);
     if (requested !== 'auto') {
+      /*
+       * ★ 强制覆盖不得静默推翻用户的显式指定（#138）。
+       *
+       * `docAction='trash'` 的语义是「把不要的文档清掉」，但计划里可能有用户
+       * 显式指定为可检索（visibilitySource='override' 且 visibility!=='hidden'）
+       * 的文档；无条件改写会把它们一起删掉。这里在改写前收集冲突并拒绝，
+       * 要求调用方改用 auto（逐篇判定）或先解除指定。
+       *
+       * 只处理 trash 方向：`docAction='wiki'` 保留既有的「整批强制保留」逃生口语义
+       * （现有测试明确断言 hidden 文档可被强制保留），镜像问题需单独拍板。
+       */
+      if (requested === 'trash') {
+        const conflicts = [...plan.members, ...plan.refs].filter((item) => (
+          item.isImported !== true
+          && item.visibilitySource === 'override'
+          && item.visibility !== 'hidden'
+        ));
+        if (conflicts.length > 0) {
+          throw new GovernanceError(
+            'EVENT_DELETE_FORCE_CONFLICT',
+            `强制进回收站会推翻 ${conflicts.length} 篇文档的显式「可检索」指定，请改用 docAction='auto' 或先解除指定`,
+            {
+              docAction: requested,
+              conflicts: conflicts.map((item) => ({
+                scope: item.scope,
+                group: item.group,
+                name: item.name,
+                visibility: item.visibility,
+                visibilitySource: item.visibilitySource,
+                reason: item.reason,
+              })),
+            },
+          );
+        }
+      }
       for (const item of plan.members) {
         item.action = requested === 'trash' && item.isImported !== true ? 'trash' : 'retain';
       }
@@ -923,6 +992,21 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     }
 
     /*
+     * ★ 计划指纹（#137）：在 docAction 覆盖改写之后算，保证 hash 对应用户
+     * 实际看到的计划。预览返回该 hash；真删时若回传的 hash 与本次重算不一致，
+     * 说明期间成员/档位有变动，拒绝执行并要求重新预览。
+     */
+    const planHash = computeDeletionPlanHash(plan);
+    plan.planHash = planHash;
+    if (input.planHash && input.planHash !== planHash) {
+      throw new GovernanceError(
+        'EVENT_DELETE_PLAN_STALE',
+        '删除计划已变化（期间文档或可见性有变动），请重新预览后再确认',
+        { plan, planHash },
+      );
+    }
+
+    /*
      * ★ 预览出口（REQ-20261207-001 · Q5）：**必须在任何写动作之前**返回。
      *
      * 上方全部是只读操作（mustFindEvent / collectMembers / planEventDeletion），
@@ -936,8 +1020,8 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
         docAction: requested,
         affected: { docs: 0, failed: 0, retained: plan.summary.retain, trashed: plan.summary.trash, unlinked: plan.summary.unlink },
         plan,
-        dryRun: true,
-        shortIdReleased: false,
+        dryRun: true as const,
+        shortIdReleased: false as const,
       };
     }
 
@@ -1128,7 +1212,7 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
       // 保留旧字段（`docs` = 实际处置的文档数，不含仅解引用的），避免老消费方读到 undefined
       affected: { docs: retained + trashed, failed, retained, trashed, unlinked },
       plan,
-      shortIdReleased: false,
+      shortIdReleased: false as const,
     };
   });
 

@@ -33,9 +33,11 @@ import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShar
 import { ROOT_GROUP_KEY, isRootGroup } from './lib/import-path.js';
 import { precheckLifecycle, applyLifecyclePlan, type LifecycleSummary } from './lib/relation-lifecycle.js';
 import { readAllEvents, findEventIn, isEventClosed } from './lib/events/store.js';
+import { listTypes } from './lib/events/type-service.js';
+import type { Visibility } from './lib/events/types.js';
 import { readGovernance } from './lib/governance-store.js';
 import { purgeExpired } from './lib/trash-service.js';
-import { resolveVisibilityOfRelation, applyVisibility } from './lib/visibility-index.js';
+import { resolveVisibility, resolveVisibilityOfRelation, applyVisibility } from './lib/visibility-index.js';
 import { assertNoPendingVectorMigration, assertVectorDimensionCompatible, vectorBulkStore, vectorDelete, generateDocId, ensureVectorAvailable, closeEngine } from './lib/vector-client.js';
 import type { VectorizationStopReason } from './zvec-engine/errors.js';
 import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
@@ -477,6 +479,22 @@ export interface SyncRelationParams {
    * 不传 = 保持原值（新建事件文档则跟随阶段）。不适用于参考文档 / 非事件文档。
    */
   visibility?: 'stage' | 'searchable' | 'hidden';
+  /**
+   * 移动文档专用的生命周期/可见性携带（REQ-20261207-001 · #133）。
+   *
+   * 为什么不在 doc-move 里写后复制：那会先按「无生命周期」写一遍索引，再把字段
+   * 复制回去，中间存在短暂可检索窗口，还得再摘一次。这里在 lifecycle plan 应用后、
+   * 档位守卫之前落到 relRec，守卫就能按真实档位决定 dense/FTS 是否写入。
+   *
+   * 只允许 `doc-move` 使用；普通写入路径不传。
+   */
+  carryOver?: {
+    lifecycle?: 'event' | 'temp';
+    eventId?: string;
+    visibilityOverride?: 'full' | 'hidden';
+    expiresAt?: number;
+    ttlDays?: number;
+  };
 }
 
 // ─── 批量同步（MCP / CLI 共享纯函数） ───
@@ -524,6 +542,12 @@ export interface BulkSyncResultItem {
   ttlDays?: number;
   eventId?: string;
   lifecycleSource?: string;
+  /** 该条的有效检索档位（REQ-20261207-001）：full / fts-only / hidden */
+  visibility?: Visibility;
+  /** 因不可检索而未写索引（dense + FTS 都跳过）；不是失败 */
+  visibilitySkipped?: boolean;
+  /** 跳过原因（visibilitySkipped 时出现） */
+  visibilityReason?: string;
   /** 正文超过建议上限（`RELATION_MODULE_INFO_WARN_CHARS`）时的提示；不拦截写入，未超限不出现 */
   warning?: string;
 }
@@ -536,6 +560,8 @@ export type BulkSyncRelationResult =
       succeeded: number;
       failed: number;
       skipped: number;
+      /** 因不可检索而跳过索引写入的条数（不计入 failed） */
+      visibilitySkipped?: number;
       results: BulkSyncResultItem[];
       vectorStored: boolean;
       stopReason?: VectorizationStopReason;
@@ -708,6 +734,16 @@ async function executeBulkSyncRelationLocal(params: {
     // 分类预读：事件列表与治理配置各读一次，避免 50 条 × 每次读盘
     const eventsSnapshot = readAllEvents(scope);
     const governanceSnapshot = readGovernance(scope);
+    /*
+     * 可见性预读（REQ-20261207-001）：事件与类型各建一次 Map，供逐条
+     * `resolveVisibility` 复用。**不能用 `resolveVisibilityBatch`** —— 它会
+     * `readAllGroupCaches` 重新读盘，而本函数的 cache 要到阶段 4 才落盘，
+     * 读到的会是写入前的旧 Relation（档位判断会整体失效）。
+     */
+    const eventsById = new Map(eventsSnapshot.map((e) => [e.id, e]));
+    const typesById = new Map(listTypes(scope).map((t) => [t.id, t]));
+    /** 每条 item 写入后的有效档位；下标与 items 对齐 */
+    const itemVisibility: Visibility[] = new Array(items.length).fill('full');
 
     // syncSingleRelation 会逐条覆盖 local KB。先一次性持久化目标旧 FTS
     // relation 的失效状态，避免批量同步中途失败时旧索引仍显示为完整。
@@ -877,18 +913,39 @@ async function executeBulkSyncRelationLocal(params: {
         const relRec = groupData?.hot_relations.find((r) => r.text === relation);
         if (relRec) {
           applyLifecyclePlan(relRec, lifecycleCheck.plan);
+          /*
+           * 文档不再是事件文档（改成 wiki / temp / 解绑）必须清残留 override，
+           * 与单条路径 `executeSyncRelation` 同口径；否则批量转换会留下悬空 hidden，
+           * 文档看起来是普通 wiki，实际永久搜不到。
+           */
+          const isEventDoc = lifecycleCheck.summary.lifecycle === 'event'
+            && Boolean(lifecycleCheck.summary.eventId);
+          if (!isEventDoc) delete relRec.visibilityOverride;
           if (customTags.length > 0) relRec.tags = customTags;
           else delete relRec.tags;
           // 落点来源留痕（REQ-20261021-001）：逐 item 判定，缺省即 explicit
           if (itemGroupFellBack) relRec.groupSource = 'scope-fallback';
           else delete relRec.groupSource;
+
+          /*
+           * 有效档位必须在 lifecycle 落定、override 清理之后算：它决定本条
+           * 到底写 dense / 只写 FTS / 两边都不写。cache 尚未落盘，因此这里
+           * 用内存 relRec + 一次性 lookups，而不是会重新读盘的批量 API。
+           */
+          itemVisibility[i] = resolveVisibility({
+            relation: relRec,
+            lookupEvent: (id) => eventsById.get(id) ?? null,
+            lookupType: (id) => typesById.get(id) ?? null,
+          }).mode;
+        } else {
+          itemVisibility[i] = 'full';
         }
 
-        // 收集向量 entries（向量化模式才需要）
+        // 收集 dense entries：只有 full 且 vector=true 才写；hidden / fts-only 跳过 dense
         //
         // FIX-4：一份内容一条向量，自定义标签存 `tags` 数组；内建 `ki-search` 与
         // `ki-relation` 都不再写入（后者随路径本地匹配一起取消）。
-        if (vector) {
+        if (vector && itemVisibility[i] === 'full') {
           allEntries.push({ text: moduleInfo, tags: customTags });
           entryMetas.push({ itemIdx: i, relation, group: resolvedGroup });
         }
@@ -903,6 +960,10 @@ async function executeBulkSyncRelationLocal(params: {
           ...(lifecycleCheck.summary.expiresAt !== undefined ? { expiresAt: lifecycleCheck.summary.expiresAt } : {}),
           ...(lifecycleCheck.summary.ttlDays !== undefined ? { ttlDays: lifecycleCheck.summary.ttlDays } : {}),
           ...(lifecycleCheck.summary.eventId ? { eventId: lifecycleCheck.summary.eventId } : {}),
+          visibility: itemVisibility[i],
+          ...(itemVisibility[i] === 'hidden'
+            ? { visibilitySkipped: true, visibilityReason: '不可检索（跟随阶段或用户指定），跳过 dense/FTS 写入' }
+            : {}),
           ...(moduleInfoWarning ? { warning: moduleInfoWarning } : {}),
         });
       } catch (err) {
@@ -970,9 +1031,11 @@ async function executeBulkSyncRelationLocal(params: {
             phase: 'embedding',
             reason: avail.reason || '向量服务不可用',
           };
-          // 向量服务不可用：所有 item 标记向量未写入，但不阻塞 KB 层
+          // 向量服务不可用：所有需要 dense 的 item 标记未写入，但不阻塞 KB 层
           for (let i = 0; i < results.length; i++) {
-            if (results[i].skipped) continue;
+            if (results[i].skipped || results[i].visibilitySkipped) continue;
+            // fts-only 本来就不写 dense，不应被当成向量失败
+            if (results[i].visibility === 'fts-only') continue;
             if (results[i].vectorReason) continue; // 已被去重标记，不再覆盖
             results[i].vectorStored = false;
             results[i].vectorReason = avail.reason || '向量服务不可用';
@@ -1093,7 +1156,9 @@ async function executeBulkSyncRelationLocal(params: {
           // 顶层 vectorStored：排除 skipped 与去重覆盖条目后，
           // 所有条目都必须「完全成功」（vectorStored=true 且无失败 reason）才为 true。
           // 任一「部分失败」（vectorStored=true 但带 vectorReason）或「全部失败」→ false。
-          const activeItems = results.filter((r, i) => !r.skipped && !dedupCovered.has(i));
+          const activeItems = results.filter((r, i) => (
+            !r.skipped && !dedupCovered.has(i) && r.visibility === 'full'
+          ));
           vectorStored =
             activeItems.length > 0 &&
             activeItems.every((r) => r.vectorStored === true && !r.vectorReason);
@@ -1108,7 +1173,8 @@ async function executeBulkSyncRelationLocal(params: {
           reason,
         };
         for (let i = 0; i < results.length; i++) {
-          if (results[i].skipped) continue;
+          if (results[i].skipped || results[i].visibilitySkipped) continue;
+          if (results[i].visibility === 'fts-only') continue;
           if (results[i].vectorReason) continue; // 已被去重标记，不再覆盖
           results[i].vectorStored = false;
           results[i].vectorReason = reason;
@@ -1117,11 +1183,14 @@ async function executeBulkSyncRelationLocal(params: {
     }
 
     let fullTextStored = false;
-    if (!vector) {
-      const activeResults = results.filter((item) => !item.skipped);
+    /**
+     * 写入 FTS-only 条目：`vector=false` 时是所有非 hidden 条目；`vector=true`
+     * 时只有有效档位为 fts-only 的条目。按既有数据守恒口径，FTS 写成功后才清旧 dense。
+     */
+    const writeFtsItems = async (indices: number[]): Promise<void> => {
       const denseCleanupItems: { index: number; key: string; ids: string[] }[] = [];
-      for (let i = 0; i < results.length; i++) {
-        if (results[i].skipped) continue;
+      for (const i of indices) {
+        if (results[i].skipped || results[i].visibilitySkipped) continue;
         const fullText = await fullTextWriteBack({
           scope,
           group: results[i].group,
@@ -1168,12 +1237,29 @@ async function executeBulkSyncRelationLocal(params: {
           results[item.index].fullTextReason = [results[item.index].fullTextReason, reason].filter(Boolean).join('；');
         }
       }
-      for (let i = 0; i < results.length; i++) {
-        if (results[i].skipped || denseCleanupItems.some((item) => item.index === i)) continue;
+      for (const i of indices) {
+        if (results[i].skipped || results[i].visibilitySkipped) continue;
+        if (denseCleanupItems.some((item) => item.index === i)) continue;
         const rel = cache.groups[results[i].group]?.hot_relations.find((entry) => entry.text === results[i].relation);
         if (rel) setRelationDenseIds(rel, itemPriorDenseIds[i] ?? []);
       }
-      fullTextStored = activeResults.length > 0 && activeResults.every((_, i) => results.filter((item) => !item.skipped)[i]?.fullTextStored === true);
+    };
+
+    if (!vector) {
+      const ftsIndices = results
+        .map((r, i) => ({ r, i }))
+        .filter(({ r }) => !r.skipped && !r.visibilitySkipped)
+        .map(({ i }) => i);
+      await writeFtsItems(ftsIndices);
+      const active = results.filter((r) => !r.skipped && !r.visibilitySkipped);
+      fullTextStored = active.length > 0 && active.every((r) => r.fullTextStored === true);
+    } else {
+      // 混合批次：full 走 dense，fts-only 只写 FTS，hidden 两边都不写
+      const ftsIndices = results
+        .map((r, i) => ({ r, i }))
+        .filter(({ r }) => !r.skipped && !r.visibilitySkipped && r.visibility === 'fts-only')
+        .map(({ i }) => i);
+      if (ftsIndices.length > 0) await writeFtsItems(ftsIndices);
     }
 
     // ─── 阶段 4：落盘 cache（批次 2：惰性迁移 + 触达组批写）───
@@ -1202,6 +1288,7 @@ async function executeBulkSyncRelationLocal(params: {
 
     const skippedCount = results.filter((r) => r.skipped).length;
     const succeeded = results.length - skippedCount;
+    const visibilitySkipped = results.filter((r) => r.visibilitySkipped === true).length;
 
     if (process.env.KI_DAEMON_OWNER !== '1') await closeFtsEngine(scope);
     const response = {
@@ -1210,6 +1297,7 @@ async function executeBulkSyncRelationLocal(params: {
       succeeded,
       failed,
       skipped: skippedCount,
+      ...(visibilitySkipped > 0 ? { visibilitySkipped } : {}),
       results,
       vectorStored,
       ...(vector ? {} : { fullTextStored }),
@@ -1546,6 +1634,22 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
       else delete relRec.groupSource;
       // 移动文档：把新相对路径登记进来（普通写入不传 ⇒ 保持「无来源」语义）
       if (params.sourcePath) relRec.sourcePath = params.sourcePath;
+
+      /*
+       * 移动文档的生命周期/可见性携带（#133）：必须在档位守卫之前落字段，
+       * 否则 hidden 文档会先按 wiki 写 dense/FTS 再被「复制回去」，索引就脏了。
+       * 这里不再走 precheckLifecycle 的校验 —— 调用方（doc-move）已在全只读预检中
+       * 校验过事件存在/未收口；普通写入路径不会传 carryOver。
+       */
+      if (params.carryOver) {
+        const c = params.carryOver;
+        if (c.lifecycle) relRec.lifecycle = c.lifecycle; else delete relRec.lifecycle;
+        if (c.eventId) relRec.eventId = c.eventId; else delete relRec.eventId;
+        if (c.visibilityOverride) relRec.visibilityOverride = c.visibilityOverride;
+        else delete relRec.visibilityOverride;
+        if (c.expiresAt !== undefined) relRec.expiresAt = c.expiresAt; else delete relRec.expiresAt;
+        if (c.ttlDays !== undefined) relRec.ttlDays = c.ttlDays; else delete relRec.ttlDays;
+      }
     }
 
     /**

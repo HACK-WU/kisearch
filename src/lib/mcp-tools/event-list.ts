@@ -76,6 +76,13 @@ export function registerEventListTool(server: McpServer): void {
               type: item.type ? { id: item.type.id, name: item.type.name } : null,
               stage: { key: item.stage.key, name: item.stage.name, index: item.stage.index },
               visibility: item.stage.visibility,
+              /*
+               * `visibility` 是**阶段档位**；REQ-20261207-001 起成员可逐篇指定，
+               * 逐篇实际档位看 visibilitySummary（或 ki_event_get）。字段名保持
+               * 兼容旧 AI 调用，只补说明和汇总。
+               */
+              visibilityNote: 'visibility 是当前阶段档位；逐篇实际档位见 visibilitySummary 或 ki_event_get',
+              visibilitySummary: item.visibilitySummary,
               closed: item.event.closedAt !== null,
               ...(item.event.closedAt ? { closedAt: item.event.closedAt } : {}),
               // 置顶只是「人看的列表偏好」：这里如实返回供 AI 判断轻重，

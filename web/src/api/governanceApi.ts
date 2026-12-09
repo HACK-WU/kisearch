@@ -487,6 +487,8 @@ export function deleteEvent(
   event: string,
   /** 缺省 = auto（按逐篇可见性判定）；`wiki` / `trash` 为整批强制覆盖 */
   docAction?: 'auto' | 'wiki' | 'trash',
+  /** 预览返回的计划指纹（#137）：服务端重算比对，不一致 409 */
+  planHash?: string,
 ): Promise<{
   ok: true;
   docAction: 'auto' | 'wiki' | 'trash';
@@ -495,7 +497,11 @@ export function deleteEvent(
 }> {
   return req(`/api/governance/events/${encodeURIComponent(event)}`, {
     method: 'DELETE',
-    body: JSON.stringify({ scope, ...(docAction ? { docAction } : {}) }),
+    body: JSON.stringify({
+      scope,
+      ...(docAction ? { docAction } : {}),
+      ...(planHash ? { planHash } : {}),
+    }),
   });
 }
 

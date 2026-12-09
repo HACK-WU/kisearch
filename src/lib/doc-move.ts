@@ -31,6 +31,7 @@ import { resolveWikiRootDir } from './wiki-sync.js';
 import { resolveWikiDocPath } from './wiki-doc-path.js';
 import { groupToRelDir, isRootGroup } from './import-path.js';
 import { datasourceManagedFile, normalizeGroup, normalizeRelation, reject } from './doc-identity.js';
+import { readAllEvents, findEventIn, isEventClosed } from './events/store.js';
 import { executeSyncRelation } from '../sync-relation.js';
 import { executeDeleteRelation } from '../delete-relation.js';
 
@@ -214,6 +215,48 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
       { sourcePath: managed });
   }
 
+  /*
+   * ─── 预检④：生命周期 / 可见性携带（#133）───
+   *
+   * 移动必须保留文档原有的 lifecycle / eventId / visibilityOverride / 过期时间；
+   * 否则「移动一篇 hidden 或事件成员」会把它静默变成普通 wiki：
+   *   · hidden 文档重新可检索；
+   *   · 事件成员从 collectMembers 消失；
+   *   · temp 文档变永久。
+   *
+   * 已收口事件是冻结记录（关闭后不可增删成员/改档），移动成员会改变事件页看到的
+   * 位置，因此直接拒绝，要求先重新打开事件。
+   */
+  let carryOver: {
+    lifecycle?: 'event' | 'temp';
+    eventId?: string;
+    visibilityOverride?: 'full' | 'hidden';
+    expiresAt?: number;
+    ttlDays?: number;
+  } | undefined;
+  if (record.lifecycle === 'event' && record.eventId) {
+    const boundEvent = findEventIn(readAllEvents(scope), record.eventId);
+    if (boundEvent && isEventClosed(boundEvent)) {
+      reject(409, 'EVENT_CLOSED',
+        `文档属于已收口事件 #${boundEvent.shortId}「${boundEvent.title}」，不能移动；请先重新打开事件`,
+        { event: { id: boundEvent.id, shortId: boundEvent.shortId, title: boundEvent.title } });
+    }
+    if (boundEvent) {
+      carryOver = {
+        lifecycle: 'event',
+        eventId: record.eventId,
+        ...(record.visibilityOverride ? { visibilityOverride: record.visibilityOverride } : {}),
+      };
+    }
+    // 事件悬空（eventId 指向不存在的事件）：不携带，交给同步链路按 wiki 兜底并清掉
+  } else if (record.lifecycle === 'temp') {
+    carryOver = {
+      lifecycle: 'temp',
+      ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
+      ...(record.ttlDays !== undefined ? { ttlDays: record.ttlDays } : {}),
+    };
+  }
+
   const warnings: string[] = [];
   const planned = planSourceMove(
     scope,
@@ -300,6 +343,8 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
     skipWikiWriteback: true,
     // 目标是根目录时显式传了保留键，需放行（且不打 groupSource 兜底标记）
     ...(isRootGroup(targetGroup) ? { allowRootGroup: true } : {}),
+    // 移动文档：生命周期 / 可见性必须原样带过去（#133）
+    ...(carryOver ? { carryOver } : {}),
   });
   if (!writeResult.ok) {
     // 写入是「KB → 分片 → 向量 → FTS」多步，失败可能已经留下半成品条目：

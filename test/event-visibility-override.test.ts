@@ -27,7 +27,7 @@ import { getKbDir, getLocalKbDir } from '../src/lib/scope.js';
 import { loadGroupCache, writeGroupCache } from '../src/lib/group-cache.js';
 import { listTypes } from '../src/lib/events/type-service.js';
 import {
-  createEvent, createEventWithBinding, transitionEvent, deleteEvent, reopenEvent,
+  createEvent, createEventWithBinding, transitionEvent, deleteEvent, reopenEvent, listEvents,
 } from '../src/lib/events/event-service.js';
 import {
   bindMembers, unbindMember, setMemberVisibility, collectMembers,
@@ -530,5 +530,127 @@ describe('⑨ 删除计划：纯函数与跨事件告警', () => {
     const plan = planEventDeletion(scope, created.id);
     const item = plan.refs.find((i) => i.name === doc.text);
     assert.equal(item?.action, 'trash');
+  });
+});
+
+describe('⑨ 强制覆盖冲突（#138）', () => {
+  it('docAction=trash 推翻显式「可检索」→ 拒绝并列出冲突文档', async () => {
+    const doc = seedDoc('强制冲突-可检索');
+    const created = await createEvent(scope, {
+      title: '强制冲突-可检索',
+      typeId: 'et_1',
+      docs: [{ group: GROUP, name: doc.text, visibility: 'searchable' }],
+    });
+    await closeEvent(created.id);
+
+    await assert.rejects(
+      () => deleteEvent(scope, { event: created.id, docAction: 'trash' }),
+      (err: { code?: string; details?: { conflicts?: unknown[] } }) =>
+        err.code === 'EVENT_DELETE_FORCE_CONFLICT' && (err.details?.conflicts?.length ?? 0) === 1,
+    );
+    assert.ok(findRel(doc.text), '冲突被拒后文档必须仍在');
+    const still = listEvents(scope, { status: 'all' }).items.some((i) => i.event.id === created.id);
+    assert.equal(still, true, '冲突被拒后事件必须仍在');
+  });
+
+  it('docAction=trash 与显式「不可检索」一致 → 允许', async () => {
+    const doc = seedDoc('强制一致-hidden');
+    const created = await createEvent(scope, {
+      title: '强制一致-hidden',
+      typeId: 'et_1',
+      docs: [{ group: GROUP, name: doc.text, visibility: 'hidden' }],
+    });
+    await closeEvent(created.id);
+
+    const out = await deleteEvent(scope, { event: created.id, docAction: 'trash' });
+    assert.equal(out.affected.trashed, 1);
+    assert.equal(findRel(doc.text), undefined);
+  });
+});
+
+describe('⑩ 列表 visibilitySummary 逐篇汇总（#136）', () => {
+  it('阶段 full + 1 篇 hidden 指定：汇总与详情一致，overridden 计数正确', async () => {
+    const visible = seedDoc('汇总-full');
+    const hidden = seedDoc('汇总-hidden');
+    const created = await createEvent(scope, {
+      title: '汇总-full',
+      typeId: 'et_1',
+      stageKey: 'st_4',
+      docs: [
+        { group: GROUP, name: visible.text, visibility: 'searchable' },
+        { group: GROUP, name: hidden.text, visibility: 'hidden' },
+      ],
+    });
+
+    const item = listEvents(scope, { status: 'all' }).items.find((i) => i.event.id === created.id);
+    assert.ok(item);
+    assert.equal(item?.visibilitySummary.full, 1);
+    assert.equal(item?.visibilitySummary.hidden, 1);
+    assert.equal(item?.visibilitySummary.ftsOnly, 0);
+    assert.equal(item?.visibilitySummary.overridden, 2);
+
+    const members = collectMembers(scope, created.id);
+    const hiddenRel = members.find((m) => m.name === hidden.text)?.relation;
+    assert.equal(resolveVisibilityOfRelation(scope, hiddenRel).mode, 'hidden', '详情侧逐篇仍是 hidden');
+  });
+
+  it('无 override：overridden=0，计数仍按阶段', async () => {
+    const doc = seedDoc('汇总-无指定');
+    const created = await createEvent(scope, {
+      title: '汇总-无指定',
+      typeId: 'et_1',
+      stageKey: 'st_4',
+      docs: [{ group: GROUP, name: doc.text }],
+    });
+
+    const item = listEvents(scope, { status: 'all' }).items.find((i) => i.event.id === created.id);
+    assert.ok(item);
+    assert.equal(item?.visibilitySummary.full, 1);
+    assert.equal(item?.visibilitySummary.overridden, 0);
+  });
+});
+
+describe('⑪ 删除预览 / 执行计划指纹（#137）', () => {
+  it('dryRun 返回 planHash；失配 409，重新预览后可执行', async () => {
+    const doc = seedDoc('计划指纹');
+    const created = await createEvent(scope, {
+      title: '计划指纹',
+      typeId: 'et_1',
+      docs: [{ group: GROUP, name: doc.text, visibility: 'searchable' }],
+    });
+    await closeEvent(created.id);
+
+    const preview = await deleteEvent(scope, { event: created.id, dryRun: true });
+    const hash = preview.plan.planHash;
+    assert.equal(typeof hash, 'string');
+    assert.equal(hash?.length, 16, 'planHash 应为 sha256 前 16 位');
+
+    // 重新打开事件 -> 把文档改为 hidden -> 再收口：计划从 retain 变成 trash
+    await reopenEvent(scope, created.id);
+    await setMemberVisibility(scope, created.id, { group: GROUP, name: doc.text }, 'hidden');
+    await closeEvent(created.id);
+
+    await assert.rejects(
+      () => deleteEvent(scope, { event: created.id, planHash: hash }),
+      (err: { code?: string }) => err.code === 'EVENT_DELETE_PLAN_STALE',
+    );
+
+    const preview2 = await deleteEvent(scope, { event: created.id, dryRun: true });
+    assert.notEqual(preview2.plan.planHash, hash, '计划变化后 hash 必须变化');
+    const out = await deleteEvent(scope, { event: created.id, planHash: preview2.plan.planHash });
+    assert.equal(out.affected.trashed, 1);
+  });
+
+  it('不传 planHash：保持旧调用方向后兼容', async () => {
+    const doc = seedDoc('计划指纹-无hash');
+    const created = await createEvent(scope, {
+      title: '计划指纹-无hash',
+      typeId: 'et_1',
+      docs: [{ group: GROUP, name: doc.text, visibility: 'hidden' }],
+    });
+    await closeEvent(created.id);
+
+    const out = await deleteEvent(scope, { event: created.id });
+    assert.equal(out.affected.trashed, 1);
   });
 });

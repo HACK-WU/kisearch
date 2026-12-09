@@ -34,6 +34,9 @@ export function registerEventDeleteTool(server: McpServer): void {
       dry_run: z.boolean().optional().describe(
         '只返回删除计划（每篇文档的去向与原因），**不删除任何数据**。建议先预览、再决定是否真删',
       ),
+      plan_hash: z.string().optional().describe(
+        '预览返回的 planHash（#137）：真删时回传，服务端重算比对；不一致会拒绝并要求重新预览',
+      ),
     },
     async (args) => {
       try {
@@ -42,6 +45,7 @@ export function registerEventDeleteTool(server: McpServer): void {
             event: args.event,
             ...(args.doc_action ? { docAction: args.doc_action } : {}),
             ...(args.dry_run ? { dryRun: true } : {}),
+            ...(args.plan_hash ? { planHash: args.plan_hash } : {}),
           }),
           TOOL_TIMEOUT.WRITE,
           'ki_event_delete',
@@ -73,7 +77,7 @@ export function registerEventDeleteTool(server: McpServer): void {
             hint: `这是预览，未删除任何数据：将保留 ${s.retain} 篇、进回收站 ${s.trash} 篇`
               + (s.unlink > 0 ? `、仅解除引用 ${s.unlink} 篇` : '')
               + (outcome.plan.warnings.length > 0 ? `。注意：${outcome.plan.warnings.join('；')}` : '')
-              + '。确认无误后去掉 dry_run 再调用一次即可执行',
+              + '。确认无误后去掉 dry_run、带上 plan_hash 再调用一次即可执行',
           };
           return { content: [{ type: 'text', text: JSON.stringify(previewPayload, null, 2) }] };
         }

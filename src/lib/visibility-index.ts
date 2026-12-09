@@ -269,7 +269,7 @@ function findRelationIn(caches: GroupCaches, group: string, relation: string): R
   return doc?.hot_relations.find((r) => r.text === relation) ?? null;
 }
 
-interface Lookups {
+export interface Lookups {
   events: Map<string, { stageKey: string; typeId: string }>;
   types: Map<string, { stages: Array<{ key: string; visibility: Visibility }> }>;
 }
@@ -281,7 +281,7 @@ interface Lookups {
  * 文件尚未落盘时返回空数组 —— 用内置类型（et_1/et_2/et_3）的新 scope 会因此把
  * 事件文档一律当 `full`，`hidden` 阶段形同虚设（解绑还因 `from===to` 短路而不补索引）。
  */
-function buildLookups(scope: string): Lookups {
+export function buildLookups(scope: string): Lookups {
   return {
     events: new Map(readAllEvents(scope).map((e) => [e.id, { stageKey: e.stageKey, typeId: e.typeId }])),
     types: new Map(listTypes(scope).map((t) => [t.id, { stages: t.stages.map((s) => ({ key: s.key, visibility: s.visibility })) }])),

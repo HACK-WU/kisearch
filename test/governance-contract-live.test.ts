@@ -98,7 +98,7 @@ describe('② 列表响应键集与契约双向一致', () => {
     stage: { key: 'st_1', name: '排查中', index: 0, visibility: 'hidden' },
     members: [{ group: 'g', name: 'n', relation: {} as never }],
     memberTotal: 1,
-    visibilitySummary: { full: 0, ftsOnly: 0, hidden: 1 },
+    visibilitySummary: { full: 0, ftsOnly: 0, hidden: 1, overridden: 0 },
   };
 
   const view = toEventListView(sample, 'kb') as Record<string, unknown>;
@@ -142,7 +142,7 @@ describe('③ EventRecord 字段必须全部进入列表响应', () => {
     stage: { key: 'st_1', name: '排查中', index: 0, visibility: 'hidden' },
     members: [],
     memberTotal: 0,
-    visibilitySummary: { full: 0, ftsOnly: 0, hidden: 0 },
+    visibilitySummary: { full: 0, ftsOnly: 0, hidden: 0, overridden: 0 },
   }, 'kb') as Record<string, unknown>;
 
   it('解析到 EventRecord 且字段数 > 5', () => {

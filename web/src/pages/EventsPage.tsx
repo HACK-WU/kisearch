@@ -2555,18 +2555,33 @@ export function EventsPage(): JSX.Element {
           onCancel={() => setDelPlan(null)}
           onConfirm={() => {
             const targetId = delPlan.event.id;
+            /* 预览时拿到的计划指纹（#137）：真删回传，服务端重算比对 */
+            const planHash = delPlan.planHash;
             setDelPlan(null);
             void run(async () => {
-              const r = await deleteEvent(eventScope, targetId);
-              // 连带清掉地址栏里的 `?event=`：留着会让刷新后的深链兜底报「可能已被删除」
-              selectEvent(null);
-              const parts = [
-                `已删除事件；保留 ${r.affected.retained} 篇`,
-                `进回收站 ${r.affected.trashed} 篇`,
-              ];
-              if (r.affected.unlinked > 0) parts.push(`解除引用 ${r.affected.unlinked} 篇`);
-              if (r.affected.failed > 0) parts.push(`${r.affected.failed} 篇处理失败`);
-              return parts.join('、');
+              try {
+                const r = await deleteEvent(eventScope, targetId, undefined, planHash);
+                // 连带清掉地址栏里的 `?event=`：留着会让刷新后的深链兜底报「可能已被删除」
+                selectEvent(null);
+                const parts = [
+                  `已删除事件；保留 ${r.affected.retained} 篇`,
+                  `进回收站 ${r.affected.trashed} 篇`,
+                ];
+                if (r.affected.unlinked > 0) parts.push(`解除引用 ${r.affected.unlinked} 篇`);
+                if (r.affected.failed > 0) parts.push(`${r.affected.failed} 篇处理失败`);
+                return parts.join('、');
+              } catch (e) {
+                /*
+                 * 计划在预览后被改动（如事件被重新打开、成员/档位变化）：
+                 * 重新拉一份计划并重新打开弹窗，让用户按新计划再确认一次。
+                 */
+                if (e instanceof GovernanceApiError && e.code === 'EVENT_DELETE_PLAN_STALE') {
+                  const p = await getDeletionPlan(eventScope, targetId);
+                  setDelPlan(p.plan);
+                  return '期间文档有变动，删除计划已刷新，请重新确认';
+                }
+                throw e;
+              }
             });
           }}
         />
