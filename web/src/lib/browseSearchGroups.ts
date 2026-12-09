@@ -29,9 +29,9 @@ export function splitSearchDocs<T extends { matchedBy?: 'name' | 'path' }>(docs:
   return { nameHits, pathHits };
 }
 
-/** 结果头摘要：名称 / 路径 / 正文分别计数，禁止相加成一个"总数" */
+/** 结果头摘要：名称 / Group 路径 / 正文分别计数，禁止相加成一个"总数" */
 export function searchResultSummary(counts: { name: number; path: number; fullText: number }): string {
-  return `名称 ${counts.name} · 路径 ${counts.path} · 正文 ${counts.fullText}`;
+  return `名称 ${counts.name} · Group 路径 ${counts.path} · 正文 ${counts.fullText}`;
 }
 
 /** 是否存在「名称 / 路径」命中：为 0 时前端必须显式提示，不能让正文结果顶掉 */

@@ -18,7 +18,7 @@ import {
 } from '@/lib/browseUrl';
 import { chatOpenFromSearch, withChatOpenParam } from '@/lib/chatOpenUrl';
 import { useScope } from '@/lib/scopeContext';
-import { useDocList, useGroupDocs, getDocList, fetchGroupDocsAll, type DocListResponse } from '@/lib/hooks';
+import { useDocList, useGroupDocs, fetchGroupDocsAll } from '@/lib/hooks';
 // 移动文档的返回体（REQ-20261112-002）：页面据此把 URL / 目录选中 / 列表一起搬过去
 import type { DeleteDocumentResponse, MoveDocumentResponse } from '@/api/httpApi';
 import { isViewDocList, normalizeDocData, decodeGroupPath, type DocListViewPayload } from '@/lib/viewBuckets';
@@ -32,7 +32,6 @@ import {
   EMPTY_FILTERS,
   docChangeKind,
   docLatestTime,
-  filterKey,
   isFilterEmpty,
   relTime,
   sinceLabel,
@@ -54,8 +53,9 @@ import {
   hasNameOrPathHit,
   hasSearchTerm,
   searchResultSummary,
-  splitSearchDocs,
 } from '@/lib/browseSearchGroups';
+import { useDocSearchResult } from '@/lib/docSearch';
+import { DocSearchList } from '@/components/DocSearchList';
 import { findPathHighlightRange } from '@/lib/pathHighlight';
 import {
   browseViewReducer,
@@ -552,20 +552,21 @@ export function BrowsePage(): JSX.Element {
   // ── 全局搜索：有搜索词时发起后端 q 参数请求（跨组「名称 / 路径」模糊匹配，limit=2000）──
   // 判空由 hasSearchTerm 负责（只由分隔符/空白组成 = 无检索词，N1）：否则输入 `/` 会发一次请求并
   // 命中全库（实测 161 条）——那既不是用户要的，也把"空输入"伪装成了"有结果"。
-  const searchQuery = useQuery<DocListResponse>({
-    queryKey: ['docList', scope, 'search', searchQ, filterKey(filters)],
-    queryFn: () => getDocList(scope, toDocListParams(filters, { q: searchQ })),
-    // 无检索词但有筛选条件时同样要取数（此时结果区展示「最近变更」列表）
+  /*
+   * 全局搜索统一走公共 `useDocSearchResult`（与事件弹窗 / 阅读器同一数据源与匹配口径）：
+   * 名称 + Group 路径（后端 `matchDocQuery`），视图下自动展开成员库并归一。
+   * 本页已做 300ms 防抖，hook 侧传 0 避免双重延迟。
+   */
+  const search = useDocSearchResult(scope, searchQ, {
+    params: toDocListParams(filters),
     enabled: hasSearchTerm(searchQ) || filtersActive,
-    staleTime: 10_000,
-    retry: 1,
-    placeholderData: (previousData) => previousData,
+    debounceMs: 0,
   });
-  const searchDocs = useMemo(() => normalizeDocData(searchQuery.data)?.docs ?? [], [searchQuery.data]);
+  const searchDocs = search.docs;
   /** 名称命中 / 路径命中分区（后端 matchedBy 决定；旧 daemon 无该字段时全部归名称，不丢结果） */
-  const searchSections = useMemo(() => splitSearchDocs(searchDocs), [searchDocs]);
+  const searchSections = search.sections;
   /** 被「未知时间」排除的老文档条数（带 since 时后端下发；视图累加各桶） */
-  const undatedExcluded = useMemo(() => sumUndated(searchQuery.data), [searchQuery.data]);
+  const undatedExcluded = useMemo(() => sumUndated(search.raw), [search.raw]);
   /** 结果态触发条件 = 有检索词 **或** 有生效筛选（后者展示「最近变更」列表） */
   const isSearching = hasSearchTerm(q) || filtersActive;
   /**
@@ -1170,8 +1171,8 @@ export function BrowsePage(): JSX.Element {
    */
   const renderSearchResults = (): JSX.Element => {
     const total = searchCounts.name + searchCounts.path + searchCounts.fullText;
-    const searching = searchQuery.isFetching || fullTextQuery.isFetching;
-    const failed = searchQuery.isError && fullTextQuery.isError;
+    const searching = search.isFetching || fullTextQuery.isFetching;
+    const failed = search.isError && fullTextQuery.isError;
     const pathOrNameHit = hasNameOrPathHit(searchSections);
     return (
       <div className="ki-browse-results" aria-live="polite">
@@ -1225,33 +1226,25 @@ export function BrowsePage(): JSX.Element {
           </div>
         ) : (
           <div className="ki-browse-results__list">
-            {searchCounts.name > 0 && (
-              <section className="ki-browse-results__group">
-                <div className="ki-browse-results__group-head">
-                  名称命中
-                  <span className="ki-card__sub">
-                    {searchQuery.isFetching ? '搜索中…' : `${searchCounts.name} 条`}
-                  </span>
-                </div>
-                {searchSections.nameHits.map(renderDocResultRow)}
-              </section>
-            )}
-            {searchCounts.path > 0 && (
-              <section className="ki-browse-results__group">
-                <div className="ki-browse-results__group-head">
-                  路径命中
-                  <span className="ki-card__sub">
-                    {searchQuery.isFetching ? '搜索中…' : `${searchCounts.path} 条`}
-                  </span>
-                </div>
-                {searchSections.pathHits.map(renderDocResultRow)}
-              </section>
-            )}
+            <DocSearchList
+              query={q}
+              sections={searchSections}
+              isFetching={search.isFetching}
+              pending={search.pending}
+              /* 0 命中提示由本页统一处理（要和正文命中分开读）；文档搜索失败由公共壳显示 */
+              error={search.error instanceof Error ? search.error.message : search.error ? String(search.error) : null}
+              emptyHint={null}
+              renderRow={renderDocResultRow}
+              labels={{ name: '名称命中', path: 'Group 路径命中' }}
+              sectionClassName="ki-browse-results__group"
+              headClassName="ki-browse-results__group-head"
+              hintClassName="ki-browse-results__hint"
+            />
             {/* 名称/路径 0 命中必须**明说**：否则下面那 20 条正文命中会被当成"搜到过路径"，
                 用户既不知道路径没命中，也看不到该怎么改（实测反馈就出在这里）。
                 本块**不再加** role="status"：外层 .ki-browse-results 已是 aria-live="polite"，
                 内层再来一个 live region 会让读屏把同一段话播报两遍。 */}
-            {!pathOrNameHit && !searchQuery.isFetching && (
+            {!pathOrNameHit && !search.isFetching && !search.isError && (
               <div className="ki-browse-results__hint">
                 <div className="ki-browse-results__hint-title">名称 / 路径没有命中</div>
                 <p>

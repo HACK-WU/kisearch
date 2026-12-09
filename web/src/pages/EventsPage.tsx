@@ -2360,8 +2360,9 @@ export function EventsPage(): JSX.Element {
 
       {addRefOpen && active ? (
         <DocPickerModal
-          /* 搜索与加入都落事件所属库；视图名不是库 */
+          /* 加入落事件所属库；搜索按顶部 scope（视图或多库）——参考文档支持跨库 */
           scope={eventScope}
+          searchScope={scope}
           mode="ref"
           eventId={active.id}
           existing={refs}
@@ -2369,7 +2370,11 @@ export function EventsPage(): JSX.Element {
           busy={busy}
           onClose={() => setAddRefOpen(false)}
           onAdd={(docs) => void run(async () => {
-            const r = await addRefs(eventScope, active.id, docs);
+            const r = await addRefs(eventScope, active.id, docs.map((d) => ({
+              ...(d.scope && d.scope !== eventScope ? { sourceScope: d.scope } : {}),
+              group: d.group,
+              name: d.name,
+            })));
             const skipped = r.skipped.length > 0 ? `，跳过 ${r.skipped.length} 篇（已存在或不可用）` : '';
             return `已加入 ${r.added} 篇参考文档${skipped}`;
           })}
@@ -2406,6 +2411,7 @@ export function EventsPage(): JSX.Element {
         <DocPickerModal
           /* 成员也在事件所属库里挑，避免跨库挂文档 */
           scope={eventScope}
+          searchScope={eventScope}
           mode="member"
           eventId={active.id}
           existing={detail?.members ?? []}
@@ -2849,6 +2855,7 @@ function NewEventModal(args: {
           {picker ? (
             <DocPickerModal
               scope={args.scope}
+              searchScope={args.scope}
               mode={picker}
               existing={picker === 'member' ? pickedDocs : pickedRefs}
               alsoPicked={picker === 'member' ? pickedRefs : pickedDocs}

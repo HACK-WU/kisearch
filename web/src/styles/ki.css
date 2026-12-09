@@ -3459,6 +3459,10 @@ a:hover { text-decoration: underline; }
 .ki-browse-results__hint { margin: 8px 20px 12px; padding: 10px 12px; border: 1px dashed var(--ki-color-border); border-radius: var(--ki-radius-md); background: var(--ki-color-bg-secondary); color: var(--ki-color-text-muted); font-size: var(--ki-font-size-xs); line-height: 1.6; }
 .ki-browse-results__hint-title { margin-bottom: 4px; color: var(--ki-color-text); font-weight: 650; }
 .ki-browse-results__hint p { margin: 0; }
+/* 公共文档搜索分区壳（浏览页 / 事件弹窗共用；浏览页通过 className 覆盖为 ki-browse-* 口径） */
+.doc-search__group + .doc-search__group { border-top: 1px solid var(--ki-color-border); }
+.doc-search__group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 2px 6px; font-size: var(--ki-font-size-xs); font-weight: 650; letter-spacing: 0.04em; color: var(--ki-color-text-subtle); }
+.doc-search__hint { display: block; padding: 10px 2px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); line-height: 1.6; }
 .ki-browse-results__hint code { padding: 0 4px; border-radius: var(--ki-radius-sm); background: var(--ki-color-surface); font-family: var(--ki-font-mono); font-size: .95em; }
 .ki-search-hit-mark { padding: 0 2px; border-radius: 2px; background: var(--ki-color-warning-soft, #fbf3db); color: var(--ki-color-text); }
 .ki-search-history { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 10px; font-size: var(--ki-font-size-xs); }

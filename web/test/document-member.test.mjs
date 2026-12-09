@@ -92,7 +92,7 @@ test('ReaderLinkComposer：搜索走视图、读写当前文档走 docScope', ()
   assert.match(src, /const editScope = docScope \|\| scope;/, '缺省回落 scope（空串同样视为未给）');
   assert.match(src, /getEditableDocument\(editScope, group, relation\)/, '读取待编辑原文必须用真实库');
   assert.match(src, /scope: editScope, group, relation, content,/, '保存必须用真实库');
-  assert.match(src, /useDocSearch\(scope, searchQ\)/, '目标文档搜索必须保持全视图（收窄成成员库会漏）');
+  assert.match(src, /useDocSearchResult\(scope, searchQ\b/, '目标文档搜索必须保持全视图（收窄成成员库会漏）');
 });
 
 test('后端读通道：doc/edit GET 与 doc/delete 预检都挡住视图名', () => {

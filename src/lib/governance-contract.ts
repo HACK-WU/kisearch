@@ -733,8 +733,15 @@ export interface EventMemberRemovalResult {
 
 /** 手动添加文档的搜索命中（`GET /governance/docs/search`） */
 export interface DocSearchHit {
+  /** 命中文档实际所在库（视图展开后是成员库） */
+  scope: string;
   group: string;
   name: string;
+  path?: string;
+  /** 命中来源：名称 / Group 路径（空查询列候选时缺省） */
+  matchedBy?: 'name' | 'path';
+  /** Group + sourcePath 合并后的完整路径（展示 / 高亮用） */
+  logicalPath: string;
   visibility: VisibilityDto;
   /** 该文档已绑在**另一个未收口事件**上：前端禁用并标注，后端仍兜底拒绝 */
   event?: { id: string; shortId: number; title: string };

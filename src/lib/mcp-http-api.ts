@@ -149,6 +149,9 @@ import { isFtsOnlyIndexedRelation } from './scoring.js';
 import { getRelationsCacheIdentity, readAllGroupCaches, onScopeRelationsInvalidated } from './group-cache.js';
 // 路径检索：检索词归一 + 逻辑路径（group 与 sourcePath 重叠合并）见 doc-path.ts
 import { logicalDocPath, matchDocQuery } from './doc-path.js';
+// 文档搜索命中附带的治理元数据（可见性 / 所属事件）：事件弹窗与浏览页共用同一份口径
+import { resolveVisibilityBatch } from './visibility-index.js';
+import { isEventClosed, readAllEvents } from './events/store.js';
 // 筛选（REQ-20261120-001）：解析 + 匹配纯函数（只读 URL ⇒ 视图逐成员生效）
 import {
   BadFilterError,
@@ -2797,6 +2800,12 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
   const tagFilter = filters.tags;
   const limitRaw = url.searchParams.get('limit');
   const limit = limitRaw ? Math.min(Math.max(parseInt(limitRaw, 10) || 0, 1), DOC_LIST_LIMIT) : DOC_LIST_LIMIT;
+  /*
+   * 可选：给返回的文档补治理元数据（可见性 / 所属未收口事件）。
+   * 事件弹窗（添加关联 / 参考文档）需要它来标「不可检索」「已属 #N」；
+   * 浏览页 / 阅读器不传，避免为整页文档多做一次可见性解析。
+   */
+  const withVisibility = url.searchParams.get('withVisibility') === '1';
   // S0-2（REQ-20260930-002）：服务端分页 offset（与 limit 组合翻页；非法/负值按 0）
   const offsetRaw = url.searchParams.get('offset');
   const offset = Math.max(parseInt(offsetRaw ?? '0', 10) || 0, 0);
@@ -2855,11 +2864,42 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
    *   - `logicalPath`：Group 与 sourcePath 合并后的完整路径 —— 前端据此展示并高亮命中片段。
    * 路径只此一处拼装，避免各端各自拼出"看到的路径 ≠ 能搜到的路径"。
    */
-  type ListedDoc = DocListCache['docs'][number] & { matchedBy?: 'name' | 'path'; logicalPath?: string };
+  type ListedDoc = DocListCache['docs'][number] & {
+    matchedBy?: 'name' | 'path';
+    logicalPath?: string;
+    /** 仅 `withVisibility=1` 时下发：文档自身当前检索档位 */
+    visibility?: 'full' | 'fts-only' | 'hidden';
+    /** 仅 `withVisibility=1` 时下发：已绑在另一个未收口事件上（事件弹窗据此禁用并标注） */
+    event?: { id: string; shortId: number; title: string };
+  };
   const withSearchMeta = (docs: DocListCache['docs']): ListedDoc[] =>
     q
       ? docs.map((d) => ({ ...d, matchedBy: matchDocQuery(d, q) ?? 'path', logicalPath: logicalDocPath(d) }))
       : docs;
+
+  /**
+   * 治理元数据是**可选附加**：解析失败或老数据缺字段时按 `full` 处理，
+   * 不因为算不出档位就让整个搜索失败（搜索是读路径，宁可少标一个徽标）。
+   */
+  const annotateGovernance = (docs: ListedDoc[]): ListedDoc[] => {
+    if (!withVisibility || docs.length === 0) return docs;
+    const visibility = resolveVisibilityBatch(
+      scope,
+      docs.map((d) => ({ group: d.group, relation: d.name })),
+    );
+    const eventsById = new Map(readAllEvents(scope).map((e) => [e.id, e] as const));
+    return docs.map((d) => {
+      const owner = d.eventId ? eventsById.get(d.eventId) : undefined;
+      return {
+        ...d,
+        visibility: visibility.get(`${d.group}\u0000${d.name}`) ?? 'full',
+        ...(owner && !isEventClosed(owner)
+          ? { event: { id: owner.id, shortId: owner.shortId, title: owner.title } }
+          : {}),
+      };
+    });
+  };
+  const finalizeDocs = (docs: DocListCache['docs']): ListedDoc[] => annotateGovernance(withSearchMeta(docs));
 
   // 指定 group 时按 [offset, offset+limit) 分页返回该 group 文档（S0-2 修复：
   // 旧行为 slice 后以截断长度冒充 total 且恒 truncated:false，单 Group >500 篇静默丢失）
@@ -2870,7 +2910,7 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
     const docs = ordered.slice(offset, offset + limit);
     return {
       scope,
-      docs: withSearchMeta(docs),
+      docs: finalizeDocs(docs),
       offset,
       total: ordered.length,
       truncated: offset + docs.length < ordered.length,
@@ -2890,7 +2930,7 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
   const docs = ordered.slice(offset, offset + searchLimit);
   return {
     scope,
-    docs: withSearchMeta(docs),
+    docs: finalizeDocs(docs),
     offset,
     total: ordered.length,
     truncated: offset + docs.length < ordered.length,

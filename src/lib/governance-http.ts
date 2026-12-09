@@ -41,6 +41,12 @@ import { readAllGroupCaches } from './group-cache.js';
  * 改这里等于同时改浏览页与分类页，不会出现「两个页面判定不一致」。
  */
 import { SINCE_WINDOWS, changeKindOf, matchChange, type ChangeKind, type SinceKey } from './doc-filters.js';
+/*
+ * 文档检索匹配口径的**唯一出处**（名称 → 逻辑路径，含 Group 与 sourcePath）。
+ * 分类页此前只比 `rel.text`，占位文案却写「名称 / 路径」——同一关键词在浏览页能搜到、
+ * 分类页搜不到（2026-12-09 统一）。改这里同时影响浏览 / 分类 / 事件弹窗，勿各写一份。
+ */
+import { matchDocQuery, normalizeSearchQuery } from './doc-path.js';
 import { resolveGovernanceTargets } from './governance-scope.js';
 import {
   assertNotScopeView,
@@ -370,10 +376,15 @@ function buildDocsPayload(
    */
   let docsMaxCreatedAt = 0;
   let docsMaxUpdatedAt = 0;
+  // 检索词归一一次：分类页 / 浏览页 / 事件弹窗必须用同一比较口径（分隔符、大小写、前导 `/`）
+  const normalizedKeyword = normalizeSearchQuery(keyword);
   for (const [group, doc] of readAllGroupCaches(scope)) {
     if (groupFilter && group !== groupFilter) continue;
     for (const rel of doc.hot_relations) {
-      if (keyword && !rel.text.toLowerCase().includes(keyword)) continue;
+      if (normalizedKeyword) {
+        const searchable = { name: rel.text, group, ...(rel.sourcePath ? { path: rel.sourcePath } : {}) };
+        if (matchDocQuery(searchable, normalizedKeyword) === null) continue;
+      }
       const lifecycle = resolveLifecycle(rel);
       const visibility = resolveVisibilityOfRelation(scope, rel).mode;
       // lifecycleCounts 在时间窗之前统计（见上方口径说明）
@@ -2411,7 +2422,35 @@ export async function handleGovernanceRoutes(
       const limit = num(q.get('limit')) ?? 20;
       // 带 eventId 时排除「该事件已关联 / 已加入参考文档」（R31），排除放服务端而非前端
       const eventId = str(q.get('eventId'));
-      const opts = { ...(eventId ? { eventId } : {}) };
+      /*
+       * 事件归属库必须先解析一次：
+       * 视图分支逐成员搜索时，若把 member 当事件库传给 `searchDocsForAdd`，
+       * 非归属库会 `mustFindEvent(member, eventId)` 抛「事件不存在」→ 该成员桶整桶丢失
+       * （2026-12-09 修复：视图 + eventId 搜不到跨库文档）。
+       */
+      let eventScope: string | undefined;
+      if (eventId) {
+        if (targets.view) {
+          const owners = targets.members.filter((member) => findEventIn(readAllEvents(member), eventId));
+          if (owners.length === 0) {
+            throw new GovernanceError('EVENT_NOT_FOUND', `事件 ${eventId} 不存在`, { eventId });
+          }
+          if (owners.length > 1) {
+            throw new GovernanceError(
+              'EVENT_SCOPE_REQUIRED',
+              `事件 ${eventId} 在多个成员库中命中（${owners.join('、')}），请切到具体知识库查看`,
+              { eventId, scopes: owners },
+            );
+          }
+          eventScope = owners[0];
+        } else {
+          eventScope = targets.members[0];
+        }
+      }
+      const opts = {
+        ...(eventId ? { eventId } : {}),
+        ...(eventScope ? { eventScope } : {}),
+      };
 
       if (targets.view) {
         const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
@@ -2441,7 +2480,9 @@ export async function handleGovernanceRoutes(
       return sendJson(res, 200, {
         ok: true,
         scope: targets.requested,
-        hits: searchDocsForAdd(targets.members[0], keyword, limit, opts),
+        // 单库也补 scope：前端统一按「来源库 + group + name」去重 / 展示，不再靠猜
+        hits: searchDocsForAdd(targets.members[0], keyword, limit, opts)
+          .map((h) => ({ ...h, scope: targets.members[0] })),
       });
     }
 

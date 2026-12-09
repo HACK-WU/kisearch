@@ -115,8 +115,8 @@ describe('splitSearchDocs / 摘要', () => {
   });
 
   it('摘要分开计数，不相加成总数（路径 0 命中不得被正文条数掩盖）', () => {
-    assert.equal(searchResultSummary({ name: 0, path: 0, fullText: 20 }), '名称 0 · 路径 0 · 正文 20');
-    assert.equal(searchResultSummary({ name: 1, path: 2, fullText: 0 }), '名称 1 · 路径 2 · 正文 0');
+    assert.equal(searchResultSummary({ name: 0, path: 0, fullText: 20 }), '名称 0 · Group 路径 0 · 正文 20');
+    assert.equal(searchResultSummary({ name: 1, path: 2, fullText: 0 }), '名称 1 · Group 路径 2 · 正文 0');
   });
 });
 

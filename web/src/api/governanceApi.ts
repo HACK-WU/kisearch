@@ -16,6 +16,7 @@ import type {
   ConclusionNodeDto,
   ConfirmedCodeLocationDto,
   DeletionPlanDto,
+  DocSearchHit,
   DocVisibilityChoiceDto,
   EventAnalysisDto,
   RefCandidateDto,
@@ -1325,7 +1326,7 @@ export type RefSearchReason = NonNullable<RefSearchResultDto['reason']>;
 export type RefSearchResult = RefSearchResultDto & { ok: true; scope: string };
 
 /**
- * AI 候选（S-05 §3.2 五步）。**只此一种语义** —— 按名搜索请用 `searchRefDocs`。
+ * AI 候选（S-05 §3.2 五步）。**只此一种语义** —— 按名搜索请用 `useDocSearchResult`（`/api/doc/list?q=`）。
  *
  * 0 候选时看 `reason`：`no-keywords` / `empty-scope` / `no-hits` / `all-excluded`
  * 对应四句完全不同的空态文案（尤其 empty-scope = 事件与文档不在同一 scope）。
@@ -1498,22 +1499,16 @@ export function saveFindSummary(
   });
 }
 
-/** 手动按名 / 路径搜文档；传 eventId 时后端排除「已关联 / 已加入」（R31 服务端兜底） */
+/**
+ * @deprecated Web 端已统一走 `useDocSearchResult`（`/api/doc/list?q=`）；本函数保留给
+ * 外部脚本 / 旧调用方，勿在新代码中使用（会绕过浏览页的 Group 路径匹配与视图归一）。
+ */
 export function searchRefDocs(
   scope: string,
   q: string,
   eventId?: string,
   limit = 20,
-): Promise<{
-  ok: true;
-  hits: Array<{
-    group: string;
-    name: string;
-    visibility: Visibility;
-    /** 已绑在另一个未收口事件上：选择器禁用并标注 */
-    event?: { id: string; shortId: number; title: string };
-  }>;
-}> {
+): Promise<{ ok: true; hits: DocSearchHit[] }> {
   const params = new URLSearchParams({ scope, q, limit: String(limit) });
   if (eventId) params.set('eventId', eventId);
   return req(`/api/governance/docs/search?${params.toString()}`);

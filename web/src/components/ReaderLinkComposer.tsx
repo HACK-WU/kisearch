@@ -5,8 +5,7 @@ import { kiGetModuleInfo } from '@/api/mcpClient';
 import { MarkdownPreview } from '@/components/MarkdownPreview';
 import { GroupTreePanel } from '@/components/GroupTreePanel';
 import { Icon } from '@/components/icons';
-import { useDocSearch } from '@/lib/hooks';
-import { normalizeDocData } from '@/lib/viewBuckets';
+import { useDocSearchResult } from '@/lib/docSearch';
 // 根散文件的 group 是保留键（`__root__`）：路径段位置整段省略；请求/键值仍用原键
 import { groupPathSegment } from '@/lib/groupTree';
 import { hasSearchTerm } from '@/lib/browseSearchGroups';
@@ -37,7 +36,7 @@ interface Props {
   /**
    * 「当前这篇文档」真实所属的知识库（视图模式下与 `scope` 不同）。
    *
-   * 为什么必须与 `scope` 分开：`scope` 还要喂给 `useDocSearch`（视图下要**全视图**搜
+   * 为什么必须与 `scope` 分开：`scope` 还要喂给 `useDocSearchResult`（视图下要**全视图**搜
    * 目标文档，收窄成成员库会漏），而加载/保存这篇是写路径，只认真实库名。
    * 缺省回落 `scope`（单库模式与改造前逐字节一致）。
    */
@@ -166,12 +165,15 @@ export function ReaderLinkComposer(props: Props): JSX.Element {
     return () => window.clearTimeout(timer);
   }, [query]);
   const searching = hasSearchTerm(query);
-  const { data: rawSearchData, isFetching: searchFetching, error: searchError } = useDocSearch(scope, searchQ);
-  // 视图模式（多库）下接口返回 buckets：不归一会得到空 docs（表现为「命中 0 篇」）；
-  // 归一还顺带给每条命中补上成员库 `scope` 与真实 `rawGroup` —— 读正文要靠这两个字段。
-  const searchData = useMemo(() => normalizeDocData(rawSearchData), [rawSearchData]);
-  const matches = useMemo(() => (searching ? (searchData?.docs ?? []) : []), [searching, searchData]);
-  const matchTotal = searching ? (searchData?.total ?? matches.length) : 0;
+  /**
+   * 搜索统一走 `useDocSearchResult`（与浏览页 / 事件弹窗同一数据源与匹配口径）：
+   * 视图下自动按成员库展开并归一，命中带来源库 / rawGroup。
+   */
+  const searchResult = useDocSearchResult(scope, searchQ, { debounceMs: 0 });
+  const searchFetching = searchResult.isFetching;
+  const searchError = searchResult.error;
+  const matches = useMemo(() => (searching ? searchResult.docs : []), [searching, searchResult.docs]);
+  const matchTotal = searching ? searchResult.total : 0;
   /** 服务端最多 2000 条；宽泛词（如「的」）全量渲染会撑出上千行，只展示前 N 条并提示细化 */
   const visibleMatches = useMemo(() => matches.slice(0, SEARCH_DISPLAY_LIMIT), [matches]);
   // 防抖未到点（searchQ 还是旧词）或正在取数：空结果时提示"搜索中"，不要先说"未找到"

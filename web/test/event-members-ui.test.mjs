@@ -92,7 +92,7 @@ describe('④ DocPickerModal 的候选规则', () => {
   it('已属其他未收口事件的候选禁用并标注', () => {
     assert.match(picker, /boundElsewhere/);
     assert.match(picker, /已属 #/);
-    assert.match(picker, /const disabled = already \|\| boundElsewhere;/);
+    assert.match(picker, /const disabled = already \|\| boundElsewhere \|\| crossLibrary;/);
     assert.match(picker, /disabled=\{disabled\}/);
   });
 
@@ -100,8 +100,19 @@ describe('④ DocPickerModal 的候选规则', () => {
     assert.match(picker, /alsoPicked/);
   });
 
-  it('搜索带 eventId 让后端排除已关联 / 已加入（R31 服务端兜底）', () => {
-    assert.match(picker, /searchRefDocs\(args\.scope, q\.trim\(\), args\.eventId\)/);
+  it('搜索统一走公共 useDocSearchResult（视图可跨库；关联文档限事件库）', () => {
+    // 数据源与浏览页一致：/api/doc/list?q=（Group 路径匹配 + 视图成员展开）
+    assert.match(picker, /useDocSearchResult\(searchScope, q/);
+    assert.match(picker, /withVisibility: true/);
+    assert.match(picker, /const searchScope = isMember \? args\.scope : \(args\.searchScope \?\? args\.scope\)/);
+    assert.match(picker, /crossLibrary/);
+  });
+
+  it('参考文档搜索用顶部 scope，加入时带 sourceScope（跨库引用）', () => {
+    assert.match(page, /searchScope=\{scope\}/);
+    assert.match(page, /sourceScope: d\.scope/);
+    // 关联文档仍固定事件所属库
+    assert.match(page, /searchScope=\{eventScope\}/);
   });
 });
 

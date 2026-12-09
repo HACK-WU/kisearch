@@ -88,6 +88,13 @@ export interface DocItem {
   matchedBy?: 'name' | 'path';
   /** 检索时下发：Group 与 sourcePath 合并后的完整路径（后端唯一拼装点，避免各端拼出不同路径） */
   logicalPath?: string;
+  /**
+   * 仅 `withVisibility=1` 时下发：文档自身当前检索档位。
+   * 事件弹窗（添加关联 / 参考文档）用它标「不可检索」；浏览 / 阅读不请求该字段。
+   */
+  visibility?: 'full' | 'fts-only' | 'hidden';
+  /** 仅 `withVisibility=1` 时下发：已绑在另一个未收口事件上（弹窗据此禁用并标注） */
+  event?: { id: string; shortId: number; title: string };
   /** 文档级自定义标签（来自 relations-cache relation.tags） */
   tags?: string[];
   /**
@@ -434,6 +441,10 @@ export interface DocListFilterParams {
   /** 仅在筛选态请求：按「最近变更」倒序 */
   sort?: 'recent';
   offset?: number;
+  /** 服务端单页上限（缺省 500；检索态可放宽到 2000） */
+  limit?: number;
+  /** 附带治理元数据（visibility / event）；仅事件弹窗使用，浏览页不传以免多做可见性解析 */
+  withVisibility?: boolean;
 }
 
 export async function getDocList(
@@ -455,6 +466,8 @@ export async function getDocList(
   if (opts.sort) params.set('sort', opts.sort);
   // 服务端分页偏移（与 limit 组合翻页；缺省 0 = 第一页）
   if (opts.offset !== undefined && opts.offset > 0) params.set('offset', String(opts.offset));
+  if (opts.limit !== undefined && opts.limit > 0) params.set('limit', String(opts.limit));
+  if (opts.withVisibility) params.set('withVisibility', '1');
   return req<DocListResponse>(`/api/doc/list?${params.toString()}`);
 }
 

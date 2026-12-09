@@ -23,12 +23,13 @@ import { isScopeAccessAllowed } from '../scope-access.js';
 import { loadConfig } from '../config.js';
 import { readViews } from '../scope-view.js';
 import { countDocsByTargets } from './find-targets.js';
-import { getType, listTypes, resolveStageVisibility } from './type-service.js';
+import { getType, resolveStageVisibility } from './type-service.js';
 import { collectMembers } from './members.js';
-import { resolveVisibility, resolveVisibilityOfRelation, applyVisibility } from '../visibility-index.js';
+import { resolveVisibilityBatch, resolveVisibilityOfRelation, applyVisibility } from '../visibility-index.js';
 import { GovernanceError } from '../governance-errors.js';
 import { isSinkBypassActive } from './sink-run-registry.js';
 import type { EventRefDoc, Visibility } from './types.js';
+import { docSearchKey, searchDocsInScope } from '../doc-search.js';
 
 const TOP_K_DEFAULT = 12;
 const CANDIDATE_LIMIT_DEFAULT = 5;
@@ -916,9 +917,33 @@ function isDocUsedByOtherEvents(
  * `q` 为空时**不过滤**，返回可加入的前 `limit` 篇 —— 对齐 demo：打开弹窗即能看到有哪些可加，
  * 不必先猜关键词（此前空查询直接返回 `[]`，弹窗里一片空白且没有任何提示）。
  */
+/**
+ * 供 UI「手动添加」用的文档搜索。
+ *
+ * 匹配口径**统一走 `doc-search.ts`**（名称 / Group 路径 / 导入源路径），不再在这里
+ * 拼 `name.includes || group.includes` —— 否则同一个关键词在浏览页、分类页、事件弹窗
+ * 会得到三套结果（2026-12-09 修复）。
+ *
+ * `eventId` 传了就排除「该事件已关联」与「已加入参考文档」的文档（R31 服务端兜底）。
+ * 排除键带**来源库 + Group + 名称**：视图下同名同组文档可能来自不同成员库，
+ * 只按 group/name 去重会误伤跨库文档。
+ *
+ * `eventScope` 是事件所属库（缺省 = 当前搜索库）。视图分支必须显式传它：
+ * 事件只在其中一个成员库里，用 `scope`（成员库）去 `mustFindEvent` 会让其余成员桶报错。
+ *
+ * `q` 为空时**不过滤**，返回可加入的前 `limit` 篇 —— 对齐 demo：打开弹窗即能看到有哪些可加，
+ * 不必先猜关键词（此前空查询直接返回 `[]`，弹窗里一片空白且没有任何提示）。
+ */
 export interface DocSearchHit {
+  /** 命中文档实际所在库（视图展开后是成员库） */
+  scope: string;
   group: string;
   name: string;
+  path?: string;
+  /** 命中来源（名称 / Group 路径）；空查询列候选时缺省 */
+  matchedBy?: 'name' | 'path';
+  /** Group + sourcePath 合并后的完整路径（展示 / 高亮用） */
+  logicalPath: string;
   visibility: Visibility;
   /** 该文档已绑在**另一个未收口事件**上时给出（前端据此禁用并标注，后端仍兜底拒绝） */
   event?: { id: string; shortId: number; title: string };
@@ -928,57 +953,49 @@ export function searchDocsForAdd(
   scope: string,
   q: string,
   limit = 20,
-  opts: { eventId?: string } = {},
+  opts: { eventId?: string; eventScope?: string } = {},
 ): DocSearchHit[] {
-  // 空查询 = 列可加入的前 N 篇（对齐 demo：打开弹窗就能看到有哪些可加，不必先猜关键词）
-  const query = q.trim().toLowerCase();
+  const eventScope = opts.eventScope ?? scope;
 
   let excluded: Set<string> | null = null;
   if (opts.eventId) {
-    const event = mustFindEvent(scope, opts.eventId);   // 事件不存在要显式报错，不静默返回空
+    const event = mustFindEvent(eventScope, opts.eventId);   // 事件不存在要显式报错，不静默返回空
     excluded = new Set([
-      ...collectMembers(scope, event.id).map((m) => `${m.group}\u0000${m.name}`),
-      ...readRefs(scope, event.id).map((r) => `${r.group}\u0000${r.name}`),
+      ...collectMembers(eventScope, event.id).map((m) => docSearchKey(eventScope, m.group, m.name)),
+      // 参考文档支持跨库（sourceScope）：排除键必须用来源库，否则同名同组文档会被误排
+      ...readRefs(eventScope, event.id).map((r) => docSearchKey(r.sourceScope ?? eventScope, r.group, r.name)),
     ]);
   }
 
-  /**
-   * 一次读全事件与类型：此前循环里逐条调 `resolveVisibilityOfRelation`，
-   * 每条都全量读一遍事件与类型（20 条命中 = 20 次全量读）。规则仍复用
-   * `resolveVisibility`，不另写一份判定。
-   */
-  const allEvents = readAllEvents(scope);
-  const eventsById = new Map(allEvents.map((e) => [e.id, e]));
-  /*
-   * 必须走 `listTypes`（含内置补齐）而不是 `readEventTypes`（只读盘）：
-   * 两者在「新 scope 尚未落盘」时给出不同的阶段可见性，会让引用文档的档位判定
-   * 与 `visibility-index` 不一致 —— 那种不一致不报错、只在检索结果里显形。
-   */
-  const typesById = new Map(listTypes(scope).map((t) => [t.id, t]));
-  const lookupEvent = (id: string): { stageKey: string; typeId: string } | null => {
-    const e = eventsById.get(id);
-    return e ? { stageKey: e.stageKey, typeId: e.typeId } : null;
-  };
-  const lookupType = (id: string): { stages: Array<{ key: string; visibility: Visibility }> } | null => {
-    const t = typesById.get(id);
-    return t ? { stages: t.stages.map((s) => ({ key: s.key, visibility: s.visibility })) } : null;
-  };
+  const hits = searchDocsInScope(scope, q, {
+    limit,
+    withRelation: true,
+    filter: (hit) => !excluded?.has(docSearchKey(scope, hit.group, hit.name)),
+  });
+  if (hits.length === 0) return [];
 
-  const out: DocSearchHit[] = [];
-  for (const [group, doc] of readAllGroupCaches(scope)) {
-    for (const rel of doc.hot_relations) {
-      if (excluded?.has(`${group}\u0000${rel.text}`)) continue;
-      // query 为空时不过滤（列全部可加入的），非空时按名 / 路径包含匹配
-      if (query && !rel.text.toLowerCase().includes(query) && !group.toLowerCase().includes(query)) continue;
+  // 可见性一次批量解析（内部共享一次分片快照与事件/类型 lookups），避免逐条 N+1
+  const visibility = resolveVisibilityBatch(
+    scope,
+    hits.map((h) => ({ group: h.group, relation: h.name })),
+  );
+  const eventsById = new Map(readAllEvents(scope).map((e) => [e.id, e] as const));
 
-      const visibility = resolveVisibility({ relation: rel, lookupEvent, lookupType }).mode;
-      const owner = rel.eventId && rel.eventId !== opts.eventId ? eventsById.get(rel.eventId) : undefined;
-      const boundToOther = owner && !isEventClosed(owner)
-        ? { event: { id: owner.id, shortId: owner.shortId, title: owner.title } }
-        : {};
-      out.push({ group, name: rel.text, visibility, ...boundToOther });
-      if (out.length >= limit) return out;
-    }
-  }
-  return out;
+  return hits.map((hit) => {
+    const rel = hit.relation!;   // withRelation: true
+    const owner = rel.eventId && rel.eventId !== opts.eventId ? eventsById.get(rel.eventId) : undefined;
+    const boundToOther = owner && !isEventClosed(owner)
+      ? { event: { id: owner.id, shortId: owner.shortId, title: owner.title } }
+      : {};
+    return {
+      scope,
+      group: hit.group,
+      name: hit.name,
+      ...(hit.path ? { path: hit.path } : {}),
+      ...(hit.matchedBy ? { matchedBy: hit.matchedBy } : {}),
+      logicalPath: hit.logicalPath,
+      visibility: visibility.get(`${hit.group}\u0000${hit.name}`) ?? 'full',
+      ...boundToOther,
+    };
+  });
 }
