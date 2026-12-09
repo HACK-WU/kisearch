@@ -39,7 +39,7 @@
 | `ki_event_edit(action=description)` | `event` / `description` | — | 改描述正文；与 `expectedEffect` **一次只能改一个**（同传被判调用方式错误） |
 | `ki_event_edit(action=expectedEffect)` | `event` / `expectedEffect` | — | 补写 / 改「预期效果」；空串 = 清除该字段；同样与 `description` 互斥 |
 | `ki_event_edit(action=stage)` | `event` / `stage` | `note` | 唯一的状态写工具；到末位只改检索档位，**不搬文档**（去留在删除事件时判定） |
-| `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50，每项可带 `visibility`（`stage`/`searchable`/`hidden`） | **add 会把文档分类改为 `event`**，可见性取该篇的 `visibility`，不传则随阶段；只用于产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除），**此时不接受 visibility** |
+| `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50，每项可带 `visibility`（`stage`/`searchable`/`hidden`） | **add 会把文档分类改为 `event`**，可见性取该篇的 `visibility`（**应显式给**，默认表见 SKILL §1.1）；**本入口"不传"等同 `stage` 且会清掉已有指定**——与 `ki_sync_relation` / `upload` 的"不传=保留原值"相反（入口差异表见 SKILL §1.1）；只用于任务型记录 / 产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除），**此时不接受 visibility** |
 | `ki_event_edit(action=memberVisibility)` | `event` / `action` / `docRefs`（限 1 条）/ `visibility` | `visibility`: `stage` / `searchable` / `hidden` | 改**已有成员**的可见性，不必解绑再绑；已关闭事件会被拒（`EVENT_CLOSED`） |
 | `ki_event_edit(action=references)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | 只建引用；与关联文档冲突的项会被拒；`visibility` 只接受 `stage`（引用不改变被引文档） |
 | `ki_event_delete` | `event` | `doc_action`（可选，缺省 `auto`：按每篇可见性自动判定；`wiki` / `trash` 整批覆盖）、`dry_run`（只返回计划，不删数据） | **事件须已关闭**；未收口一律拒绝（先走到末位「已关闭」）；已有参考文档只解除引用、正文保留 |
@@ -76,7 +76,7 @@
 **经过**：给事件挂关联文档后，文档分类变为 `event`，可见性随首阶段 `hidden` 走 → 语义与全文检索都不再召回；同时向量删除侧校验缺失，造成"文档已 hidden，但检索仍能召回"的复合故障。
 
 **教训**：
-- 挂 `docs` 是**归属操作**：会改分类与可见性，不是"顺手关联"——**只对产物文档做**（SKILL §5 三分法）。
+- 挂 `docs` 是**归属操作**：会改分类与可见性，不是"顺手关联"——**只对任务型记录 / 产物文档做**，且必须显式给 `visibility`（SKILL §5 三分法 / §1.1）；库里既有知识走 `refs`。
 - 看到 `fts-only` / `hidden` 时先想"这是阶段设计的预期行为"，不要当写入失败反复重试（工具返回值里有 `visibility` 与 `hint`）。
 - 已收口事件挂不了文档（`EVENT_CLOSED`），所以「推到终态再挂 docs」不是可用路径；正确顺序是**先挂后推**。
 

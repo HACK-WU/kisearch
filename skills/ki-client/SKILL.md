@@ -48,7 +48,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 
 > 判定口诀：**文件在不在你手上、ki 在不在同一台机器**。文件在远端机器上而你在本机 → 只能走 `ki-client` 的上传接口。
 
-**分类与事件**：`upload` / `upload-dir` 都支持 `--lifecycle` —— 不传 = 长期保留；`--lifecycle temp --ttl-days <n>` 到期进回收站；`--lifecycle event --event '#N'` 上传即挂成该事件的 `docs`（分类随阶段变化）。
+**分类与事件**：`upload` / `upload-dir` 都支持 `--lifecycle` —— 不传 = 长期保留；`--lifecycle temp --ttl-days <n>` 到期进回收站；`--lifecycle event --event '#N'` 上传即挂成该事件的 `docs`。可用 `--visibility stage|searchable|hidden`：`stage` = 跟随阶段（可单独传，落成"不写指定"），`searchable` = 可检索、删事件后保留，`hidden` = 不可检索、删事件时进回收站（**这两档必须同时带 `--event`**，否则本地即拒；`stage` 无此限制）。默认应显式给 `--visibility`（过程 / 证据 → `hidden`、结论 / 复盘 → `searchable`），除非确实需要随阶段演进——此时**显式传 `stage`，不要用「不传」代替**：本通道不传 = **保留原值**（覆盖已有事件文档时，旧的 `hidden` / `searchable` 会原样留着）。口径见 `use_skill("event-report")` §1.1。
 
 > **挂事件前先 `events --event '#N'` 预检**：确认存在、未收口、当前阶段与可见性、终态动作（字段保留、**收口不执行**；文档去留在删除事件时按逐篇可见性判定）。`upload` 自己**不查**事件状态，填错或已收口只会等整包传完被拒。判据见 `use_skill("event-report")` §5。
 

@@ -189,6 +189,32 @@ ki_recall(scope: "${scope}-memory", task: "<任务画像>", hints: ["<错误码/
 
 写入后**必须刷新**（`ki_group_list(mode="full")`），否则低频写入的记忆可能检索不到。`vector=false` 的条目用目录直查校验，**不可用 `ki_search` 校验**。
 
+### 任务型记录：先建事件，再绑 `docs`
+
+> 判据与可见性默认表以 `use_skill("event-report")` §1 / §1.1 为准，本节只给写入通道，两处不各写一份。
+
+症状 / 场景 / 行为 / 根因 / 修复 / 验收等**任务型记录**，先确保事件存在，再以 `lifecycle="event"` + `event="#N"` 写入；**不要把症状先写进普通 relation 再补事件**。
+
+| 场景 | 调用 |
+|------|------|
+| 短结论 / 单条记录 | `ki_sync_relation(scope, group, relation, module_info, lifecycle="event", event="#N", visibility="hidden"\|"searchable")` |
+| ≥3 条 | `ki_bulk_sync_relation` 的 `items[]` 各带 `lifecycle` / `event`（**批量项不支持 `visibility`**：要指定可见性就逐条 `ki_sync_relation`，或批量后用 `ki_event_edit(action="memberVisibility", docRefs=[…], visibility=…)` 改） |
+| 成篇文档 / 多图 | `ki-client upload --lifecycle event --event '#N' --visibility …` |
+
+- **可见性默认（AI 自决，判不出就问）**：过程 / 证据 / 中间态 → `hidden`（删事件进回收站）；结论 / 复盘 / 可复用产物 → `searchable`（删事件后保留）；确无依据 → **显式传 `stage`**。
+- ⚠️ **「不传」≠ `stage`，本通道不传 = 保留原值**：覆盖已有事件文档时，旧的 `hidden` / `searchable` 指定会原样留着（`ki_event_edit(action=members, add)` 相反——不传即 `stage`，会清掉已有指定）。想回到随阶段就显式传 `stage`。
+- **通用可复用知识不绑事件**：模块职责 / 接口 / 契约 / 决策 / 踩坑解法走普通 `wiki`——否则事件一删，知识跟着进回收站。
+- **既有知识用 `refs`**：`ki_event_edit(action="references")`，零改动、不指定可见性。
+- **失败码**：`VISIBILITY_REQUIRES_EVENT`（没带 event）、`DOC_BOUND_TO_OTHER_EVENT`（已属其他未收口事件 → 先查重复用）、`EVENT_CLOSED`（先挂 docs 再收口）、`DATASOURCE_LIFECYCLE_LOCKED`（数据源文档只能 refs）。
+
+### 与任务无关的记录：`wiki` / `temp`（不建事件）
+
+> 按**内容归属**判，不按对话形式：任务进行中的提问，只要讲的是那次任务的症状 / 根因 / 行为，仍按「任务型记录」走事件；只有跨任务可复用的通用结论才走这里。
+
+- 有长期复用价值 → `lifecycle="wiki"`；组配了默认 `temp` 时必须显式传，否则落成 `temp`。
+- 无长期价值 → `lifecycle="temp"` + `ttl_days`（**必填，不猜**）：一次性排查 7 天、待定结论 30 天。
+- 成篇文档 / 多图 → `ki-client upload`（不传 `--lifecycle` 即长期保留）。
+
 ### 删除
 
 `ki_delete_relation` **仅用于待生效变更结账**（先落地正式变更并确认落盘，再删台账）；其余类型靠覆盖更新，删除会丢失历史。
@@ -235,5 +261,8 @@ ki_recall(scope: "${scope}-memory", task: "<任务画像>", hints: ["<错误码/
 | 🔴 9 | 把 `ki_search` 的 `content` 原文整段转给用户 |
 | 🔴 10 | 优先查 `${scope}` 而非 `${scope}-memory`（`${scope}` 仅作宏观兜底） |
 | 🔴 11 | 用 `ki_search` 校验 `vector=false` 的条目（它不进向量，必然查不到） |
+| 🔴 12 | **任务型记录先写普通 relation、事后再补事件**——事件页空、收口无对照物；先建事件再以 `lifecycle=event` 绑 docs（§6） |
+| 🔴 13 | **把通用可复用知识绑到事件 `docs`**——事件删除时知识一并进回收站；通用知识走普通 `wiki`（§6） |
+| 🔴 14 | **在 `ki_bulk_sync_relation` 的 items 里传 `visibility`**——批量项不支持该字段，指定会丢；要指定就逐条 `ki_sync_relation` 或事后 `ki_event_edit(action="memberVisibility")`（§6） |
 
 **写前自检**：scope 解析了吗？是项目代码知识吗？走对通道了吗？获用户授权了吗？
