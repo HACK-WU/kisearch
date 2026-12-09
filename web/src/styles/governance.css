@@ -785,6 +785,13 @@
   overflow-y: auto;
   padding-right: 2px;
 }
+/*
+ * 文档选择弹窗（关联 / 参考）：
+ * 候选区高度固定，否则「搜索中 → 空态 → 命中列表」切换时弹窗会随内容伸缩，
+ * 居中定位下整块上下跳动（2026-12-09 用户报「一闪一闪」）。
+ * 只作用于本弹窗，不影响 FindRefPanel 等其他 .gov-cand-list。
+ */
+.gov-cand-list--doc-picker { height: 260px; max-height: 260px; }
 .gov-cand {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;

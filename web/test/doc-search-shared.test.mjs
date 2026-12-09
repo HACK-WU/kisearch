@@ -69,6 +69,12 @@ describe('四个消费方都复用公共入口', () => {
     assert.match(picker, /crossLibrary/);
   });
 
+  it('事件弹窗：候选区固定高度，搜索态切换不跳', () => {
+    assert.match(picker, /gov-cand-list--doc-picker/);
+    const css = read('src/styles/governance.css');
+    assert.match(css, /\.gov-cand-list--doc-picker \{ height: 260px; max-height: 260px; \}/);
+  });
+
   it('阅读器：搜索仍走全视图（scope），不是成员库', () => {
     assert.match(reader, /useDocSearchResult\(scope, searchQ/);
   });

@@ -210,7 +210,7 @@ export function DocPickerModal(args: {
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          <div className="gov-cand-list" ref={listRef}>
+          <div className="gov-cand-list gov-cand-list--doc-picker" ref={listRef}>
             <DocSearchList
               query={q}
               sections={visibleSections}
