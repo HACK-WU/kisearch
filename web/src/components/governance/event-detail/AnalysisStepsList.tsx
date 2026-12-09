@@ -22,7 +22,14 @@ export interface AnalysisStepLike {
   thinking?: string;
   thinkingChars?: number;
   calls?: ToolCallLike[];
-  detail?: { scopes?: unknown; docs?: unknown; summary?: unknown };
+  detail?: {
+    scopes?: unknown;
+    docs?: unknown;
+    summary?: unknown;
+    /** 工具原始输出（已截断）与原始长度；沉淀/分析过程下钻用 */
+    excerpt?: string;
+    excerptChars?: number;
+  };
 }
 
 export function AnalysisStepsList({
@@ -44,6 +51,8 @@ export function AnalysisStepsList({
       {steps.map((step, i) => {
         const expandable = step.detail !== undefined || Object.keys(step.metrics ?? {}).length > 0;
         const expanded = openStep === i;
+        const excerpt = typeof step.detail?.excerpt === 'string' ? step.detail.excerpt : '';
+        const excerptChars = typeof step.detail?.excerptChars === 'number' ? step.detail.excerptChars : 0;
         return (
           <li key={`${step.name}-${i}`} className="gov-ai-step is-done">
             <span className="gov-ai-step__mark">✓</span>
@@ -94,6 +103,15 @@ export function AnalysisStepsList({
                   ) : null}
                   {typeof step.detail?.summary === 'string' && step.detail.summary ? (
                     <p className="gov-step-docs__sum">{step.detail.summary}</p>
+                  ) : null}
+                  {excerpt ? (
+                    <div className="gov-step-docs">
+                      <span className="gov-step-docs__label">原始输出（已截断）</span>
+                      <pre className="gov-trace__pre">{excerpt}</pre>
+                      {excerptChars > excerpt.length ? (
+                        <div className="gov-trace__cut">已截断（原文约 {excerptChars} 字）</div>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               ) : null}

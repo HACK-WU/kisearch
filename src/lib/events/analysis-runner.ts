@@ -41,6 +41,7 @@ import { getChatTool, type ChatToolDescribe } from '../chat/mcp-tool-registry.js
 import { serializeToolResponse } from '../chat/retrieval/tool-response.js';
 // 取图结果分流（REQ-20261123-008 B5）：与对话链路同一套判据/转换，避免两处口径漂移
 import { streamTurn, packToolResult } from '../agent-turn.js';
+import { buildFormatRetryInstruction } from './format-retry.js';
 import { CHAT_BUDGET } from '../chat/chat-contract.js';
 import { executeGetImage } from '../asset-image.js';
 import { renderSkillLoadedBlock, USE_SKILL_TOOL_NAME } from '../chat/retrieval/tool-loop.js';
@@ -1394,20 +1395,18 @@ function parseJsonSummary(text: string): {
 }
 
 /**
- * 格式纠错提示词（2026-11-20）。
+ * 格式纠错提示词（2026-11-20；2026-12-09 抽到 `format-retry.ts`，分析与沉淀共用）。
  *
  * 要点：**明确说是格式问题而不是内容问题** —— 否则模型会以为结论错了去重查一遍，
  * 白白多跑几轮工具；同时给出最小合法示例，让它有个可直接抄的兜底结构。
  */
-function buildFormatRetryInstruction(attempt: number): string {
-  return [
-    `你上一条回复不是合法 JSON，系统无法解析（第 ${attempt} 次要求重发；这是**格式问题**，不是结论问题）。`,
-    '请**只输出一个 JSON 对象**：不要任何解释文字、不要前后缀、不要 ``` 代码围栏。',
-    '字段与取值规则见系统提示里的【系统输出与安全规范】；节点总数与顺序也按那份规范。',
-    '如果确实没有可证实的代码位置，就输出这个最小合法结构（不要留空、不要省略字段）：',
-    '{"conclusion":"未定位到可证实的代码位置：<已排查的方向>","chain":[],"candidates":[],"unconfirmed":["<缺什么证据>"]}',
-  ].join('\n');
-}
+const ANALYSIS_FORMAT_RETRY = {
+  protocolHint: '【系统输出与安全规范】；节点总数与顺序也按那份规范',
+  minimalExample: {
+    hint: '如果确实没有可证实的代码位置，就输出这个最小合法结构（不要留空、不要省略字段）：',
+    json: '{"conclusion":"未定位到可证实的代码位置：<已排查的方向>","chain":[],"candidates":[],"unconfirmed":["<缺什么证据>"]}',
+  },
+} as const;
 
 export async function startEventAnalysis(
   scope: string,
@@ -2293,7 +2292,7 @@ async function executeAnalysisBackground(input: {
       });
       // 把模型刚才那段也放进上下文，它才知道自己写歪了哪里
       if (finalText.trim()) messages.push({ role: 'assistant', content: finalText });
-      messages.push({ role: 'user', content: buildFormatRetryInstruction(attempt) });
+      messages.push({ role: 'user', content: buildFormatRetryInstruction({ attempt, ...ANALYSIS_FORMAT_RETRY }) });
 
       const retryStarted = nowFn();
       let retryText = '';

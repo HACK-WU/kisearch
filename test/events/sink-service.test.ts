@@ -26,7 +26,7 @@ import { getKbDir } from '../../src/lib/scope.js';
 import { loadGroupCache, writeGroupCache } from '../../src/lib/group-cache.js';
 import { loadConfig, setScopeWikiSyncInConfigFile, resetConfigCache, type KiConfig } from '../../src/lib/config.js';
 import { createEvent } from '../../src/lib/events/event-service.js';
-import { cancelSinkRun, getSinkDoc, startSinkRun } from '../../src/lib/events/sink-service.js';
+import { cancelSinkRun, getSinkDoc, listActiveSinkIds, listFinishedSinks, startSinkRun } from '../../src/lib/events/sink-service.js';
 import type { SinkRunnerDeps } from '../../src/lib/events/sink-runner.js';
 import type { ChatTurn, LlmStreamPart, StreamChatOptions } from '../../src/lib/chat/llm-client.js';
 
@@ -74,6 +74,42 @@ function depsWith(texts: string[], seen?: { count: number }): SinkRunnerDeps {
     loadConfigFn: () => loadConfig(),
     resolveLlmStatusFn: okLlmStatus,
     streamChatFn: contentStream(texts, seen),
+  };
+}
+
+type StreamFn = typeof import('../../src/lib/chat/llm-client.js').streamChat;
+
+function depsWithStream(stream: StreamFn): SinkRunnerDeps {
+  return {
+    loadConfigFn: () => loadConfig(),
+    resolveLlmStatusFn: okLlmStatus,
+    streamChatFn: stream,
+  };
+}
+
+/** 按脚本回放 content / tool_calls；记录每次请求的工具数与消息快照（收口测试用） */
+function scriptedStream(
+  script: Array<
+    | { type: 'content'; text: string }
+    | { type: 'tool_calls'; calls: Array<{ id: string; name: string; arguments: string }> }
+  >,
+  seen?: { count: number; tools: number[]; messages: ChatTurn[][] },
+): StreamFn {
+  let i = 0;
+  return async function* (messages: ChatTurn[], opts?: StreamChatOptions): AsyncGenerator<LlmStreamPart> {
+    const step = script[Math.min(i, script.length - 1)]!;
+    i += 1;
+    if (seen) {
+      seen.count = i;
+      seen.tools.push(opts?.tools?.length ?? 0);
+      seen.messages.push(messages.map((m) => ({ ...m })));
+    }
+    if (step.type === 'tool_calls') {
+      yield { type: 'tool_calls', calls: step.calls };
+    } else {
+      yield { type: 'content', text: step.text };
+    }
+    yield { type: 'usage', promptTokens: 11, completionTokens: 3 };
   };
 }
 
@@ -205,14 +241,116 @@ describe('SinkService · 输出协议硬规则', () => {
     assert.equal(doc.errorCode, 'SINK_DECISION_MISMATCH');
   });
 
-  it('非法 JSON：重试一次仍失败 → SINK_OUTPUT_INVALID（共调 2 次）', async () => {
+  it('非法 JSON：纠错两次仍失败 → SINK_OUTPUT_INVALID（共调 3 次）', async () => {
     const ev = await createEvent(scope, { title: '输出不合法', typeId: 'et_1' });
     const seen = { count: 0 };
-    await startSinkRun(scope, ev.id, { deps: depsWith(['这不是 JSON', '还不是 JSON'], seen) });
+    await startSinkRun(scope, ev.id, { deps: depsWith(['这不是 JSON', '还不是 JSON', '仍不是 JSON'], seen) });
     const doc = await waitSettled(ev.id);
     assert.equal(doc.status, 'failed');
     assert.equal(doc.errorCode, 'SINK_OUTPUT_INVALID');
-    assert.equal(seen.count, 2, '必须重试一次');
+    assert.equal(seen.count, 3, '初始 + 2 次格式纠错');
+    assert.match(doc.errorMessage ?? '', /已纠错 2 次/);
+    const last = doc.steps?.filter((s) => s.name === 'format-retry-result').pop();
+    assert.ok(last?.detail?.excerpt, '最后一次失败输出应进 detail.excerpt');
+  });
+
+  it('非法 JSON → 第 1 次纠错成功 → ready（共调 2 次）', async () => {
+    const ev = await createEvent(scope, { title: '第一次纠错成功', typeId: 'et_1' });
+    const seen = { count: 0 };
+    await startSinkRun(scope, ev.id, { deps: depsWith(['这不是 JSON', SINK_OK], seen) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(seen.count, 2, '初始 + 1 次格式纠错');
+    const retry = doc.steps?.find((s) => s.name === 'format-retry-result');
+    assert.match(retry?.title ?? '', /第 1 次纠错成功/);
+  });
+
+  it('非法 JSON → 第 2 次纠错成功 → ready（共调 3 次）', async () => {
+    const ev = await createEvent(scope, { title: '第二次纠错成功', typeId: 'et_1' });
+    const seen = { count: 0 };
+    await startSinkRun(scope, ev.id, { deps: depsWith(['这不是 JSON', '还不是 JSON', SINK_OK], seen) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(seen.count, 3, '初始 + 2 次格式纠错');
+    const retry = doc.steps?.filter((s) => s.name === 'format-retry-result').pop();
+    assert.match(retry?.title ?? '', /第 2 次纠错成功/);
+  });
+
+  it('格式纠错请求不带工具', async () => {
+    const ev = await createEvent(scope, { title: '纠错不带工具', typeId: 'et_1' });
+    const seen = { count: 0, tools: [] as number[], messages: [] as ChatTurn[][] };
+    const stream = scriptedStream([
+      { type: 'content', text: '不是 JSON' },
+      { type: 'content', text: SINK_OK },
+    ], seen);
+    await startSinkRun(scope, ev.id, { deps: depsWithStream(stream) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.ok((seen.tools[0] ?? 0) > 0, '首轮仍带工具清单');
+    assert.equal(seen.tools[1], 0, '纠错请求必须 tools=[]');
+  });
+
+  it('sink 但 wiki.written=false → 第 1 次语义修正成功 → ready', async () => {
+    const ev = await createEvent(scope, { title: '语义修正成功', typeId: 'et_1' });
+    const seen = { count: 0 };
+    const bad = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      wiki: { group: '事件沉淀/故障', name: '登录超时', written: false },
+      changes: [], pendingDeletions: [],
+    });
+    await startSinkRun(scope, ev.id, { deps: depsWith([bad, SINK_OK], seen) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(seen.count, 2, '语义错误只修正一次');
+    const retry = doc.steps?.find((s) => s.name === 'format-retry');
+    assert.match(retry?.title ?? '', /违反协议硬规则/);
+  });
+
+  it('工具轮次 22 提示收口、23 轮后无工具输出', async () => {
+    const ev = await createEvent(scope, { title: '收口预留', typeId: 'et_1' });
+    const seen = { count: 0, tools: [] as number[], messages: [] as ChatTurn[][] };
+    const script = Array.from({ length: 23 }, (_, i) => ({
+      type: 'tool_calls' as const,
+      calls: [{ id: `c${i}`, name: 'unknown_tool', arguments: '{}' }],
+    })).concat([{ type: 'content' as const, text: SINK_OK }]);
+    await startSinkRun(scope, ev.id, { deps: depsWithStream(scriptedStream(script, seen)) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(seen.count, 24, '23 轮工具 + 1 轮收口输出');
+    assert.equal(seen.tools[23], 0, '收口轮必须不带工具');
+    assert.ok(seen.tools.slice(0, 23).every((n) => n > 0), '前 23 轮仍带工具');
+    const hinted = seen.messages[23]?.some((m) => m.role === 'user' && m.content.includes('工具轮次即将到上限'));
+    assert.equal(hinted, true, '收口轮请求前应注入提示');
+  });
+
+  it('格式纠错期间取消 → cancelled（不落 failed）', async () => {
+    const ev = await createEvent(scope, { title: '纠错中取消', typeId: 'et_1' });
+    let calls = 0;
+    const stream: StreamFn = async function* (_messages, opts) {
+      calls += 1;
+      if (calls === 1) {
+        yield { type: 'content', text: '不是 JSON' };
+        yield { type: 'usage', promptTokens: 1, completionTokens: 1 };
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        if (opts?.signal?.aborted) { resolve(); return; }
+        opts?.signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      throw new Error('aborted');
+    };
+    await startSinkRun(scope, ev.id, { deps: depsWithStream(stream) });
+    const deadline = Date.now() + 2000;
+    let sawRetry = false;
+    while (Date.now() < deadline) {
+      const d = getSinkDoc(scope, ev.id);
+      if (d?.steps?.some((s) => s.name === 'format-retry')) { sawRetry = true; break; }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(sawRetry, true, '应进入格式纠错');
+    assert.equal(await cancelSinkRun(scope, ev.id), true);
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'cancelled');
   });
 
   it('声称写成功但库里没有该文档 → SINK_WIKI_MISSING（不能只信 written 标记）', async () => {

@@ -46,10 +46,24 @@ import { getType } from './type-service.js';
 import { loadGroupCache } from '../group-cache.js';
 import { findEventIn, readAllEvents } from './store.js';
 import { patchSinkDoc, type SinkChange, type SinkDoc, type SinkMetrics } from './sink-store.js';
+import { buildFormatRetryInstruction } from './format-retry.js';
 import type { AnalysisStepCall, AnalysisStepRecord } from './types.js';
 
-/** 工具循环轮次上限：到顶后移除 tools 强制作答（防止沉淀烧穿预算） */
+/** 工具轮次预算（含最后 1 轮预留输出）；实际工具轮次 = SINK_FORCE_OUTPUT_ROUND */
 const SINK_MAX_TOOL_ROUNDS = 24;
+/**
+ * 预留 1 轮给最终输出：第 22 轮工具后提示收口、第 23 轮工具后无工具作答。
+ * 2026-12-09：真机失败记录（evt_mxe68t0t_b5huby）跑到 24 轮上限后才仓促收口，
+ * 输出 JSON 两次不合法；把「准备收口」和「纯输出」各提前一轮。
+ */
+const SINK_FORCE_OUTPUT_ROUND = SINK_MAX_TOOL_ROUNDS - 1;
+const SINK_WRAP_UP_HINT_ROUND = SINK_FORCE_OUTPUT_ROUND - 1;
+/** 格式错误最多纠错次数（JSON 解析 / decision 非法等） */
+const SINK_FORMAT_RETRY_MAX = 2;
+/** 协议硬规则冲突最多修正次数（wiki 未写成功 / skip 却有 create） */
+const SINK_SEMANTIC_RETRY_MAX = 1;
+const SINK_WRAP_UP_HINT = '工具轮次即将到上限。请优先完成必要的 wiki 写入，随后直接输出最终 JSON；不要再做新的探索。';
+const SINK_FORCE_OUTPUT_MESSAGE = '已到收口轮次，请立即基于现有证据输出最终 JSON；不要再调用任何工具，禁止输出工具调用、函数调用或任何自定义标记。';
 /** 单轮请求超时（与 analysis 同口径：只限单轮，不限整次） */
 const SINK_REQUEST_TIMEOUT_MS = 300_000;
 /** 工具响应序列化上限（与对话/分析一致） */
@@ -158,23 +172,49 @@ export function extractSinkJson(text: string): unknown {
   const trimmed = text.trim();
   const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidates = [fence?.[1], trimmed].filter((v): v is string => Boolean(v));
+  let parseError = '';
   for (const raw of candidates) {
     try {
       return JSON.parse(raw);
-    } catch { /* 继续尝试下一个 */ }
+    } catch (err) {
+      parseError = (err as Error).message;
+    }
   }
   const start = trimmed.indexOf('{');
   const end = trimmed.lastIndexOf('}');
   if (start >= 0 && end > start) {
     try {
       return JSON.parse(trimmed.slice(start, end + 1));
-    } catch { /* 落到下面抛错 */ }
+    } catch (err) {
+      parseError = (err as Error).message;
+    }
   }
-  throw new GovernanceError('SINK_OUTPUT_INVALID', '模型输出不是合法 JSON', { excerpt: trimmed.slice(0, 400) });
+  throw new GovernanceError(
+    'SINK_OUTPUT_INVALID',
+    `模型输出不是合法 JSON${parseError ? `（${parseError}）` : ''}`,
+    { excerpt: trimmed.slice(0, 400) },
+  );
 }
 
 function asString(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
+}
+
+/** 格式错误（JSON 解析 / decision 非法）才走“格式问题”文案；语义冲突单独修正 */
+function isFormatOutputError(err: unknown): boolean {
+  return err instanceof GovernanceError && err.code === 'SINK_OUTPUT_INVALID';
+}
+
+/** 语义纠错：JSON 可解析，但违反协议硬规则（wiki 未写成功 / skip 却有 create） */
+function buildSinkSemanticRetryInstruction(attempt: number, reason: string): string {
+  return [
+    `你上一条输出可以解析为 JSON，但违反了输出协议的硬规则（第 ${attempt} 次要求修正）。`,
+    `具体原因：${reason}`,
+    '请**只输出一个 JSON 对象**：不要任何解释文字、不要前后缀、不要 ``` 代码围栏。',
+    '不要重新查证或调用工具；按你已有的结论修正：',
+    '- 如果决定沉淀（decision=sink），必须真的写成功 wiki：wiki.written=true 且 group / name 非空；',
+    '- 如果决定跳过（decision=skip），changes 不得包含 create / update。',
+  ].join('\n');
 }
 
 /**
@@ -478,6 +518,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
   };
   await persistSteps();
 
+  let wrapUpHintSent = false;
   try {
     while (true) {
       if (input.controller.signal.aborted) {
@@ -486,12 +527,9 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
           metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
         };
       }
-      if (rounds >= SINK_MAX_TOOL_ROUNDS) {
-        // 到顶：移除工具，要求立刻给结论（与工具循环的收口同义）
-        messages.push({
-          role: 'user',
-          content: '已达到工具调用轮次上限，请立即输出最终 JSON，不要再调用任何工具。',
-        });
+      if (rounds >= SINK_FORCE_OUTPUT_ROUND) {
+        // 预留 1 轮：到 23 轮移除工具，要求立刻给结论（不再等到 24 轮）
+        messages.push({ role: 'user', content: SINK_FORCE_OUTPUT_MESSAGE });
         const last = await streamTurn({
           messages, tools: [], llm: llmOpts, signal: input.controller.signal,
           timeouts: { requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
@@ -500,6 +538,10 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
         tokens += last.promptTokens + last.completionTokens;
         finalText = last.content;
         break;
+      }
+      if (rounds >= SINK_WRAP_UP_HINT_ROUND && !wrapUpHintSent) {
+        messages.push({ role: 'user', content: SINK_WRAP_UP_HINT });
+        wrapUpHintSent = true;
       }
 
       const turn = await streamTurn({
@@ -628,30 +670,109 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       }
     }
 
-    // ── 解析 + 一次格式重试 ──
-    let output: SinkOutput;
-    try {
-      output = validateSinkOutput(extractSinkJson(finalText));
-    } catch (firstErr) {
-      messages.push({ role: 'assistant', content: finalText || '(空)' });
-      messages.push({
-        role: 'user',
-        content: `上面的输出无法通过校验：${(firstErr as Error).message}\n请只输出符合协议的 JSON，不要任何解释。`,
+    // ── 解析 + 纠错（格式 2 次 / 语义 1 次）──
+    let output: SinkOutput | null = null;
+    let lastErr: Error | null = null;
+    let failedText = finalText;
+    let formatAttempts = 0;
+    let semanticAttempts = 0;
+
+    const parseOutput = (text: string): { ok: true; output: SinkOutput } | { ok: false; error: Error } => {
+      try {
+        return { ok: true, output: validateSinkOutput(extractSinkJson(text)) };
+      } catch (err) {
+        return { ok: false, error: err as Error };
+      }
+    };
+
+    let parsed = parseOutput(failedText);
+    if (parsed.ok) output = parsed.output;
+    while (!parsed.ok) {
+      lastErr = parsed.error;
+      const formatError = isFormatOutputError(lastErr);
+      const used = formatError ? formatAttempts : semanticAttempts;
+      const max = formatError ? SINK_FORMAT_RETRY_MAX : SINK_SEMANTIC_RETRY_MAX;
+      if (used >= max) break;
+      if (formatError) formatAttempts += 1;
+      else semanticAttempts += 1;
+      const attempt = formatError ? formatAttempts : semanticAttempts;
+      const action = formatError ? '纠错' : '修正';
+      const instruction = formatError
+        ? buildFormatRetryInstruction({
+            attempt,
+            error: lastErr.message,
+            excerpt: failedText.slice(0, 600),
+            protocolHint: '「输出协议」',
+            keepDecision: true,
+            minimalExample: {
+              hint: '如果本次确实不需要沉淀，输出这个最小合法结构（不要为了通过校验把 sink 改成 skip）：',
+              json: '{"decision":"skip","confidence":0,"reason":"<一句话>","summary":"<一句话>","wiki":null,"changes":[],"pendingDeletions":[]}',
+            },
+          })
+        : buildSinkSemanticRetryInstruction(attempt, lastErr.message);
+      messages.push({ role: 'assistant', content: failedText || '(空)' });
+      messages.push({ role: 'user', content: instruction });
+      steps.push({
+        name: 'format-retry',
+        title: formatError
+          ? `输出格式不合规，第 ${attempt} 次纠错`
+          : `输出违反协议硬规则，第 ${attempt} 次修正`,
+        ms: 0,
+        metrics: { attempt, reason: lastErr.message.slice(0, 200) },
+        detail: { excerpt: failedText.slice(0, 2000), excerptChars: failedText.length },
       });
+      await persistSteps();
+      if (input.controller.signal.aborted) {
+        return {
+          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+          metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+        };
+      }
+      const retryStarted = nowFn();
       const retry = await streamTurn({
         messages, tools: [], llm: llmOpts, signal: input.controller.signal,
         timeouts: { requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
         streamFn,
       });
       tokens += retry.promptTokens + retry.completionTokens;
+      const retryText = retry.content;
+      const retryParsed = parseOutput(retryText);
+      if (retryParsed.ok) {
+        output = retryParsed.output;
+        steps.push({
+          name: 'format-retry-result',
+          title: `第 ${attempt} 次${action}成功`,
+          ms: Math.max(0, nowFn() - retryStarted),
+          metrics: { attempt, chars: retryText.length },
+        });
+        await persistSteps();
+        break;
+      }
       steps.push({
-        name: 'format-retry',
-        title: '输出格式不合规，已按协议重试一次',
-        ms: 0,
-        metrics: { round: rounds },
+        name: 'format-retry-result',
+        title: `第 ${attempt} 次${action}后仍不合法`,
+        ms: Math.max(0, nowFn() - retryStarted),
+        metrics: { attempt, chars: retryText.length },
+        detail: {
+          excerpt: retryText.slice(0, 2000),
+          excerptChars: retryText.length,
+          reason: retryParsed.error.message.slice(0, 200),
+        },
       });
       await persistSteps();
-      output = validateSinkOutput(extractSinkJson(retry.content));
+      failedText = retryText;
+      parsed = retryParsed;
+    }
+    if (!output) {
+      const err = lastErr ?? new GovernanceError('SINK_OUTPUT_INVALID', '模型输出不是合法 JSON');
+      const code = err instanceof GovernanceError ? err.code : 'SINK_OUTPUT_INVALID';
+      const attempts = formatAttempts + semanticAttempts;
+      return {
+        status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+        metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+        errorCode: code,
+        errorMessage: `${err.message}${attempts > 0 ? `（已纠错 ${attempts} 次）` : ''}`,
+      };
     }
 
     /*
@@ -659,30 +780,31 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
      * 只信 `written` 会让卡片显示「已写入永久 wiki」而库/文件里什么都没有 ——
      * 「可检索」这一核心目标静默落空。这里回查目标库缓存，缺文档即 SINK_WIKI_MISSING。
      */
-    if (output.decision === 'sink' && output.wiki) {
-      const cache = loadGroupCache(input.target.writeScope, output.wiki.group);
-      const exists = cache?.hot_relations.some((r) => r.text === output.wiki!.name) === true;
+    const out = output;
+    if (out.decision === 'sink' && out.wiki) {
+      const cache = loadGroupCache(input.target.writeScope, out.wiki.group);
+      const exists = cache?.hot_relations.some((r) => r.text === out.wiki!.name) === true;
       if (!exists) {
         return {
-          status: 'failed', decision: null, reason: output.reason || null, summary: output.summary || null,
+          status: 'failed', decision: null, reason: out.reason || null, summary: out.summary || null,
           wiki: null, changes: [], pendingDeletions: [],
           metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
           errorCode: 'SINK_WIKI_MISSING',
-          errorMessage: `模型声称写了 wiki，但目标库「${input.target.writeScope}」里找不到「${output.wiki.group}/${output.wiki.name}」`,
+          errorMessage: `模型声称写了 wiki，但目标库「${input.target.writeScope}」里找不到「${out.wiki.group}/${out.wiki.name}」`,
         };
       }
     }
 
     return {
-      status: output.decision === 'sink' ? 'ready' : 'skipped',
-      decision: output.decision,
-      reason: output.reason || null,
-      summary: output.summary || null,
-      wiki: output.wiki
-        ? { group: output.wiki.group, name: output.wiki.name, path: '', lifecycle: 'wiki' as const }
+      status: out.decision === 'sink' ? 'ready' : 'skipped',
+      decision: out.decision,
+      reason: out.reason || null,
+      summary: out.summary || null,
+      wiki: out.wiki
+        ? { group: out.wiki.group, name: out.wiki.name, path: '', lifecycle: 'wiki' as const }
         : null,
-      changes: output.changes,
-      pendingDeletions: output.pendingDeletions,
+      changes: out.changes,
+      pendingDeletions: out.pendingDeletions,
       metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
     };
   } catch (err) {

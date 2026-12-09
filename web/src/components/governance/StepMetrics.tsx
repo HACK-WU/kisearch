@@ -36,6 +36,11 @@ const LABELS: Record<string, string> = {
   added: '新加入',
   associated: '已关联',
   durationMs: '耗时(ms)',
+  // 沉淀格式纠错（2026-12-09）
+  attempt: '纠错次数',
+  reason: '失败原因',
+  chars: '输出字数',
+  excerptChars: '原文长度',
 };
 
 const VALUE_TEXT: Record<string, Record<string, string>> = {
