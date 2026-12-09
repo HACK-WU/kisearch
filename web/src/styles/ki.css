@@ -1442,16 +1442,12 @@ a:hover { text-decoration: underline; }
 }
 .ki-notfound__hint { margin: 0 0 12px; max-width: 420px; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm); }
 
-/* Toast */
-.ki-toast {
-  position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
-  background: var(--ki-color-text); color: var(--ki-color-surface);
-  padding: 10px 18px; border-radius: var(--ki-radius-sm);
-  font-size: var(--ki-font-size-md); font-weight: 500;
-  box-shadow: var(--ki-shadow-2); opacity: 0; pointer-events: none;
-  transition: opacity 0.2s ease, transform 0.2s ease; z-index: 999;
-}
-.ki-toast--show { opacity: 1; transform: translateX(-50%) translateY(0); }
+/* Toast —— ★ 旧实现已退役（2026-12-09）。
+   原 `.ki-toast` 是顶栏「切换 scope 被拦」的私有实现（深底白字、top:20px、z-index:999、
+   靠 `.ki-toast--show` 从 opacity:0 切到 1）。
+   统一提示出口的 `.ki-toast` 定义在文件尾部（复用 `.ki-notice` 语气色阶）——
+   ★ 两套类名相同，**旧规则必须删除**：它的 `opacity: 0` 会让新提示永久不可见
+   （新组件不加 `--show` 类）。 */
 
 /* Dialog */
 .ki-overlay {
@@ -2632,44 +2628,14 @@ a:hover { text-decoration: underline; }
   /* 行内说明折到第二行：`flex-basis: 100%` 独占整行，缩进用 padding 而非 margin
      （全局 border-box ⇒ padding 计入宽度，加 margin 会让「100% + 54px」横向溢出）。 */
   .ki-editor__vector-note { flex: 1 0 100%; padding-left: 54px; } }
-/* 提示条（复制失败 / 选区不合规 / 保存结果）：独立于加载错误，正文保留。
-   悬浮在正文之上：原 sticky 仍占文档流、会把正文整体下推（用户反馈「挤占下面的文档内容」），
-   改 absolute（相对 .ki-drawer__body 定位，滚动时不随之移出）。 */
-.ki-drawer__copy-failed {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 40;
-  max-width: min(620px, calc(100% - 48px));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  margin: 0;
-  padding: 8px 14px;
-  background: var(--ki-color-danger-bg, #fdecec);
-  color: var(--ki-color-danger, #d93025);
-  border: 1px solid rgba(217, 48, 37, 0.25);
-  border-radius: var(--ki-radius-sm);
-  font-size: 12px;
-}
-/**
- * 成功态提示（2026-12-07 用户反馈）。
- *
- * 这条悬浮条原本只有"失败"一种配色（红底红字），而 `savedNotice` 复用它来报**成功**
- *（文档已保存 / 跳转链接已保存 / 回写 wiki 成功）—— 用户看到绿字操作后弹出一条红条，
- * 第一反应是"刚才是报错了吗"。所以按语义补一个成功修饰类，而不是另起一套定位规则：
- * 位置、阴影、圆角、字号全部继承基类，只换配色。
- */
-.ki-drawer__copy-failed--ok {
-  /*
-   * 背景用 mix 而不是现成的 `--ki-color-primary-soft`（#e8f3ed）：那个值 G−R 只有 11，
-   * 白底上几乎读成中性灰 —— 用户实测「看不出来是成功」。25% 混出来 G−R ≈ 21，
-   * 明确是绿底又不刺眼（提示条只有 3.5s，色相要一眼可辨）。
-   * 文字用 success（比 primary 深一档，保证在绿底上对比度足够）。
-   */
-  background: color-mix(in srgb, var(--ki-color-success) 25%, var(--ki-color-surface));
-  color: var(--ki-color-success);
-  border-color: color-mix(in srgb, var(--ki-color-success) 40%, transparent);
-}
+/* ★ `.ki-drawer__copy-failed` / `--ok` 已退役（2026-12-09）：
+   抽屉内 5 条提示（保存回执 / 选区引导 / 锚点定位失败 / 复制失败 / 下载失败）
+   已迁至统一提示出口 `components/Toast.tsx` + 本文件尾部的 `.ki-toast-host`。
+   留档两条已由新出口继承的结论：
+     ① 提示必须脱离文档流 —— 原 sticky 仍占文档流会把正文整体下推
+        （用户反馈「挤占下面的文档内容」），改 absolute / fixed 后不再推挤。
+     ② 成功回执不得套红色 —— 2026-12-07 用户实测「绿字操作后弹出红条，第一反应是报错」。
+        新出口按 4 档语气色阶区分（success 绿 / danger 红），同一诉求已满足。 */
 /* 常驻状态说明（回收站「这是删除时快照」）：与上面的一次性提示不同 —— 不悬浮、不遮正文、
    不自动消失，因为它说明的是「你正在看什么」，整个阅读期间都得在。 */
 .ki-drawer__notice {
@@ -6616,37 +6582,13 @@ select.ki-chat-cfg__ta--select {
 }
 /* 损坏登记提示行：文案 + 移除按钮，窄屏换行不挤压 */
 .ki-ds-notice--action { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-/* 行级结果浮层（2026-10-30）：行内「同步 / 移除 / 编辑」的结果提示。
-   ★ 为什么是 fixed：原先这几条 `.ki-task-notice` 渲染在表格**之前**，出现时把
-     `.ki-card` 从 176 推到 237（+61px）—— 与操作组换行的 ±38px 叠在一起就是用户报的"抖动"。
-     浮层不参与文档流，出现/消失都不移动任何内容。
-   ★ 落点「顶部居中」（2026-10-30 二次调整）：第一版放 `bottom: 24px`，用户反馈"位置太往下了"
-     —— 表格只有 5~10 行时，提示离操作位置隔着整屏空白，看着像掉到页面底部。
-     实测 1440×900：顶栏 8~42、页头 42~104（中间是空的）、提示条 104~164、表格 177 起。
-     取 `top: 56px`：紧贴顶栏下方、落在页头中段的空白处，既不挡表格也不挡右上角「添加」按钮。
-     z-index 1100 —— 高于详情抽屉遮罩（1020）、低于表单弹窗（1200），开抽屉时仍可见。
-   ★ 长文案靠 max-width + overflow-wrap 换行，不用省略号：失败原因必须完整可读。 */
-.ki-ds-flash-stack {
-  position: fixed; left: 50%; top: 56px; transform: translateX(-50%);
-  z-index: 1100; display: flex; flex-direction: column; gap: 8px;
-  width: max-content; max-width: min(560px, calc(100vw - 32px));
-  pointer-events: none;
-}
-/* ★ 内容直接用站内的 `Notice` 组件（图标 + 语气底色 + 语气描边），
-   浮层只负责「定位 + 阴影」，不再自造配色。
-   历史：第一版浅灰底被嫌"不醒目"、第二版改成实心深色块又被要求"复用现成样式"，
-   最终收敛为 Notice —— 要调语气色请改 `--notice-*` 令牌，不要再给这里加自有配色。 */
-.ki-ds-flash {
-  border-radius: var(--ki-radius-md);
-  box-shadow: var(--ki-shadow-2);
-  pointer-events: auto;
-}
-/* 程序化焦点落点（移除成功后焦点交给它）：不画焦点环 */
-.ki-ds-flash--focus:focus, .ki-ds-flash--focus:focus-visible { outline: none; }
-@media (max-width: 640px) {
-  /* 窄屏通栏同样贴顶：底部会被输入框/浏览器工具条挤，且离操作位置更远 */
-  .ki-ds-flash-stack { left: 12px; right: 12px; top: 52px; transform: none; width: auto; max-width: none; }
-}
+/* ★ `.ki-ds-flash-stack` / `.ki-ds-flash` 已退役（2026-12-09）：
+   数据源详情行级结果提示迁至统一提示出口 `components/Toast.tsx` + 本文件尾部的 `.ki-toast-host`。
+   留档两条已由新出口继承的结论：
+     ① 提示必须 fixed、不参与文档流 —— 否则出现时会把 `.ki-card` 推下 61px，与操作组换行的
+        ±38px 叠加就是用户报的「抖动」（2026-10-30）。
+     ② 内容复用站内 `Notice` 组件（图标 + 语气底色 + 语气描边），浮层只管定位与阴影，
+        不自造配色 —— 要调语气色请改 `--notice-*` 令牌。 */
 /* 移除确认弹窗（2026-10-29 改版）：danger 顶条 + 三块分组卡片，规格见
    docs/ui-design/datasource-remove-dialog.md。原「5 行平铺键值 + 单个黄块」已废弃，
    不要再改回 .ki-ds-remove__grid/row/label/value/keep/note 那套结构。
@@ -9841,3 +9783,108 @@ select.ki-chat-cfg__ta--select {
 .ki-sink-card__summary { margin: 6px 0 0; color: var(--ki-color-text-muted); font-size: var(--ki-font-size-sm); }
 .ki-sink-card__sub { color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); }
 .ki-sink-card__metrics { margin: 8px 0 0; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); }
+
+/* ═══ 统一提示（Toast）═══
+   规格来源：2026-12-09 用户拍板 + demo/unified-toast/index.html（已实测）。
+   视觉基线：ui-tools/design-reference v1.2.0 的 notice 组件 ——
+   **卡片本体完全复用 `.ki-notice` + `--notice-*` 令牌，本节只加「悬浮外壳 + 队列 + 倒计时」**，
+   要调语气色请改 `--notice-*`，不要在这里另起配色。
+
+   浮层四要素（项目记忆：错误库/Web前端界面 · 缺一就换一种问题）：
+     ① 宿主 `pointer-events: none` —— 否则挡下方按钮
+     ② `z-index: 900` —— 低于弹窗 998 / 抽屉 999（60 会被吸顶头部盖住）
+     ③ 不推挤布局 —— position: fixed，不参与文档流
+     ④ 退场走动画 —— 不先卸载再挂载，避免整块闪一下 */
+.ki-toast-host {
+  position: fixed;
+  /* ★ 必须落在顶栏操作区**下方**（2026-12-09 真机走查修正）：
+     顶栏操作区（AI 对话 / AI 设置 / 后台任务徽标 / scope 选择器）实测占 top 9~41px，
+     而提示原为 top: 20px ⇒ 两者重叠 21px，提示会**盖住「AI 对话」按钮与任务徽标**。
+     取 56px：低于顶栏操作区底边（41）+ 间距，且仍紧贴视口顶部不占内容区。
+     ⚠️ 不要改回 20px —— 设计阶段误判「顶栏非 sticky 所以不必避让」，
+     真机证明页面在顶部时两者必然重叠。 */
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  /* ★ 层级 1100（2026-12-09 修正）：必须**高于抽屉与遮罩** ——
+     站内抽屉是 `.ki-drawer` 1000、遮罩 1020/1021、数据源详情抽屉 1060/1059，
+     而任务详情与数据源详情的操作反馈**都在抽屉内触发**（TasksPage 的 TaskActions
+     渲染在 DetailDrawer 里）。若用 900（低于全部抽屉），提示会被抽屉盖住看不见 ——
+     这正是旧 `.ki-ds-flash-stack` 用 1100 的原因（原注释：「高于详情抽屉遮罩 1020…
+     开抽屉时仍可见」），本次迁移不能丢这条结论。
+     ⚠️ 与 `.ki-overlay--front`（1100）**同级**：z-index 相同由 DOM 顺序决定，
+     而 `<ToastHost />` 在 AppShell 里渲染于 `<Outlet />` **之后** ⇒ 提示实际会盖在
+     `.ki-overlay--front` 弹窗之上（移除确认框 / 回写 wiki 确认框等）。
+     这是「提示可见优先」的取舍；仍低于 `.ki-editor-overlay` / `.ki-chat-cfg__mask`（1200）。 */
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ki-space-2);
+  width: max-content;
+  max-width: min(560px, calc(100vw - var(--ki-space-6)));
+  /* 浮层不吃点击：下面的按钮要能点 */
+  pointer-events: none;
+}
+.ki-toast {
+  /* 只有提示自身恢复点击：关闭按钮要能用 */
+  pointer-events: auto;
+  position: relative;
+  width: 100%;
+  /* 浮层需要阴影才能从内容上「浮起来」；静态 Notice 无阴影（参考库明确 Don't） */
+  box-shadow: var(--ki-shadow-2);
+  animation: ki-toast-enter 180ms cubic-bezier(.25, .6, .35, 1);
+}
+.ki-toast--leaving {
+  animation: ki-toast-exit 140ms ease forwards;
+  pointer-events: none;
+}
+@keyframes ki-toast-enter {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ki-toast-exit {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-6px); }
+}
+
+/* ★ 倒计时条（`.ki-toast__progress` / `--bar` / `@keyframes ki-toast-countdown`）
+   已退役（2026-12-09 用户要求）：动态条全部不显示 —— 提示是否会自动消失不必在视觉上预告，
+   自动消失的按档位时长收掉、常驻的留到用户点 ✕，两者只靠「有没有 ✕ 可点」区分。
+   留档：原轨道色曾引用未定义的 `--notice-wash`（项目 ki.css 的 `.ki-notice--*` 只定义
+   bg/ink/border），已改为 `color-mix` —— 若将来恢复动态条，注意别用回那个未定义令牌。 */
+
+/* ★ 关闭图标必须显式 `fill: none` + `stroke: currentColor`：
+   `icons.tsx` 的 `x` 是**描边路径**（`M5 5 19 19M19 5 5 19`，纯线段、无闭合区域），
+   SVG 默认 `fill: #000` + `stroke: none` ⇒ 线段被当成零面积填充，**图标完全不可见**
+   （2026-12-09 真机走查抓到：常驻提示「需手动关闭」却没有 ✕）。
+   `.ki-icon` 基类已有这两条，此处为 toast 内的图标单独补齐。 */
+.ki-toast__close-icon {
+  width: 12px; height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* ★ `.ki-toast__pin` / `.ki-toast__pin-icon` 已退役（2026-12-09 用户要求）：
+   「常驻 · 需手动关闭」文案标记是多余噪音 —— 常驻提示靠「没有倒计时条 + 有 ✕ 按钮」
+   即可辨识。`icons.tsx` 的 `pin` 图标一并移除。 */
+
+/* 窄屏：通栏贴顶（底部会被输入框 / 浏览器工具条挤，且离操作位置更远） */
+@media (max-width: 640px) {
+  .ki-toast-host {
+    left: var(--ki-space-3);
+    right: var(--ki-space-3);
+    transform: none;
+    width: auto;
+    max-width: none;
+    /* ★ 窄屏同样要让开顶栏（顶栏在窄屏会换行，占位更高），沿用 56px 基线 */
+    top: 56px;
+  }
+}
+
+/* 无障碍：减少动效 */
+@media (prefers-reduced-motion: reduce) {
+  .ki-toast, .ki-toast--leaving { animation: none; }
+}

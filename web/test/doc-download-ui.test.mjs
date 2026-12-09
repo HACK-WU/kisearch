@@ -75,8 +75,14 @@ test('窄屏收起集合包含下载，阈值已随之上调', () => {
 });
 
 test('失败要有可见反馈，不能静默', () => {
-  assert.ok(drawer.includes('setDownloadFailed(true)'), '下载失败必须置失败态');
-  assert.ok(drawer.includes('下载失败'), '失败提示文案必须存在（复用既有提示条）');
+  // 2026-12-09：下载失败提示从 `setDownloadFailed(true)` 私有 state 迁到统一提示出口。
+  // 断言锚点跟随迁移，**意图不变** —— 失败必须有可见反馈，且必须常驻（失败原因给了替代方案）。
+  assert.ok(
+    /toast\.push\(\{[\s\S]{0,200}?tone: 'danger'[\s\S]{0,200}?下载失败/.test(drawer),
+    '下载失败必须弹 danger 档提示',
+  );
+  const block = drawer.slice(Math.max(0, drawer.indexOf('下载失败') - 400), drawer.indexOf('下载失败') + 100);
+  assert.ok(block.includes('autoDismiss: false'), '下载失败提示必须常驻（用户需读到替代方案）');
 });
 
 test('浏览页没有额外改动（下载是查看器自身能力，各调用方自动获得）', () => {

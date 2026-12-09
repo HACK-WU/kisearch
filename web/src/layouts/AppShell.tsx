@@ -46,6 +46,7 @@ import {
 import { CodeLangSelect } from '@/components/CodeLangSelect';
 import { AtlasHeaderActions } from '@/components/AtlasHeaderActions';
 import { Icon } from '@/components/icons';
+import { ToastHost, toast } from '@/components/Toast';
 import { ChatPanel } from '@/chat/ChatPanel';
 import { createChatStore, hasAnyStreaming } from '@/chat/chatStore';
 import { ChatStoreContext } from '@/chat/chatStoreContext';
@@ -608,14 +609,17 @@ export function AppShell(): JSX.Element {
     setScopeSwitchLock(chatStreaming ? SCOPE_SWITCH_LOCKED_REASON : null);
     return () => setScopeSwitchLock(null);
   }, [chatStreaming]);
-  /** 切换被守卫拦截时的一次性提示（深链入口多发生在别的页面，选择器内的 title 看不到） */
-  const [scopeLockNotice, setScopeLockNotice] = useState<string | null>(null);
-  useEffect(() => subscribeScopeSwitchBlocked(setScopeLockNotice), []);
-  useEffect(() => {
-    if (!scopeLockNotice) return;
-    const timer = window.setTimeout(() => setScopeLockNotice(null), 2600);
-    return () => window.clearTimeout(timer);
-  }, [scopeLockNotice]);
+  /**
+   * 切换被守卫拦截时的一次性提示（深链入口多发生在别的页面，选择器内的 title 看不到）。
+   *
+   * ★ 改走统一提示出口（2026-12-09）：原先是本文件自带的 `.ki-toast` 私有实现，
+   *   与新 `components/Toast.tsx` 位置相同、类名相同 —— 两套并存必然样式冲突且行为分叉。
+   *   拦截属「临时性反馈」（用户重试即可），故 `autoDismiss: true`。
+   */
+  useEffect(() => subscribeScopeSwitchBlocked((reason) => {
+    toast.push({ tone: 'warn', text: reason, autoDismiss: true });
+  }), []);
+
   /**
    * 设置面板开合（顶栏开关 / 全屏阅读器内的开关 / 面板关闭按钮 / 路由派生，全走这里）。
    *
@@ -1266,10 +1270,8 @@ export function AppShell(): JSX.Element {
     )}
     </>
     </DocumentEditorProvider>
-    {/* scope 切换拦截提示（REQ-20261130-001）：全局固定 toast，跨路由不卸载 */}
-    {scopeLockNotice ? (
-      <div className="ki-toast ki-toast--show" role="status" aria-live="polite">{scopeLockNotice}</div>
-    ) : null}
+    {/* 统一提示宿主（2026-12-09）：全局唯一、跨路由不卸载 —— 提示不会因切页而丢失 */}
+    <ToastHost />
     </ChatStoreContext.Provider>
   );
 }

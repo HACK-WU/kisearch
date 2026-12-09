@@ -15,6 +15,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import '@/styles/governance.css';
+
+/**
+ * 事件详情页所有提示的停留时长（2026-12-09 用户拍板：一律 2s 自动关闭，不常驻）。
+ *
+ * ★ 用 `durationMs` 覆盖档位默认时长，不改全站 `TONE_DURATION_MS`
+ *   （错误档默认 8s 是全站口径，本页按用户要求统一为 2s）。
+ */
+const EVENTS_TOAST_MS = 2000;
 import { useScopeValue } from '@/lib/scopeContext';
 import { docLatestTime } from '@/lib/browseFilters';
 import {
@@ -28,6 +36,7 @@ import { getFindSummary, saveFindSummary } from '@/api/governanceApi';
 import { DocPickerModal, type DocPickerRef } from '@/components/governance/DocPickerModal';
 import { EventRefUploadModal } from '@/components/governance/EventRefUploadModal';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
+import { toast } from '@/components/Toast';
 import { EventSummaryCard } from '@/components/governance/event-detail/EventSummaryCard';
 import { EventAnalysisCard } from '@/components/governance/event-detail/EventAnalysisCard';
 import { EventSinkCard } from '@/components/governance/event-detail/SinkCard';
@@ -229,7 +238,26 @@ export function EventsPage(): JSX.Element {
    */
   const eventScope = detail?.event?.scope ?? detail?.scope ?? scope;
   const [refs, setRefs] = useState<RefItem[]>([]);
-  const [message, setMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  /**
+   * 操作提示（2026-12-09 迁至统一提示出口 `components/Toast`）。
+   *
+   * ★ 保留 `setMessage` 这个调用面（13 处调用点不必逐个改），只把它换成薄适配：
+   *   - `tone: 'ok'`  → success
+   *   - `tone: 'err'` → danger
+   *
+   * ★ 用户 2026-12-09 拍板：**事件详情页所有提示一律 2s 自动关闭**（不常驻）——
+   *   错误原因同样 2s 收掉。原先「错误常驻」是按全站 fail-loud 约定做的，
+   *   本页按用户要求统一为短时长（用 `durationMs` 覆盖档位默认，不改全站档位）。
+   */
+  const setMessage = useCallback((msg: { tone: 'ok' | 'err'; text: string } | null): void => {
+    if (!msg) return;
+    toast.push({
+      tone: msg.tone === 'err' ? 'danger' : 'success',
+      text: msg.text,
+      autoDismiss: true,
+      durationMs: EVENTS_TOAST_MS,
+    });
+  }, []);
   const [busy, setBusy] = useState(false);
   const [selectedTypeId, setSelectedTypeId] = useState<string | null>(null);
   /** 页头计数（与侧栏同源 `/governance/counts`）：列表被 status 过滤后自带数量会失真 */
@@ -749,12 +777,10 @@ export function EventsPage(): JSX.Element {
   /**
    * 操作提示自动收（2026-11-18）：成功 2.6s 自隐 —— 它已是 fixed 浮层、不占布局，
    * 但长期悬在右上角会挡视线。**失败不自动消失**：错误原因被自动收掉等于用户没看到。
+   *
+   * ★ 2026-12-09：已迁至统一提示出口，自动消失由 `toastQueue.ts` 的档位时长统一负责，
+   *   本 effect 随之退役（原先的成功 2.6s / 错误不消失口径已由新出口接管）。
    */
-  useEffect(() => {
-    if (!message || message.tone === 'err') return undefined;
-    const t = window.setTimeout(() => setMessage(null), 2600);
-    return () => window.clearTimeout(t);
-  }, [message]);
 
   /** 当前右栏展示的是哪个事件（用于判断「这次 load 是不是换事件」；不放 state，避免多一次渲染） */
   const shownDetailId = useRef<string | null>(null);
@@ -1170,14 +1196,23 @@ export function EventsPage(): JSX.Element {
   const run = async (fn: () => Promise<string>): Promise<void> => {
     setBusy(true);
     /*
-     * 不先 `setMessage(null)`：提示已是浮层不占布局，但"清空→再填"会让浮层整体卸载重挂
-     * （淡入动画重播 + 一闪），看起来像闪了一下。直接覆盖即可（2026-11-18）。
+     * ★ 2026-12-09 语义变化：提示迁到统一出口后，每次操作**新增一条**（不再覆盖旧的）。
+     *   队列最多 3 条、错误不被成功顶掉 —— 所以这里不再需要「不先 setMessage(null)」的顾虑。
+     *
+     * ★ 刷新阶段失败**不再弹错误**（challenger 质疑 #4）：
+     *   `fn()` 已成功时提示已经给出（如「已删除类型 X」），紧随的 `loadList` / `loadDetail`
+     *   若失败再弹一条 danger，同屏会出现「成功 + 失败」两条矛盾提示，用户会以为操作失败。
+     *   刷新失败只影响列表/详情是否最新，列表下次轮询或手动刷新会自愈。
      */
     try {
       setMessage({ tone: 'ok', text: await fn() });
-      await loadList();
-      // 读 ref 而不是闭包里的 activeId：删除事件后它已被清空，不能再拿旧 id 去查
-      if (activeIdRef.current) await loadDetail(activeIdRef.current);
+      try {
+        await loadList();
+        // 读 ref 而不是闭包里的 activeId：删除事件后它已被清空，不能再拿旧 id 去查
+        if (activeIdRef.current) await loadDetail(activeIdRef.current);
+      } catch {
+        /* 刷新失败不覆盖已给出的成功提示（见上方注释） */
+      }
     } catch (err) {
       const code = err instanceof GovernanceApiError && err.code ? `[${err.code}] ` : '';
       setMessage({ tone: 'err', text: `${code}${(err as Error).message}` });
@@ -1583,20 +1618,11 @@ export function EventsPage(): JSX.Element {
       </header>
 
       {/*
-       * 提示改成**脱离布局的浮层**（2026-11-18 报障「点删除页面抖一下」）：
-       * 原来这行是普通块级元素，`run()` 里 `setMessage(null)` → 完成后再 `setMessage(ok)`
-       * 会让它消失一次、出现一次 ⇒ 下面整块内容上下各被推一回，整页看起来抖一下。
-       * 现在 fixed 定位、不参与布局，文字替换不再影响任何元素位置。
+       * ★ 操作提示已迁至统一提示出口（2026-12-09）：本块与 `.gov-page-toast` 一起退役。
+       *   原注释留档 —— 提示改成脱离布局的浮层是为了修「点删除页面抖一下」：
+       *   块级元素在 `run()` 里先 `setMessage(null)` 再 `setMessage(ok)` 会让下面整块内容
+       *   上下各被推一回。新出口同样 fixed、不参与布局，且不再有「清空→再填」的卸载重挂。
        */}
-      {message ? (
-        <p
-          className={`gov-page-toast${message.tone === 'err' ? ' gov-page-toast--err' : ''}`}
-          role="status"
-          aria-live="polite"
-        >
-          {message.text}
-        </p>
-      ) : null}
       {showReadOnlyHint ? (
         <p className="gov-hint">
           当前账号为只读：可以查看事件、阶段与可见性；新建 / 流转 / 删除 / 编辑类型需要写权限。
@@ -2006,10 +2032,11 @@ export function EventsPage(): JSX.Element {
                   onSink={() => {
                     /*
                      * 2026-12-09：顶栏即**唯一启动入口**（原先只滚动定位到卡片）。
-                     * 立刻给一次反馈：卡片要等信号生效才挂载，期间用户会以为"点了没反应"。
-                     * 已有 ready 产物时后端 409 → 卡片就地弹覆盖确认（见 EventSinkCard.start）。
+                     *
+                     * ★ 不再弹「正在启动沉淀…」（2026-12-09 用户要求）：卡片挂载后会立刻给出
+                     *   **真实结果**反馈（`onNotify` → 「已有沉淀在进行中」/「已开始沉淀」/
+                     *   失败原因），先弹一条"正在启动"只会与它叠成两条、且内容是猜的。
                      */
-                    setMessage({ tone: 'ok', text: '正在启动沉淀…' });
                     setSinkStartSignal((n) => n + 1);
                   }}
                   onAnalyze={() => {
@@ -2019,7 +2046,8 @@ export function EventsPage(): JSX.Element {
                       return;
                     }
                     // 立刻给一次反馈：卡片要等下一帧才挂载，期间用户会以为"点了没反应"
-                    setMessage({ tone: 'ok', text: '正在启动分析…' });
+                    // ★ 2s 自动关闭（用户 2026-12-09 拍板本页提示不常驻）
+                    toast.push({ tone: 'info', text: '正在启动分析…', autoDismiss: true, durationMs: EVENTS_TOAST_MS });
                     setStartSignal((n) => n + 1);
                   }}
                   onTogglePin={() => void run(async () => {

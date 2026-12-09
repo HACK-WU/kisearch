@@ -2957,32 +2957,13 @@
   color: var(--ki-color-text-secondary); white-space: pre-wrap;
 }
 
-/* 页内操作提示（成功 / 失败）：fixed 浮层，**不参与布局**。
-   以前它是页面上方的一行文字，删除/保存后"消失→出现"会把下方整块内容上下推一次，
-   用户看到的就是「点删除页面抖一下」（2026-11-18 报障）。 */
-.gov-page-toast {
-  position: fixed;
-  top: 76px; right: 24px;
-  /* 压在内容之上、弹窗/抽屉（998/999）之下；60 会被部分吸顶头部盖住 */
-  z-index: 900;
-  /* 不挡点击：浮层悬在右上，若吃掉 pointer 事件，下面的按钮会点不到 */
-  pointer-events: none;
-  max-width: min(380px, calc(100vw - 32px));
-  margin: 0; padding: 7px 11px;
-  border-radius: var(--ki-radius-sm);
-  border: 1px solid var(--ki-color-border);
-  background: var(--ki-color-surface);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--ki-color-text) 12%, transparent);
-  font-size: var(--ki-font-size-sm); line-height: 1.55;
-  color: var(--ki-color-text);
-  animation: gov-toast-in .16s ease;
-}
-.gov-page-toast--err {
-  border-color: color-mix(in srgb, var(--ki-color-danger) 42%, var(--ki-color-border));
-  color: var(--ki-color-danger);
-}
-@keyframes gov-toast-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .gov-page-toast { animation: none; } }
+/* 页内操作提示（成功 / 失败）—— **已退役（2026-12-09）**。
+   原先的 fixed 浮层 `.gov-page-toast` 及其 `gov-toast-in` 动画已迁至统一提示出口
+   `components/Toast.tsx` + `ki.css` 的 `.ki-toast-host`（顶部居中、4 档、autoDismiss 开关）。
+   退役原因：站内曾有 6 套互不相干的提示实现，位置/时长/消失规则各不相同。
+   留档：本块修的是 2026-11-18 报障「点删除页面抖一下」—— 提示必须脱离布局、不吃点击、
+   层级高于内容低于弹窗。这三条约束已由 `.ki-toast-host` 继承，并有回归锁
+   （web/test/event-source-analysis.test.mjs + web/test/toast.test.mjs）。 */
 
 /* 4) 渐进显示：已确认位置 / 候选 / 文档逐条升起，避免"一下子闪出来"
    ⚠️ **不得再用 `:nth-child(N)` 给每行设 animation-delay**（2026-11-18 用户报障「点删除页面抖一下」）：

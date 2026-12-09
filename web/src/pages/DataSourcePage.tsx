@@ -16,7 +16,7 @@
  *    会把读取故障伪装成"用户没登记过"。
  *  - **不再展示"未登记的历史导入目录"**（用户 2026-10-21 决定删除该逻辑）：页面只列已登记数据源。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDataSourceDetail, useDataSourceList, useScopeList, useVectorAvailability, useWritableScope } from '@/lib/hooks';
@@ -45,6 +45,7 @@ import type { TaskLogState } from '@/lib/taskDetailModel';
 import { TaskLogSection } from '@/components/TaskLogSection';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { Notice } from '@/components/Notice';
+import { toast } from '@/components/Toast';
 import { DetailDrawer, DetailSection, DetailStatus } from '@/components/DetailDrawer';
 import { ReadOnlyPathTree } from '@/components/ReadOnlyPathTree';
 import { GroupCheckbox } from '@/components/GroupCheckbox';
@@ -87,21 +88,12 @@ const PAGE_SIZE_DEFAULT = 10;
 const FAILURE_PREVIEW = 5;
 
 /**
- * 成功类浮层提示的停留时长（2026-10-30 用户指定 1s）。
- * ★ 只作用于 info（已提交/已保存）；warn 不自动消失，必须由用户关掉。
+ * ★ 2026-12-09 退役：`INFO_FLASH_MS`（成功 1s）与 `flashTone`（info→success 映射）
+ *   已并入统一提示出口 —— 档位时长由 `lib/toastQueue.ts` 统一（成功 2s / 警告常驻），
+ *   档位映射内联在 `setRowNotice` / `setRowSyncNotice` 适配层里。
+ *   留档：原 1s 是用户两次反馈"停留太久"后定的（6s → 3s → 1s）；统一后按档位给 2s，
+ *   仍短于警告/错误档，成功回执不挡视线。
  */
-const INFO_FLASH_MS = 1000;
-
-/**
- * 行级提示的语气映射（复用站内 `Notice` 组件，2026-10-30）。
- * `info` 在这里都是"动作成功了"（已提交同步 / 已保存定时 / 已移除登记），
- * 若直传 info 会拿到 Notice 的淡黄语气（读起来像警告），所以映射成 success（绿）；
- * `warn` 原样保留 —— 它同时承载"真失败"和"部分成功"（如只读未设上但已登记），
- * 一律升级成 danger（红）会过度渲染。
- */
-function flashTone(tone: 'info' | 'warn'): 'success' | 'warn' {
-  return tone === 'info' ? 'success' : 'warn';
-}
 
 const FOLDER_ICON = (
   <svg
@@ -181,14 +173,39 @@ export function DataSourcePage(): JSX.Element {
    *   冷却（409 / 429）兜底，语义不变。
    */
   const [syncingScopes, setSyncingScopes] = useState<Set<string>>(new Set());
-  // 行级操作结果条（同步 / 移除数据源共用同一位置，避免两套提示抢位）
-  const [rowNotice, setRowNotice] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   /**
-   * 行内「编辑」结果条（同步参数 / 定时同步）落这里。
-   * ★ 与 rowNotice 并存而非合并：保存完成要留下"改了什么 / 下次何时运行"，
-   *   而行内「同步 / 移除」刚产生的提示不该被它顶掉；两条分别渲染（见下方两段 notice）。
+   * 行级操作结果提示（同步 / 移除数据源共用同一出口，避免两套提示抢位）。
+   *
+   * ★ 2026-12-09 迁至统一提示出口 `components/Toast`（原为底部 `.ki-ds-flash-stack`）。
+   *   保留 `setRowNotice` 调用面（多处调用不必逐个改），只换成薄适配：
+   *   - `tone: 'info'` → success + 自动消失（动作回执：「已提交同步」「已保存定时」）
+   *   - `tone: 'warn'` → warn + **常驻**（真失败 / 部分成功，失败原因不能被定时器吞掉）
+   *
+   * ★ 档位口径沿用原 `flashTone`：info 在这里都是「动作成功了」，直传 info 会拿到
+   *   Notice 的淡黄语气（读起来像警告），故映射成 success；warn 原样保留 ——
+   *   它同时承载「真失败」和「部分成功」，一律升级 danger 会过度渲染。
    */
-  const [rowSyncNotice, setRowSyncNotice] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
+  const setRowNotice = useCallback((msg: { tone: 'info' | 'warn'; text: string } | null): void => {
+    if (!msg) return;
+    toast.push({
+      tone: msg.tone === 'info' ? 'success' : 'warn',
+      text: msg.text,
+      autoDismiss: msg.tone === 'info',
+    });
+  }, []);
+  /**
+   * 行内「编辑」结果提示（同步参数 / 定时同步）落这里。
+   * ★ 与 rowNotice 并存而非合并：保存完成要留下"改了什么 / 下次何时运行"，
+   *   而行内「同步 / 移除」刚产生的提示不该被它顶掉；两条各自独立入队。
+   */
+  const setRowSyncNotice = useCallback((msg: { tone: 'info' | 'warn'; text: string } | null): void => {
+    if (!msg) return;
+    toast.push({
+      tone: msg.tone === 'info' ? 'success' : 'warn',
+      text: msg.text,
+      autoDismiss: msg.tone === 'info',
+    });
+  }, []);
   const [addOpen, setAddOpen] = useState(false);
   // 映射（REQ-20261104-002）：默认 1 条根映射，与旧的「单个子目录 + 单个 Group」等价
   const [addForm, setAddForm] = useState<{ scope: string; url: string; branch: string; mappings: MappingRow[] }>({
@@ -219,8 +236,10 @@ export function DataSourcePage(): JSX.Element {
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const removeDialogRef = useRef<HTMLElement>(null);
-  /** 移除成功后行已消失：焦点要落在结果提示上，不能掉到 body（键盘用户会丢失位置） */
-  const rowNoticeRef = useRef<HTMLParagraphElement>(null);
+  /**
+   * 移除成功后行已消失：焦点退到「添加」按钮，不能掉到 body（键盘用户会丢失位置）。
+   * ★ 2026-12-09：原为落在结果提示条上，提示迁至全局 ToastHost 后页面不再持有它。
+   */
   /**
    * 同步二次确认（2026-11-09 用户要求）：误点会白跑一次全目录扫描（大仓库数分钟）并占任务队列。
    * 语义上不是破坏性操作 ⇒ 不套 danger 顶条、主按钮用 primary；真正的价值是弹窗里写明 scope ——
@@ -276,7 +295,9 @@ export function DataSourcePage(): JSX.Element {
     setError(null);
     setReceipt(null);
     setSyncingScopes(new Set());
-    setRowNotice(null);
+    // ★ 2026-12-09：原 `setRowNotice(null)`（切库时复位旧提示）已删除 ——
+    //   提示迁至统一出口后不再由本页持有 state，且新出口跨路由不卸载；
+    //   切库后旧提示会按档位时长自行消失，失败原因仍常驻到用户关掉（不会被静默吞掉）。
     setCollapsedDirs(new Set());
     setShowAllFailures(false);
     setDocTarget(null);
@@ -286,38 +307,14 @@ export function DataSourcePage(): JSX.Element {
   }, [scope]);
 
   /**
-   * 关闭行级结果浮层。
-   * ★ 浮层是「移除数据源成功」后的程序化焦点落点（见 submitRemove），点✕时焦点也在✕上；
-   *   元素一旦卸载，`document.activeElement` 会掉到 body —— 键盘用户就此失去位置。
-   *   所以关闭前先判断焦点是否在浮层内，是则交还到列表首行（表格为空时退到「添加」按钮）。
+   * ★ 焦点归还（2026-12-09 随提示迁至统一出口而调整）：
+   *   原 `dismissFlash` 靠 DOM 查 `.ki-ds-flash-stack` 判断焦点是否在浮层内、关闭前交还列表首行。
+   *   提示改由全局 `ToastHost` 渲染后，页面不再持有那个 DOM，**焦点落点改为「触发按钮」**：
+   *   提示条不再作焦点落点（它几秒后会自动消失，焦点放在上面一旦移开就丢位置），
+   *   提示内容由 `aria-live` 播报。两条路径各自归还：
+   *     · 同步提交结束 → 焦点还给「同步」触发按钮（见 syncTarget effect）
+   *     · 移除登记结束 → 焦点还给移除按钮；该行已不存在时退到「添加」按钮（见 submitRemove）
    */
-  const dismissFlash = (kind: 'row' | 'sync'): void => {
-    const active = document.activeElement;
-    const stack = document.querySelector('.ki-ds-flash-stack');
-    if (stack && active instanceof Node && stack.contains(active)) {
-      const next = document.querySelector<HTMLElement>('.ki-ds-table__row') ?? addTriggerRef.current;
-      next?.focus();
-    }
-    if (kind === 'row') setRowNotice(null); else setRowSyncNotice(null);
-  };
-
-  // 浮层提示自动消失（2026-10-30）：info 只报"已提交/已保存"，按用户要求 **1s** 即走
-  // （6s → 3s → 1s，用户两次反馈"停留太久"）；warn 必须留到用户关掉，否则失败原因
-  // 一闪而过（fail-loud：错误不能被定时器吞掉）。时长读 `INFO_FLASH_MS`，要调只改常量。
-  useEffect(() => {
-    if (rowNotice?.tone !== 'info') return undefined;
-    const timer = window.setTimeout(() => dismissFlash('row'), INFO_FLASH_MS);
-    return () => window.clearTimeout(timer);
-    // dismissFlash 是渲染期新建的闭包，依赖里只放 rowNotice 即可（它每次渲染都捕获最新 state）
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowNotice]);
-
-  useEffect(() => {
-    if (rowSyncNotice?.tone !== 'info') return undefined;
-    const timer = window.setTimeout(() => dismissFlash('sync'), INFO_FLASH_MS);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowSyncNotice]);
 
   // 关闭抽屉后把焦点还给打开它的行（否则焦点掉到 body）
   useEffect(() => {
@@ -379,7 +376,9 @@ export function DataSourcePage(): JSX.Element {
   /**
    * 弹窗关闭后焦点归位（取消 / Esc / 点遮罩 / 提交成功都走这一条）。
    * 行还在、按钮可点 → 还给按钮（与编辑/移除弹窗同口径）；
-   * 按钮已置灰（同步中 / 冷却 / 向量不可用）→ 落行内结果提示，绝不把焦点丢给 body。
+   * 按钮已置灰（同步中 / 冷却 / 向量不可用）→ 退到「添加」按钮，
+   * **绝不把焦点丢给 body**（提示改由全局 ToastHost 渲染后，页面不再持有可聚焦的提示条；
+   * 提示内容由 `aria-live` 播报）。
    */
   useEffect(() => {
     const trigger = syncTriggerRef.current;
@@ -390,7 +389,7 @@ export function DataSourcePage(): JSX.Element {
         trigger.focus();
         return;
       }
-      rowNoticeRef.current?.focus();
+      addTriggerRef.current?.focus();
     }, 0);
     return () => window.clearTimeout(timer);
   }, [syncTarget]);
@@ -751,7 +750,9 @@ export function DataSourcePage(): JSX.Element {
     // 同一 scope 连点仍然拦掉；不同 scope 允许并发（各自有服务端 scope 锁）
     if (syncingScopes.has(targetScope)) return;
     setSyncingScopes((prev) => new Set(prev).add(targetScope));
-    setRowNotice(null);
+    // ★ 2026-12-09：原 `setRowNotice(null)`（提交新同步前清旧提示）已删除 ——
+    //   新出口按队列管理（最多 3 条 + 错误不被成功顶掉），不需要手动清空；
+    //   旧的成功回执 2s 后自行消失，不会与新提示抢位。
     try {
       const result = await syncDataSource({ scope: targetScope, full });
       const message = `已提交${result.mode === 'full' ? '全量' : '增量'}同步（${targetScope}，任务 ${result.taskId.slice(0, 8)}）`;
@@ -899,10 +900,12 @@ export function DataSourcePage(): JSX.Element {
         queryClient.invalidateQueries({ queryKey: ['scopeList'] }),
       ]);
       requestAnimationFrame(() => {
-        // 成功移除后该行已不存在 → 焦点交给结果提示；失败（409/404）行还在 → 还原到原按钮
+        // 失败（409/404）行还在 → 还原到原按钮；成功移除后该行已不存在 → 退到「添加」按钮。
+        // ★ 2026-12-09：原先退到「结果提示条」，提示迁至全局 ToastHost 后页面不再持有它，
+        //   改为退到「添加」按钮 —— 焦点绝不丢给 body（提示内容由 aria-live 播报）。
         const trigger = document.querySelector<HTMLElement>(`[data-ds-remove="${CSS.escape(target.scope)}"]`);
         if (trigger) trigger.focus();
-        else rowNoticeRef.current?.focus();
+        else addTriggerRef.current?.focus();
       });
     } catch (err) {
       const e = err as Error & { status?: number; body?: { code?: string; error?: string } };
@@ -1559,28 +1562,9 @@ export function DataSourcePage(): JSX.Element {
         <p className="ki-task-notice ki-task-notice--warn">⚠ 当前 daemon 不支持定时同步，请升级并重启</p>
       ) : null}
 
-      {/* 行级结果提示（2026-10-30 改浮层）：原先插在这里会把下面的表格整块下推 61px。
-          改成 position:fixed 的底部居中浮层 —— 不参与文档流，出现/消失都不移动任何内容。
-          info 6s 自动消失；warn 常驻并带关闭按钮（失败原因要看得见、留得住）。
-          ★ tabIndex=-1：仅作「操作后焦点落点」用，不进入 Tab 序（见 submitRemove）。 */}
-      {rowSyncNotice || rowNotice ? (
-        <div className="ki-ds-flash-stack">
-          {rowSyncNotice ? (
-            <div className="ki-ds-flash">
-              <Notice tone={flashTone(rowSyncNotice.tone)} onClose={() => dismissFlash('sync')}>{rowSyncNotice.text}</Notice>
-            </div>
-          ) : null}
-          {rowNotice ? (
-            <div
-              ref={rowNoticeRef}
-              tabIndex={-1}
-              className="ki-ds-flash ki-ds-flash--focus"
-            >
-              <Notice tone={flashTone(rowNotice.tone)} onClose={() => dismissFlash('row')}>{rowNotice.text}</Notice>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {/* ★ 行级结果提示已迁至统一提示出口（2026-12-09）：`.ki-ds-flash-stack` 退役。
+          原注释留档 —— 提示做成 fixed 浮层是为了修「提示把下面表格整块下推 61px」：
+          不参与文档流，出现/消失都不移动任何内容。新出口同样 fixed，且由全局 ToastHost 统一管理队列。 */}
 
       {missing.map((item) => (
         /* 目录不可读的登记不进表格（无行可选），这里是它唯一的清理出口。

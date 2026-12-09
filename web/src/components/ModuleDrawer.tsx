@@ -26,6 +26,7 @@ import { anchorBlock, findAnchorBlocks } from '@/lib/kiLinks';
 import { groupPathSegment } from '@/lib/groupTree';
 import { selectHighlightTerms } from '@/lib/searchText';
 import { useDocumentEditor } from '@/lib/documentEditorContext';
+import { toast } from '@/components/Toast';
 import { useScopeReadonly, useViewMemberReadonly } from '@/lib/hooks';
 import { useScope, useScopeValue } from '@/lib/scopeContext';
 import { SCOPE_READONLY_BLOCKED_HINT } from '@/lib/scopeReadonly';
@@ -145,19 +146,10 @@ const ICON_OUTLINE_EXPAND = (
 
 const DOC_HIGHLIGHT_CLASS = 'ki-doc-highlight';
 /**
- * 成功回执的停留时长（2026-12-07 用户拍板 2s，原 3.5s「太久了」）。
- *
- * 放模块级常量而不是内联字面量：三条回执（文档已保存 / 跳转链接已保存 / 回写成功）
- * 共用 `showSavedNotice`，改时长时只该改这一处，也不易被误改回旧值。
+ * ★ 2026-12-09 退役：`SAVED_NOTICE_MS` / `SELECTION_WARNING_MS` 已随提示迁至统一提示出口
+ *   而移除 —— 时长由 `lib/toastQueue.ts` 的档位统一给（success 2s，与原值一致；
+ *   选区引导由「2s 消失」改为常驻，见 `showSelectionWarning`）。
  */
-const SAVED_NOTICE_MS = 2000;
-/**
- * 选区提示的停留时长（2026-12-07 用户要求「选区告警也一起收短」，原 3s → 2s）。
- *
- * 与 {@link SAVED_NOTICE_MS} **刻意分开**：一个是「动作成功回执」，一个是「接下来该怎么操作」的
- * 引导，两者将来可能各自调整；合成一个常量会让人不敢单独改。
- */
-const SELECTION_WARNING_MS = 2000;
 const DOC_HIGHLIGHT_ACTIVE_CLASS = 'ki-doc-highlight--active';
 
 /**
@@ -619,15 +611,18 @@ export function ModuleDrawer({
   const navigate = useNavigate();
   const showingFallback = content === null && error !== null && Boolean(fallbackContent);
   const displayedContent = content ?? (showingFallback ? fallbackContent ?? null : null);
-  const [anchorWarning, setAnchorWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
-  /** 下载失败提示（Blob / objectURL 构造异常，或浏览器拦了 a[download]） */
-  const [downloadFailed, setDownloadFailed] = useState(false);
-  const [savedNotice, setSavedNotice] = useState('');
-  const savedNoticeTimer = useRef<number | undefined>(undefined);
+  /**
+   * ★ 2026-12-09：原 `anchorWarning` / `copyFailed` / `downloadFailed` / `savedNotice` /
+   *   `selectionWarning` 五个提示 state 全部迁至统一提示出口（`components/Toast`）。
+   *   两个 id ref 记住「自己弹的那条」，用于精准关闭（不连带清掉同屏其它提示）：
+   *     · `anchorToastId` —— 锚点定位失败告警（定位成功后关掉）
+   *     · `selectionToastId` —— 选区操作引导（用户照做后关掉）
+   */
+  const anchorToastId = useRef<number | null>(null);
+  const selectionToastId = useRef<number | null>(null);
   const [readerLinkSelection, setReaderLinkSelection] = useState<ReaderLinkSelection | null>(null);
   const [readerLinkComposerOpen, setReaderLinkComposerOpen] = useState(false);
   /** 「移动文档」弹窗（REQ-20261112-002）：改变归属是写操作，与「编辑文档」同一套只读门禁 */
@@ -650,8 +645,6 @@ export function ModuleDrawer({
    */
   const [overflowOpen, setOverflowOpen] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
-  const [selectionWarning, setSelectionWarning] = useState('');
-  const selectionWarningTimer = useRef<number | undefined>(undefined);
   const editor = useDocumentEditor();
   const [internalFullscreen, setInternalFullscreen] = useState(false);
   const fullscreen = controlledFullscreen ?? internalFullscreen;
@@ -698,41 +691,36 @@ export function ModuleDrawer({
   const savedScrollRef = useRef<number | null>(null);
 
   /**
-   * 保存成功提示：**2s** 后自动消失（2026-12-07 用户拍板，原 3.5s「太久了」）。
-   * 原先各处只 setSavedNotice、从不清除 → 提示会一直挂在正文上方（用户反馈「显示时间太长了，并不会自动消失」）。
+   * 保存成功提示（2026-12-09 迁至统一提示出口）。
    *
-   * 时长由常量统一给，便于将来按需调整；2s 的依据是「确认收到」而非「读完内容」——
-   * 这些回执都是短句（✓ 回写成功 / 文档已保存），用户只需要瞥一眼确认动作生效。
+   * 原为抽屉内顶部的 `.ki-drawer__copy-failed--ok`，2s 自动消失（用户 2026-12-07 拍板，
+   * 原 3.5s「太久了」）。迁到统一出口后时长按档位统一（success 2s，与原值一致）。
    */
   const showSavedNotice = useCallback((message: string): void => {
-    window.clearTimeout(savedNoticeTimer.current);
-    setSavedNotice(message);
-    savedNoticeTimer.current = window.setTimeout(() => {
-      setSavedNotice('');
-      savedNoticeTimer.current = undefined;
-    }, SAVED_NOTICE_MS);
+    toast.push({ tone: 'success', text: message, autoDismiss: true });
   }, []);
 
   const clearSelectionWarning = useCallback((): void => {
-    window.clearTimeout(selectionWarningTimer.current);
-    selectionWarningTimer.current = undefined;
-    setSelectionWarning('');
+    // ★ 2026-12-09：提示已迁至统一出口，常驻档需按 id 精准关闭 ——
+    // 用户已照做（选中成功 / 取消添加链接模式）后引导提示不该继续挂着。
+    // 用 id 而非 `toast.clear()`：后者会连带清掉同屏其它提示（如保存失败原因）。
+    if (selectionToastId.current !== null) {
+      toast.dismiss(selectionToastId.current);
+      selectionToastId.current = null;
+    }
   }, []);
 
   /**
-   * 选区提示（"请先选中文字" / "已进入添加链接模式"）：**2s** 后消失。
+   * 选区提示（"请先选中文字" / "已进入添加链接模式"）—— 2026-12-09 迁至统一提示出口。
    *
-   * 与 `SAVED_NOTICE_MS` 对齐（2026-12-07 用户要求「选区告警也一起收短」，原 3s）。
-   * 不复用同一个常量而单列：两者语义不同（一个是动作成功回执、一个是操作引导），
-   * 将来若只调其中一类，共用常量会逼着人拆开；名字把「哪个更短」的理由也讲清楚。
+   * ★ 由「2s 自动消失」改为**常驻**：它是**操作引导**（「请先选中正文中的文字，再点添加链接」），
+   *   用户需要读完并照做；2s 消失等于引导被吞掉。用户照做后由 `clearSelectionWarning`
+   *   精准关闭（选中成功 / 取消模式时调用）。
    */
   const showSelectionWarning = useCallback((message: string): void => {
-    window.clearTimeout(selectionWarningTimer.current);
-    setSelectionWarning(message);
-    selectionWarningTimer.current = window.setTimeout(() => {
-      setSelectionWarning('');
-      selectionWarningTimer.current = undefined;
-    }, SELECTION_WARNING_MS);
+    // 同一时刻只留一条引导：先关掉上一条，避免连点按钮堆叠多条重复引导
+    if (selectionToastId.current !== null) toast.dismiss(selectionToastId.current);
+    selectionToastId.current = toast.push({ tone: 'warn', text: message, autoDismiss: false });
   }, []);
 
   // 页面移交的「一次性回执」（移动文档后本组件会重挂载，见 initialNotice 注释）
@@ -741,8 +729,8 @@ export function ModuleDrawer({
   }, [initialNotice, showSavedNotice]);
 
   useEffect(() => () => {
-    window.clearTimeout(selectionWarningTimer.current);
-    window.clearTimeout(savedNoticeTimer.current);
+    // ★ 2026-12-09：原两个提示 timer 已随提示迁至统一出口而移除；
+    //   统一出口的 timer 由 ToastHost 卸载时统一清理，与组件生命周期解耦。
     window.clearTimeout(findDebounceRef.current);
   }, []);
 
@@ -881,10 +869,21 @@ export function ModuleDrawer({
       const blocks = findAnchorBlocks(root);
       const matches = blocks.filter((block) => block.anchor === targetAnchor);
       if (matches.length !== 1) {
-        setAnchorWarning(matches.length === 0 ? '目标段落已变化或不存在' : '目标段落不唯一，未自动定位');
+        // ★ 常驻：失败原因需用户改操作（重新选位置 / 确认目标段落），不能被定时器吞掉。
+        // 用 id 精准关闭上一条：同一 targetAnchor 变化时避免堆叠多条重复告警。
+        if (anchorToastId.current !== null) toast.dismiss(anchorToastId.current);
+        anchorToastId.current = toast.push({
+          tone: 'danger',
+          text: `${matches.length === 0 ? '目标段落已变化或不存在' : '目标段落不唯一，未自动定位'}。文档已打开，请重新选择位置。`,
+          autoDismiss: false,
+        });
         return;
       }
-      setAnchorWarning(null);
+      // 定位成功：关掉上一条告警（若有）
+      if (anchorToastId.current !== null) {
+        toast.dismiss(anchorToastId.current);
+        anchorToastId.current = null;
+      }
       const element = matches[0].element;
       let details = element.closest('details');
       while (details) {
@@ -1224,9 +1223,13 @@ export function ModuleDrawer({
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // 失败：独立提示条（不污染加载错误状态，正文保留）
-      setCopyFailed(true);
-      setTimeout(() => setCopyFailed(false), 2500);
+      // 失败：走统一提示出口（原为抽屉内独立提示条 2.5s 消失）。
+      // ★ 常驻：失败原因需用户照做（手动选择文本后复制），2.5s 消失等于没告知。
+      toast.push({
+        tone: 'danger',
+        text: '复制失败，请手动选择文本后复制',
+        autoDismiss: false,
+      });
     }
   }, [displayedContent]);
 
@@ -1256,10 +1259,13 @@ export function ModuleDrawer({
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      setDownloadFailed(false);
     } catch {
-      setDownloadFailed(true);
-      setTimeout(() => setDownloadFailed(false), 2500);
+      // ★ 常驻：失败原因给了替代方案（改用「复制」），用户需要读到并决定。
+      toast.push({
+        tone: 'danger',
+        text: '下载失败：浏览器未能保存文件，请重试或改用「复制」',
+        autoDismiss: false,
+      });
     } finally {
       if (url) {
         const pending = url;
@@ -1585,19 +1591,14 @@ export function ModuleDrawer({
       {/* bodySlot（页级内容，如全库搜索结果列表）优先：头部仍是本组件的形态，只有正文被替换 */}
       {bodySlot ?? (
         <>
-      {/* 常驻状态说明（如「这是回收站快照」）：占文档流、不遮挡正文，也不随时间消失 */}
+      {/* 常驻状态说明（如「这是回收站快照」）：占文档流、不遮挡正文，也不随时间消失。
+          ★ 与「临时反馈」的区别：这条说明的是「你正在看什么」，整个阅读期间都得在 ——
+          属统一提示组件的**排除项**（不迁，迁了会被定时器吞掉）。 */}
       {notice ? <div className="ki-drawer__notice" role="note">{notice}</div> : null}
-      {/* 回执与警告分色（2026-12-07）：`savedNotice` 是**成功**回执（文档已保存 / 回写 wiki 等），
-          套失败条的红色会让用户以为刚才那步报错了；其余三条仍是真错误，保持红色。 */}
-      {savedNotice && <div className="ki-drawer__copy-failed ki-drawer__copy-failed--ok" role="status">{savedNotice}</div>}
-      {selectionWarning && <div className="ki-drawer__copy-failed" role="status">{selectionWarning}</div>}
-      {anchorWarning && <div className="ki-drawer__copy-failed" role="status">{anchorWarning}。文档已打开，请重新选择位置。</div>}
-      {copyFailed && (
-        <div className="ki-drawer__copy-failed" role="status">复制失败，请手动选择文本后复制</div>
-      )}
-      {downloadFailed && (
-        <div className="ki-drawer__copy-failed" role="status">下载失败：浏览器未能保存文件，请重试或改用「复制」</div>
-      )}
+      {/* ★ 2026-12-09：原 5 条提示（savedNotice / selectionWarning / anchorWarning /
+          copyFailed / downloadFailed）已迁至统一提示出口，`.ki-drawer__copy-failed` 随之退役。
+          留档：原「回执与警告分色」是因成功回执套红色会被读成报错 —— 统一出口按 4 档
+          语气色阶区分（success 绿 / danger 红），同一诉求已由新出口满足。 */}
       {loading ? (
         <div className="ki-drawer__status">
           <div className="ki-skeleton" style={{ width: '60%', height: 20, marginBottom: 10 }} />

@@ -110,32 +110,56 @@ test('Esc 在捕获阶段接住（否则阅读器的 Esc 链会连文档一起�
 
 test('成功回执不得复用失败条的红色（用户实测误认为报错）', () => {
   /*
-   * `savedNotice` 被「文档已保存 / 跳转链接已保存 / 回写 wiki 成功」共用，
+   * 原始问题：`savedNotice` 被「文档已保存 / 跳转链接已保存 / 回写 wiki 成功」共用，
    * 它套的是 `ki-drawer__copy-failed` —— 那条的配色是红底红字（为复制失败 / 下载失败准备的）。
    * 结果：用户点完一个成功动作，弹出一条红色横幅，第一反应是"刚才报错了"。
+   *
+   * ★ 2026-12-09：5 条提示已迁至统一提示出口，**意图由新出口满足** ——
+   *   成功回执走 `tone: 'success'`（复用 Notice 的 `--notice-success-*` 绿系色阶），
+   *   失败原因走 `tone: 'danger'`（红系），两者由档位区分而非靠 `--ok` 修饰类。
    */
   assert.ok(
-    drawer.includes('className="ki-drawer__copy-failed ki-drawer__copy-failed--ok"'),
-    '成功回执必须带 --ok 修饰类（否则红底红字，用户会误认为是报错）',
+    /toast\.push\(\{[\s\S]{0,160}?tone: 'success'[\s\S]{0,160}?autoDismiss: true/.test(drawer),
+    '成功回执必须走 success 档（不得是红色失败条）',
   );
-  // 反向锁：真正的失败三条必须保持红色 —— 别为了"统一好看"把颜色一起改掉
-  const failBlocks = drawer.match(/<div className="ki-drawer__copy-failed"[^>]*>/g) ?? [];
-  assert.ok(failBlocks.length >= 3, '复制失败 / 下载失败 / 选区警告必须仍是红色失败条');
-  // 样式侧：--ok 必须真的改配色，不能只加个类名不生效
+  // 反向锁：真正的失败必须仍是 danger 档 —— 别为了"统一好看"把颜色一起改掉。
+  // ★ 定点断言而非全局计数（challenger 指出）：`match(/tone: 'danger'/g).length >= 3` 会被
+  //   注释里写一句 `// tone: 'danger'` 凑够，守卫从「行为」退化成「文本」。
+  // ★ 按 `toast.push({...})` 块匹配而非"文案前后 N 字符"：文案可能在模板字符串内、
+  //   且注释里也含同一关键词，字符窗口会命中注释行。
+  for (const [label, scene] of [
+    ['复制失败', '复制失败，请手动选择文本后复制'],
+    ['下载失败', '下载失败：浏览器未能保存文件'],
+    ['锚点定位失败', '目标段落已变化或不存在'],
+  ]) {
+    // 取包含该文案的 toast.push 块（从最近的 push( 到对应的 });
+    const sceneIdx = drawer.indexOf(scene);
+    assert.ok(sceneIdx > 0, `应保留「${label}」提示`);
+    const pushIdx = drawer.lastIndexOf('toast.push({', sceneIdx);
+    const blockEnd = drawer.indexOf('});', pushIdx);
+    const block = drawer.slice(pushIdx, blockEnd);
+    assert.ok(block.includes("tone: 'danger'"), `「${label}」必须是 danger 档（块：${block.slice(0, 80)}）`);
+    assert.ok(block.includes('autoDismiss: false'), `「${label}」必须常驻（失败原因不能被定时器吞掉）`);
+  }
+  // 样式侧：success 档必须真的用绿系，且**不能是恒真断言** ——
+  // 只查 `--notice-success-bg` 存在的话，它在 `.ki-notice--success` 里早已存在、与 Toast 无关，
+  // 断言恒真（challenger 指出）。改为定点校验「Toast 渲染的 success 档确实拿到这个令牌」+ 令牌本身够绿。
   const css = fs.readFileSync(path.join(root, 'src', 'styles', 'ki.css'), 'utf-8');
-  const okRule = css.match(/\.ki-drawer__copy-failed--ok\s*\{([^}]*)\}/s)?.[1] ?? '';
-  assert.ok(okRule.length > 0, '缺少 .ki-drawer__copy-failed--ok 规则');
-  assert.ok(okRule.includes('--ki-color-success'), '--ok 必须用成功色，不得沿用 danger');
-  assert.ok(!okRule.includes('danger'), '--ok 里不得出现 danger 配色');
-  // 背景必须是**明确的绿系**：`--ki-color-primary-soft`(#e8f3ed) 的 G−R 只有 11，
-  // 用户实测「看不出来是成功」，所以走 mix 且比例不得低于 20%
-  // （先剥掉注释再找背景行，否则注释里提到的百分比会污染断言）
-  const okRuleNoComment = okRule.replace(/\/\*[\s\S]*?\*\//g, '');
-  const bgLine = okRuleNoComment.split('\n').find((line) => line.trim().startsWith('background:')) ?? '';
-  assert.ok(bgLine.includes('color-mix') && bgLine.includes('--ki-color-success'),
-    '--ok 背景必须是「成功色 + surface」的 mix（不能是中性色或 danger）');
-  const pct = Number(bgLine.match(/--ki-color-success\)?\s*(\d+)%/)?.[1] ?? '0');
-  assert.ok(pct >= 20, `--ok 背景混合比例过低（${pct}%），白底上读不出绿色`);
+  const toastSrc = fs.readFileSync(path.join(root, 'src', 'components', 'Toast.tsx'), 'utf-8');
+  // ① Toast 卡片必须挂 `.ki-notice` + 档位修饰类才能拿到 `--notice-success-bg`
+  assert.ok(toastSrc.includes("'ki-notice',"), 'Toast 卡片必须复用 .ki-notice 基类');
+  assert.ok(toastSrc.includes('ki-notice--${item.tone}'), 'Toast 卡片必须挂档位修饰类（否则拿不到 --notice-success-bg）');
+  // ② `.ki-notice--success` 必须把 bg 指向 --notice-success-bg（不是 danger / 中性色）
+  const successBlock = css.slice(css.indexOf('.ki-notice--success {'), css.indexOf('}', css.indexOf('.ki-notice--success {')));
+  assert.ok(successBlock.includes('--notice-bg: var(--notice-success-bg)'), 'success 档 bg 必须来自 --notice-success-bg');
+  assert.ok(!successBlock.includes('danger'), 'success 档不得混入 danger 配色');
+  // ③ 令牌本身必须是绿系（G 通道明显高于 R），避免「有令牌但其实是灰的」
+  const token = css.match(/--notice-success-bg:\s*([^;]+);/)?.[1] ?? '';
+  const hex = token.trim().match(/^#([0-9a-f]{6})$/i)?.[1];
+  assert.ok(hex, `--notice-success-bg 应为 hex 色值（当前：${token}）`);
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  assert.ok(g - r >= 20, `success 底色必须明显偏绿（G−R=${g - r}，用户实测过「看不出来是成功」）`);
 });
 
 test('成功后回调异常不得被描述成"回写失败"（文件其实已写入）', () => {
@@ -159,17 +183,27 @@ test('回执文案只说结果，不贴完整路径', () => {
 });
 
 test('成功回执 2 秒消失（用户拍板，原 3.5s 太久）', () => {
-  assert.ok(drawer.includes('const SAVED_NOTICE_MS = 2000;'), '停留时长必须是常量 2000ms');
-  assert.ok(drawer.includes('}, SAVED_NOTICE_MS);'), '定时器必须引用该常量（写死字面量会让下一处漏改）');
-  // 反向锁：旧的 3.5s 不得残留 —— 两条路径（字面量 / 注释）都要查
+  // ★ 2026-12-09：时长常量随提示迁至统一提示出口而移除，改由 `toastQueue.ts` 档位统一给。
+  // **意图不变** —— 成功回执必须短（确认收到即可，不挡视线），且不得回到 3.5s。
+  const queue = fs.readFileSync(path.join(root, 'src', 'lib', 'toastQueue.ts'), 'utf-8');
+  assert.ok(/success:\s*2000/.test(queue), 'success 档时长必须是 2000ms');
+  // 反向锁：旧的 3.5s 不得残留 —— 字面量与注释都要查
   assert.ok(!/},\s*3500\);/.test(drawer), '不得残留 3500ms 字面量');
   assert.ok(!drawer.includes('3.5s 后自动消失'), '注释也要同步改，否则下一个人会照旧值改回去');
 });
 
-test('选区提示同样收到 2 秒（与成功回执对齐）', () => {
-  assert.ok(drawer.includes('const SELECTION_WARNING_MS = 2000;'), '选区提示时长必须是常量 2000ms');
-  assert.ok(drawer.includes('}, SELECTION_WARNING_MS);'), '选区提示定时器必须引用该常量');
-  // 反向锁：旧 3s 不得残留在 setTimeout 里
+test('选区提示不得被定时器吞掉（操作引导需用户照做）', () => {
+  /*
+   * ★ 2026-12-09 语义变化：选区提示原为「2s 自动消失」，迁移后改为**常驻**。
+   * 理由：它是操作引导（「请先选中正文中的文字，再点添加链接」），用户需要读完并照做；
+   * 2s 消失等于引导被吞掉。用户照做后由 `clearSelectionWarning` 按 id 精准关闭。
+   */
+  assert.ok(
+    /toast\.push\(\{[\s\S]{0,160}?tone: 'warn'[\s\S]{0,160}?autoDismiss: false/.test(drawer),
+    '选区引导必须常驻（用户需照做）',
+  );
+  assert.ok(drawer.includes('toast.dismiss(selectionToastId.current)'), '用户照做后必须能精准关闭该引导');
+  // 反向锁：不得退回 3000ms 字面量
   assert.ok(!/selectionWarningTimer\.current = window\.setTimeout\([\s\S]{0,200}?\},\s*3000\);/.test(drawer),
     '选区提示不得残留 3000ms');
 });

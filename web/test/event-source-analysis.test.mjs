@@ -314,10 +314,22 @@ describe('S-05c · 过程可观测（去重 + 工具明细）', () => {
       /\.gov-[^\n]*:nth-child\([^)]*\)[^\n]*\{[^}]*animation-delay/,
       '逐行 animation-delay 会让删除后的行重播入场动画',
     );
-    assert.match(govCss, /\.gov-page-toast \{[\s\S]{0,300}position: fixed/, '页内提示必须脱离布局，否则出现/消失会推挤下方内容');
-    assert.match(govCss, /\.gov-page-toast \{[\s\S]{0,300}pointer-events: none/, '浮层不得吃掉点击');
-    assert.match(govCss, /\.gov-page-toast \{[\s\S]{0,300}z-index: 900/, '浮层层级要高于内容、低于弹窗');
-    assert.match(eventsSrc, /gov-page-toast/, 'EventsPage 用浮层提示');
+    /*
+     * 页内提示浮层（2026-12-09 迁至统一提示出口）：
+     * 断言锚点从 `.gov-page-toast` 迁到 `.ki-toast-host`（ki.css），但**意图不变** ——
+     * 提示必须脱离布局、不得吃掉点击、层级高于内容低于弹窗。
+     * 这三条正是「点删除页面抖一下」的修复核心，迁组件后不能丢。
+     *
+     * ★ 按规则块边界匹配（截到首个 `}`）而非固定字符窗口：规则内注释较长，
+     *   固定窗口会在注释变长后静默失配（本次迁移就踩到了）。
+     */
+    const toastHostBlock = kiCss.slice(kiCss.indexOf('.ki-toast-host {'), kiCss.indexOf('}', kiCss.indexOf('.ki-toast-host {')));
+    assert.match(toastHostBlock, /position: fixed/, '页内提示必须脱离布局，否则出现/消失会推挤下方内容');
+    assert.match(toastHostBlock, /pointer-events: none/, '浮层不得吃掉点击');
+    // ★ 层级必须高于抽屉与遮罩（抽屉 1000 / 遮罩 1020 / 数据源详情抽屉 1060）——
+    // 任务详情与数据源详情的操作反馈都在抽屉内触发，低于抽屉会被盖住看不见。
+    assert.match(toastHostBlock, /z-index: 1100/, '浮层层级要高于内容与抽屉遮罩');
+    assert.match(eventsSrc, /from '@\/components\/Toast'/, 'EventsPage 用统一提示出口');
     // 提示从"先清空再填"改成直接覆盖：否则浮层卸载重挂会闪一下
     assert.doesNotMatch(eventsSrc, /setBusy\(true\);\s*\n\s*setMessage\(null\);/, '操作开始不得清空提示');
     // 行尾按钮列宽：写死 22px 装不下二次确认的「确认」两字，会把行高顶起来

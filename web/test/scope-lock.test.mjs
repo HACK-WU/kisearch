@@ -52,7 +52,16 @@ test('顶栏按 chatStreaming 注册锁、下传 locked 并渲染拦截提示', 
   assert.ok(shell.includes('return () => setScopeSwitchLock(null)'), '卸载 / 流结束必须释放锁');
   assert.ok(shell.includes('<ScopeSelect locked={chatStreaming}'), '顶栏选择器应接收锁状态');
   assert.ok(shell.includes('subscribeScopeSwitchBlocked'), '应订阅拦截事件');
-  assert.ok(shell.includes('ki-toast--show'), '深链被拦时要有可见提示');
+  // 2026-12-09：拦截提示从本文件私有的 `.ki-toast--show` 迁到统一提示出口（components/Toast.tsx）。
+  // 断言锚点跟随迁移，但**意图不变** —— 深链被拦时必须有可见提示，不能只靠选择器内的 title。
+  // 用「订阅回调里出现 toast.push」判定，不跨注释匹配（注释里的换行会让宽松正则失配）。
+  const subscribeBlock = shell.slice(shell.indexOf('subscribeScopeSwitchBlocked('));
+  assert.ok(
+    subscribeBlock.slice(0, 400).includes('toast.push('),
+    '深链被拦时要有可见提示（走统一 toast 出口）',
+  );
+  assert.ok(shell.includes('<ToastHost'), '全局提示宿主必须挂载，否则 toast.push 无处渲染');
+  assert.ok(!shell.includes('ki-toast--show'), '私有实现应已退役（与新组件类名冲突）');
 });
 
 test('选择器锁定态拦截展开 / 选择 / 键盘并自动收起', () => {

@@ -29,6 +29,7 @@ import { SCOPE_READONLY_BLOCKED_HINT, scopeReadonlyUnlockHint } from '@/lib/scop
 import { DetailDrawer, DetailSection, type DetailStatusTone } from '@/components/DetailDrawer';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { Notice } from '@/components/Notice';
+import { toast } from '@/components/Toast';
 import { pageNumbers } from '@/lib/pager';
 
 /** 客户端分页（与数据源页同口径：默认 10，可选 50 / 100） */
@@ -602,8 +603,10 @@ function TaskActions({
     retry: false,
   });
   const [retrying, setRetrying] = useState(false);
-  /** 最近一次提交成功的 jobId（提示条长期保留；按钮解锁见 retryLocked） */
-  const [retryJobId, setRetryJobId] = useState<string | null>(null);
+  /**
+   * ★ 2026-12-09：原「已提交重试任务」提示条（`retryJobId` state + `.ki-task-action-note`）
+   *   已迁至统一提示出口。提交成功后 `toast.push` 一次即可，不再长期挂 state。
+   */
   /**
    * 按钮防重锁（2026-10-13 评审 P2）：提交成功后只锁 20s 而非永久禁用——
    * 否则同一详情视图里再想重试（新 job 又 partial、清单又生成）只能刷新页面。
@@ -611,7 +614,6 @@ function TaskActions({
    *   本锁只覆盖"提交到任务列表刷新之间"的窗口。
    */
   const [retryLocked, setRetryLocked] = useState(false);
-  const [retryError, setRetryError] = useState<string | null>(null);
   const [copyState, setCopyState] = useState<{ command: string; ok: boolean } | null>(null);
 
   const model = taskDetailActions({
@@ -632,12 +634,16 @@ function TaskActions({
   const startRetry = async (): Promise<void> => {
     if (retrying || retryLocked || scopeReadonly) return;
     setRetrying(true);
-    setRetryError(null);
     try {
       const response = await retryImportIncomplete(task.scope, task.id);
       if (!response.ok || !response.jobId) throw new Error(response.error ?? '重试启动失败');
-      setRetryJobId(response.jobId);
-      // 防误重复点击：锁 20s 后解锁（提示条保留）——否则同一视图内再也无法重试
+      // 动作回执 → 自动消失（用户重试即可）；原「提示条长期保留」改由任务列表进度承载
+      toast.push({
+        tone: 'success',
+        text: `已提交重试任务（${response.jobId.slice(0, 8)}…）：只处理未完成文件，可在上方任务列表查看进度。`,
+        autoDismiss: true,
+      });
+      // 防误重复点击：锁 20s 后解锁 —— 否则同一视图内再也无法重试
       setRetryLocked(true);
       window.setTimeout(() => setRetryLocked(false), 20_000);
       await Promise.all([
@@ -646,8 +652,13 @@ function TaskActions({
       ]);
     } catch (failure) {
       // 400/409 的失败分支由 request 抛出：`body.error` 是后端给出的可读原因（fail-loud，不吞）
+      // ★ 失败原因常驻：重试失败需用户阅读并决策（如"已有导入在跑"），不能被定时器吞掉
       const body = (failure as { body?: { error?: string } }).body;
-      setRetryError(body?.error ?? (failure instanceof Error ? failure.message : '重试启动失败'));
+      toast.push({
+        tone: 'danger',
+        text: body?.error ?? (failure instanceof Error ? failure.message : '重试启动失败'),
+        autoDismiss: false,
+      });
     } finally {
       setRetrying(false);
     }
@@ -660,32 +671,34 @@ function TaskActions({
    */
   const [stopArmed, setStopArmed] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [stopNotice, setStopNotice] = useState<string | null>(null);
-  const [stopError, setStopError] = useState<string | null>(null);
 
   const stopTask = async (): Promise<void> => {
     setStopping(true);
-    setStopError(null);
     try {
       const result = await cancelImport(task.id);
       setStopArmed(false);
-      setStopNotice(result.message ?? '已请求停止：当前批次完成后停止写入');
+      // 动作回执 → 自动消失。★ 原先还有一段「任务脱离进行中后清掉提示」的 effect：
+      //   提示迁到统一出口后按档位时长自动收（成功 2s），不再需要按任务状态手动清。
+      toast.push({
+        tone: 'success',
+        text: result.message ?? '已请求停止：当前批次完成后停止写入',
+        autoDismiss: true,
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['tasks'] }),
         queryClient.invalidateQueries({ queryKey: ['task', task.id] }),
       ]);
     } catch (failure) {
-      setStopError(failure instanceof Error ? failure.message : '停止请求失败');
+      // ★ 失败原因常驻
+      toast.push({
+        tone: 'danger',
+        text: failure instanceof Error ? failure.message : '停止请求失败',
+        autoDismiss: false,
+      });
     } finally {
       setStopping(false);
     }
   };
-
-  // 任务脱离进行中（cancelled / 终态）后，「已请求停止」不再适用——清掉，避免它与终态徽标
-  // 长期并存被读成"还在停"（2026-10-13 评审 P2）。
-  useEffect(() => {
-    if (task.state !== 'queued' && task.state !== 'running') setStopNotice(null);
-  }, [task.state]);
 
   const copyCommand = async (command: string): Promise<void> => {
     let ok = true;
@@ -783,21 +796,19 @@ function TaskActions({
     );
   }
 
-  const visible = model.actions.length > 0 || model.note !== undefined || retryError !== null
-    || retryJobId !== null || stopNotice !== null || stopError !== null;
+  const visible = model.actions.length > 0 || model.note !== undefined;
   if (!visible) return null;
 
   return (
     <DetailSection material="action" title="后续操作">
       <div className="ki-task-actions">
-        {stopNotice ? <p className="ki-task-action-note ki-task-action-note--ok">{stopNotice}</p> : null}
-        {stopError ? <p className="ki-task-action-note ki-task-action-note--error">{stopError}</p> : null}
-        {retryJobId ? (
-          <p className="ki-task-action-note ki-task-action-note--ok">
-            已提交重试任务（{retryJobId.slice(0, 8)}…）：只处理未完成文件，可在上方任务列表查看进度。
-          </p>
-        ) : null}
-        {retryError ? <p className="ki-task-action-note ki-task-action-note--error">{retryError}</p> : null}
+        {/*
+          ★ 2026-12-09：原 4 处操作反馈（已请求停止 / 停止失败 / 已提交重试 / 重试失败）
+            已迁至统一提示出口 `.ki-task-action-note` 随之退役。
+            ★ `model.note` **保留** —— 它是跟随任务状态的**常驻说明**
+            （如「停止 = 当前批次完成后停止写入；已完成文档保留…」），不是操作反馈，
+            迁到会自动消失的提示里会把「停止意味着什么」这条关键信息吞掉。
+        */}
         {model.note ? (
           <p className={`ki-task-action-note ki-task-action-note--${model.noteTone ?? 'info'}`}>{model.note}</p>
         ) : null}

@@ -13,8 +13,9 @@
  *   等描边属性，图标会渲染成实心黑块（真机对比 demo 时发现）。尺寸/颜色在容器 CSS 里调。
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { JSX } from 'react';
+import { toast } from '@/components/Toast';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Icon } from '@/components/icons';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
@@ -76,14 +77,20 @@ export function ViewsPage(): JSX.Element {
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ViewEntry | null>(null);
-  const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
-
-
-  useEffect(() => {
-    if (!toast) return undefined;
-    const t = window.setTimeout(() => setToast(null), 2400);
-    return () => window.clearTimeout(t);
-  }, [toast]);
+  /**
+   * 操作提示（2026-12-09 迁至统一提示出口 `components/Toast`）。
+   *
+   * 旧实现是右下角 `.views-toast`，**成功与错误一律 2.4s 自动消失** —— 失败原因被
+   * 定时器吞掉违反 fail-loud 约定。迁移后错误档改为常驻（需用户阅读并决策）。
+   */
+  const setToast = useCallback((msg: { text: string; kind: 'ok' | 'err' } | null): void => {
+    if (!msg) return;
+    toast.push({
+      tone: msg.kind === 'err' ? 'danger' : 'success',
+      text: msg.text,
+      autoDismiss: msg.kind !== 'err',
+    });
+  }, []);
 
   const impact = useQuery({
     queryKey: ['views-impact', draft?.members ?? [], draft?.id ?? ''],
@@ -455,7 +462,7 @@ export function ViewsPage(): JSX.Element {
         </div>
       )}
 
-      {toast && <div className={`views-toast${toast.kind === 'err' ? ' views-toast--err' : ''}`}>{toast.text}</div>}
+      {/* ★ 操作提示已迁至统一提示出口（2026-12-09）：`.views-toast` 退役 */}
     </div>
   );
 }

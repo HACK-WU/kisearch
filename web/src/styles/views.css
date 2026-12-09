@@ -498,23 +498,10 @@
 }
 
 /* ── Toast ── */
-.views-toast {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 80;
-  padding: 9px 13px;
-  border-radius: var(--ki-radius-sm);
-  border: 1px solid var(--ki-color-success);
-  background: var(--ki-color-surface);
-  box-shadow: var(--ki-shadow-1);
-  font-size: var(--ki-font-size-xs);
-  color: var(--ki-color-text);
-}
-
-.views-toast--err {
-  border-color: var(--ki-color-danger);
-}
+/* ★ `.views-toast` 已退役（2026-12-09）：视图页操作提示迁至统一提示出口
+   `components/Toast.tsx` + `ki.css` 的 `.ki-toast-host`。
+   旧实现是右下角浮层、成功与错误**一律 2.4s 自动消失** —— 失败原因被定时器吞掉
+   违反 fail-loud 约定，迁移后错误档改为常驻。 */
 
 @media (max-width: 680px) {
   .views-row {

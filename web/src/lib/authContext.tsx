@@ -21,7 +21,7 @@ import {
   type AuthUser,
   type MeResponse,
 } from '@/api/authApi';
-import { AUTH_UNAUTHORIZED_EVENT } from '@/lib/authEvents';
+import { AUTH_UNAUTHORIZED_EVENT, notifySignedOut } from '@/lib/authEvents';
 
 type AuthStatus = 'loading' | 'authenticated' | 'anonymous';
 
@@ -100,6 +100,9 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
       /* 登出失败也清本地态；Cookie 由服务端下次校验兜底 */
     }
     setState(anonymousState());
+    // ★ 2026-12-09：派发登出事件，让全局提示队列清空 —— 登出不刷新页面，
+    //   上一个账号的常驻错误提示（含后端错误原文 / scope 名 / 路径）不能留给下一个登录者。
+    notifySignedOut();
   }, []);
 
   const value = useMemo<AuthContextValue>(
