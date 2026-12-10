@@ -93,10 +93,14 @@ export interface FindRefPanelProps {
 const keyOf = (c: { scope?: string; group: string; name: string }): string =>
   `${c.scope ?? ''}\u0000${c.group}\u0000${c.name}`;
 
-function defaultPicked(cands: RefCandidate[]): Set<string> {
-  const allDeep = cands.length > 0 && cands.every((c) => c.origin === 'deep');
-  if (allDeep) return new Set(cands.map(keyOf));
-  return new Set(cands.filter((c) => c.score >= DEFAULT_CHECK_SCORE).map(keyOf));
+function defaultPicked(cands: RefCandidate[], autoAdded?: string[]): Set<string> {
+  // 自动触发已加入的候选不再默认勾选（#140 症状 2）：它们已经在参考文档里，
+  // 勾选只会让「加入」整批报「已存在」；行上另有「已加入」标记说明原因。
+  const done = new Set(autoAdded ?? []);
+  const rest = cands.filter((c) => !done.has(keyOf(c)));
+  const allDeep = rest.length > 0 && rest.every((c) => c.origin === 'deep');
+  if (allDeep) return new Set(rest.map(keyOf));
+  return new Set(rest.filter((c) => c.score >= DEFAULT_CHECK_SCORE).map(keyOf));
 }
 
 function errorText(err: unknown): string {
@@ -183,7 +187,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
       }
       const r = view.result;
       setResult(r);
-      setPicked(defaultPicked(r.candidates));
+      setPicked(defaultPicked(r.candidates, r.autoAdded));
       setState('done');
       setStopped(false);
       setStopping(false);
@@ -351,6 +355,8 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
   };
 
   const candidates = useMemo(() => result?.candidates ?? [], [result]);
+  /** 自动触发已加入的候选键（#140）：行上标「已加入」、勾选禁用 */
+  const autoAddedSet = useMemo(() => new Set(result?.autoAdded ?? []), [result]);
   useEffect(() => {
     args.onStatus?.({ state, count: candidates.length });
   }, [state, candidates.length]);
@@ -585,12 +591,14 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
               const key = keyOf(c);
               const checked = picked.has(key);
               const locked = c.visibility === 'hidden' && c.visibilityReason?.kind === 'event-closed';
+              const autoAdded = autoAddedSet.has(key);
               return (
                 <label key={key} className="gov-cand gov-cand--ai">
-                  <input type="checkbox" checked={checked} disabled={locked} onChange={() => toggle(c)} />
+                  <input type="checkbox" checked={checked || autoAdded} disabled={locked || autoAdded} onChange={() => toggle(c)} />
                   <span>
                     <span className="gov-cand__name">{c.name}</span>
                     <span className="gov-cand__meta">
+                      {autoAdded ? <b style={{ color: 'var(--gov-ok, #2e7d32)' }}>已加入 · </b> : ''}
                       {multiScope ? `${c.scope} · ` : ''}
                       {c.group}
                       {' · '}
@@ -622,9 +630,11 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
             })}
           </div>
           <p className="gov-hint" style={{ padding: '0 12px' }}>
-            {isDeepResult
-              ? '深度查找已按模型给出的顺序列出，默认全部勾选；分数是它在该库内最后一次检索的命中分，0 不代表无关。'
-              : '默认只勾选高相关项；分数是本批次内的相对分位（最高 1.00、最低 0.00），不是绝对相似度。'}
+            {autoAddedSet.size > 0
+              ? `前 ${autoAddedSet.size} 篇已自动加入参考文档（置灰不可再选）；其余为本次候选，分数是它在该库内最后一次检索的命中分，0 不代表无关。`
+              : isDeepResult
+                ? '深度查找已按模型给出的顺序列出，默认全部勾选；分数是它在该库内最后一次检索的命中分，0 不代表无关。'
+                : '默认只勾选高相关项；分数是本批次内的相对分位（最高 1.00、最低 0.00），不是绝对相似度。'}
           </p>
         </>
       ) : null}

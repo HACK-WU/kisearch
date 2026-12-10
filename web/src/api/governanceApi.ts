@@ -765,6 +765,8 @@ export function listRunningAnalyses(
   sinkIds?: string[];
   /** 最近结束的 AI 沉淀（ready / skipped / failed；列表只用 ready / failed） */
   finishedSinks?: FinishedSinkView[];
+  /** 正在跑 AI 查找的事件 id（2026-12-10 · #140 G1，列表行「查找中」浮标） */
+  findIds?: string[];
 }> {
   return req(`/api/governance/events/running?${new URLSearchParams({ scope }).toString()}`);
 }

@@ -78,7 +78,7 @@ import { createSearchAdapter, type RefSearchFn } from './events/refs-search.js';
 import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './events/store.js';
 import { resolveFindTargets } from './events/find-targets.js';
 import { defaultFindConfig, readPromptConfig } from './chat/prompt-config.js';
-import { runDeepFindAsSearchResult, startEventFind, getFindView, cancelEventFind, findToolLabel } from './events/find-service.js';
+import { runDeepFindAsSearchResult, startEventFind, getFindView, cancelEventFind, findToolLabel, listActiveFindIds } from './events/find-service.js';
 import { loadConfig, getScopeImportConfig, resolveImportExtensions } from './config.js';
 import { ALL_SCOPES, isScopeAuthorized } from './mcp-token.js';
 import { loadEventDetail } from './events/event-detail.js';
@@ -1274,6 +1274,12 @@ export async function handleGovernanceRoutes(
          */
         const sinkIds = targets.members.flatMap((member) => listActiveSinkIds(member));
         const finishedSinks = targets.members.flatMap((member) => listFinishedSinks(member));
+        /*
+         * AI 查找（2026-12-10 · #140 G1）：新建事件自动触发后用户多半停在列表页，
+         * 详情面板的「正在深度查找」看不到 —— 行上加「查找中」浮标补这一层。
+         * 同源（进程内 Map，无磁盘 IO），重启后为空只少一个提示。
+         */
+        const findIds = targets.members.flatMap((member) => listActiveFindIds(member));
         return sendJson(res, 200, {
           ok: true,
           scope: targets.requested,
@@ -1284,6 +1290,7 @@ export async function handleGovernanceRoutes(
           finishedAsks,
           sinkIds,
           finishedSinks,
+          findIds,
         });
       }
 
@@ -2130,10 +2137,18 @@ export async function handleGovernanceRoutes(
               ? b.uncertainties.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8)
               : [];
             // 落盘用规范 id（`evt_…`）：`id` 段是调用方给的，不能直接当文件名
+            /*
+             * 同一份结论的「固定」不得把 auto 洗成 manual（#140 症状 2）：
+             * 自动触发的结论由服务端落盘（origin=auto），前端点确认只是把它标记为
+             * 已固定、文本原样回传 —— 此时来源仍是自动。文本变了才是新一轮手动查找。
+             */
+            const prev = readLastFind(scope, event.id);
+            const cut = summary.slice(0, 2000);
+            const sameText = prev !== null && prev.summary === cut;
             saveLastFind(scope, event.id, {
-              summary: summary.slice(0, 2000),
+              summary: cut,
               ...(uncertainties.length > 0 ? { uncertainties } : {}),
-              origin: 'manual',
+              origin: sameText && prev.origin === 'auto' ? 'auto' : 'manual',
               at: Date.now(),
             });
             return sendJson(res, 200, { ok: true });

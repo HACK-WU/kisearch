@@ -329,6 +329,12 @@ export function EventsPage(): JSX.Element {
    * 自动沉淀关闭时后端无 sink 产物，这里天然为空 —— 不另做开关判断。
    */
   const [sinkIds, setSinkIds] = useState<Set<string>>(() => new Set());
+  /**
+   * 正在跑 AI 查找的事件 id（2026-12-10 · #140 G1）：与「沉淀中」共用
+   * /events/running 的 4s 轮询，列表行显示「查找中」。
+   * 命名避开 `findStatus`（那是详情卡头的检索 chip 状态）。
+   */
+  const [findBadgeIds, setFindBadgeIds] = useState<Set<string>>(() => new Set());
   /** 最近结束的沉淀（ready / skipped / failed；列表只展示 ready / failed） */
   const [finishedSinks, setFinishedSinks] = useState<
     Record<string, { status: string; runId: string; mode: string; finishedAt: number }>
@@ -388,6 +394,7 @@ export function EventsPage(): JSX.Element {
         setFinishedAsks(nextAsk);
         // AI 沉淀（2026-12-09）：活动态 / 终态同一次轮询取回，列表行不再另发请求
         setSinkIds(new Set(res.sinkIds ?? []));
+        setFindBadgeIds(new Set(res.findIds ?? []));
         const nextSink: Record<string, { status: string; runId: string; mode: string; finishedAt: number }> = {};
         for (const f of res.finishedSinks ?? []) {
           // 列表只认「已沉淀 / 沉淀失败」；skipped 不占浮标槽位（详情卡里仍看得到）
@@ -1367,7 +1374,7 @@ export function EventsPage(): JSX.Element {
       <div
         key={`${event.scope ?? ''}:${event.id}`}
         data-event-id={event.id}
-        className={`gov-ev${isClosed ? ' gov-ev--closed' : ''}${event.id === activeId ? ' gov-ev--active' : ''}${pinned ? ' gov-ev--pinned' : ''}${runningIds.has(event.id) || askingIds.has(event.id) || sinkIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] || finishedSinks[event.id] ? ' gov-ev--running' : ''}`}
+        className={`gov-ev${isClosed ? ' gov-ev--closed' : ''}${event.id === activeId ? ' gov-ev--active' : ''}${pinned ? ' gov-ev--pinned' : ''}${runningIds.has(event.id) || askingIds.has(event.id) || sinkIds.has(event.id) || findBadgeIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] || finishedSinks[event.id] ? ' gov-ev--running' : ''}`}
         onClick={() => selectEvent(event.id)}
       >
         <div className="gov-ev__title">
@@ -1479,6 +1486,17 @@ export function EventsPage(): JSX.Element {
           <span className="gov-ev__running" title="AI 沉淀进行中：事件关闭后自动触发，完成后这里会显示结果">
             <span className="gov-ev__running-dot" aria-hidden="true" />
             沉淀中
+          </span>
+        ) : findBadgeIds.has(event.id) ? (
+          /*
+           * 「查找中」（2026-12-10 · #140 G1）：新建事件自动触发的 AI 查找在后台跑，
+           * 用户停在列表页时详情面板的进度看不到，行上补一个浮标。
+           * 优先级放在最后：同一事件同时只跑一个（分析/追问互斥），查找与它们并发时
+           * 以用户主动发起的为准。
+           */
+          <span className="gov-ev__running" title="AI 查找进行中：新建事件后自动触发，完成后会自动加入参考文档">
+            <span className="gov-ev__running-dot" aria-hidden="true" />
+            查找中
           </span>
         ) : (() => {
           /*

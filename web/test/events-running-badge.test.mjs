@@ -48,8 +48,8 @@ describe('事件列表「分析中」标记', () => {
 
   it('只对正在跑 / 刚结束的行加类，避免其它行布局变化', () => {
     assert.ok(
-      page.includes("runningIds.has(event.id) || askingIds.has(event.id) || sinkIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] || finishedSinks[event.id] ? ' gov-ev--running' : ''"),
-      '行类必须按 running / asking / sink / finished* 条件添加',
+      page.includes("runningIds.has(event.id) || askingIds.has(event.id) || sinkIds.has(event.id) || findBadgeIds.has(event.id) || finishedRuns[event.id] || finishedAsks[event.id] || finishedSinks[event.id] ? ' gov-ev--running' : ''"),
+      '行类必须按 running / asking / sink / find / finished* 条件添加',
     );
   });
 });

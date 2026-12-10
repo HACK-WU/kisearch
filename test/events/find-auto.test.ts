@@ -27,6 +27,7 @@ import { addRefs } from '../../src/lib/events/refs-service.js';
 import { resetFindConcurrencyForTest, type DeepFindDeps } from '../../src/lib/events/find-runner.js';
 import {
   getFindView,
+  listActiveFindIds,
   startEventFind,
   type FindServiceDeps,
 } from '../../src/lib/events/find-service.js';
@@ -169,6 +170,20 @@ describe('自动触发与自动加入', () => {
     assert.equal(last?.origin, 'auto');
     assert.match(last?.summary ?? '', /加入 10 篇/);
     assert.equal(view.result?.summary, last?.summary, '面板回看的总结应包含自动加入计数');
+
+    /*
+     * B1（#140 症状 2）：自动加入成功的候选键必须回写 payload，
+     * 面板据此标「已加入」而不是当成待勾选候选。键与前端 keyOf 同构。
+     */
+    const autoAdded = view.result?.autoAdded ?? [];
+    assert.equal(autoAdded.length, 10, 'payload 应带 10 个已加入键');
+    assert.deepEqual(
+      autoAdded,
+      NAMES.slice(0, 10).map((n) => `${scope}\u0000${GROUP}\u0000${n}`),
+      '键 = 源库\\0group\\0name，顺序 = 候选顺序',
+    );
+    // 未加入的第 11、12 篇不得出现在 autoAdded
+    assert.equal(autoAdded.some((k) => k.includes(NAMES[10])), false);
   });
 
   it('开关关闭：不触发、不写 .find.json', async () => {
@@ -216,6 +231,12 @@ describe('自动触发与自动加入', () => {
     const view = getFindView(scope, ev.id);
     assert.equal(view?.status, 'running', '创建返回前必须已写 running，页面 meta 探测才看得到');
 
+    /*
+     * G1（#140）：running 期间 listActiveFindIds 必须能枚举到该事件
+     * （/events/running 的 findIds 数据源，列表行「查找中」浮标靠它）。
+     */
+    assert.ok(listActiveFindIds(scope).includes(ev.id), '运行中应枚举到该事件');
+
     const manual = await startEventFind(scope, ev.id, {
       targets: [scope],
       deps: deps({ llm: { stream: autoStream(), status: () => okStatus() } }),
@@ -225,6 +246,7 @@ describe('自动触发与自动加入', () => {
 
     release();
     assert.equal((await waitTerminal(ev.id)).status, 'ready');
+    assert.equal(listActiveFindIds(scope).includes(ev.id), false, '终态后必须从活动集合移除');
   });
 
   it('查找期间事件关闭：不写引用，汇总说明已关闭', async () => {

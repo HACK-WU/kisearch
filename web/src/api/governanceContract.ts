@@ -394,6 +394,11 @@ export interface RefSearchResultDto {
    */
   summary?: string;
   /**
+   * 自动触发（#140）已成功加入参考文档的候选键：`源库\0group\0name`
+   * （与面板 `keyOf` 同构）。面板据此标「已加入」并从勾选默认集剔除；手动查找无此字段。
+   */
+  autoAdded?: string[];
+  /**
    * 深度通道：模型判断不了的点（与 `unresolved` / `needMore` 不同：这些不需要调用方补信息，
    * 只是如实交代不确定性）。
    */

@@ -349,6 +349,18 @@ export function isFindActive(scope: string, eventId: string): boolean {
   return activeRuns.has(runKey(scope, eventId));
 }
 
+/**
+ * 某库正在跑 AI 查找的事件 id（2026-12-10 · #140 G1）。
+ *
+ * 与 `listActiveSinkIds` 同款：只读进程内 Map（无磁盘 I/O），供 `/events/running`
+ * 聚合后在列表行显示「查找中」浮标。daemon 重启后为空属预期（僵尸 running 由
+ * 读侧 bootId 归一处理，不靠这里补）。
+ */
+export function listActiveFindIds(scope: string): string[] {
+  const prefix = `${scope}\u0000`;
+  return [...activeRuns.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+}
+
 /** 手动停止：只置标记 + abort；终态由后台任务落盘（与 `cancelEventAnalysis` 同口径） */
 export function cancelEventFind(scope: string, eventId: string): boolean {
   const run = activeRuns.get(runKey(scope, eventId));
@@ -507,6 +519,13 @@ interface AutoAddOutcome {
   hiddenAdded: number;
   /** 实际尝试篇数（候选截断后） */
   attempted: number;
+  /**
+   * 成功加入的候选键（`scope\0group\0name`，与前端 `keyOf` 同构）。
+   * 终态回写进 payload（`autoAdded`），面板据此把这几条标成「已加入」而不是
+   * 待确认候选——自动加入发生在结果落盘之后，不回写的话用户会看到
+   * 「5 篇待勾选」而它们其实已经进了参考文档（#140 实测症状 2）。
+   */
+  addedKeys: string[];
   /** 失败原因 → 篇数 */
   rejected: Map<string, number>;
   eventClosed: boolean;
@@ -531,6 +550,7 @@ async function autoAddCandidates(
     added: 0,
     hiddenAdded: 0,
     attempted: 0,
+    addedKeys: [],
     rejected: new Map(),
     eventClosed: false,
     eventDeleted: false,
@@ -554,6 +574,8 @@ async function autoAddCandidates(
         ...(authScopes ? { tokenScopes: authScopes } : {}),
       });
       outcome.added += r.added;
+      // 键与前端 keyOf 同构（源库\0group\0name）：跨库同名不能共用标记
+      if (r.added > 0) outcome.addedKeys.push(`${c.scope ?? scope}\u0000${c.group}\u0000${c.name}`);
       if (r.added > 0 && c.visibility === 'hidden') outcome.hiddenAdded += 1;
       if (r.skipped.length > 0) fail('duplicate');
     } catch (err) {
@@ -685,6 +707,7 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
     let summarySavedAt: number | undefined;
     let summarySaveError: string | undefined;
     let summaryText = result.summary;
+    let autoAddedKeys: string[] | undefined;
     if (args.autoAdd) {
       const outcome = await autoAddCandidates(
         scope,
@@ -694,6 +717,7 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
         args.autoAdd.max,
       );
       summaryText = composeAutoSummary(outcome, result.candidates.length, result.summary) || undefined;
+      if (outcome.addedKeys.length > 0) autoAddedKeys = outcome.addedKeys;
     }
     /*
      * 事件可能已被删除（删除与后台收尾是并发的）：此时不能再写 `.refs.json`，
@@ -722,6 +746,8 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
       ...rest,
       // 自动触发的「加入 N 篇 / 未加入 M 篇」要随候选一起可回看（面板收起态也读它）
       ...(summaryText ? { summary: summaryText } : {}),
+      // 自动加入成功的候选键：面板据此标「已加入」，不再当成待勾选候选（#140 症状 2）
+      ...(autoAddedKeys ? { autoAdded: autoAddedKeys } : {}),
       ...(skippedTargets.length > 0 ? { skippedTargets } : {}),
     };
     await enqueue(() => updateFindIfMatch(scope, eventId, runId, (d) => ({

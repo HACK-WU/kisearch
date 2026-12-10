@@ -25,7 +25,7 @@ import { getKbDir, getLocalKbDir } from '../src/lib/scope.js';
 import { loadGroupCache, writeGroupCache } from '../src/lib/group-cache.js';
 import { createEvent } from '../src/lib/events/event-service.js';
 import { addRefs } from '../src/lib/events/refs-service.js';
-import { getRefsPath } from '../src/lib/events/refs-store.js';
+import { getRefsPath, saveLastFind } from '../src/lib/events/refs-store.js';
 import { handleGovernanceRoutes } from '../src/lib/governance-http.js';
 import type { Relation } from '../src/lib/scoring.js';
 
@@ -192,5 +192,49 @@ describe('④ find-summary 必须绑定真实事件', () => {
     const last = get.lastFind as { summary: string; uncertainties?: string[] } | null;
     assert.equal(last?.summary, summary);
     assert.deepEqual(last?.uncertainties, uncertainties, '判断不了的点必须与面板看到的一致');
+  });
+});
+
+/*
+ * #140 症状 2（B2）：自动触发的结论由服务端落盘（origin=auto），用户点「确认」
+ * 只是把同一份文本标记为已固定 —— 写回不得把来源洗成 manual，否则详情页
+ * 「自动查找总结」标题变回「查找总结」，来源标注失真。
+ */
+describe('⑤ find-summary 写回的 origin 保留（#140）', () => {
+  it('同一份结论固定：origin 保留 auto；换了文本才转 manual', async () => {
+    const event = await createEvent(scope, { title: 'origin 保留验证', typeId: 'et_1' });
+    const summary = '自动查找完成：加入 3 篇';
+    // 模拟服务端自动触发落盘的终态
+    saveLastFind(scope, event.id, { summary, origin: 'auto', at: Date.now() });
+
+    const post = await call('POST', `/api/governance/events/${event.id}/refs/find-summary`, {
+      scope,
+      summary,
+    });
+    assert.ok(post);
+    assert.equal(post.ok, true);
+
+    const get1 = await call(
+      'GET',
+      `/api/governance/events/${event.id}/refs/find-summary?scope=${encodeURIComponent(scope)}`,
+    );
+    assert.ok(get1);
+    const last1 = get1.lastFind as { summary: string; origin?: string } | null;
+    assert.equal(last1?.summary, summary);
+    assert.equal(last1?.origin, 'auto', '同一份结论的固定不得降级来源');
+
+    // 换了文本（新一轮手动查找后确认）→ 如实转 manual
+    const post2 = await call('POST', `/api/governance/events/${event.id}/refs/find-summary`, {
+      scope,
+      summary: '手动查找的新结论',
+    });
+    assert.ok(post2);
+    const get2 = await call(
+      'GET',
+      `/api/governance/events/${event.id}/refs/find-summary?scope=${encodeURIComponent(scope)}`,
+    );
+    assert.ok(get2);
+    const last2 = get2.lastFind as { summary: string; origin?: string } | null;
+    assert.equal(last2?.origin, 'manual', '文本变了才是新一轮手动结论');
   });
 });
