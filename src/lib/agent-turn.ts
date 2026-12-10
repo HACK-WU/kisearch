@@ -61,6 +61,12 @@ export interface StreamTurnInput {
    * 保证落盘顺序与分片顺序一致（并发写会让过程区闪回旧快照）。
    */
   onThinking?: (chunk: string, accumulated: string) => void | Promise<void>;
+  /**
+   * 正文增量回调：**每个 content chunk 调一次**，带累计值。
+   * 追问（analysis-ask）据此逐段刷新运行态（#82）；返回 Promise 时会被 await，
+   * 保证顺序与分片一致。不传 = 行为与旧版完全一致（只累加）。
+   */
+  onContent?: (chunk: string, accumulated: string) => void | Promise<void>;
 }
 
 /**
@@ -70,7 +76,7 @@ export interface StreamTurnInput {
  * 调用方需要区分「超时重试」与「真失败」，这个判断依赖它自己的重试预算与取消来源。
  */
 export async function streamTurn(input: StreamTurnInput): Promise<StreamTurnResult> {
-  const { messages, tools, llm, signal, timeouts, streamFn, onThinking } = input;
+  const { messages, tools, llm, signal, timeouts, streamFn, onThinking, onContent } = input;
 
   let content = '';
   let thinking = '';
@@ -89,6 +95,7 @@ export async function streamTurn(input: StreamTurnInput): Promise<StreamTurnResu
   })) {
     if (part.type === 'content') {
       content += part.text;
+      await onContent?.(part.text, content);
     } else if (part.type === 'reasoning') {
       thinking += part.text;
       await onThinking?.(part.text, thinking);

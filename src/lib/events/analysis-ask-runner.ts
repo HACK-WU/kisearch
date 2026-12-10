@@ -39,7 +39,7 @@ import {
   type AnalysisConfig,
 } from '../chat/prompt-config.js';
 import { resolveCodeRoots, type CodeRootsResolution } from '../code-roots.js';
-import { serializeToolResponse } from '../chat/retrieval/tool-response.js';
+import { streamTurn, packToolResult } from '../agent-turn.js';
 import { GovernanceError } from '../governance-errors.js';
 import { inferAnalysisView, resolveKindLabel, viewProfile } from './analysis-view.js';
 import { chainToLines } from './conclusion-chain.js';
@@ -682,12 +682,16 @@ export async function askEventAnalysis(
       let pendingCalls: Array<{ id: string; name: string; arguments: string }> = [];
       roundContent = '';
       try {
-        const stream = streamFn(messages, {
-          tools: forceAnswerNext || toolDefs.length === 0 ? undefined : toolDefs,
+        /*
+         * 单轮请求交给公共原语（2026-12-10 · 事件 #141 L1）：
+         * 流累加 / tool_calls 末片语义 / usage 汇总只在 `agent-turn` 拼一次，
+         * 与 AI 分析、AI 沉淀同口径，不再各写一遍。
+         */
+        const turn = await streamTurn({
+          messages,
+          // 空数组与 undefined 在 streamChat 中等价（`tools.length > 0` 才下发）
+          tools: forceAnswerNext || toolDefs.length === 0 ? [] : toolDefs,
           signal: controller.signal,
-          requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-          firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-          idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
           llm: {
             baseURL: cfg.llm?.baseURL ?? '',
             apiKey: cfg.llm?.apiKey ?? '',
@@ -695,30 +699,34 @@ export async function askEventAnalysis(
             temperature: cfg.llm?.temperature,
             maxTokens: cfg.llm?.maxTokens,
           },
-        });
-        for await (const part of stream) {
-          if (part.type === 'content') {
-            // ★ 先只缓冲到本轮：中间轮的 content 常是"我先读一下…"这类过渡语，
-            //   不是答案。只有确认本轮无 tool_calls（=最终作答轮）才 flush 到 answer/delta。
-            //   这与 analysis-runner 的 finalText 口径一致，避免过渡语被当成答案套卡片。
-            roundContent += part.text;
-            /*
-             * 运行态必须**逐段**跟（#82）：正文是在这里流式产生的，`answer` 只在轮末才累加，
-             * 不在这里补一手的话，切页回来只能看到「过程步骤」而看不到那半截答案 ——
-             * 那正是用户最想确认的东西。落定的 answer + 本轮已生成 = 当前可见全文。
-             * 代价：中间轮的过渡语也会短暂出现在答案区，最终轮 flush 时被正式正文覆盖。
-             */
+          timeouts: {
+            requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+            firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
+            idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+          },
+          streamFn,
+          /*
+           * ★ 先只缓冲到本轮：中间轮的 content 常是"我先读一下…"这类过渡语，
+           *   不是答案。只有确认本轮无 tool_calls（=最终作答轮）才 flush 到 answer/delta。
+           *   这与 analysis-runner 的 finalText 口径一致，避免过渡语被当成答案套卡片。
+           *
+           * 运行态必须**逐段**跟（#82）：正文是在流式回调里产生的，`answer` 只在轮末才累加，
+           * 不在这里补一手的话，切页回来只能看到「过程步骤」而看不到那半截答案 ——
+           * 那正是用户最想确认的东西。落定的 answer + 本轮已生成 = 当前可见全文。
+           */
+          onContent: (_chunk, accumulated) => {
+            roundContent = accumulated;
             syncRunning();
-          } else if (part.type === 'reasoning') {
-            // 思考步骤按轮 upsert、累积文本（前端步骤流实时增长，不再被单行进度覆盖）
-            emitStep(`r${round}-think`, 'thinking', `第 ${round + 1} 轮 · 思考`, part.text.slice(0, THINKING_EVENT_MAX));
-          } else if (part.type === 'tool_calls') {
-            pendingCalls = part.calls;
-          } else if (part.type === 'usage') {
-            promptTokens += part.promptTokens ?? 0;
-            completionTokens += part.completionTokens ?? 0;
-          }
-        }
+          },
+          // 思考步骤按轮 upsert、累积文本（前端步骤流实时增长，不再被单行进度覆盖）
+          onThinking: (chunk) => {
+            emitStep(`r${round}-think`, 'thinking', `第 ${round + 1} 轮 · 思考`, chunk.slice(0, THINKING_EVENT_MAX));
+          },
+        });
+        pendingCalls = turn.calls;
+        promptTokens += turn.promptTokens;
+        completionTokens += turn.completionTokens;
+        roundContent = turn.content;
       } catch (err) {
         // 用户停止（`cancelEventAsk` 的 abort）或单轮请求超时/上游异常：都退出循环，
         // 由下方按"有无内容"决定收口 —— 有内容保留（截断），无内容时再按
@@ -789,7 +797,6 @@ export async function askEventAnalysis(
           if (!toolCallNames.includes(entry.name)) toolCallNames.push(entry.name);
           args.onEvent?.({ type: 'tool', name: entry.name, label: entry.name });
         }
-        const serialized = serializeToolResponse(resultObj, ANALYSIS_TOOL_RESPONSE_CHARS);
         const stepId = `r${round}-tool-${call.id}`;
         // 写入类工具的结果不是"读到的内容"：摘要与包裹标签都要与读取区分（R7，追问侧同口径）
         const isWriteTool = ANALYSIS_WRITE_TOOL_NAMES.includes(call.name);
@@ -805,10 +812,13 @@ export async function askEventAnalysis(
                 : '已读取知识库内容';
         emitStep(stepId, 'tool', `第 ${round + 1} 轮 · ${call.name}`, resultSummary);
         const tagWrap = call.name.startsWith('fs_') ? 'source_code' : isWriteTool ? 'kb_write_result' : 'kb_doc';
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content: `<${tagWrap}>\n${serialized.text}\n</${tagWrap}>`,
+        // 打包口径与 AI 分析 / AI 沉淀共用：图片先抽 base64 再序列化截断（顺序见 agent-turn）
+        packToolResult({
+          messages,
+          toolCallId: call.id,
+          result: resultObj,
+          tag: tagWrap,
+          maxChars: ANALYSIS_TOOL_RESPONSE_CHARS,
         });
       }
 

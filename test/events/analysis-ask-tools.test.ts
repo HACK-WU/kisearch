@@ -126,8 +126,12 @@ describe('追问带工具（2026-11-19）', () => {
     let calls = 0;
     async function* stream(_messages: unknown, opts?: { tools?: unknown }): AsyncGenerator<Record<string, unknown>> {
       calls += 1;
-      // 强制作答轮（tools 被移除）必须吐正文，否则就是模型不配合 —— 这里模拟配合
-      if (opts?.tools) yield { type: 'tool_calls', calls: [{ id: `c${calls}`, name: 'fs_ls', arguments: '{}' }] };
+      // 强制作答轮（tools 被撤下）必须吐正文，否则就是模型不配合 —— 这里模拟配合。
+      // 判据须与生产 `streamChat` 一致（`opts.tools && opts.tools.length > 0` 才下发）：
+      // L1 改走 streamTurn 后撤下工具传的是空数组 `[]`（truthy），旧写法 `if (opts?.tools)`
+      // 会把空数组误判成"还有工具"，永远不进作答轮（事件 #141 auto-review 发现）。
+      const hasTools = Array.isArray(opts?.tools) && opts.tools.length > 0;
+      if (hasTools) yield { type: 'tool_calls', calls: [{ id: `c${calls}`, name: 'fs_ls', arguments: '{}' }] };
       else yield { type: 'content', text: '到达上限后的作答。' };
     }
     const res = await askEventAnalysis(scope, { id: ev.id, title: ev.title }, {

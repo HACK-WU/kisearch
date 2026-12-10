@@ -7,7 +7,7 @@
  *   2. **图片顺序**：先 `serializeToolResponse` 再抽 base64，会撞穿上限把图截坏。
  *
  * 覆盖：
- *   · streamTurn：content/thinking/usage 累加、tool_calls 末片获胜、thinking 回调顺序、异常上抛、
+ *   · streamTurn：content/thinking/usage 累加、tool_calls 末片获胜、thinking/content 回调顺序、异常上抛、
  *     timeouts/llm/signal 原样透传
  *   · packToolResult：标签包裹、文本截断、图片先抽 base64 再序列化、旧图片降级、标签可自定义
  *
@@ -75,6 +75,26 @@ describe('streamTurn · 累加', () => {
       ]),
     });
     assert.deepEqual(res.calls, [{ id: 'b', name: 'ki_search', arguments: '{"q":"1"}' }]);
+  });
+
+  it('content 回调逐片触发且带累计值（追问运行态依赖它，见 #82）', async () => {
+    const seen: Array<[string, string]> = [];
+    const res = await streamTurn({
+      messages: [],
+      tools: TOOLS,
+      llm: LLM,
+      signal: new AbortController().signal,
+      streamFn: fakeStream([
+        { type: 'content', text: '答' },
+        { type: 'content', text: '案' },
+      ]),
+      onContent: async (chunk, accumulated) => {
+        await new Promise<void>((r) => setImmediate(r));
+        seen.push([chunk, accumulated]);
+      },
+    });
+    assert.deepEqual(seen, [['答', '答'], ['案', '答案']]);
+    assert.equal(res.content, '答案');
   });
 
   it('thinking 回调逐片触发且带累计值（顺序即分片顺序）', async () => {
