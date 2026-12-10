@@ -112,6 +112,18 @@ describe('默认值', () => {
     assert.ok(MCP_TOOL_NAMES.includes('fs_ls'));
   });
 
+  it('AI 查找自动触发默认开启，显式 false 可关闭', () => {
+    const defaults = defaultPromptConfig();
+    assert.equal(defaults.find?.autoRun, true, '缺字段必须按默认开启');
+    const issues: Parameters<typeof normalizePromptConfig>[1] = [];
+    const normalized = normalizePromptConfig(
+      { ...defaults, find: { ...defaults.find!, autoRun: false } },
+      issues,
+    );
+    assert.deepEqual(issues, []);
+    assert.equal(normalized.find?.autoRun, false);
+  });
+
   it('基础规则和场景 skill 均非空，且可在配置编辑器中保存', () => {
     const defaults = defaultPromptConfig();
     assert.equal(defaults.prompt.content, DEFAULT_CHAT_PROMPT);

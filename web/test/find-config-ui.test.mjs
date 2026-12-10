@@ -42,6 +42,7 @@ const base = () => ({
     timeoutMs: 45000,
     reasoningEffort: 'high',
     maxToolCalls: 12,
+    autoRun: false,
   },
 });
 
@@ -60,6 +61,8 @@ describe('① 草稿拷贝必须搬运 find（整份替换语义）', () => {
     assert.equal('maxCandidates' in out.find, false, 'maxCandidates 已取消');
     // 2026-11-25：超时重新启用（默认 60s），必须搬运（漏搬 = 改别的配置一保存就被清空）
     assert.equal(out.find.timeoutMs, 45000, 'timeoutMs 必须被搬运');
+    // 2026-12-10：自动触发开关（漏搬 = 改别的配置一保存就被清空）
+    assert.equal(out.find.autoRun, false, 'autoRun 必须被搬运');
   });
 
   it('深拷：改草稿不影响原对象（否则"没保存也生效了"）', () => {
@@ -105,6 +108,13 @@ describe('② 渲染标记', () => {
     assert.equal(/留空\s*=\s*不限制/.test(layerSrc), false, '不得再有「留空 = 不限制」的口径');
     // 旧版 daemon 不返回上下界 → 必须锁住并说明，不能让人改完以为生效了
     assert.match(layerSrc, /findCallsSupported/, '缺字段时要有降级判断');
+  });
+
+  it('find 分组含「运行行为 → AI 查找自动触发」，且说明不写前 10 篇', () => {
+    assert.match(layerSrc, /BehaviorSection/, '运行行为必须复用公共组件');
+    assert.match(layerSrc, /AI 查找自动触发/, '开关名称');
+    assert.match(layerSrc, /autoRun/, '要写进 find 配置域');
+    assert.equal(/前\s*10\s*篇/.test(layerSrc), false, '设置页说明不写内部截断数');
   });
 
   it('find 分支不再沿用「未接入」文案', () => {

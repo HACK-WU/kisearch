@@ -617,6 +617,11 @@ export interface FindConfig {
    * 部署级上限在 `config.yaml` 的 `recall.hardTimeoutMs`，实际生效取两者 min。
    */
   timeoutMs?: number;
+  /**
+   * 新建事件后自动查找并自动加入参考文档（2026-12-10，默认开）。
+   * 只影响事件创建后的自动触发；手动「AI 查找」不受此开关控制。
+   */
+  autoRun?: boolean;
 }
 
 /**

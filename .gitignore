@@ -83,3 +83,10 @@ CLAUDE.md
 
 # ---- 知识地图本地副本（ki-client atlas get 落地，不进版本库） ----
 .ki-atlas/
+
+# ---- Skill 流程本地工作区（调研 / 原型 / 走查产物，可从流程重生，不进版本库） ----
+.code-survey/
+.demo-verify/
+.pm/
+.ui-review/
+.walkthrough/

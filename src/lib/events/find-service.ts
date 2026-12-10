@@ -41,7 +41,7 @@ import { findEnabledSkill } from '../chat/prompt-config.js';
 import { collectMembers } from './members.js';
 import { readRefs, saveLastFind } from './refs-store.js';
 import { findEventIn, readAllEvents } from './store.js';
-import type { RefSearchCall, RefSearchResult, RefSearchStep } from './refs-service.js';
+import { addRefs, type RefSearchCall, type RefSearchResult, type RefSearchStep } from './refs-service.js';
 import type { FindRunViewDto, RefSearchResultDto } from '../governance-contract.js';
 import {
   normalizeFindDocForRead,
@@ -385,6 +385,13 @@ export interface StartFindOptions {
   skippedTargets?: Array<{ name: string; reason: 'forbidden' | 'missing' | 'view-members-changed' }>;
   /** 调用方授权集（`null` = 本机不限权）；传给模型工具，允许自选 scope */
   authScopes?: string[] | null;
+  /**
+   * 新建事件后自动触发时传：终态把候选前 `max` 篇逐篇加入参考文档。
+   * 手动查找不传，保持「只出候选、由人确认」的现有语义。
+   */
+  autoAdd?: { max: number };
+  /** 总结来源；自动触发传 `auto`，缺省 `manual` */
+  origin?: 'auto' | 'manual';
   deps?: FindServiceDeps;
 }
 
@@ -457,7 +464,9 @@ export async function startEventFind(
       runId,
       targets: opts.targets,
       skippedTargets: opts.skippedTargets ?? [],
-      authScopes: opts.authScopes ?? null,
+      authScopes: opts.authScopes,
+      ...(opts.autoAdd ? { autoAdd: opts.autoAdd } : {}),
+      origin: opts.origin ?? 'manual',
       deps,
       controller,
       nowFn,
@@ -480,13 +489,132 @@ export function findToolLabel(name: string): string {
   }
 }
 
+/** 自动加入失败原因 → 汇总里给人看的一句话 */
+const AUTO_ADD_REASON_TEXT: Record<string, string> = {
+  REF_ALREADY_ASSOCIATED: '已关联',
+  REF_DOC_NOT_SEARCHABLE: '不可检索',
+  FIND_TARGET_NOT_AUTHORIZED: '无权限',
+  REF_DOC_NOT_FOUND: '不存在',
+  REF_LIMIT_EXCEEDED: '超出上限',
+  EVENT_CLOSED: '事件已关闭',
+  duplicate: '已存在',
+};
+
+interface AutoAddOutcome {
+  /** 成功加入篇数 */
+  added: number;
+  /** 成功加入中当前不可检索的篇数（hidden：需等所属事件流转后 AI 才读得到） */
+  hiddenAdded: number;
+  /** 实际尝试篇数（候选截断后） */
+  attempted: number;
+  /** 失败原因 → 篇数 */
+  rejected: Map<string, number>;
+  eventClosed: boolean;
+  eventDeleted: boolean;
+}
+
+/**
+ * 自动加入候选（前 N 篇，逐篇容错）。
+ *
+ * 为什么逐篇调 `addRefs` 而不是一次批量：`addRefs` 遇到第一篇不合格就整批抛错，
+ * 一篇已关联会导致 10 篇全不进 —— 与「能加的先加、失败的汇总」语义相反。
+ * 每篇仍走同一套治理校验（已关联 / 不可检索 / 权限 / 上限），不绕过任何红线。
+ */
+async function autoAddCandidates(
+  scope: string,
+  eventId: string,
+  candidates: DeepFindSearchResult['candidates'],
+  authScopes: string[] | null | undefined,
+  max: number,
+): Promise<AutoAddOutcome> {
+  const outcome: AutoAddOutcome = {
+    added: 0,
+    hiddenAdded: 0,
+    attempted: 0,
+    rejected: new Map(),
+    eventClosed: false,
+    eventDeleted: false,
+  };
+  const fail = (code: string): void => {
+    outcome.rejected.set(code, (outcome.rejected.get(code) ?? 0) + 1);
+  };
+
+  for (const c of candidates.slice(0, Math.max(0, max))) {
+    outcome.attempted += 1;
+    try {
+      const r = addRefs(scope, eventId, {
+        docs: [{
+          ...(c.scope && c.scope !== scope ? { sourceScope: c.scope } : {}),
+          group: c.group,
+          name: c.name,
+          score: c.score,
+        }],
+        addedBy: 'ai',
+        // null = 本机不限权；不传 tokenScopes 会跳过跨库鉴权，不能这么干
+        ...(authScopes ? { tokenScopes: authScopes } : {}),
+      });
+      outcome.added += r.added;
+      if (r.added > 0 && c.visibility === 'hidden') outcome.hiddenAdded += 1;
+      if (r.skipped.length > 0) fail('duplicate');
+    } catch (err) {
+      const code = err instanceof GovernanceError ? err.code : 'ADD_FAILED';
+      fail(code);
+      // 事件已关闭 / 已删除：后续必然同样失败，停止尝试。
+      // 「到上限」不 break：逐篇计入未加入，汇总里的数量才与候选对得上。
+      if (code === 'EVENT_CLOSED') {
+        outcome.eventClosed = true;
+        break;
+      }
+      if (code === 'EVENT_NOT_FOUND') {
+        outcome.eventDeleted = true;
+        break;
+      }
+    }
+  }
+  return outcome;
+}
+
+/** 自动查找的一条汇总（模型总结附在后，便于回看“为什么加”） */
+function composeAutoSummary(
+  outcome: AutoAddOutcome,
+  candidateCount: number,
+  modelSummary?: string,
+): string {
+  if (outcome.eventDeleted) return '';
+  if (outcome.eventClosed) {
+    // 当前单进程下 addRefs 同步成串、加入中途被关闭无法交错（added 恒为 0）；
+    // 带计数是防御口径——addRefs 一旦变异步或多进程写入，汇总仍与 refs 实际一致。
+    return outcome.added > 0
+      ? `自动查找完成：事件已关闭，已加入 ${outcome.added} 篇，其余未加入`
+      : '自动查找完成：事件已关闭，未加入参考文档';
+  }
+  if (candidateCount === 0) {
+    return modelSummary
+      ? `自动查找完成：没有找到可加入的文档；${modelSummary}`
+      : '自动查找完成：没有找到可加入的文档';
+  }
+  const notAdded = outcome.attempted - outcome.added;
+  const reasons = [...outcome.rejected.entries()]
+    .map(([code, n]) => `${AUTO_ADD_REASON_TEXT[code] ?? '校验失败'} ${n}`)
+    .join('、');
+  const head = notAdded > 0
+    ? `自动查找完成：加入 ${outcome.added} 篇；${notAdded} 篇未加入${reasons ? `（${reasons}）` : ''}`
+    : `自动查找完成：加入 ${outcome.added} 篇`;
+  const hiddenNote = outcome.hiddenAdded > 0
+    ? `；其中 ${outcome.hiddenAdded} 篇当前不可检索，需等所属事件流转后 AI 才读得到`
+    : '';
+  return modelSummary ? `${head}${hiddenNote}；${modelSummary}` : `${head}${hiddenNote}`;
+}
+
 interface ExecuteFindArgs {
   scope: string;
   eventId: string;
   runId: string;
   targets: string[];
   skippedTargets: NonNullable<StartFindOptions['skippedTargets']>;
-  authScopes: string[] | null;
+  authScopes?: string[] | null;
+  autoAdd?: { max: number };
+  origin: 'auto' | 'manual';
   deps?: FindServiceDeps;
   controller: AbortController;
   nowFn: () => number;
@@ -517,7 +645,8 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
       ...(deps?.llm ? { llm: deps.llm } : {}),
       ...(deps?.runTool ? { runTool: deps.runTool } : {}),
       ...(deps?.viewMembers ? { viewMembers: deps.viewMembers } : {}),
-      tokenScopes: authScopes,
+      // undefined = 未知（保持范围锁定）；null = 本机不限权
+      ...(authScopes !== undefined ? { tokenScopes: authScopes } : {}),
       signal: controller.signal,
       ...(deps?.hardTimeoutMs !== undefined ? { hardTimeoutMs: deps.hardTimeoutMs } : {}),
       ...(deps?.limits ? { limits: deps.limits } : {}),
@@ -549,20 +678,35 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
     /*
      * 总结先落 `.refs.json`，再翻终态：轮询看到 ready 时总结一定已经可读，
      * 不会出现「候选已出、总结还没到」的闪烁。
+     *
+     * 自动触发（autoAdd）必须在这里先加引用、再写总结：轮询看到 ready 时，
+     * 「加入 N 篇 / 未加入 M 篇」已经包含在同一条 lastFind 里。
      */
     let summarySavedAt: number | undefined;
     let summarySaveError: string | undefined;
+    let summaryText = result.summary;
+    if (args.autoAdd) {
+      const outcome = await autoAddCandidates(
+        scope,
+        eventId,
+        result.candidates,
+        authScopes,
+        args.autoAdd.max,
+      );
+      summaryText = composeAutoSummary(outcome, result.candidates.length, result.summary) || undefined;
+    }
     /*
      * 事件可能已被删除（删除与后台收尾是并发的）：此时不能再写 `.refs.json`，
      * 否则会在事件目录里留下一个没有事件主体的孤儿引用文件。
      */
-    if (result.summary && findEventIn(readAllEvents(scope), eventId)) {
+    if (summaryText && findEventIn(readAllEvents(scope), eventId)) {
       try {
         saveLastFind(scope, eventId, {
-          summary: result.summary.slice(0, 2000),
+          summary: summaryText.slice(0, 2000),
           ...(result.uncertainties && result.uncertainties.length > 0
             ? { uncertainties: result.uncertainties.slice(0, 8) }
             : {}),
+          origin: args.origin,
           at: finishedAt,
         });
         summarySavedAt = finishedAt;
@@ -576,6 +720,8 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
     void _steps;
     const payload: Omit<RefSearchResultDto, 'steps'> = {
       ...rest,
+      // 自动触发的「加入 N 篇 / 未加入 M 篇」要随候选一起可回看（面板收起态也读它）
+      ...(summaryText ? { summary: summaryText } : {}),
       ...(skippedTargets.length > 0 ? { skippedTargets } : {}),
     };
     await enqueue(() => updateFindIfMatch(scope, eventId, runId, (d) => ({
@@ -595,12 +741,30 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
      */
     const canceled = ge?.code === 'FIND_CANCELED';
     const finishedAt = nowFn();
+    const message = (err as Error)?.message ?? String(err);
+    /*
+     * 自动触发失败也要留一条可回看的汇总（事件创建本身不受影响）。
+     * 用户主动取消不写“失败”，避免把人的决定说成故障。
+     */
+    if (args.autoAdd && !canceled) {
+      try {
+        if (findEventIn(readAllEvents(scope), eventId)) {
+          saveLastFind(scope, eventId, {
+            summary: `自动查找失败：${message}；事件已正常创建`,
+            origin: 'auto',
+            at: finishedAt,
+          });
+        }
+      } catch {
+        /* 汇总写入失败不掩盖原始错误 */
+      }
+    }
     await enqueue(() => updateFindIfMatch(scope, eventId, runId, (d) => ({
       ...d,
       status: canceled ? 'cancelled' : 'failed',
       error: {
         ...(ge?.code ? { code: ge.code } : {}),
-        message: (err as Error)?.message ?? String(err),
+        message,
       },
       updatedAt: finishedAt,
     })));

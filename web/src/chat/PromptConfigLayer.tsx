@@ -27,6 +27,7 @@ import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, Prom
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import {
+  BehaviorSection,
   EffortSection,
   PromptSection,
   SkillSection,
@@ -2413,6 +2414,19 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               onToggle={(name, next) => {
                 mutateFind((f) => ({ ...f, tools: { ...f.tools, [name]: next } }));
               }}
+            />
+
+            {/* 7. 运行行为（2026-12-10）：与 AI 沉淀共用同一块公共组件 */}
+            <BehaviorSection
+              label="运行行为"
+              hint="开关即时生效；关闭后新建事件不再自动查找。"
+              readOnly={readOnly}
+              rows={[{
+                name: 'AI 查找自动触发',
+                desc: '新建事件后自动查找并加入参考文档',
+                on: findCfg.autoRun !== false,
+                onToggle: () => mutateFind((f) => ({ ...f, autoRun: f.autoRun === false })),
+              }]}
             />
           </>
         )}

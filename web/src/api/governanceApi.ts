@@ -1545,6 +1545,8 @@ export async function findRefCandidatesStream(
 export interface FindSummaryRecord {
   summary: string;
   uncertainties?: string[];
+  /** 自动触发 / 手动查找；旧数据无此字段按手动处理 */
+  origin?: 'auto' | 'manual';
   at: number;
 }
 

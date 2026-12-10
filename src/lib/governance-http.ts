@@ -1233,6 +1233,8 @@ export async function handleGovernanceRoutes(
           ...(Array.isArray(b.docs) ? { docs: b.docs as Array<{ group: string; name: string }> } : {}),
           ...(Array.isArray(b.refs) ? { refs: b.refs as Array<{ group: string; name: string }> } : {}),
           by: 'user',
+          // 创建后自动查找沿用本次请求的授权范围（页面可能是 local-admin 的 null）
+          authScopes: ctx.authScopes,
         });
         // 索引补写是异步的：入队后立刻触发一次消费（失败由 attempts 保留重试）
         if (outcome.pending.length > 0) void scheduleConsume(scope);
@@ -2131,6 +2133,7 @@ export async function handleGovernanceRoutes(
             saveLastFind(scope, event.id, {
               summary: summary.slice(0, 2000),
               ...(uncertainties.length > 0 ? { uncertainties } : {}),
+              origin: 'manual',
               at: Date.now(),
             });
             return sendJson(res, 200, { ok: true });

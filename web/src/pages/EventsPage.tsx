@@ -430,9 +430,9 @@ export function EventsPage(): JSX.Element {
   const [refConfirmKey, setRefConfirmKey] = useState<string | null>(null);
   /** 绑定成功但索引没摘掉：必须持续显示，不能只闪一条消息 */
   const [memberVisWarn, setMemberVisWarn] = useState<string | null>(null);
-  /** 「AI 查找」弹窗：打开即请求候选，不再一点就自动加入（R28/R29） */
+  /** 「AI 查找」弹窗：手动入口仍是「打开即请求候选、确认才加入」；新建事件的自动加入由服务端 find-auto 完成 */
   /** 上次「AI 查找」的结论：面板关闭后仍固定展示（确认后不消失）；含「判断不了的点」 */
-  const [findSummary, setFindSummary] = useState<{ summary: string; uncertainties?: string[] } | null>(null);
+  const [findSummary, setFindSummary] = useState<{ summary: string; uncertainties?: string[]; origin?: 'auto' | 'manual' } | null>(null);
   const [findRefOpen, setFindRefOpen] = useState(false);
   /**
    * 面板打开时对应的**事件 id**（2026-12-10 后台化）。
@@ -970,7 +970,11 @@ export function EventsPage(): JSX.Element {
         if (!alive) return;
         const last = r.lastFind;
         setFindSummary(last
-          ? { summary: last.summary, ...(last.uncertainties ? { uncertainties: last.uncertainties } : {}) }
+          ? {
+            summary: last.summary,
+            ...(last.uncertainties ? { uncertainties: last.uncertainties } : {}),
+            ...(last.origin ? { origin: last.origin } : {}),
+          }
           : null);
       })
       .catch(() => { /* 读失败保留现有值，不清空 */ });
@@ -2395,7 +2399,11 @@ export function EventsPage(): JSX.Element {
                     />
                   ) : findSummary ? (
                     <div className="gov-find-last">
-                      <div className="gov-find-last__head">查找总结</div>
+                      <div className="gov-find-last__head">
+                        {findSummary.origin === 'auto' || findSummary.summary.startsWith('自动查找')
+                          ? '自动查找总结'
+                          : '查找总结'}
+                      </div>
                       <p className="gov-find-last__text">{findSummary.summary}</p>
                       {findSummary.uncertainties && findSummary.uncertainties.length > 0 ? (
                         <div className="gov-ai-final__uncertain">

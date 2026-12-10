@@ -73,6 +73,8 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
           ...(c.find.maxToolCalls !== undefined ? { maxToolCalls: c.find.maxToolCalls } : {}),
           // 2026-11-25：单次运行硬超时（同一份值作用于 AI 查找与 MCP 预取）
           ...(c.find.timeoutMs !== undefined ? { timeoutMs: c.find.timeoutMs } : {}),
+          // 2026-12-10：新建事件后自动查找（漏搬 = 改别的配置一保存就被清空）
+          ...(c.find.autoRun !== undefined ? { autoRun: c.find.autoRun } : {}),
         },
       }
     : {}),

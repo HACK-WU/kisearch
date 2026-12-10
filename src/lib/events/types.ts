@@ -194,11 +194,14 @@ export interface RefsDoc {
    *
    * 为什么落在这里而不是事件主体：它是**查找产物的注脚**，与 refs 同生命周期
    * （加入参考文档后仍要能回看「当初为什么加」），且不影响事件流转的低频写。
-   * 只在用户**确认加入**时写一次；不随每次查找覆盖。
+   * 2026-12-10 起由服务端在每次查找终态写入（不再依赖前端确认加入）；
+   * `origin` 区分自动触发与手动查找，旧数据缺省按 `manual` 处理。
    */
   lastFind?: {
     summary: string;
     uncertainties?: string[];
+    /** 来源：新建事件后自动触发 / 用户手动查找（旧数据无此字段 = manual） */
+    origin?: 'auto' | 'manual';
     at: number;
   };
 }

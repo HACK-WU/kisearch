@@ -243,6 +243,12 @@ export interface CreateEventInput {
   /** 初始参考文档（可选）：只建立引用，不改被引文档的分类与可见性 */
   refs?: Array<{ group: string; name: string; visibility?: 'stage' | 'searchable' | 'hidden' }>;
   by?: 'user' | 'ai';
+  /**
+   * 创建者授权范围（2026-12-10）：仅供创建后的自动查找使用。
+   * `null` = 本机不限权；不传 = 未知（自动查找只查事件所在库，不放开跨库）。
+   * 不写入事件记录，也不参与绑定校验。
+   */
+  authScopes?: string[] | null;
 }
 
 /** 创建事件的完整结果（HTTP / MCP 需要一次性拿到绑定报告） */
@@ -314,7 +320,7 @@ export async function createEventWithBinding(
   scope: string,
   input: CreateEventInput,
 ): Promise<CreateEventOutcome> {
-  return withScopeWriteLock(scope, 'event-create', async () => {
+  const outcome = await withScopeWriteLock(scope, 'event-create', async () => {
     const title = input.title?.trim();
     if (!title) throw new GovernanceError('EVENT_NOT_FOUND', '事件标题不能为空');
     const description = normalizeEventDescription(input.description);
@@ -469,6 +475,15 @@ export async function createEventWithBinding(
       pending: docsResult.pending,
     };
   });
+  /*
+   * 创建后钩子（2026-12-10）：只在事件已落盘、文档绑定完成、scope 写锁释放后触发。
+   *
+   * 与其他三个钩子不同，这里**await** —— 自动查找的启动需要先把 running 写进
+   * `.find.json`，否则事件页进页面时 `meta=1` 可能先探测为空，看不到「查找中」。
+   * 钩子内部只做启动（不跑模型）；模型循环仍是 fire-and-forget，不会拖住创建响应。
+   */
+  await notifyEventCreated(scope, outcome, input.authScopes);
+  return outcome;
 }
 
 export async function updateEvent(
@@ -595,9 +610,26 @@ export type EventReopenedHook = (payload: { scope: string; eventId: string; at: 
 /** 删除：取消运行并清理 `.sink.json`（sink wiki 永久保留，D15） */
 export type EventDeletedHook = (payload: { scope: string; eventId: string; at: number }) => void | Promise<void>;
 
+/**
+ * 事件「刚创建」的提交后钩子（2026-12-10）—— 新建事件自动查找的唯一挂点。
+ *
+ * 语义与其它钩子不同：调用方 **await 它到「启动完成」**（写 running / 写失败汇总），
+ * 但不等模型跑完；这是为了避免事件页的 `meta=1` 探测先于 `.find.json` 落盘。
+ */
+export interface EventCreatedPayload {
+  scope: string;
+  event: EventRecord;
+  /** 创建者授权范围（null = 本机不限权；undefined = 未知，只查事件库） */
+  authScopes?: string[] | null;
+  at: number;
+}
+
+export type EventCreatedHook = (payload: EventCreatedPayload) => void | Promise<void>;
+
 let eventClosedHook: EventClosedHook | null = null;
 let eventReopenedHook: EventReopenedHook | null = null;
 let eventDeletedHook: EventDeletedHook | null = null;
+let eventCreatedHook: EventCreatedHook | null = null;
 
 /** 注册/注销钩子（传 `null` 注销）。单进程只允许一个消费者，重复注册以后者为准。 */
 export function setEventClosedHook(hook: EventClosedHook | null): void {
@@ -612,6 +644,10 @@ export function setEventDeletedHook(hook: EventDeletedHook | null): void {
   eventDeletedHook = hook;
 }
 
+export function setEventCreatedHook(hook: EventCreatedHook | null): void {
+  eventCreatedHook = hook;
+}
+
 function notifyHook(
   hook: ((payload: never) => void | Promise<void>) | null,
   payload: unknown,
@@ -623,6 +659,31 @@ function notifyHook(
     .catch((err: unknown) => {
       console.warn(`[events] ${label} 钩子失败：`, (err as Error)?.message ?? err);
     });
+}
+
+/**
+ * 通知「创建后」钩子：异常只告警，绝不冒泡到创建链路。
+ *
+ * 与其它钩子不同，这里 await 钩子的**启动阶段**（见 EventCreatedPayload 注释），
+ * 因此钩子实现必须快速返回、不得在此等待模型执行。
+ */
+async function notifyEventCreated(
+  scope: string,
+  outcome: CreateEventOutcome,
+  authScopes: string[] | null | undefined,
+): Promise<void> {
+  if (eventCreatedHook === null) return;
+  const payload: EventCreatedPayload = {
+    scope,
+    event: outcome.event,
+    ...(authScopes !== undefined ? { authScopes } : {}),
+    at: Date.now(),
+  };
+  try {
+    await eventCreatedHook(payload);
+  } catch (err) {
+    console.warn(`[events] 事件创建钩子失败 (${scope}/${outcome.event.id}):`, (err as Error)?.message ?? err);
+  }
 }
 
 /** 通知钩子；任何异常只告警，绝不冒泡到流转链路 */

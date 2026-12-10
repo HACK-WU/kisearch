@@ -1340,6 +1340,17 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
     process.stderr.write(`警告：AI 沉淀自动触发未安装（检索与页面不受影响）：${(err as Error).message}\n`);
   }
 
+  /*
+   * AI 查找的「新建事件后自动触发」（2026-12-10）。
+   * 与沉淀同样显式安装、失败降级；开关读 `prompt-config.find.autoRun`（缺省开）。
+   */
+  try {
+    const { installFindAutoTrigger, readFindAutoEnabledFromConfig } = await import('./events/find-auto.js');
+    installFindAutoTrigger({ enabled: readFindAutoEnabledFromConfig });
+  } catch (err) {
+    process.stderr.write(`警告：AI 查找自动触发未安装（事件创建与页面不受影响）：${(err as Error).message}\n`);
+  }
+
   /**
    * 运行时快照置位（REQ-20261123-003）：**必须在 listen 成功之后**——绑定失败时本进程并不
    * 对外服务，提前置位会留下误导性的残留快照（同进程重试绑定、单测复用端口都会踩到）。

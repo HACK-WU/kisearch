@@ -14,8 +14,7 @@ import {
   SINK_TOOL_GROUP_KEYS,
   type SinkConfig,
 } from '@/api/chatContract';
-import { PromptSection, SectionShell, SwitchRow, ToolsSection, type ToolGroupView } from '@/chat/promptConfigSections';
-
+import { BehaviorSection, PromptSection, ToolsSection, type ToolGroupView } from '@/chat/promptConfigSections';
 export interface SinkConfigPanelProps {
   /** 旧版 daemon 不下发 `sink` 域 → 传 undefined，面板只给说明，不渲染可写控件 */
   config?: SinkConfig;
@@ -88,22 +87,25 @@ export function SinkConfigPanel({
         }}
       />
 
-      <SectionShell label="运行行为" hint="两个开关即时生效；删除仍受 provenance 护栏约束。">
-        <SwitchRow
-          name="事件关闭后自动沉淀"
-          desc="关闭后只能在事件详情里手动触发"
-          on={config.autoRun !== false}
-          readOnly={readOnly}
-          onToggle={() => onPatch((cur) => ({ ...cur, autoRun: cur.autoRun === false }))}
-        />
-        <SwitchRow
-          name="删除需人工确认"
-          desc="关闭也只对「本次读过正文 + 非手写 + 未超 20 篇」的候选直接生效，其余仍转人工"
-          on={config.confirmDelete !== false}
-          readOnly={readOnly}
-          onToggle={() => onPatch((cur) => ({ ...cur, confirmDelete: cur.confirmDelete === false }))}
-        />
-      </SectionShell>
+      <BehaviorSection
+        label="运行行为"
+        hint="两个开关即时生效；删除仍受 provenance 护栏约束。"
+        readOnly={readOnly}
+        rows={[
+          {
+            name: '事件关闭后自动沉淀',
+            desc: '关闭后只能在事件详情里手动触发',
+            on: config.autoRun !== false,
+            onToggle: () => onPatch((cur) => ({ ...cur, autoRun: cur.autoRun === false })),
+          },
+          {
+            name: '删除需人工确认',
+            desc: '关闭也只对「本次读过正文 + 非手写 + 未超 20 篇」的候选直接生效，其余仍转人工',
+            on: config.confirmDelete !== false,
+            onToggle: () => onPatch((cur) => ({ ...cur, confirmDelete: cur.confirmDelete === false })),
+          },
+        ]}
+      />
     </>
   );
 }

@@ -323,6 +323,45 @@ export function SwitchRow(props: {
   );
 }
 
+/** 一条运行行为开关（AI 沉淀 / AI 查找共用） */
+export interface BehaviorRow {
+  name: string;
+  desc?: string;
+  on: boolean;
+  danger?: boolean;
+  anchorName?: string;
+  onToggle: (anchor: HTMLElement) => void;
+}
+
+/**
+ * 运行行为卡（2026-12-10）：AI 沉淀与 AI 查找共用同一套「标题 + 说明 + 多行开关」。
+ * 只做组合，开关本身仍是 `SwitchRow`（样式与只读闸门只有一份）。
+ */
+export function BehaviorSection(props: {
+  label: string;
+  hint?: ReactNode;
+  rows: ReadonlyArray<BehaviorRow>;
+  readOnly: boolean;
+}): JSX.Element {
+  const { label, hint, rows, readOnly } = props;
+  return (
+    <SectionShell label={label} hint={hint}>
+      {rows.map((r) => (
+        <SwitchRow
+          key={r.name}
+          name={r.name}
+          {...(r.desc ? { desc: r.desc } : {})}
+          on={r.on}
+          {...(r.danger !== undefined ? { danger: r.danger } : {})}
+          readOnly={readOnly}
+          onToggle={r.onToggle}
+          {...(r.anchorName ? { anchorName: r.anchorName } : {})}
+        />
+      ))}
+    </SectionShell>
+  );
+}
+
 /** 一行工具开关的已判定状态 */
 export interface ToolRowView {
   name: string;

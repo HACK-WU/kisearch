@@ -31,11 +31,12 @@ const DocRef = z.object({
   visibility: z.enum(['stage', 'searchable', 'hidden']).optional(),
 });
 
-export function registerEventCreateTool(server: McpServer): void {
+export function registerEventCreateTool(server: McpServer, authScopes: string[] | null = null): void {
   server.tool(
     'ki_event_create',
     '创建事件；可同时挂关联文档（docs，分类变 event，每项可带 visibility 指定可检索性）'
-      + '与参考文档（refs，只建引用，visibility 只接受 stage）',
+      + '与参考文档（refs，只建引用，visibility 只接受 stage）。'
+      + '若「AI 查找自动触发」已开启，创建后会在后台自动查找并加入参考文档，不阻塞本次返回',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       title: z.string().describe('事件标题（如「登录页白屏」）'),
@@ -77,6 +78,8 @@ export function registerEventCreateTool(server: McpServer): void {
             ...(args.docs ? { docs: args.docs } : {}),
             ...(args.refs ? { refs: args.refs } : {}),
             by: 'ai',
+            // 创建后自动查找沿用当前 MCP 会话授权（null = 本机不限权）
+            authScopes,
           }),
           TOOL_TIMEOUT.WRITE,
           'ki_event_create',

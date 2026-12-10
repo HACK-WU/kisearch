@@ -692,6 +692,14 @@ export interface FindConfig {
    * 实际生效 = `min(find.timeoutMs, cap)` —— 运维仍可一刀压住，用户在小范围内自调。
    */
   timeoutMs?: number;
+  /**
+   * **新建事件后自动查找并自动加入参考文档**（2026-12-10，默认开）。
+   *
+   * 只影响「事件创建后」这一次自动触发：手动「AI 查找」不受此开关控制；
+   * 自动加入仍走 `addRefs` 的治理校验，按 AI 输出顺序取前 10 篇（程序截断，不告知模型）。
+   * 缺字段按默认 `true` 处理 —— 旧配置不会因为升级自动关闭该能力。
+   */
+  autoRun?: boolean;
 }
 
 /**
@@ -1001,6 +1009,8 @@ export function defaultFindConfig(): FindConfig {
     maxToolCalls: FIND_DEFAULT_TOOL_CALLS,
     // 2026-11-25 用户拍板：默认 60s（旧版由 config.recall.hardTimeoutMs 45s 硬顶兜着）
     timeoutMs: FIND_DEFAULT_TIMEOUT_MS,
+    // 2026-12-10：新建事件后自动查找默认开启
+    autoRun: true,
   };
 }
 
@@ -1719,6 +1729,15 @@ function normalizeFindSection(
       );
     } else {
       out.timeoutMs = v;
+    }
+  }
+
+  // ── 新建事件后自动触发（2026-12-10）：缺字段沿用基底（默认 true），非法值 fail-loud ──
+  if (obj.autoRun !== undefined) {
+    if (typeof obj.autoRun !== 'boolean') {
+      failField('find.autoRun', '应为布尔值');
+    } else {
+      out.autoRun = obj.autoRun;
     }
   }
 
