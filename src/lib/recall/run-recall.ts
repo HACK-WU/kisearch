@@ -17,6 +17,7 @@
  */
 
 import type { ChatTurn, LlmStreamPart, ToolDef } from '../chat/llm-client.js';
+import { getRecallTool } from '../chat/mcp-tool-registry.js';
 import { RecallKernelError } from './codes.js';
 import type { NeedMoreItem, NextAction, RecallHit } from './types.js';
 
@@ -64,7 +65,7 @@ export interface GroundedInput {
   exclude?: string[];
   /** 候选条数上限 */
   limit: number;
-  /** 工具开关（键必须出现在 `TOOL_DEFS` 里；未开启的工具模型调了会被拒） */
+  /** 工具开关（键取自 `RECALL_TOOL_NAMES`；未开启的工具模型调了会被拒） */
   tools: Record<string, boolean>;
   /** 轮次上限（用尽后自动走一次「收口轮」） */
   maxRounds: number;
@@ -143,89 +144,26 @@ export interface GroundedResult {
 
 // ─── 工具定义（OpenAI function schema）──────────────────
 
-const SCOPE_PARAM = {
-  type: 'string' as const,
-  description: '检索范围：库名或视图名（多个用逗号）。**缺省用本次默认范围**；'
-    + '确实需要换库/换视图时才传，先调 ki_scope_list 看有哪些可用。传不存在的会被报错，不会自动回落。',
-};
-
-const TOOL_DEFS: Record<string, ToolDef> = {
-  ki_search: {
-    type: 'function',
-    function: {
-      name: 'ki_search',
-      description: '在知识库里做语义 + 全文混合检索，返回最相关的片段。用同义表达多试几次比一次广撒网更有效。',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: '检索词（短句或关键词组合，不要整段任务描述）' },
-          mode: { type: 'string', enum: ['hybrid', 'fulltext'], description: '缺省 hybrid' },
-          limit: { type: 'number', description: '返回条数 1~20，缺省 8' },
-          scope: SCOPE_PARAM,
-        },
-        required: ['query'],
-      },
-    },
-  },
-  ki_get_module_info: {
-    type: 'function',
-    function: {
-      name: 'ki_get_module_info',
-      description: '按 group 与文档名读取整篇正文。**判断一篇文档是否相关，必须调它把正文读完**。',
-      parameters: {
-        type: 'object',
-        properties: {
-          group: { type: 'string', description: '组路径' },
-          relation: { type: 'string', description: '文档名（不含 .md）' },
-          scope: { ...SCOPE_PARAM, description: '库名或视图名；缺省在默认范围内逐个找（视图会展开成员）' },
-        },
-        required: ['group', 'relation'],
-      },
-    },
-  },
-  ki_group_list: {
-    type: 'function',
-    function: {
-      name: 'ki_group_list',
-      description: '列出某库的 Group 树与其中的文档名，用于发现同主题的其他文档。'
-        + 'scope 传视图或逗号多库时按成员库分桶（buckets，不会漏成员）；首个成员给完整树，'
-        + '其余成员只列顶层 Group（标 degraded）—— 要看某个成员的完整树，把 scope 换成那个库名再调一次。',
-      parameters: {
-        type: 'object',
-        properties: {
-          scope: SCOPE_PARAM,
-          groups: { type: 'string', description: '只看某个组（可选）' },
-          depth: { type: 'number', description: '展开层级，缺省 2' },
-        },
-      },
-    },
-  },
-  ki_scope_list: {
-    type: 'function',
-    function: {
-      name: 'ki_scope_list',
-      description: '列出你**有权访问**的知识库与视图（换库 / 换视图前先看这个）。',
-      parameters: { type: 'object', properties: {} },
-    },
-  },
-  ki_tag_list: {
-    type: 'function',
-    function: {
-      name: 'ki_tag_list',
-      description: '列出知识库里出现过的标签。scope 传视图或逗号多库时合并各成员库的标签并累加计数（每条带 scopes 标明来源库）。',
-      parameters: {
-        type: 'object',
-        properties: { scope: SCOPE_PARAM },
-      },
-    },
-  },
-};
+/**
+ * 查找 / 预取内核可用的工具名（顺序稳定）。
+ *
+ * 定义**不在本文件声明**：单一来源是 `chat/mcp-tool-registry.ts` 各 entry 的
+ * `recallDef`（与对话面同处一个文件，改一面时另一面就在眼前）。
+ * 此前两份 schema 各写各的，`ki_search` 描述已实证漂移（事件 #141 · L2）。
+ */
+export const RECALL_TOOL_NAMES = [
+  'ki_search',
+  'ki_get_module_info',
+  'ki_group_list',
+  'ki_scope_list',
+  'ki_tag_list',
+] as const;
 
 /** 供调用方按白名单取工具定义（顺序稳定，便于测试） */
 export function toolDefsFor(tools: Record<string, boolean>): ToolDef[] {
   return Object.entries(tools)
     .filter(([, on]) => on === true)
-    .map(([name]) => TOOL_DEFS[name])
+    .map(([name]) => getRecallTool(name))
     .filter((d): d is ToolDef => d !== undefined);
 }
 

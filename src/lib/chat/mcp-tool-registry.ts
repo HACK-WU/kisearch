@@ -77,8 +77,21 @@ export interface ChatToolDescribe {
 
 export interface ChatMcpToolEntry {
   readonly name: string;
-  /** 暴露给模型的工具定义（parameters 中**不得出现 scope**） */
+  /**
+   * 暴露给模型的工具定义。
+   * `scope` 只允许出现在**只读**工具上（2026-11-25 起支持模型自选范围）；
+   * 写入类工具的 `scope` 必须缺省——写入永远作用于会话/事件所在库。
+   */
   readonly def: ToolDef;
+  /**
+   * 「AI 查找 / 预取内核」（`recall/run-recall.ts`）使用的同义定义变体。
+   *
+   * 为什么同条 entry 里放两份：查找面**刻意只暴露更窄的参数**（无分页 / 批量 / 子树），
+   * 描述也面向多轮试探；若两份 schema 分居两个文件，描述与参数会静默漂移
+   * （事件 #141 实证 `ki_search` 描述已两样）。同处声明后，改一面时另一面就在眼前，
+   * `run-recall.ts` 不再自己声明 schema。
+   */
+  readonly recallDef?: ToolDef;
   /** 只读（决定前端时间线措辞；排队上一律入队，见文件头） */
   readonly readOnly: boolean;
   /** 结果是 SearchResult → tool-loop 据此投影 sources（仅 ki_search） */
@@ -503,6 +516,7 @@ export function applyReadWindowDefault(name: string, args: ChatToolArgs, respons
 function makeEntry(config: {
   name: string;
   def: ToolDef;
+  recallDef?: ToolDef;
   readOnly: boolean;
   producesSources?: boolean;
   specs: readonly ArgSpec[];
@@ -521,6 +535,7 @@ function makeEntry(config: {
   return {
     name: config.name,
     def: config.def,
+    ...(config.recallDef ? { recallDef: config.recallDef } : {}),
     readOnly: config.readOnly,
     ...(config.producesSources ? { producesSources: config.producesSources } : {}),
     parse: (raw: string) => parseToolArgs(raw, config.name, config.specs),
@@ -582,6 +597,27 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         },
       },
     },
+    recallDef: {
+      type: 'function',
+      function: {
+        name: 'ki_search',
+        description: '在知识库里做语义 + 全文混合检索，返回最相关的片段。用同义表达多试几次比一次广撒网更有效。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '检索词（短句或关键词组合，不要整段任务描述）' },
+            mode: { type: 'string', enum: ['hybrid', 'fulltext'], description: '缺省 hybrid' },
+            limit: { type: 'number', description: '返回条数 1~20，缺省 8' },
+            scope: {
+              type: 'string',
+              description: '检索范围：库名或视图名（多个用逗号）。**缺省用本次默认范围**；'
+                + '确实需要换库/换视图时才传，先调 ki_scope_list 看有哪些可用。传不存在的会被报错，不会自动回落。',
+            },
+          },
+          required: ['query'],
+        },
+      },
+    },
     specs: [
       { key: 'query', type: 'string', required: true },
       { key: 'mode', type: 'enum', values: ['fulltext', 'hybrid'], default: 'hybrid' },
@@ -627,6 +663,27 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
             mode: { type: 'string', description: '展示分区：hot|warm|cold|emerging|full（逗号分隔），默认 hot' },
             depth: { type: 'integer', minimum: 1, maximum: 10, description: '索引层级深度，默认 4' },
             scope: { type: 'string', description: SCOPE_PARAM_DESC },
+          },
+        },
+      },
+    },
+    recallDef: {
+      type: 'function',
+      function: {
+        name: 'ki_group_list',
+        description: '列出某库的 Group 树与其中的文档名，用于发现同主题的其他文档。'
+          + 'scope 传视图或逗号多库时按成员库分桶（buckets，不会漏成员）；首个成员给完整树，'
+          + '其余成员只列顶层 Group（标 degraded）—— 要看某个成员的完整树，把 scope 换成那个库名再调一次。',
+        parameters: {
+          type: 'object',
+          properties: {
+            scope: {
+              type: 'string',
+              description: '检索范围：库名或视图名（多个用逗号）。**缺省用本次默认范围**；'
+                + '确实需要换库/换视图时才传，先调 ki_scope_list 看有哪些可用。传不存在的会被报错，不会自动回落。',
+            },
+            groups: { type: 'string', description: '只看某个组（可选）' },
+            depth: { type: 'number', description: '展开层级，缺省 2' },
           },
         },
       },
@@ -708,6 +765,22 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
             scope: { type: 'string', description: SCOPE_PARAM_DESC },
           },
           required: ['group'],
+        },
+      },
+    },
+    recallDef: {
+      type: 'function',
+      function: {
+        name: 'ki_get_module_info',
+        description: '按 group 与文档名读取整篇正文。**判断一篇文档是否相关，必须调它把正文读完**。',
+        parameters: {
+          type: 'object',
+          properties: {
+            group: { type: 'string', description: '组路径' },
+            relation: { type: 'string', description: '文档名（不含 .md）' },
+            scope: { type: 'string', description: '库名或视图名；缺省在默认范围内逐个找（视图会展开成员）' },
+          },
+          required: ['group', 'relation'],
         },
       },
     },
@@ -903,6 +976,23 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         },
       },
     },
+    recallDef: {
+      type: 'function',
+      function: {
+        name: 'ki_tag_list',
+        description: '列出知识库里出现过的标签。scope 传视图或逗号多库时合并各成员库的标签并累加计数（每条带 scopes 标明来源库）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            scope: {
+              type: 'string',
+              description: '检索范围：库名或视图名（多个用逗号）。**缺省用本次默认范围**；'
+                + '确实需要换库/换视图时才传，先调 ki_scope_list 看有哪些可用。传不存在的会被报错，不会自动回落。',
+            },
+          },
+        },
+      },
+    },
     specs: [SCOPE_ARG_SPEC],
     /** 视图合并各成员库 tag 并累加计数；直连核心会拿视图名查出空列表（静默冒充「没有 tag」） */
     run: (defaultScope, a, ctx) => {
@@ -945,6 +1035,14 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       function: {
         name: 'ki_scope_list',
         description: '列出所有知识库 scope（KB 目录层 + 向量语义层并集，标注存在层与注册状态）。注意：对话工具固定作用于当前会话 scope，本工具仅用于了解 scope 全貌。',
+        parameters: { type: 'object', properties: {} },
+      },
+    },
+    recallDef: {
+      type: 'function',
+      function: {
+        name: 'ki_scope_list',
+        description: '列出你**有权访问**的知识库与视图（换库 / 换视图前先看这个）。',
         parameters: { type: 'object', properties: {} },
       },
     },
@@ -1336,6 +1434,11 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
 /** 按名查工具（分析侧装配写工具用；对话执行已改走过滤后的工具面 Map） */
 export function getChatTool(name: string): ChatMcpToolEntry | undefined {
   return CHAT_MCP_TOOLS.find((t) => t.name === name);
+}
+
+/** 取「AI 查找 / 预取内核」面的工具定义（`recallDef`）；未声明 = 该面不提供此工具 */
+export function getRecallTool(name: string): ToolDef | undefined {
+  return getChatTool(name)?.recallDef;
 }
 
 /**
