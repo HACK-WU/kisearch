@@ -441,6 +441,33 @@ export interface RefSearchResultDto {
   degradedReason?: string;
 }
 
+/**
+ * 「AI 查找」后台运行态（2026-12-10，对齐 AI 分析）。
+ *
+ * 查找从「页面内的一条 SSE」改为「服务端后台 run + 前端轮询」：切页 / 刷新不再中断。
+ * `steps` 恒为当前步骤（运行中是工具调用快照，终态是模型完整步骤）；
+ * `result.steps` 刻意留空，避免同一份步骤在落盘与响应里各存一遍 —— 消费方按
+ * `{ ...result, steps }` 还原成完整的 `RefSearchResultDto`。
+ */
+export type FindRunStatusDto = 'running' | 'ready' | 'failed' | 'cancelled';
+
+export interface FindRunErrorDto {
+  code?: string;
+  message: string;
+}
+
+export interface FindRunViewDto {
+  runId: string;
+  status: FindRunStatusDto;
+  startedAt: number;
+  updatedAt: number;
+  steps: RefSearchStepDto[];
+  result?: RefSearchResultDto;
+  error?: FindRunErrorDto;
+  summarySavedAt?: number;
+  summarySaveError?: string;
+}
+
 export interface VisibilityFailureDto {
   relation: string;
   group: string;

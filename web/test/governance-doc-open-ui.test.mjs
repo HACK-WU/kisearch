@@ -179,9 +179,10 @@ test('回收站图片附件：dirName 从页面透传到 /api/asset?trash=', () 
 test('切 scope（事件页还要换事件）时收起抽屉，避免串库', () => {
   // 2026-11-17 改版：同一 effect 还要收回 AI 查找面板/二次确认等跨事件临时态，
   // 契约不变：依赖必须是 [scope, activeId]，且第一句就是 setDocTarget(null)。
+  // 2026-12-10：查找后台化后同一 effect 还重置 findMode（start/resume），块变长，放宽窗口。
   assert.match(
     events,
-    /useEffect\(\(\) => \{\s*setDocTarget\(null\);[\s\S]{0,200}?\}, \[scope, activeId\]\);/,
+    /useEffect\(\(\) => \{\s*setDocTarget\(null\);[\s\S]{0,400}?\}, \[scope, activeId\]\);/,
     '事件页：scope 或选中事件变化即收起抽屉',
   );
   // 2026-11-16 起该 effect 顺带把页码归 1（REQ-20261116-001），故允许 setDocTarget 后跟其他动作；

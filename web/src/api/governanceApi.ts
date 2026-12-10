@@ -19,6 +19,7 @@ import type {
   DocSearchHit,
   DocVisibilityChoiceDto,
   EventAnalysisDto,
+  FindRunViewDto,
   RefCandidateDto,
   RefSearchCallDto,
   RefSearchResultDto,
@@ -1384,6 +1385,58 @@ export interface RefSearchStepEvent {
   ok: boolean;
   round: number;
   label?: string;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * 「AI 查找」后台运行（2026-12-10 · 对齐 AI 分析）
+ *
+ * 启动即返回 runId，前端轮询；切页 / 刷新 / 多标签都不再中断。
+ * `findRefCandidatesStream` 保留给旧调用方，面板已切到下面这组接口。
+ * ───────────────────────────────────────────────────────────────────────── */
+
+export type FindRunView = FindRunViewDto;
+
+export interface FindRunResponse {
+  ok: true;
+  scope: string;
+  eventId: string;
+  find: FindRunView | null;
+}
+
+export interface StartFindResponse extends FindRunResponse {
+  /** 已有在跑 → true（复用同一轮，不重复烧模型） */
+  reused: boolean;
+}
+
+/** 启动（或复用）一次后台查找；配置类门禁失败会直接抛 `GovernanceApiError` */
+export function startFind(scope: string, eventId: string): Promise<StartFindResponse> {
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/find`, {
+    method: 'POST',
+    body: JSON.stringify({ scope }),
+  });
+}
+
+/** 轮询运行态：`status !== 'running'` 即终态 */
+export function getFindStatus(
+  scope: string,
+  eventId: string,
+  opts: { meta?: boolean } = {},
+): Promise<FindRunResponse> {
+  const params = new URLSearchParams({ scope });
+  // 事件页进页面只需要「有没有在跑」：不拉候选与步骤（步骤里的工具响应可能上百 KB）
+  if (opts.meta) params.set('meta', '1');
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/find?${params}`);
+}
+
+/** 手动停止（幂等：没在跑返回 `canceled:false`） */
+export function cancelFind(
+  scope: string,
+  eventId: string,
+): Promise<FindRunResponse & { canceled: boolean }> {
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/find/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ scope }),
+  });
 }
 
 /**

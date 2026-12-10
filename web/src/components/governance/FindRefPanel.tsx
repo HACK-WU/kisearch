@@ -14,20 +14,27 @@
  *   · 默认只勾 `score ≥ 0.6`；deep 通道按模型顺序**全勾**（score 可能全为 0）；
  *   · 0 候选按后端 `reason` 走 `emptyReasonText` 四句不同文案，并给「改用手动添加」退路；
  *   · 加入带 `addedBy:'ai'` + `score`，跨库候选必须带 `sourceScope`。
+ *
+ * 2026-12-10（对齐 AI 分析）：查找改为**服务端后台 run**，本组件只负责
+ * 「start → 轮询 status → 终态展示 → cancel」。组件卸载/切页**不再 abort** ——
+ * 此前 `ctrl.abort()` 会让 25~35s 的深度查找随路由切换直接作废，回来什么都没有。
+ * 打开方式由 `resume` 区分：`start` = 新一轮，`resume` = 恢复上次运行/结果。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addRefs,
-  findRefCandidatesStream,
+  cancelFind,
+  getFindStatus,
   saveFindSummary,
+  startFind,
+  type FindRunView,
   type RefSearchCall,
-  type RefSearchStepEvent,
   GovernanceApiError,
   type RefCandidate,
-  type RefSearchResult,
   type Visibility,
 } from '@/api/governanceApi';
+import type { RefSearchResultDto } from '@/api/governanceContract';
 import { AiProcessPanel, emptyReasonText, type AiProcessContext } from './AiProcessPanel';
 
 const DEFAULT_CHECK_SCORE = 0.6;
@@ -48,6 +55,13 @@ export interface FindRefPanelProps {
   /** 面板显隐（受控）：false 时不请求也不渲染 */
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * 打开方式（2026-12-10 后台化）：
+   * · `false`（缺省）= 用户点了「AI 查找」→ 启动新一轮；
+   * · `true` = 回到事件页 / 点「查看上次候选」→ 先读运行态，有结果就恢复，
+   *   正在跑就接着轮询（不重复烧模型）。
+   */
+  resume?: boolean;
   /** 加入成功：父级做局部刷新，**不整页重载** */
   /**
    * 加入成功后回调。
@@ -89,9 +103,9 @@ function errorText(err: unknown): string {
 }
 
 export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
-  const { scope, eventId, canWrite, context, open, onOpenChange } = args;
+  const { scope, eventId, canWrite, context, open, onOpenChange, resume = false } = args;
   const [state, setState] = useState<'loading' | 'done' | 'error'>('loading');
-  const [result, setResult] = useState<RefSearchResult | null>(null);
+  const [result, setResult] = useState<RefSearchResultDto | null>(null);
   const [error, setError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -99,75 +113,229 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
   /** 只有模型通道（REQ-20261118-004）：不再有快速/深度切换 */
   const mode = 'deep' as const;
   const [stopped, setStopped] = useState(false);
+  /** 已点「停止」、等服务端收尾：期间不让「重新查找」抢跑 */
+  const [stopping, setStopping] = useState(false);
+  /** 恢复时没有历史候选（旧版本只存了总结）：给「重新查找」退路，不偷偷重跑 */
+  const [noStored, setNoStored] = useState(false);
   /**
-   * 流式过程中的工具调用（2026-11-19）：非流式时这一段是空的，
-   * 面板回退到 `result.steps`（服务端聚合好的那份）。
+   * 运行中的工具调用（2026-12-10）：改由服务端 `.find.json` 的步骤快照驱动。
+   * 终态时回退到 `result.steps`（服务端聚合好的那份）。
    */
   const [liveCalls, setLiveCalls] = useState<RefSearchCall[]>([]);
   /**
-   * 总结的落盘状态（2026-11-19）：此前失败被静默吞掉，用户无法判断"到底存没存"。
-   * 现在三态可见 —— 这也是排查"daemon 没重启导致接口 404"的唯一线索。
+   * 总结的落盘状态（2026-11-19）：失败被静默吞掉时用户无法判断"到底存没存"。
+   * 2026-12-10 起服务端在终态自动落盘，这里显示的是**服务端**的结果。
    */
   const [summarySave, setSummarySave] = useState<
     { state: 'idle' } | { state: 'saving' } | { state: 'saved'; at: string } | { state: 'error'; message: string }
   >({ state: 'idle' });
-  const ctrlRef = useRef<AbortController | null>(null);
 
-  const run = useCallback(async (): Promise<void> => {
-    ctrlRef.current?.abort();
-    const ctrl = new AbortController();
-    ctrlRef.current = ctrl;
+  /** 卸载后不再 setState（轮询是异步的，切页时正好有响应在路上） */
+  const aliveRef = useRef(true);
+  const pollRef = useRef<number | null>(null);
+  /**
+   * 代次（2026-12-10）：切事件 / 重开面板 / StrictMode 双跑时，旧请求的迟到响应
+   * 不得覆盖新一轮 —— 每轮 start/restore 递增，cleanup 也递增。
+   */
+  const seqRef = useRef(0);
+  /** 同一轮终态只通知父级一次（resume 与轮询可能各触发一次） */
+  const notifiedRunRef = useRef<string | null>(null);
+  /** 父级回调放进 ref：避免其身份变化让 start/restore 重建、把轮询打断 */
+  const onSummaryRef = useRef(args.onSummary);
+  onSummaryRef.current = args.onSummary;
+
+  const stopPolling = useCallback((): void => {
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  /**
+   * 应用一次服务端运行态；返回是否已到终态。
+   *
+   * · `running` → 继续轮询；
+   * · `ready` → 展示候选（`result.steps` 由服务端合并，见 find-store 的说明）；
+   * · `cancelled` → 走「已停止」分支；
+   * · `failed` → 错误分支（含 `FIND_INTERRUPTED` 这类重启中断）。
+   */
+  const applyView = useCallback((view: FindRunView): boolean => {
+    if (!aliveRef.current) return true;
+    setLiveCalls(view.steps.flatMap((s) => s.calls ?? []));
+    if (view.status === 'running') {
+      setState('loading');
+      return false;
+    }
+    if (view.status === 'ready') {
+      /*
+       * ready 但 result 缺失：旧版本只存了总结 / 结果文件损坏。
+       * 不能当成"没有命中"（空态文案会说"没找到"），走「无可恢复候选」分支。
+       */
+      if (!view.result) {
+        setNoStored(true);
+        setResult(null);
+        setPicked(new Set());
+        setStopping(false);
+        setState('done');
+        return true;
+      }
+      const r = view.result;
+      setResult(r);
+      setPicked(defaultPicked(r.candidates));
+      setState('done');
+      setStopped(false);
+      setStopping(false);
+      setNoStored(false);
+      setSummarySave(
+        view.summarySaveError
+          ? { state: 'error', message: view.summarySaveError }
+          : view.summarySavedAt
+            ? { state: 'saved', at: new Date(view.summarySavedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }
+            : { state: 'idle' },
+      );
+      // 服务端已落盘；这里只把结论同步给父级（收起态要能回看）
+      if (r.summary && notifiedRunRef.current !== view.runId) {
+        notifiedRunRef.current = view.runId;
+        onSummaryRef.current?.(r.summary, r.uncertainties);
+      }
+      return true;
+    }
+    if (view.status === 'cancelled') {
+      setStopped(true);
+      setStopping(false);
+      setResult(null);
+      setPicked(new Set());
+      setState('done');
+      return true;
+    }
+    setStopping(false);
+    setError(view.error?.message ?? '查找失败');
+    setState('error');
+    return true;
+  }, []);
+
+  /** 轮询运行态：单次失败不打断（下一拍继续），终态即停 */
+  const beginPolling = useCallback((s: string, id: string): void => {
+    stopPolling();
+    const seq = seqRef.current;
+    /** 防重叠：请求比 1.5s 慢时不叠加；连续失败 10 次（≈15s）才报错，不无限转圈 */
+    let inFlight = false;
+    let failures = 0;
+    const tick = async (): Promise<void> => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const r = await getFindStatus(s, id);
+        if (!aliveRef.current || seq !== seqRef.current) return;
+        failures = 0;
+        if (!r.find) {
+          // 运行态文件被删（事件被删 / 目录被清）：停止轮询并如实报错，不无限转圈
+          stopPolling();
+          setError('查找运行态已丢失（事件可能已被删除），请重新查找');
+          setState('error');
+          return;
+        }
+        if (applyView(r.find)) stopPolling();
+      } catch {
+        failures += 1;
+        if (failures >= 10 && aliveRef.current && seq === seqRef.current) {
+          stopPolling();
+          setError('无法连接服务，查找状态未知；请稍后重试');
+          setState('error');
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    void tick();
+    pollRef.current = window.setInterval(() => { void tick(); }, 1_500);
+  }, [applyView, stopPolling]);
+
+  /** 启动新一轮（服务端有在跑会复用，不重复烧模型） */
+  const start = useCallback(async (): Promise<void> => {
+    stopPolling();
+    const seq = ++seqRef.current;
     setState('loading');
     setError('');
     setSubmitError('');
     setStopped(false);
+    setStopping(false);
+    setNoStored(false);
+    setResult(null);
+    setPicked(new Set());
     setLiveCalls([]);
+    setSummarySave({ state: 'idle' });
     try {
-      const onStep = (step: RefSearchStepEvent): void => {
-        setLiveCalls((prev) => [...prev, {
-          kind: 'tool',
-          name: step.name,
-          label: step.label ?? step.name,
-          ms: step.ms,
-          args: JSON.stringify(step.args).slice(0, 300),
-          ...(step.ok ? {} : { note: '调用返回错误' }),
-        }]);
-      };
-      // 流式：边跑边把工具调用推给过程区（深度通道要 25~35s，非流式整段空白）
-      // 深度通道三段耗时：排队上限 20s + 执行硬超时 45s + 余量 → 客户端 95s
-      const r = await findRefCandidatesStream(scope, eventId, {
-        signal: ctrl.signal,
-        onStep,
-        timeoutMs: 95_000,
-      });
-      if (ctrl.signal.aborted) return;
-      setResult(r);
-      /*
-       * 出结果就固定（不再等「确认加入」）：0 候选场景下没有确认动作，
-       * 而「这次查了什么、为什么没有」恰恰是最该留下来的信息。
-       */
-      if (r.summary) void fixSummary(r.summary, r.uncertainties);
-      setPicked(defaultPicked(r.candidates));
-      setState('done');
+      const r = await startFind(scope, eventId);
+      if (!aliveRef.current || seq !== seqRef.current) return;
+      if (r.find) applyView(r.find);
+      beginPolling(scope, eventId);
     } catch (err) {
-      if (ctrl.signal.aborted) return;
+      if (!aliveRef.current || seq !== seqRef.current) return;
       setError(errorText(err));
       setState('error');
     }
-  }, [scope, eventId, mode]);
+  }, [scope, eventId, applyView, beginPolling, stopPolling]);
+
+  /** 恢复：先读运行态；没有记录时给出可操作的退路，而不是直接重跑 */
+  const restore = useCallback(async (): Promise<void> => {
+    stopPolling();
+    const seq = ++seqRef.current;
+    setState('loading');
+    setError('');
+    setSubmitError('');
+    setStopped(false);
+    setStopping(false);
+    setNoStored(false);
+    try {
+      const r = await getFindStatus(scope, eventId);
+      if (!aliveRef.current || seq !== seqRef.current) return;
+      if (!r.find) {
+        setNoStored(true);
+        setState('done');
+        return;
+      }
+      if (!applyView(r.find)) beginPolling(scope, eventId);
+    } catch (err) {
+      if (!aliveRef.current || seq !== seqRef.current) return;
+      setError(errorText(err));
+      setState('error');
+    }
+  }, [scope, eventId, applyView, beginPolling, stopPolling]);
 
   useEffect(() => {
-    if (!open) return () => { ctrlRef.current?.abort(); };
-    void run();
-    return () => { ctrlRef.current?.abort(); };
-  }, [open, run]);
+    aliveRef.current = true;
+    if (!open) return () => { stopPolling(); };
+    if (resume) void restore();
+    else void start();
+    /*
+     * 只清轮询，**不 cancel 服务端 run**：关闭面板 / 切页 / 切事件都不该打断查找。
+     * 这是 2026-12-10 后台化的核心 —— 此前 cleanup 里的 `ctrl.abort()` 会把
+     * 25~35s 的深度查找直接掐死，回到页面什么都没有。
+     */
+    return () => {
+      aliveRef.current = false;
+      seqRef.current += 1;
+      stopPolling();
+    };
+  }, [open, resume, start, restore, stopPolling]);
 
+  /** 停止 = 服务端 cancel（幂等）；终态由后台任务落盘，轮询看到 cancelled 即收尾 */
   const stop = (): void => {
-    ctrlRef.current?.abort();
-    setResult(null);
-    setPicked(new Set());
-    setStopped(true);
-    setState('done');
+    const seq = seqRef.current;
+    setStopping(true);
+    void cancelFind(scope, eventId)
+      .then((r) => {
+        if (!aliveRef.current || seq !== seqRef.current) return;
+        if (r.find) {
+          if (applyView(r.find)) stopPolling();
+          else beginPolling(scope, eventId);
+        }
+      })
+      .catch(() => {
+        // 取消失败不谎称已停：交给轮询反映真实状态
+        if (aliveRef.current) setStopping(false);
+      });
   };
 
   const toggle = (c: RefCandidate): void => {
@@ -270,7 +438,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
         ? '确认'
         : `加入所选 ${pickedDocs.length} 篇`;
   /** 0 选中也可点（只固定结论）；只读账号仍拦 —— 固定总结本身是写操作 */
-  const primaryDisabled = state !== 'done' || submitting || !canWrite;
+  const primaryDisabled = state !== 'done' || submitting || !canWrite || noStored;
 
   return (
     <div className="gov-ai-embed gov-ai-embed--auto">
@@ -284,9 +452,18 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
 
       {state === 'loading' && mode === 'deep' ? (
         <div className="gov-hint" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px' }}>
-          <span>正在深度查找（模型多轮检索，最长约 1 分半；同一事件会排队）…</span>
-          <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={stop}>
-            停止
+          <span>
+            {stopping
+              ? '正在停止本次查找…'
+              : '正在深度查找（模型多轮检索，最长约 1 分半；同一事件会排队，离开本页不会中断）…'}
+          </span>
+          <button
+            type="button"
+            className="gov-btn gov-btn--ghost gov-btn--sm"
+            disabled={stopping}
+            onClick={stop}
+          >
+            {stopping ? '停止中…' : '停止'}
           </button>
         </div>
       ) : null}
@@ -294,7 +471,21 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
       {stopped ? (
         <p className="gov-hint" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px' }}>
           <span>已停止本次查找。</span>
-          <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={() => void run()}>
+          <button
+            type="button"
+            className="gov-btn gov-btn--ghost gov-btn--sm"
+            disabled={stopping}
+            onClick={() => void start()}
+          >
+            重新查找
+          </button>
+        </p>
+      ) : null}
+
+      {noStored ? (
+        <p className="gov-hint" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px' }}>
+          <span>没有可恢复的候选（可能来自旧版本或结果文件损坏），请重新查找。</span>
+          <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={() => void start()}>
             重新查找
           </button>
         </p>
@@ -304,7 +495,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
         <div className="gov-ai-error">
           <span>{error}</span>
           <div className="gov-ai-error__actions">
-            <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={() => void run()}>
+            <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={() => void start()}>
               重试
             </button>
             <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={args.onSwitchToManual}>
@@ -319,7 +510,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
             ? [{
               name: 'tools',
               ms: 0,
-              metrics: { calls: liveCalls.length, ok: liveCalls.length },
+              metrics: { calls: liveCalls.length, ok: liveCalls.filter((c) => !c.note).length },
               calls: liveCalls,
             }]
             : (result?.steps ?? [])}
@@ -366,7 +557,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
             {summarySave.state === 'saving' ? '正在固定这份总结…' : null}
             {summarySave.state === 'saved' ? `总结已固定 · ${summarySave.at}（刷新后仍在）` : null}
             {summarySave.state === 'error' ? `总结未能固定：${summarySave.message}（若为 404，请先重启 daemon）` : null}
-            {summarySave.state === 'idle' ? '总结将在出结果时自动固定' : null}
+            {summarySave.state === 'idle' ? '总结由服务端在出结果时自动固定' : null}
           </p>
           {candidates.length === 0 && result.droppedCount ? (
             <p className="gov-ai-final__warn">
@@ -437,7 +628,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
       ) : null}
 
       {/* 「已停止」不是「没有命中」：停止后不要弹四态空文案，只留上面的「重新查找」 */}
-      {state === 'done' && candidates.length === 0 && !stopped ? (
+      {state === 'done' && candidates.length === 0 && !stopped && !noStored ? (
         <p className="gov-hint" style={{ padding: '6px 12px' }}>
           {emptyReasonText(result?.reason, context)}
           {' '}
@@ -470,7 +661,18 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
             {summarySave.state === 'saving' ? '固定中…' : '固定总结'}
           </button>
         ) : null}
-        <button type="button" className="gov-btn gov-btn--sm" onClick={() => onOpenChange(false)}>
+        <button
+          type="button"
+          className="gov-btn gov-btn--sm"
+          onClick={() => {
+            /*
+             * 「取消」= 放弃这次查找（与后台化前的语义一致）：先服务端 cancel 再关面板。
+             * 切页 / 切事件走的是卸载路径，**不**经过这里，所以不会被取消。
+             */
+            if (state === 'loading') stop();
+            onOpenChange(false);
+          }}
+        >
           取消
         </button>
         <button

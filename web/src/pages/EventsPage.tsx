@@ -32,7 +32,7 @@ import {
 import { useAuth } from '@/lib/authContext';
 import { aiSettingsHref } from '@/lib/aiSettingsUrl';
 import { FindRefPanel } from '@/components/governance/FindRefPanel';
-import { getFindSummary, saveFindSummary } from '@/api/governanceApi';
+import { getFindStatus, getFindSummary, saveFindSummary } from '@/api/governanceApi';
 import { DocPickerModal, type DocPickerRef } from '@/components/governance/DocPickerModal';
 import { EventRefUploadModal } from '@/components/governance/EventRefUploadModal';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
@@ -434,6 +434,22 @@ export function EventsPage(): JSX.Element {
   /** 上次「AI 查找」的结论：面板关闭后仍固定展示（确认后不消失）；含「判断不了的点」 */
   const [findSummary, setFindSummary] = useState<{ summary: string; uncertainties?: string[] } | null>(null);
   const [findRefOpen, setFindRefOpen] = useState(false);
+  /**
+   * 面板打开时对应的**事件 id**（2026-12-10 后台化）。
+   *
+   * 为什么不能只看 `findRefOpen`：切事件时子组件的 effect 先于父组件的 reset effect 执行，
+   * 面板会拿着**新事件**先跑一次 `start`（后台化后不再 abort，等于白发一次模型调用）。
+   * 用 id 做渲染期闸门：事件一变，`findPanelOpen` 当场为 false，面板在新 props 生效前就卸载。
+   */
+  const [findRefEventId, setFindRefEventId] = useState<string | null>(null);
+  /**
+   * 「AI 查找」面板打开方式（2026-12-10 后台化）：
+   * · `start` = 用户点了「AI 查找」→ 启动新一轮；
+   * · `resume` = 回到事件页 / 点「查看候选」→ 读运行态恢复，不重复烧模型。
+   */
+  const [findMode, setFindMode] = useState<'start' | 'resume'>('start');
+  /** 供异步回调判断面板是否已开（避免把正在 start 的面板改成 resume 而重跑 effect） */
+  const findRefOpenRef = useRef(false);
   /** 查找面板回抛的状态：卡头 chip 用（检索中 / N 篇候选） */
   const [findStatus, setFindStatus] = useState<{ state: string; count: number } | null>(null);
   const [typeFilter, setTypeFilter] = useState('');
@@ -477,6 +493,8 @@ export function EventsPage(): JSX.Element {
   useEffect(() => {
     setDocTarget(null);
     setFindRefOpen(false);
+    setFindRefEventId(null);
+    setFindMode('start');
     setFindStatus(null);
     setPendingRemove(null);
     setRefConfirmKey(null);
@@ -928,6 +946,12 @@ export function EventsPage(): JSX.Element {
   // 分析进度轮询已下沉到 AiAnalyzePanel（1.5s，单一真源）；页面不再持有轮询
 
   const active = useMemo(() => events.find((e) => e.id === activeId) ?? detail?.event ?? null, [events, activeId, detail]);
+  /**
+   * 渲染期闸门：只有「打开时记录的事件」仍是当前事件，面板才渲染。
+   * 切事件时这一帧就为 false —— 子组件不会再拿新事件跑一次 start（后台化后不会被 abort 兜住）。
+   */
+  const findPanelOpen = findRefOpen && findRefEventId !== null && findRefEventId === active?.id;
+  findRefOpenRef.current = findPanelOpen;
 
   /*
    * 从磁盘读回上次「AI 查找」的结论（2026-11-19）。
@@ -956,6 +980,30 @@ export function EventsPage(): JSX.Element {
      * 别的标签页刚固定过总结时，只有重新读才看得见。
      */
   }, [active?.id, eventScope, detailReload]);
+
+  /*
+   * 后台查找恢复（2026-12-10）：从别的页面回来 / 刷新 / 另一标签页刚发起时，
+   * 运行态还在跑 → 自动展开面板接着看进度（不重跑，服务端会返回同一 runId）。
+   * 已完成的不自动弹面板（避免每次进事件都被候选挡住），走总结卡上的「查看候选」。
+   *
+   * 刻意不跟 `detailReload`：用户主动收起面板后，点一次刷新/加一篇引用不该又把面板顶开。
+   */
+  useEffect(() => {
+    const id = active?.id;
+    if (!id) return;
+    let alive = true;
+    void getFindStatus(eventScope, id, { meta: true })
+      .then((r) => {
+        if (!alive) return;
+        if (r.find?.status === 'running' && !findRefOpenRef.current) {
+          setFindRefEventId(id);
+          setFindMode('resume');
+          setFindRefOpen(true);
+        }
+      })
+      .catch(() => { /* 读失败不影响页面；用户点「AI 查找」会重新走 start */ });
+    return () => { alive = false; };
+  }, [active?.id, eventScope]);
   const activeAnalysis = detail?.event.id === active?.id ? (detail?.analysis ?? null) : null;
   /**
    * 点开事件 = 看过这次结果（2026-11-20）：把当前 draft 的 runId 记进 localStorage，
@@ -2306,7 +2354,7 @@ export function EventsPage(): JSX.Element {
                   canWrite={canWrite}
                   busy={busy}
                   hint="外部引用，不随事件阶段变化"
-                  panel={findRefOpen ? (
+                  panel={findPanelOpen ? (
                     <FindRefPanel
                       /* 候选在该事件所属库里搜：视图名不是库 */
                       scope={eventScope}
@@ -2320,7 +2368,9 @@ export function EventsPage(): JSX.Element {
                         assocCount: memberCount,
                         scope: eventScope,
                       }}
-                      open={findRefOpen}
+                      open={findPanelOpen}
+                      /* 回到事件页 / 查看上次候选 = 恢复；点「AI 查找」= 启动新一轮 */
+                      resume={findMode === 'resume'}
                       onOpenChange={(open) => { if (!open) setFindRefOpen(false); }}
                       onStatus={setFindStatus}
                       onSummary={(summary, uncertainties) => setFindSummary(uncertainties ? { summary, uncertainties } : { summary })}
@@ -2355,6 +2405,16 @@ export function EventsPage(): JSX.Element {
                           </ul>
                         </div>
                       ) : null}
+                      {/* 后台化后候选会随 `.find.json` 一起保留，收起态也能回看（2026-12-10） */}
+                      <div className="gov-find-last__actions">
+                        <button
+                          type="button"
+                          className="gov-btn gov-btn--ghost gov-btn--sm"
+                          onClick={() => { setFindRefEventId(active.id); setFindMode('resume'); setFindRefOpen(true); }}
+                        >
+                          查看候选
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                   emptyText="暂无参考文档：可用「AI 查找」、「＋ 添加」或「上传文件」"
@@ -2371,10 +2431,29 @@ export function EventsPage(): JSX.Element {
                   }}
                   actions={(
                     <>
-                      {findRefOpen ? (
-                        <span className="gov-dchip gov-dchip--run">{findStatus?.state === 'loading' ? '检索中 ◐' : (findStatus?.count ?? 0) > 0 ? `${findStatus?.count} 篇候选` : '无候选'}</span>
+                      {findPanelOpen ? (
+                        <span className="gov-dchip gov-dchip--run">
+                          {findStatus?.state === 'loading'
+                            ? '检索中 ◐'
+                            : findStatus?.state === 'error'
+                              ? '查找失败'
+                              : (findStatus?.count ?? 0) > 0
+                                ? `${findStatus?.count} 篇候选`
+                                : '无候选'}
+                        </span>
                       ) : null}
-                      <button className="gov-btn gov-btn--sm" disabled={busy} onClick={() => setFindRefOpen(true)}>AI 查找</button>
+                      <button
+                        className="gov-btn gov-btn--sm"
+                        disabled={busy}
+                        onClick={() => {
+                          setFindRefEventId(active.id);
+                          // 面板已开时再点不重跑（与后台化前的手感一致）；只在收起态启动新一轮
+                          if (!findPanelOpen) setFindMode('start');
+                          setFindRefOpen(true);
+                        }}
+                      >
+                        AI 查找
+                      </button>
                       <button
                         className="gov-btn gov-btn--ghost gov-btn--sm"
                         disabled={busy || writeBlocked}

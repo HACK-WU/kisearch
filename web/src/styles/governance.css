@@ -2956,6 +2956,8 @@
   margin: 0; font-size: 12px; line-height: 1.7;
   color: var(--ki-color-text-secondary); white-space: pre-wrap;
 }
+/* 后台化后候选可回看（2026-12-10）：总结卡底部的「查看候选」入口 */
+.gov-find-last__actions { margin-top: 6px; display: flex; justify-content: flex-end; }
 
 /* 页内操作提示（成功 / 失败）—— **已退役（2026-12-09）**。
    原先的 fixed 浮层 `.gov-page-toast` 及其 `gov-toast-in` 动画已迁至统一提示出口

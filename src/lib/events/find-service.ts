@@ -6,11 +6,16 @@
  *   2. 把它的产物补成 `RefSearchResult` —— 库统计、`reason`、`excluded` 与快速通道同口径，
  *      前端才能用同一套渲染（`origin` 字段决定默认勾选策略，不需要两套响应）。
  *
+ * 2026-12-10（对齐 AI 分析）：新增**后台运行**入口 `startEventFind` / `getFindView` /
+ * `cancelEventFind`。查找不再绑在页面的 SSE 上 —— 启动即返回 runId，进度与终态写
+ * `.find.json`，前端轮询。切页 / 刷新 / 多标签都不再打断（此前切任意路由都会 abort）。
+ *
  * 为什么库统计不放进 runner：runner 只认「候选与校验」，库统计是面板文案口径，
  * 跟快速通道共用 `countDocsByTargets` 才不会出现两种「共 N 篇」。
  */
 
-import { loadConfig } from '../config.js';
+import crypto from 'node:crypto';
+import { loadConfig, type KiConfig } from '../config.js';
 import { resolveLlmStatus } from '../chat/llm-client.js';
 import { GovernanceError } from '../governance-errors.js';
 import { readAllGroupCaches } from '../group-cache.js';
@@ -26,12 +31,26 @@ import {
   type UnconfirmedCandidate,
 } from './find-runner.js';
 import { runDeepFindCore } from './deep-find-core.js';
-import { defaultFindConfig, FIND_DEFAULT_TOOL_CALLS, readPromptConfig } from '../chat/prompt-config.js';
+import {
+  defaultFindConfig,
+  FIND_DEFAULT_TOOL_CALLS,
+  readPromptConfig,
+  type FindConfig,
+} from '../chat/prompt-config.js';
 import { findEnabledSkill } from '../chat/prompt-config.js';
 import { collectMembers } from './members.js';
-import { readRefs } from './refs-store.js';
+import { readRefs, saveLastFind } from './refs-store.js';
 import { findEventIn, readAllEvents } from './store.js';
-import type { RefSearchResult } from './refs-service.js';
+import type { RefSearchCall, RefSearchResult, RefSearchStep } from './refs-service.js';
+import type { FindRunViewDto, RefSearchResultDto } from '../governance-contract.js';
+import {
+  normalizeFindDocForRead,
+  readFindDocRaw,
+  toFindView,
+  updateFindIfMatch,
+  writeFindStart,
+  type FindDraft,
+} from './find-store.js';
 
 export interface DeepFindSearchResult extends RefSearchResult {
   /** 模型给出但未通过校验的项数（契约里的 `unconfirmedCount`） */
@@ -40,6 +59,46 @@ export interface DeepFindSearchResult extends RefSearchResult {
   unconfirmed: UnconfirmedCandidate[];
   /** `false` = 模型输出不是可解析的候选数组（前端据此区分"模型没给出结果"与"确实没有"） */
   parsed: boolean;
+}
+
+/** 工具面缺省（配置缺字段时按全开兜住，老客户端不因此变空） */
+const DEFAULT_FIND_TOOLS = {
+  ki_search: true,
+  ki_get_module_info: true,
+  ki_group_list: true,
+  ki_tag_list: true,
+} as const;
+
+/**
+ * 查找门禁（与 AI 分析同源，错误码换 `FIND_` 前缀）。
+ *
+ * 抽成独立函数是 2026-12-10 后台化的需要：启动接口必须在**返回 202 之前**给出
+ * 可操作的失败原因（模型未配置 / 未确认外发 / 工具全关），否则用户只能等到轮询
+ * 才发现「一开始就不可能跑」。后台执行路径同样再调一次 —— 两道闸门幂等。
+ */
+function assertFindReady(
+  cfg: KiConfig,
+  findCfg: FindConfig,
+  deps?: Pick<DeepFindDeps, 'llm'>,
+): void {
+  const llmStatus = deps?.llm?.status(cfg) ?? resolveLlmStatus(cfg, cfg._configPath ?? '');
+  if (llmStatus.ackRequired) {
+    throw new GovernanceError('FIND_DISCLOSURE_REQUIRED', '尚未确认知识库内容外发给上游模型，请先完成隐私确认');
+  }
+  if (!llmStatus.enabled) {
+    throw new GovernanceError('FIND_LLM_UNAVAILABLE', llmStatus.reason ?? '未配置 LLM 模型，无法执行深度查找');
+  }
+  if (!llmStatus.supportsTools) {
+    throw new GovernanceError('FIND_TOOLS_UNSUPPORTED', '当前模型未启用工具调用（llm.supportsTools=false），深度查找不可用；可改用快速查找');
+  }
+  // 工具面按配置下发（旧实现读同一份；漏传时按全开兜住，老客户端不因此变空）
+  const tools = findCfg.tools ?? DEFAULT_FIND_TOOLS;
+  if (!Object.values(tools).some((on) => on === true)) {
+    throw new GovernanceError(
+      'FIND_TOOLS_ALL_DISABLED',
+      '已关闭全部查找工具，请先在「AI 设置 → AI 查找 → 工具与权限」中至少启用一个',
+    );
+  }
 }
 
 /**
@@ -62,24 +121,9 @@ async function runDeepFindSharedCore(
   const findCfg = deps.config ?? promptCfg.find ?? defaultFindConfig();
 
   // ── ① 门禁（与 AI 分析同源，错误码换 FIND_ 前缀）──
-  const llmStatus = deps.llm?.status(cfg) ?? resolveLlmStatus(cfg, cfg._configPath ?? '');
-  if (llmStatus.ackRequired) {
-    throw new GovernanceError('FIND_DISCLOSURE_REQUIRED', '尚未确认知识库内容外发给上游模型，请先完成隐私确认');
-  }
-  if (!llmStatus.enabled) {
-    throw new GovernanceError('FIND_LLM_UNAVAILABLE', llmStatus.reason ?? '未配置 LLM 模型，无法执行深度查找');
-  }
-  if (!llmStatus.supportsTools) {
-    throw new GovernanceError('FIND_TOOLS_UNSUPPORTED', '当前模型未启用工具调用（llm.supportsTools=false），深度查找不可用；可改用快速查找');
-  }
-  // 工具面按配置下发（旧实现读同一份；漏传时按全开兜住，老客户端不因此变空）
-  const tools = findCfg.tools ?? { ki_search: true, ki_get_module_info: true, ki_group_list: true, ki_tag_list: true };
-  if (!Object.values(tools).some((on) => on === true)) {
-    throw new GovernanceError(
-      'FIND_TOOLS_ALL_DISABLED',
-      '已关闭全部查找工具，请先在「AI 设置 → AI 查找 → 工具与权限」中至少启用一个',
-    );
-  }
+  assertFindReady(cfg, findCfg, deps);
+  // 工具面在门禁后取同一份缺省：下游 `runDeepFindCore` 要用它下发工具
+  const tools = findCfg.tools ?? DEFAULT_FIND_TOOLS;
 
   const event = findEventIn(readAllEvents(scope), eventRef);
   if (!event) throw new GovernanceError('EVENT_NOT_FOUND', `事件「${eventRef}」不存在`);
@@ -267,4 +311,301 @@ export async function runDeepFindAsSearchResult(
       ? { uncertainties: result.uncertainties }
       : {}),
   };
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 后台运行（2026-12-10 · 对齐 AI 分析）
+ *
+ * 与 AI 分析同一套生命周期：
+ *   startEventFind → 校验 + 写 running + 注册 activeRuns + fire-and-forget
+ *   getFindView    → 读盘归一（僵尸 running → failed）
+ *   cancelEventFind→ 置标记 + abort，终态由后台任务自己落盘（避免抢写）
+ *
+ * 关键差异：查找的产物是「候选 + 总结」，总结在终态由**服务端**写 `.refs.json`，
+ * 不依赖前端还开着 —— 这正是切页后"查了却什么都没留下"的根治点。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+interface ActiveFindRun {
+  runId: string;
+  startedAt: number;
+  controller: AbortController;
+}
+
+const activeRuns = new Map<string, ActiveFindRun>();
+/**
+ * 正在「启动中」的 key（2026-12-10）。
+ *
+ * `startEventFind` 从「检查是否在跑」到 `writeFindStart` 落盘之间有一个 await 窗口：
+ * 两个标签页同时点「AI 查找」会双双通过检查，各自跑一次模型。这里把「检查 + 占位」
+ * 做成同步操作，第二个调用直接按 reused 返回，等第一个落盘后轮询即可。
+ */
+const startingRuns = new Set<string>();
+
+function runKey(scope: string, eventId: string): string {
+  return `${scope}\u0000${eventId}`;
+}
+
+export function isFindActive(scope: string, eventId: string): boolean {
+  return activeRuns.has(runKey(scope, eventId));
+}
+
+/** 手动停止：只置标记 + abort；终态由后台任务落盘（与 `cancelEventAnalysis` 同口径） */
+export function cancelEventFind(scope: string, eventId: string): boolean {
+  const run = activeRuns.get(runKey(scope, eventId));
+  if (!run) return false;
+  run.controller.abort();
+  return true;
+}
+
+export function readNormalizedFindDoc(scope: string, eventId: string): ReturnType<typeof readFindDocRaw> {
+  return normalizeFindDocForRead(readFindDocRaw(scope, eventId), isFindActive(scope, eventId));
+}
+
+/** 对外视图：无草稿返回 null；`result` 已把 `steps` 合并回去 */
+export function getFindView(scope: string, eventId: string): FindRunViewDto | null {
+  return toFindView(readNormalizedFindDoc(scope, eventId));
+}
+
+/** 仅测试：收窄并发 / 队列（与 `DeepFindDeps.limits` 同源，不引入第二套开关） */
+export interface FindServiceDeps {
+  config?: FindConfig;
+  kiConfig?: KiConfig;
+  llm?: DeepFindDeps['llm'];
+  runTool?: DeepFindDeps['runTool'];
+  viewMembers?: DeepFindDeps['viewMembers'];
+  hardTimeoutMs?: number;
+  limits?: DeepFindDeps['limits'];
+  nowFn?: () => number;
+}
+
+export interface StartFindOptions {
+  /** 检索范围（HTTP 层用 `resolveFindTargets` 解析后传入，授权判定不在这层） */
+  targets: string[];
+  /** 配置里存在但本次被剔除的项（无权限 / 已不存在 / 视图无成员） */
+  skippedTargets?: Array<{ name: string; reason: 'forbidden' | 'missing' | 'view-members-changed' }>;
+  /** 调用方授权集（`null` = 本机不限权）；传给模型工具，允许自选 scope */
+  authScopes?: string[] | null;
+  deps?: FindServiceDeps;
+}
+
+export interface StartFindResult {
+  ok: true;
+  eventId: string;
+  reused: boolean;
+  view: FindRunViewDto | null;
+}
+
+/**
+ * 启动一次后台查找。
+ *
+ * · 已有活跃 run 或磁盘 `running`（且未被归一为僵尸）→ 复用，不重复烧模型；
+ * · 门禁在返回 202 之前跑完 —— 配置类失败必须让用户当场看到，而不是轮询半天；
+ * · `void executeFindBackground(...)`：不阻塞响应，daemon 进程活着它就跑完。
+ */
+export async function startEventFind(
+  scope: string,
+  eventRef: string,
+  opts: StartFindOptions,
+): Promise<StartFindResult> {
+  const deps = opts.deps;
+  const nowFn = deps?.nowFn ?? (() => Date.now());
+  const event = findEventIn(readAllEvents(scope), eventRef);
+  if (!event) throw new GovernanceError('EVENT_NOT_FOUND', `事件「${eventRef}」不存在`);
+
+  const key = runKey(scope, event.id);
+  const current = readNormalizedFindDoc(scope, event.id);
+  if (activeRuns.has(key) || current.draft?.status === 'running') {
+    return { ok: true, eventId: event.id, reused: true, view: toFindView(current) };
+  }
+  if (startingRuns.has(key)) {
+    /*
+     * 第一个调用还没落盘：此时磁盘上可能还是上一轮的 ready 结果，直接返回它会
+     * 让面板闪一下旧结果。给 null，前端开始轮询，等 running 落盘后自然接上。
+     */
+    return { ok: true, eventId: event.id, reused: true, view: null };
+  }
+
+  /*
+   * 同步占位（在第一个 await 之前）：挡住「两个标签页同时点」的双跑窗口。
+   * 占位期间第二个调用返回 reused，前端轮询会看到第一个调用落盘的 running。
+   */
+  startingRuns.add(key);
+  try {
+    const cfg = deps?.kiConfig ?? loadConfig();
+    const promptCfg = readPromptConfig(cfg).config;
+    const findCfg = deps?.config ?? promptCfg.find ?? defaultFindConfig();
+    assertFindReady(cfg, findCfg, deps);
+
+    const startedAt = nowFn();
+    const runId = `find_${startedAt.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const draft: FindDraft = {
+      runId,
+      // bootId 由 writeFindStart 统一覆盖为当前进程值，这里给占位
+      bootId: '',
+      status: 'running',
+      startedAt,
+      updatedAt: startedAt,
+      steps: [],
+    };
+    const doc = await writeFindStart(scope, event.id, draft);
+    const controller = new AbortController();
+    activeRuns.set(key, { runId, startedAt, controller });
+
+    void executeFindBackground({
+      scope,
+      eventId: event.id,
+      runId,
+      targets: opts.targets,
+      skippedTargets: opts.skippedTargets ?? [],
+      authScopes: opts.authScopes ?? null,
+      deps,
+      controller,
+      nowFn,
+    });
+
+    return { ok: true, eventId: event.id, reused: false, view: toFindView(doc) };
+  } finally {
+    startingRuns.delete(key);
+  }
+}
+
+/** 过程区展示的工具名（与 deep-find-core 的映射保持一致；HTTP 层也复用它） */
+export function findToolLabel(name: string): string {
+  switch (name) {
+    case 'ki_search': return '检索知识库';
+    case 'ki_get_module_info': return '读取文档正文';
+    case 'ki_group_list': return '查看知识树';
+    case 'ki_tag_list': return '查看标签';
+    default: return name;
+  }
+}
+
+interface ExecuteFindArgs {
+  scope: string;
+  eventId: string;
+  runId: string;
+  targets: string[];
+  skippedTargets: NonNullable<StartFindOptions['skippedTargets']>;
+  authScopes: string[] | null;
+  deps?: FindServiceDeps;
+  controller: AbortController;
+  nowFn: () => number;
+}
+
+async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
+  const { scope, eventId, runId, targets, skippedTargets, authScopes, deps, controller, nowFn } = args;
+  const key = runKey(scope, eventId);
+
+  /**
+   * 进度写盘串行化：`onProgress` 在模型每轮工具调用后触发，若并发写会乱序
+   * （后到的旧快照覆盖新快照）。这里排成一条链，单次失败只告警不中断查找。
+   */
+  let writeChain: Promise<unknown> = Promise.resolve();
+  const enqueue = (fn: () => Promise<unknown>): Promise<unknown> => {
+    writeChain = writeChain.then(fn).catch((err: unknown) => {
+      console.warn(`[find] 进度落盘失败（${eventId}/${runId}）：${(err as Error).message}`);
+    });
+    return writeChain;
+  };
+
+  let liveCalls: RefSearchCall[] = [];
+  try {
+    const result = await runDeepFindAsSearchResult(scope, eventId, {
+      targets,
+      ...(deps?.config ? { config: deps.config } : {}),
+      ...(deps?.kiConfig ? { kiConfig: deps.kiConfig } : {}),
+      ...(deps?.llm ? { llm: deps.llm } : {}),
+      ...(deps?.runTool ? { runTool: deps.runTool } : {}),
+      ...(deps?.viewMembers ? { viewMembers: deps.viewMembers } : {}),
+      tokenScopes: authScopes,
+      signal: controller.signal,
+      ...(deps?.hardTimeoutMs !== undefined ? { hardTimeoutMs: deps.hardTimeoutMs } : {}),
+      ...(deps?.limits ? { limits: deps.limits } : {}),
+      ...(deps?.nowFn ? { nowFn: deps.nowFn } : {}),
+      onProgress: (call) => {
+        liveCalls = [...liveCalls, {
+          kind: 'tool',
+          name: call.name,
+          label: findToolLabel(call.name),
+          ms: call.ms,
+          args: JSON.stringify(call.args).slice(0, 300),
+          ...(call.ok ? {} : { note: '调用返回错误' }),
+        }];
+        const steps: RefSearchStep[] = [{
+          name: 'tools',
+          ms: 0,
+          metrics: { calls: liveCalls.length, ok: liveCalls.filter((c) => !c.note).length },
+          calls: liveCalls,
+        }];
+        void enqueue(() => updateFindIfMatch(scope, eventId, runId, (d) => ({
+          ...d,
+          steps,
+          updatedAt: nowFn(),
+        })));
+      },
+    });
+
+    const finishedAt = nowFn();
+    /*
+     * 总结先落 `.refs.json`，再翻终态：轮询看到 ready 时总结一定已经可读，
+     * 不会出现「候选已出、总结还没到」的闪烁。
+     */
+    let summarySavedAt: number | undefined;
+    let summarySaveError: string | undefined;
+    /*
+     * 事件可能已被删除（删除与后台收尾是并发的）：此时不能再写 `.refs.json`，
+     * 否则会在事件目录里留下一个没有事件主体的孤儿引用文件。
+     */
+    if (result.summary && findEventIn(readAllEvents(scope), eventId)) {
+      try {
+        saveLastFind(scope, eventId, {
+          summary: result.summary.slice(0, 2000),
+          ...(result.uncertainties && result.uncertainties.length > 0
+            ? { uncertainties: result.uncertainties.slice(0, 8) }
+            : {}),
+          at: finishedAt,
+        });
+        summarySavedAt = finishedAt;
+      } catch (err) {
+        summarySaveError = (err as Error).message;
+      }
+    }
+
+    // steps 只存一份：result 里留空，`getFindView` 读的时候再合并
+    const { steps: _steps, ...rest } = result;
+    void _steps;
+    const payload: Omit<RefSearchResultDto, 'steps'> = {
+      ...rest,
+      ...(skippedTargets.length > 0 ? { skippedTargets } : {}),
+    };
+    await enqueue(() => updateFindIfMatch(scope, eventId, runId, (d) => ({
+      ...d,
+      status: 'ready',
+      steps: result.steps,
+      result: payload,
+      updatedAt: finishedAt,
+      ...(summarySavedAt !== undefined ? { summarySavedAt } : {}),
+      ...(summarySaveError !== undefined ? { summarySaveError } : {}),
+    })));
+  } catch (err) {
+    const ge = err instanceof GovernanceError ? err : null;
+    /*
+     * `FIND_CANCELED` 是**用户主动停止**（`cancelEventFind`）或进程关停，
+     * 与真正的失败分开：前端据此显示「已停止 + 重新查找」，不弹红色错误。
+     */
+    const canceled = ge?.code === 'FIND_CANCELED';
+    const finishedAt = nowFn();
+    await enqueue(() => updateFindIfMatch(scope, eventId, runId, (d) => ({
+      ...d,
+      status: canceled ? 'cancelled' : 'failed',
+      error: {
+        ...(ge?.code ? { code: ge.code } : {}),
+        message: (err as Error)?.message ?? String(err),
+      },
+      updatedAt: finishedAt,
+    })));
+  } finally {
+    const cur = activeRuns.get(key);
+    if (cur?.runId === runId) activeRuns.delete(key);
+  }
 }

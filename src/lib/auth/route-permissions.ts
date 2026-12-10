@@ -178,6 +178,14 @@ const RULES: Rule[] = [
   pattern('GET', /^\/governance\/events\/[^/]+\/sink$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/sink\/cancel$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/sink\/deletions\/confirm$/, 'permission', 'knowledge.write'),
+  /*
+   * AI 查找后台运行（2026-12-10）：启动 / 状态 / 停止。
+   * 与旧 `refs/search` 同档 `knowledge.read` —— 只读账号也能发起查找（检索是读），
+   * 「加入所选」才需要 `knowledge.write`（由 refs 端点门禁）。
+   */
+  pattern('POST', /^\/governance\/events\/[^/]+\/find$/, 'permission', 'knowledge.read'),
+  pattern('GET', /^\/governance\/events\/[^/]+\/find$/, 'permission', 'knowledge.read'),
+  pattern('POST', /^\/governance\/events\/[^/]+\/find\/cancel$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/analyze$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/analysis\/cancel$/, 'permission', 'knowledge.write'),
   pattern('GET', /^\/governance\/events\/[^/]+\/analysis$/, 'permission', 'knowledge.read'),

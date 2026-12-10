@@ -131,8 +131,13 @@ describe('④ 查找面板：只有模型通道（REQ-20261118-004 取消 fast�
     assert.ok(s.includes('onClick={stop}'), '模型查找必须有停止');
     assert.ok(s.includes('partial: result.partial'), '结果不完整必须如实透给面板');
     assert.ok(s.includes('parsed: result.parsed'), '模型未给出可解析结果要与"没有相关文档"分开');
-    // 客户端超时必须覆盖「排队 20s + 执行 60s」两端，否则后端还在等、前端先报超时
-    assert.ok(s.includes('95_000'), '模型通道客户端超时要覆盖排队 + 执行');
+    /*
+     * 2026-12-10：查找改为服务端后台 run（start + 轮询 + cancel），客户端不再持有
+     * 长请求，也不再需要 95s 客户端超时 —— 45s 硬超时在服务端（find-service），
+     * 前端靠轮询拿终态。切页/刷新不中断由后台运行保证。
+     */
+    assert.equal(s.includes('95_000'), false, '客户端不再持有查找长请求');
+    assert.ok(s.includes('getFindStatus'), '进度由轮询服务端运行态');
   });
 
   it('过程面板为 tools / verify 两步给出人话文案，且提示不完整', () => {

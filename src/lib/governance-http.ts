@@ -78,7 +78,7 @@ import { createSearchAdapter, type RefSearchFn } from './events/refs-search.js';
 import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './events/store.js';
 import { resolveFindTargets } from './events/find-targets.js';
 import { defaultFindConfig, readPromptConfig } from './chat/prompt-config.js';
-import { runDeepFindAsSearchResult } from './events/find-service.js';
+import { runDeepFindAsSearchResult, startEventFind, getFindView, cancelEventFind, findToolLabel } from './events/find-service.js';
 import { loadConfig, getScopeImportConfig, resolveImportExtensions } from './config.js';
 import { ALL_SCOPES, isScopeAuthorized } from './mcp-token.js';
 import { loadEventDetail } from './events/event-detail.js';
@@ -1516,6 +1516,86 @@ export async function handleGovernanceRoutes(
         return sendJson(res, 200, { ok: true, scope, eventId: id, canceled });
       }
 
+      /*
+       * ─── AI 查找（2026-12-10 · 后台运行，生命周期对齐 AI 分析 / AI 沉淀）───
+       *
+       * 为什么不再用 `refs/search?stream=1` 作为主入口：那条链路的执行体绑在请求上，
+       * 页面一卸载（切任意路由）客户端 abort → 服务端 `req close` 也 abort，一次
+       * 25~35s 的深度查找直接白跑。新入口启动即返回 runId，进度与终态落 `.find.json`，
+       * 前端轮询；切页 / 刷新 / 多标签都不再中断。
+       *
+       * `refs/search` 保留给旧前端与既有测试，行为不变。
+       */
+      if (id && segs[2] === 'find' && !segs[3]) {
+        if (method === 'POST') {
+          const b = await body();
+          const scope = scopeFromBody(b);
+          const kiCfg = loadConfig();
+          /*
+           * 检索范围与 `refs/search` 同一口径：起点恒为事件所在库，视图展开为成员库；
+           * 前端不得传 targets（越权入口）。授权集用本次请求的 `ctx.authScopes`。
+           */
+          const { targets, skipped } = resolveFindTargets(scope, {
+            tokenScopes: ctx.authScopes ?? [ALL_SCOPES],
+            config: kiCfg,
+          });
+          const started = await startEventFind(scope, id, {
+            targets,
+            skippedTargets: skipped,
+            authScopes: ctx.authScopes ?? null,
+            deps: { kiConfig: kiCfg },
+          });
+          // 已有在跑 → 200 reused；新建 → 202（与 analyze / sink 同语义）
+          return sendJson(res, started.reused ? 200 : 202, {
+            ok: true,
+            scope,
+            eventId: started.eventId,
+            reused: started.reused,
+            find: started.view,
+          });
+        }
+        if (method === 'GET') {
+          const scope = scopeFromQuery();
+          const event = mustFindEvent(scope, id);
+          const view = getFindView(scope, event.id);
+          /*
+           * `meta=1`：事件页进页面只想知道「有没有在跑」，不需要整份候选与步骤。
+           * 步骤里含工具响应（单条最多 2000 字），一次进事件就拉全量是纯浪费。
+           */
+          if (q.get('meta') === '1' && view) {
+            const { result: _result, ...metaView } = view;
+            void _result;
+            return sendJson(res, 200, {
+              ok: true,
+              scope,
+              eventId: event.id,
+              find: { ...metaView, steps: [] },
+            });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            scope,
+            eventId: event.id,
+            find: view,
+          });
+        }
+      }
+
+      // 手动停止查找（幂等：没在跑返回 canceled:false；终态由后台任务落盘）
+      if (id && segs[2] === 'find' && segs[3] === 'cancel' && method === 'POST' && !segs[4]) {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const event = mustFindEvent(scope, id);
+        const canceled = cancelEventFind(scope, event.id);
+        return sendJson(res, 200, {
+          ok: true,
+          scope,
+          eventId: event.id,
+          canceled,
+          find: getFindView(scope, event.id),
+        });
+      }
+
       if (id && segs[2] === 'analysis') {
         /*
          * 追问（B2）：`/analysis/ask`
@@ -2901,15 +2981,4 @@ export async function handleGovernanceRoutes(
 /** 诊断文件路径（供外部测试与页面复用） */
 export function governanceDiagnosticsPath(scope: string): string {
   return failureFilePath(scope);
-}
-
-/** 「AI 查找」过程区展示的工具名（与 deep-find-core 的映射保持一致） */
-function findToolLabel(name: string): string {
-  switch (name) {
-    case 'ki_search': return '检索知识库';
-    case 'ki_get_module_info': return '读取文档正文';
-    case 'ki_group_list': return '查看知识树';
-    case 'ki_tag_list': return '查看标签';
-    default: return name;
-  }
 }
