@@ -22,7 +22,7 @@
  */
 
 import crypto from 'node:crypto';
-import { loadConfig, runWithConfigSnapshot, type KiConfig } from '../config.js';
+import { loadConfig, type KiConfig } from '../config.js';
 import {
   streamChat,
   resolveLlmStatus,
@@ -39,7 +39,7 @@ import {
   type AnalysisConfig,
 } from '../chat/prompt-config.js';
 import { resolveCodeRoots, type CodeRootsResolution } from '../code-roots.js';
-import { streamTurn, packToolResult } from '../agent-turn.js';
+import { runToolRounds } from '../agent-turn.js';
 import { GovernanceError } from '../governance-errors.js';
 import { inferAnalysisView, resolveKindLabel, viewProfile } from './analysis-view.js';
 import { chainToLines } from './conclusion-chain.js';
@@ -628,7 +628,6 @@ export async function askEventAnalysis(
     let promptTokens = 0;
     let completionTokens = 0;
     const toolCallNames: string[] = [];
-    let forceAnswerNext = false;
     const streamFn = deps?.streamChatFn ?? streamChat;
 
     /*
@@ -661,169 +660,100 @@ export async function askEventAnalysis(
       syncRunning();
     };
 
-    for (let round = 0; round < ASK_TOOL_MAX_ROUNDS + 1; round += 1) {
+    /*
+     * 轮次循环交给公共骨架（事件 #141 · L3 S-02）：
+     * 轮次计数 / 工具分发 / 结果打包 / 强制作答撤 tools 由 agent-turn 统一；
+     * 追问的领域语义（runId 复查、逐段运行态、过渡语步骤）走钩子。
+     */
+    const loopResult = await runToolRounds({
+      messages,
+      tools: toolDefs,
+      llm: {
+        baseURL: cfg.llm?.baseURL ?? '',
+        apiKey: cfg.llm?.apiKey ?? '',
+        model: cfg.llm?.model ?? '',
+        temperature: cfg.llm?.temperature,
+        maxTokens: cfg.llm?.maxTokens,
+      },
+      signal: controller.signal,
+      timeouts: {
+        requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+        firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
+        idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+      },
+      streamFn,
+      resolveTool: (name) => entryMap.get(name),
+      tagFor: (name) => name.startsWith('fs_')
+        ? 'source_code'
+        : ANALYSIS_WRITE_TOOL_NAMES.includes(name) ? 'kb_write_result' : 'kb_doc',
+      maxChars: ANALYSIS_TOOL_RESPONSE_CHARS,
+      maxRounds: ASK_TOOL_MAX_ROUNDS,
+      forceAnswer: () => ({ role: 'system', content: DSML_FORCE_ANSWER_SYSTEM }),
+      beforeRound: () => {
+        // 每轮开头清零：中间轮的过渡语只属于本轮；同时复查 runId，避免用新代码回答老结论
+        roundContent = '';
+        const current = readNormalizedAnalysisDoc(scope, event.id);
+        if (!current.draft || current.draft.runId !== draftRunId) {
+          throw new GovernanceError('REVISION_CONFLICT', '分析已被重新运行，请基于新结果重新追问', { runId: draftRunId });
+        }
+      },
       /*
-       * 用户停止（2026-11-24）：`cancelEventAsk` abort 之后不能再发起新的上游调用
-       * —— 否则停止要等「当前这轮让出 + 下一轮再跑一遍」才生效。
-       * 工具执行段（下面 `entry.run`）不在这里拦：它拿的是同一个 signal，
-       * 能中断的自己会中断，中断不了的多半是同步 KB 检索，拦了也省不下时间。
+       * ★ 先只缓冲到本轮：中间轮的 content 常是"我先读一下…"这类过渡语，
+       *   不是答案。只有终答轮才 flush 到 answer/delta。
+       *   运行态必须**逐段**跟（#82）：正文在流式回调里产生，`answer` 只在轮末累加，
+       *   不在这里补一手的话，切页回来只能看到「过程步骤」而看不到那半截答案。
        */
-      if (controller.signal.aborted) break;
-      // 每轮开头复查 runId：分析已被重跑则终止，避免用新代码回答老结论
-      const current = readNormalizedAnalysisDoc(scope, event.id);
-      if (!current.draft || current.draft.runId !== draftRunId) {
-        throw new GovernanceError('REVISION_CONFLICT', '分析已被重新运行，请基于新结果重新追问', { runId: draftRunId });
-      }
-
-      if (forceAnswerNext) {
-        messages.push({ role: 'system', content: DSML_FORCE_ANSWER_SYSTEM });
-      }
-
-      let pendingCalls: Array<{ id: string; name: string; arguments: string }> = [];
-      roundContent = '';
-      try {
-        /*
-         * 单轮请求交给公共原语（2026-12-10 · 事件 #141 L1）：
-         * 流累加 / tool_calls 末片语义 / usage 汇总只在 `agent-turn` 拼一次，
-         * 与 AI 分析、AI 沉淀同口径，不再各写一遍。
-         */
-        const turn = await streamTurn({
-          messages,
-          // 空数组与 undefined 在 streamChat 中等价（`tools.length > 0` 才下发）
-          tools: forceAnswerNext || toolDefs.length === 0 ? [] : toolDefs,
-          signal: controller.signal,
-          llm: {
-            baseURL: cfg.llm?.baseURL ?? '',
-            apiKey: cfg.llm?.apiKey ?? '',
-            model: cfg.llm?.model ?? '',
-            temperature: cfg.llm?.temperature,
-            maxTokens: cfg.llm?.maxTokens,
-          },
-          timeouts: {
-            requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-            firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-            idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
-          },
-          streamFn,
-          /*
-           * ★ 先只缓冲到本轮：中间轮的 content 常是"我先读一下…"这类过渡语，
-           *   不是答案。只有确认本轮无 tool_calls（=最终作答轮）才 flush 到 answer/delta。
-           *   这与 analysis-runner 的 finalText 口径一致，避免过渡语被当成答案套卡片。
-           *
-           * 运行态必须**逐段**跟（#82）：正文是在流式回调里产生的，`answer` 只在轮末才累加，
-           * 不在这里补一手的话，切页回来只能看到「过程步骤」而看不到那半截答案 ——
-           * 那正是用户最想确认的东西。落定的 answer + 本轮已生成 = 当前可见全文。
-           */
-          onContent: (_chunk, accumulated) => {
-            roundContent = accumulated;
-            syncRunning();
-          },
-          // 思考步骤按轮 upsert、累积文本（前端步骤流实时增长，不再被单行进度覆盖）
-          onThinking: (chunk) => {
-            emitStep(`r${round}-think`, 'thinking', `第 ${round + 1} 轮 · 思考`, chunk.slice(0, THINKING_EVENT_MAX));
-          },
-        });
-        pendingCalls = turn.calls;
-        promptTokens += turn.promptTokens;
-        completionTokens += turn.completionTokens;
-        roundContent = turn.content;
-      } catch (err) {
-        // 用户停止（`cancelEventAsk` 的 abort）或单轮请求超时/上游异常：都退出循环，
-        // 由下方按"有无内容"决定收口 —— 有内容保留（截断），无内容时再按
-        // `canceledByUser` 区分「主动停止」与「超时」两种码（文案完全不同）。
-        void err;
-        // 异常轮：本轮已缓冲的正文按"最终作答"flush，避免丢内容
-        if (roundContent) {
-          // 先并入 answer 再清零：运行态口径恒为「answer + roundContent」，不会瞬时写进双倍正文
-          const produced = roundContent;
-          roundContent = '';
-          answer += produced;
-          args.onDelta?.(produced);
-          emitStep('answer', 'answer', '作答', produced);
+      onContent: (_chunk, accumulated) => {
+        roundContent = accumulated;
+        syncRunning();
+      },
+      // 思考步骤按轮 upsert、累积文本（前端步骤流实时增长，不再被单行进度覆盖）
+      onThinking: (chunk, _acc, round) => {
+        emitStep(`r${round}-think`, 'thinking', `第 ${round + 1} 轮 · 思考`, chunk.slice(0, THINKING_EVENT_MAX));
+      },
+      onTurnProduced: (round, turn) => {
+        // 中间轮过渡语只进步骤流作说明，不进答案气泡；必须在本轮工具卡之前 emit（现状 :760-763）
+        if (turn.content.trim()) {
+          emitStep(`r${round}-note`, 'thinking', `第 ${round + 1} 轮 · 说明`, turn.content);
         }
-        break;
-      }
-
-      if (pendingCalls.length === 0 || forceAnswerNext) {
-        // 最终作答轮：flush 本轮正文到答案气泡 + 步骤流（只此一处，不重复）
-        if (roundContent) {
-          // 先并入 answer 再清零：运行态口径恒为「answer + roundContent」，不会瞬时写进双倍正文
-          const produced = roundContent;
-          roundContent = '';
-          answer += produced;
-          args.onDelta?.(produced);
-          emitStep('answer', 'answer', '作答', produced);
+      },
+      afterTool: (e) => {
+        // 未授权工具不在现状的 toolCalls 记录里（只在 entry 存在时记名 + 通知）
+        if (entryMap.has(e.name)) {
+          if (!toolCallNames.includes(e.name)) toolCallNames.push(e.name);
+          args.onEvent?.({ type: 'tool', name: e.name, label: e.name });
         }
-        break;
-      }
-
-      // 中间轮的过渡语（"我先读一下…"）只进步骤流作说明，不进答案气泡
-      if (roundContent.trim()) {
-        emitStep(`r${round}-note`, 'thinking', `第 ${round + 1} 轮 · 说明`, roundContent);
-      }
-
-      messages.push({
-        role: 'assistant',
-        content: roundContent,
-        tool_calls: pendingCalls.map((c) => ({
-          id: c.id,
-          type: 'function' as const,
-          function: { name: c.name, arguments: c.arguments },
-        })),
-      });
-
-      for (const call of pendingCalls) {
-        const entry = entryMap.get(call.name);
-        let resultObj: Record<string, unknown>;
-        if (!entry) {
-          resultObj = { error: `工具 ${call.name} 未启用或不存在于本次追问工具白名单` };
-        } else {
-          let parsedArgs: Record<string, unknown> = {};
-          let parseError = false;
-          try {
-            parsedArgs = call.arguments ? (JSON.parse(call.arguments) as Record<string, unknown>) : {};
-          } catch {
-            parseError = true;
-          }
-          if (parseError) {
-            resultObj = { error: '工具参数不是合法 JSON' };
-          } else {
-            try {
-              resultObj = await runWithConfigSnapshot(cfg, () => entry.run(parsedArgs));
-            } catch (err) {
-              resultObj = { error: (err as Error).message };
-            }
-          }
-          if (!toolCallNames.includes(entry.name)) toolCallNames.push(entry.name);
-          args.onEvent?.({ type: 'tool', name: entry.name, label: entry.name });
-        }
-        const stepId = `r${round}-tool-${call.id}`;
-        // 写入类工具的结果不是"读到的内容"：摘要与包裹标签都要与读取区分（R7，追问侧同口径）
-        const isWriteTool = ANALYSIS_WRITE_TOOL_NAMES.includes(call.name);
-        // `ok === false` 也要算失败：批量写部分失败时只有 ok:false、没有 error 字段
+        const resultObj = (e.result ?? {}) as Record<string, unknown>;
+        // 写入类工具的结果不是"读到的内容"：摘要与读取区分（R7，追问侧同口径）
         const resultSummary = typeof resultObj.error === 'string'
           ? `失败：${resultObj.error}`
           : resultObj.ok === false
             ? '失败：工具返回 ok:false'
-            : call.name.startsWith('fs_')
+            : e.name.startsWith('fs_')
               ? '已读取源码片段'
-              : isWriteTool
+              : ANALYSIS_WRITE_TOOL_NAMES.includes(e.name)
                 ? '已写入知识库'
                 : '已读取知识库内容';
-        emitStep(stepId, 'tool', `第 ${round + 1} 轮 · ${call.name}`, resultSummary);
-        const tagWrap = call.name.startsWith('fs_') ? 'source_code' : isWriteTool ? 'kb_write_result' : 'kb_doc';
-        // 打包口径与 AI 分析 / AI 沉淀共用：图片先抽 base64 再序列化截断（顺序见 agent-turn）
-        packToolResult({
-          messages,
-          toolCallId: call.id,
-          result: resultObj,
-          tag: tagWrap,
-          maxChars: ANALYSIS_TOOL_RESPONSE_CHARS,
-        });
-      }
+        emitStep(`r${e.round}-tool-${e.call.id}`, 'tool', `第 ${e.round} 轮 · ${e.name}`, resultSummary);
+      },
+      onTurnError: () => 'abort',
+    });
 
-      // 下一轮即达上限 → 标记强制作答（下一轮开头注入 DSML 收口 system、移除 tools）
-      if (round + 1 >= ASK_TOOL_MAX_ROUNDS) forceAnswerNext = true;
+    promptTokens += loopResult.promptTokens;
+    completionTokens += loopResult.completionTokens;
+
+    /*
+     * 收口：终答轮与异常轮把本轮缓冲正文并入答案（对应现状 :730-744）。
+     * aborted（用户停止 / 分发中晚返回中断）不 flush —— 与现状 loop 头 break 等价，
+     * 过渡语不会被当成答案落库。
+     */
+    if (loopResult.stopReason !== 'aborted' && roundContent) {
+      // 先并入 answer 再清零：运行态口径恒为「answer + roundContent」，不会瞬时写进双倍正文
+      const produced = roundContent;
+      roundContent = '';
+      answer += produced;
+      args.onDelta?.(produced);
+      emitStep('answer', 'answer', '作答', produced);
     }
 
     /*

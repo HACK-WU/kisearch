@@ -435,3 +435,37 @@ describe('SinkService · 单飞与覆盖保护', () => {
     assert.equal(await cancelSinkRun(scope, ev.id), false);
   });
 });
+
+describe('SinkService · L3 骨架迁移', () => {
+  it('未授权工具：sink_tool_error + 步骤 note「未启用」，随后正常收尾', async () => {
+    const ev = await createEvent(scope, { title: '未授权工具', typeId: 'et_1' });
+    const seen = { count: 0, tools: [] as number[], messages: [] as ChatTurn[][] };
+    const stream = scriptedStream([
+      { type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_event_delete', arguments: '{}' }] },
+      { type: 'content', text: SINK_OK },
+    ], seen);
+    await startSinkRun(scope, ev.id, { deps: depsWithStream(stream) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    const round = doc.steps?.find((s) => s.name === 'round-1');
+    assert.equal(round?.calls?.[0]?.note, '未启用');
+    // 第二次请求必须带上被拒的 tool 消息（模型才知道这个工具不可用）
+    const toolMsg = seen.messages[1]?.find((m) => m.role === 'tool');
+    assert.ok(toolMsg, '被拒工具也要回一条 tool 消息，否则模型会一直等结果');
+    assert.match(String(toolMsg!.content), /未启用或不存在于本次工具白名单/);
+  });
+
+  it('工具调用进入步骤与 metrics：ki_group_list 正常执行', async () => {
+    const ev = await createEvent(scope, { title: '工具步骤', typeId: 'et_1' });
+    const stream = scriptedStream([
+      { type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_group_list', arguments: '{}' }] },
+      { type: 'content', text: SINK_OK },
+    ]);
+    await startSinkRun(scope, ev.id, { deps: depsWithStream(stream) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    const round = doc.steps?.find((s) => s.name === 'round-1');
+    assert.equal(round?.calls?.[0]?.name, 'ki_group_list');
+    assert.equal(doc.metrics?.toolCalls, 1);
+  });
+});

@@ -199,4 +199,33 @@ describe('追问带工具（2026-11-19）', () => {
       (err: unknown) => err instanceof GovernanceError && err.code === 'ANALYSIS_FOLLOWUP_RATE_LIMITED',
     );
   });
+
+  it('⑥ 运行中分析被重跑：下一轮 runId 复查抛 REVISION_CONFLICT', async () => {
+    const ev = await createEvent(scope, { title: 'runId 复查', typeId: 'et_1' });
+    await seedDraft(ev.id); // run_1
+    let round = 0;
+    async function* stream(): AsyncGenerator<Record<string, unknown>> {
+      round += 1;
+      if (round === 1) {
+        // 模拟分析被重跑：本轮工具执行期间草稿 runId 变了
+        await writeDraftStart(scope, ev.id, {
+          runId: 'run_2', status: 'ready', targetDir: repoDir, commit: 'abc',
+          conclusion: '新结论', candidates: [], unconfirmed: [], steps: [],
+          stats: { turns: 1, filesRead: 0, tokens: 0, ms: 0 },
+          startedAt: Date.now(), updatedAt: Date.now(),
+        });
+        yield { type: 'tool_calls', calls: [{ id: 'c1', name: 'fs_read', arguments: '{"path":"src/app.ts"}' }] };
+      } else {
+        yield { type: 'content', text: '不应到达' };
+      }
+    }
+    await assert.rejects(
+      () => askEventAnalysis(scope, { id: ev.id, title: ev.title }, {
+        question: '读一下',
+        deps: { loadConfigFn: () => cfg, resolveLlmStatusFn: () => okLlm, streamChatFn: stream as never },
+      }),
+      (err: unknown) => err instanceof GovernanceError && err.code === 'REVISION_CONFLICT',
+      'beforeRound 必须在下一轮开头复查 runId',
+    );
+  });
 });

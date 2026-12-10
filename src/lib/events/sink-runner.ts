@@ -3,8 +3,9 @@
  *
  * ═══ 与 analysis-runner 的关系 ═══
  * 骨架**独立**（分析主循环与草稿 CAS/候选校验交织 400+ 行，硬抽会在最热路径加一层间接），
- * 但协议层共用 `lib/agent-turn.ts` 的两个原语：`streamTurn`（单轮流式）与
- * `packToolResult`（工具结果打包）。这样不会再出现「一处忘了抽 base64 / 截断口径不一致」。
+ * 但协议层共用 `lib/agent-turn.ts` 的原语：`runToolRounds`（轮次骨架）、`streamTurn`
+ * （单轮流式，格式纠错轮仍在用）与 `packToolResult`（工具结果打包，骨架内统一调用）。
+ * 这样不会再出现「一处忘了抽 base64 / 截断口径不一致」。
  *
  * ═══ 本文件只做三件事 ═══
  *   1. 组装上下文（事件 + 分析结论 + 文档名 + 可写库 + 关联块 + 输出协议）；
@@ -24,7 +25,7 @@ import {
   type AnalysisConfig,
   type SinkConfig,
 } from '../chat/prompt-config.js';
-import { streamTurn, packToolResult } from '../agent-turn.js';
+import { streamTurn, runToolRounds } from '../agent-turn.js';
 import { GovernanceError } from '../governance-errors.js';
 import { resolveWikiRootDir } from '../wiki-doc-path.js';
 import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
@@ -520,154 +521,94 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
 
   let wrapUpHintSent = false;
   try {
-    while (true) {
-      if (input.controller.signal.aborted) {
-        return {
-          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
-          metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
-        };
-      }
-      if (rounds >= SINK_FORCE_OUTPUT_ROUND) {
-        // 预留 1 轮：到 23 轮移除工具，要求立刻给结论（不再等到 24 轮）
-        messages.push({ role: 'user', content: SINK_FORCE_OUTPUT_MESSAGE });
-        const last = await streamTurn({
-          messages, tools: [], llm: llmOpts, signal: input.controller.signal,
-          timeouts: { requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
-          streamFn,
-        });
-        tokens += last.promptTokens + last.completionTokens;
-        finalText = last.content;
-        break;
-      }
-      if (rounds >= SINK_WRAP_UP_HINT_ROUND && !wrapUpHintSent) {
-        messages.push({ role: 'user', content: SINK_WRAP_UP_HINT });
-        wrapUpHintSent = true;
-      }
-
-      const turn = await streamTurn({
-        messages,
-        tools: toolDefs,
-        llm: llmOpts,
-        signal: input.controller.signal,
-        timeouts: {
-          requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS,
-          firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-          idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
-        },
-        streamFn,
-      });
-      tokens += turn.promptTokens + turn.completionTokens;
-
-      if (turn.calls.length === 0) {
-        finalText = turn.content;
-        break;
-      }
-
-      rounds += 1;
-      const roundStarted = nowFn();
-      const stepCalls: AnalysisStepCall[] = [];
-      messages.push({
-        role: 'assistant',
-        content: turn.content,
-        tool_calls: turn.calls.map((c) => ({
-          id: c.id,
-          type: 'function' as const,
-          function: { name: c.name, arguments: c.arguments },
-        })),
-      });
-
-      for (const call of turn.calls) {
-        if (input.controller.signal.aborted) break;
-        const t0 = nowFn();
+    /*
+     * 轮次循环交给公共骨架（事件 #141 · L3 S-02）：
+     * 轮次计数 / 工具分发 / 结果打包 / 强制作答撤 tools 由 agent-turn 统一；
+     * 领域语义（收口提示、provenance、步骤落盘）走钩子。
+     */
+    const result = await runToolRounds({
+      messages,
+      tools: toolDefs,
+      llm: llmOpts,
+      signal: input.controller.signal,
+      timeouts: {
+        requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS,
+        firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
+        idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+      },
+      streamFn,
+      resolveTool: (name) => entryMap.get(name),
+      tagFor: (name, kind) => kind === 'reject'
+        ? 'sink_tool_error'
+        : name.startsWith('fs_') ? 'source_code' : 'sink_tool_result',
+      maxChars: SINK_TOOL_RESPONSE_CHARS,
+      maxRounds: SINK_FORCE_OUTPUT_ROUND,
+      forceAnswer: () => ({ role: 'user', content: SINK_FORCE_OUTPUT_MESSAGE }),
+      beforeRound: (round) => {
+        if (round >= SINK_WRAP_UP_HINT_ROUND && !wrapUpHintSent) {
+          messages.push({ role: 'user', content: SINK_WRAP_UP_HINT });
+          wrapUpHintSent = true;
+        }
+      },
+      afterTool: (e) => {
         toolCalls += 1;
-        const entry = entryMap.get(call.name);
-        if (!entry) {
-          const packedError = packToolResult({
-            messages,
-            toolCallId: call.id,
-            result: { error: `工具 ${call.name} 不在本次可用工具清单内` },
-            tag: 'sink_tool_error',
-            maxChars: SINK_TOOL_RESPONSE_CHARS,
-          });
-          stepCalls.push({
-            kind: 'tool', name: call.name, label: '未授权工具', ms: nowFn() - t0,
-            note: '未启用', args: (call.arguments || '').slice(0, 300),
-            response: packedError.text.slice(0, 2000), responseChars: packedError.chars,
-          });
-          continue;
-        }
-        let args: Record<string, unknown> = {};
-        try {
-          args = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
-        } catch {
-          const packedError = packToolResult({
-            messages,
-            toolCallId: call.id,
-            result: { error: '工具参数不是合法 JSON' },
-            tag: 'sink_tool_error',
-            maxChars: SINK_TOOL_RESPONSE_CHARS,
-          });
-          stepCalls.push({
-            kind: 'tool', name: entry.name, label: '参数解析失败', ms: nowFn() - t0,
-            note: 'JSON 非法', args: (call.arguments || '').slice(0, 300),
-            response: packedError.text.slice(0, 2000), responseChars: packedError.chars,
-          });
-          continue;
-        }
-        let result: unknown;
-        try {
-          result = await entry.run(args);
-        } catch (err) {
-          result = { error: (err as Error).message };
-        }
         // 读过正文才允许「这篇过时了」的删除判断（provenance 护栏的事实来源）
-        if (entry.name === 'ki_get_module_info' && !(result as Record<string, unknown>)?.error) {
-          const readScope = typeof args.scope === 'string' && args.scope.trim() ? args.scope.trim() : input.scope;
-          const group = typeof args.group === 'string' ? args.group.trim() : '';
-          const relation = typeof args.relation === 'string' ? args.relation.trim() : '';
+        if (e.name === 'ki_get_module_info' && !e.error) {
+          const readScope = typeof e.args.scope === 'string' && e.args.scope.trim() ? e.args.scope.trim() : input.scope;
+          const group = typeof e.args.group === 'string' ? e.args.group.trim() : '';
+          const relation = typeof e.args.relation === 'string' ? e.args.relation.trim() : '';
           if (group && relation) readByRun.add(`${readScope}\u0000${group}\u0000${relation}`);
         }
-        const tag = entry.name.startsWith('fs_') ? 'source_code' : 'sink_tool_result';
-        const packed = packToolResult({
-          messages,
-          toolCallId: call.id,
-          result,
-          tag,
-          maxChars: SINK_TOOL_RESPONSE_CHARS,
+      },
+      afterRound: async ({ round, turn, events, ms }) => {
+        tokens += turn.promptTokens + turn.completionTokens;
+        const stepCalls: AnalysisStepCall[] = events.map((e) => {
+          const desc = (() => {
+            try {
+              const entry = entryMap.get(e.name);
+              return entry?.describe ? entry.describe(e.args) : { label: e.name, summary: '' };
+            } catch { return { label: e.name, summary: '' }; }
+          })();
+          const label = e.error === '未授权工具' ? '未授权工具'
+            : e.error === '参数解析失败' ? '参数解析失败'
+              : e.error === '执行前拦截' ? '执行前拦截'
+                : `${desc.label}：${desc.summary}`;
+          const note = e.error === '未授权工具' ? '未启用'
+            : e.error === '参数解析失败' ? 'JSON 非法'
+              : e.error ? e.error.slice(0, 80) : undefined;
+          return {
+            kind: 'tool' as const,
+            name: e.name,
+            label,
+            ms: e.ms,
+            ...(note ? { note } : {}),
+            args: (e.call.arguments || '').slice(0, 300),
+            response: e.packed?.text.slice(0, 2000) ?? '',
+            responseChars: e.packed?.chars ?? 0,
+          };
         });
-        const desc = (() => {
-          try { return entry.describe(args); } catch { return { label: entry.name, summary: '' }; }
-        })();
-        const callErr = (result as Record<string, unknown>)?.error;
-        stepCalls.push({
-          kind: 'tool',
-          name: entry.name,
-          label: `${desc.label}：${desc.summary}`,
-          ms: Math.max(0, nowFn() - t0),
-          ...(typeof callErr === 'string' ? { note: callErr.slice(0, 80) } : {}),
-          args: (call.arguments || '').slice(0, 300),
-          response: packed.text.slice(0, 2000),
-          responseChars: packed.chars,
+        steps.push({
+          name: `round-${round}`,
+          title: `第 ${round} 轮探索：${stepCalls.map((c) => c.name).join('、') || '(无工具)'}`,
+          ms,
+          ...(turn.thinking.trim()
+            ? { thinking: turn.thinking.trim().slice(0, 20_000), thinkingChars: turn.thinking.trim().length }
+            : {}),
+          metrics: { calls: stepCalls.length, filesRead: fsCtx?.filesRead.size ?? 0 },
+          calls: stepCalls,
         });
-      }
+        await persistSteps();
+      },
+    });
 
-      steps.push({
-        name: `round-${rounds}`,
-        title: `第 ${rounds} 轮探索：${stepCalls.map((c) => c.name).join('、') || '(无工具)'}`,
-        ms: Math.max(0, nowFn() - roundStarted),
-        ...(turn.thinking.trim()
-          ? { thinking: turn.thinking.trim().slice(0, 20_000), thinkingChars: turn.thinking.trim().length }
-          : {}),
-        metrics: { calls: stepCalls.length, filesRead: fsCtx?.filesRead.size ?? 0 },
-        calls: stepCalls,
-      });
-      await persistSteps();
-      if (input.controller.signal.aborted) {
-        return {
-          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
-          metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
-        };
-      }
+    rounds = result.rounds;
+    finalText = result.finalText;
+    tokens = result.promptTokens + result.completionTokens;
+    if (result.stopReason !== 'final') {
+      return {
+        status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+        metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
+      };
     }
 
     // ── 解析 + 纠错（格式 2 次 / 语义 1 次）──
