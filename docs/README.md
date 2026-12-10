@@ -40,6 +40,7 @@
 | 内容 | 文档 |
 |---|---|
 | 数据文件、运行链路、导入链路、向量层与标签 | [architecture.md](./architecture.md) |
+| **AI 链路总览**：入口、三层循环、工具层、关键不变量 | [ai-chain.md](./ai-chain.md) |
 | 多库联合查询（视图 / `--scope a,b`）的执行流程：哪些库参与、每库取多少、超时与降级 | [multi-scope-query.md](./multi-scope-query.md) |
 | 多库联合查询的排序分数怎么算、怎么读 | [multi-scope-ranking.md](./multi-scope-ranking.md) |
 | 单库查询的排序分数怎么算（字面倍率、名次分、候选范围） | [single-scope-ranking.md](./single-scope-ranking.md) |
@@ -52,6 +53,7 @@
 | 内容 | 文档 |
 |---|---|
 | Skill / Rule 安装，以及「先查、再判断、后写入」工作流 | [agent-integration.md](./agent-integration.md) |
+| **新增 AI 功能时如何复用现有循环 / 工具 / 上下文** | [ai-feature-reuse.md](./ai-feature-reuse.md) |
 | Agent 常用命令语法（codekb 规则的公共参考） | [ki-command-guide.md](./ki-command-guide.md) |
 | Agent 检索/写入行为规则（四步走、白名单/黑名单） | [codekb-agent-guide.md](./codekb-agent-guide.md) |
 
