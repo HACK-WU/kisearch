@@ -17,7 +17,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { streamTurn, packToolResult } from '../src/lib/agent-turn.js';
+import { streamTurn, packToolResult, runToolRounds } from '../src/lib/agent-turn.js';
+import type { AgentToolEntry, RunToolRoundsInput, ToolRoundEvent } from '../src/lib/agent-turn.js';
 import type { ChatTurn, LlmStreamPart, StreamChatOptions, ToolDef } from '../src/lib/chat/llm-client.js';
 
 const LLM = { baseURL: 'http://unit.test', apiKey: 'k', model: 'm' };
@@ -267,5 +268,247 @@ describe('packToolResult · 图片结果', () => {
     assert.equal(typeof messages[0]!.content, 'string', '旧图片消息必须降级成字符串');
     assert.match(String(messages[0]!.content), /\[图片×1（已省略/);
     assert.equal(Array.isArray(messages[1]!.content), true, '新消息仍带图');
+  });
+});
+
+// ─── 轮次骨架 runToolRounds（事件 #141 · L3）──────────────────
+
+/** 按「每轮分片」脚本产出；记录每次调用的 messages 快照与 opts */
+function scriptedStream(
+  turns: LlmStreamPart[][],
+  seen?: Array<{ messages: ChatTurn[]; opts?: StreamChatOptions }>,
+) {
+  let i = 0;
+  return async function* (messages: ChatTurn[], opts?: StreamChatOptions): AsyncGenerator<LlmStreamPart> {
+    seen?.push({ messages: messages.map((m) => ({ ...m })), opts });
+    const parts = turns[i++] ?? [];
+    for (const p of parts) yield p;
+  };
+}
+
+function fakeEntry(name: string, impl: (args: Record<string, unknown>) => Promise<unknown>) {
+  const calls: Array<Record<string, unknown>> = [];
+  const entry: AgentToolEntry = {
+    name,
+    run: async (args) => {
+      calls.push(args);
+      return impl(args);
+    },
+  };
+  return { entry, calls };
+}
+
+function baseInput(over: Partial<RunToolRoundsInput>): RunToolRoundsInput {
+  return {
+    messages: [{ role: 'user', content: 'q' }],
+    tools: TOOLS,
+    llm: LLM,
+    signal: new AbortController().signal,
+    streamFn: scriptedStream([[{ type: 'content', text: 'ok' }]]),
+    resolveTool: () => undefined,
+    tagFor: () => 'kb_doc',
+    maxChars: 10_000,
+    ...over,
+  };
+}
+
+describe('runToolRounds · 基本流程', () => {
+  it('无工具调用直接终答：不 push assistant，rounds=0、turns=1', async () => {
+    const messages: ChatTurn[] = [{ role: 'user', content: 'q' }];
+    const res = await runToolRounds(baseInput({
+      messages,
+      streamFn: scriptedStream([[{ type: 'content', text: '答' }, { type: 'usage', promptTokens: 3, completionTokens: 1 }]]),
+    }));
+    assert.equal(res.finalText, '答');
+    assert.equal(res.stopReason, 'final');
+    assert.equal(res.rounds, 0);
+    assert.equal(res.turns, 1);
+    assert.equal(res.promptTokens, 3);
+    assert.equal(messages.length, 1, '终答轮不 push assistant');
+  });
+
+  it('单工具分发：assistant(tool_calls) + tool 消息形状正确，tag 用 result', async () => {
+    const messages: ChatTurn[] = [{ role: 'user', content: 'q' }];
+    const { entry, calls } = fakeEntry('ki_search', async () => ({ ok: true, hits: 1 }));
+    const kinds: Array<[string, string]> = [];
+    const after: ToolRoundEvent[] = [];
+    const res = await runToolRounds(baseInput({
+      messages,
+      resolveTool: (n) => (n === 'ki_search' ? entry : undefined),
+      tagFor: (n, kind) => { kinds.push([n, kind]); return 'kb_doc'; },
+      afterTool: (e) => { after.push(e); },
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_search', arguments: '{"q":"x"}' }] }],
+        [{ type: 'content', text: 'done' }],
+      ]),
+    }));
+    assert.equal(res.finalText, 'done');
+    assert.equal(res.rounds, 1);
+    assert.deepEqual(calls, [{ q: 'x' }]);
+    assert.deepEqual(kinds, [['ki_search', 'result']]);
+    assert.equal(after.length, 1);
+    assert.equal(after[0]!.packed?.chars! > 0, true);
+    const assistant = messages[1]!;
+    assert.equal(assistant.role, 'assistant');
+    assert.deepEqual(assistant.tool_calls?.[0]?.function, { name: 'ki_search', arguments: '{"q":"x"}' });
+    assert.equal(messages[2]!.role, 'tool');
+    assert.equal(messages[2]!.tool_call_id, 'c1');
+  });
+
+  it('未授权工具：reject tag + 错误体，继续下一个 call', async () => {
+    const messages: ChatTurn[] = [{ role: 'user', content: 'q' }];
+    const kinds: string[] = [];
+    const res = await runToolRounds(baseInput({
+      messages,
+      tagFor: (_n, kind) => { kinds.push(kind); return 'kb_doc'; },
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'nope', arguments: '{}' }] }],
+        [{ type: 'content', text: 'done' }],
+      ]),
+    }));
+    assert.equal(res.finalText, 'done');
+    assert.deepEqual(kinds, ['reject']);
+    assert.match(String(messages[2]!.content), /未启用或不存在/);
+  });
+
+  it('参数不是合法 JSON：reject tag，不调用 entry', async () => {
+    const { entry, calls } = fakeEntry('ki_search', async () => ({ ok: true }));
+    const kinds: string[] = [];
+    const res = await runToolRounds(baseInput({
+      resolveTool: () => entry,
+      tagFor: (_n, kind) => { kinds.push(kind); return 'kb_doc'; },
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_search', arguments: '{bad' }] }],
+        [{ type: 'content', text: 'done' }],
+      ]),
+    }));
+    assert.equal(res.finalText, 'done');
+    assert.deepEqual(kinds, ['reject']);
+    assert.equal(calls.length, 0);
+  });
+
+  it('beforeTool 拦截：reject tag，不调用 entry', async () => {
+    const { entry, calls } = fakeEntry('ki_get_image', async () => ({ ok: true }));
+    const kinds: string[] = [];
+    await runToolRounds(baseInput({
+      resolveTool: () => entry,
+      tagFor: (_n, kind) => { kinds.push(kind); return 'kb_doc'; },
+      beforeTool: () => ({ reject: { error: '额度已用完' } }),
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_get_image', arguments: '{}' }] }],
+        [{ type: 'content', text: 'done' }],
+      ]),
+    }));
+    assert.deepEqual(kinds, ['reject']);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe('runToolRounds · abort 与强制作答', () => {
+  it('工具执行中 abort：afterRound 仍执行，晚返回结果不打包', async () => {
+    const ac = new AbortController();
+    const messages: ChatTurn[] = [{ role: 'user', content: 'q' }];
+    const { entry } = fakeEntry('ki_search', async () => {
+      ac.abort();
+      return { ok: true, late: true };
+    });
+    let afterToolCalled = false;
+    let afterRoundEvents: ToolRoundEvent[] = [];
+    const res = await runToolRounds(baseInput({
+      messages,
+      signal: ac.signal,
+      resolveTool: () => entry,
+      afterTool: () => { afterToolCalled = true; },
+      afterRound: (e) => { afterRoundEvents = e.events; },
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_search', arguments: '{}' }] }],
+      ]),
+    }));
+    assert.equal(res.stopReason, 'aborted');
+    assert.equal(afterToolCalled, false, '晚返回不得触发 afterTool');
+    assert.equal(afterRoundEvents.length, 0, 'events 不含晚返回条目');
+    assert.equal(messages.some((m) => m.role === 'tool'), false, '不打包 tool 消息');
+  });
+
+  it('maxRounds + forceAnswer：撤 tools 并注入消息，返回 final', async () => {
+    const messages: ChatTurn[] = [{ role: 'user', content: 'q' }];
+    const { entry } = fakeEntry('ki_search', async () => ({ ok: true }));
+    const seen: Array<{ messages: ChatTurn[]; opts?: StreamChatOptions }> = [];
+    const res = await runToolRounds(baseInput({
+      messages,
+      maxRounds: 1,
+      forceAnswer: () => ({ role: 'user', content: '请给结论' }),
+      resolveTool: () => entry,
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_search', arguments: '{}' }] }],
+        [{ type: 'content', text: '结论' }],
+      ], seen),
+    }));
+    assert.equal(res.finalText, '结论');
+    assert.equal(res.stopReason, 'final');
+    assert.equal(seen[1]!.opts?.tools?.length, 0, '强制作答轮撤 tools');
+    assert.equal(messages.some((m) => m.role === 'user' && m.content === '请给结论'), true);
+  });
+
+  it('钩子顺序：beforeRound → onTurnProduced → beforeTool → afterTool → afterRound', async () => {
+    const seq: string[] = [];
+    const { entry } = fakeEntry('ki_search', async () => ({ ok: true }));
+    await runToolRounds(baseInput({
+      resolveTool: () => entry,
+      beforeRound: (round) => { seq.push(`beforeRound:${round}`); },
+      onTurnProduced: (round) => { seq.push(`onTurnProduced:${round}`); },
+      beforeTool: (call) => { seq.push(`beforeTool:${call.id}`); return null; },
+      afterTool: (e) => { seq.push(`afterTool:${e.call.id}`); },
+      afterRound: (e) => { seq.push(`afterRound:${e.round}`); },
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_search', arguments: '{}' }] }],
+        [{ type: 'content', text: 'done' }],
+      ]),
+    }));
+    assert.deepEqual(seq, [
+      'beforeRound:0', 'onTurnProduced:0', 'beforeTool:c1', 'afterTool:c1',
+      'afterRound:1', 'beforeRound:1',
+    ]);
+  });
+
+  it('onTurnProduced 先于 assistant push（ask 过渡语步骤依赖此时机）', async () => {
+    const messages: ChatTurn[] = [{ role: 'user', content: 'q' }];
+    let sawAssistant = false;
+    await runToolRounds(baseInput({
+      messages,
+      onTurnProduced: () => { sawAssistant = messages.some((m) => m.role === 'assistant'); },
+      streamFn: scriptedStream([
+        [{ type: 'tool_calls', calls: [{ id: 'c1', name: 'ki_search', arguments: '{}' }] }],
+        [{ type: 'content', text: 'done' }],
+      ]),
+      resolveTool: () => undefined,
+    }));
+    assert.equal(sawAssistant, false, 'onTurnProduced 时尚未 push assistant');
+    assert.equal(messages.some((m) => m.role === 'assistant'), true, '之后仍会 push');
+  });
+
+  it('末条为 tool 的续跑态可正常进入循环（analysis resume）', async () => {
+    const messages: ChatTurn[] = [
+      { role: 'user', content: 'q' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ki_search', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: '<kb_doc>已读</kb_doc>' },
+    ];
+    const res = await runToolRounds(baseInput({ messages }));
+    assert.equal(res.stopReason, 'final');
+    assert.equal(res.finalText, 'ok');
+  });
+
+  it('onTurnError 返回 retry 时同轮重来，成功后继续', async () => {
+    let attempts = 0;
+    const res = await runToolRounds(baseInput({
+      onTurnError: () => (attempts++ < 1 ? 'retry' : 'throw'),
+      streamFn: (async function* () {
+        attempts += 0;
+        if (attempts === 0) throw new Error('timeout');
+        yield { type: 'content', text: 'retried' } as LlmStreamPart;
+      }) as unknown as RunToolRoundsInput['streamFn'],
+    }));
+    assert.equal(res.finalText, 'retried');
+    assert.equal(res.turns, 1);
   });
 });

@@ -14,9 +14,12 @@
  * 2026-11 分析链路取图就踩过第一种。抽成单一实现后，两条链路只传标签与上限。
  *
  * ═══ 不做什么 ═══
- * 不接管 abort / 超时重试 / 轮次统计：这些与调用方的状态机（步骤记录、续跑、取消来源）
- * 绑得太紧，硬抽会在最热路径上增加一层间接。{@link streamTurn} 只负责**抛错**，
- * 由调用方的 catch 决定「超时重试」还是「fatalError」。
+ * 轮次骨架（{@link runToolRounds}）只接管**机械段**：轮次计数、工具分发、结果打包、
+ * 强制作答的「撤 tools」形状。以下仍由调用方钩子决定，骨架不感知：
+ *   · 超时重试预算与取消来源（`onTurnError` 返回 retry / abort / throw）；
+ *   · 每轮落盘（步骤、CAS、续跑）与工具后处理（图片预算、provenance）；
+ *   · 强制作答注入什么消息（`forceAnswer`）。
+ * {@link streamTurn} 只负责**抛错**，由调用方的 catch 决定「超时重试」还是「fatalError」。
  */
 
 import type { ChatContentPart, ChatTurn, LlmStreamPart, StreamChatOptions, ToolDef } from './chat/llm-client.js';
@@ -169,4 +172,304 @@ export function packToolResult(input: PackToolResultInput): PackToolResultOutput
     images: imageResult ? imageResult.images.length : 0,
     imageResult: imageResult !== null,
   };
+}
+
+// ─── 轮次骨架（事件 #141 · L3）──────────────────────────────
+
+/** 工具执行入口：调用方按名装配（analysis / sink / ask 各自的 entryMap） */
+export interface AgentToolEntry {
+  readonly name: string;
+  run(args: Record<string, unknown>): Promise<unknown>;
+  /** 仅用于步骤展示；骨架不调用 */
+  describe?(args: Record<string, unknown>): { label: string; summary?: string };
+}
+
+/** 单条工具调用的事件（afterTool / afterRound 消费） */
+export interface ToolRoundEvent {
+  /** 1-based 工具轮次 */
+  round: number;
+  call: AgentToolCall;
+  name: string;
+  args: Record<string, unknown>;
+  /** 执行结果（含错误体）；未授权/参数错/拦截时缺省 */
+  result?: unknown;
+  /** 未授权 / 参数错 / 拦截 / 执行抛错 / 返回体 ok:false */
+  error?: string;
+  /** 已打包结果（afterTool 可读 images / chars） */
+  packed?: PackToolResultOutput;
+  ms: number;
+}
+
+/** 每轮收口事件（afterRound 消费） */
+export interface TurnRoundEvent {
+  round: number;
+  turn: StreamTurnResult;
+  events: ToolRoundEvent[];
+  ms: number;
+}
+
+export interface RunToolRoundsInput {
+  messages: ChatTurn[];
+  tools: ToolDef[];
+  llm: NonNullable<StreamChatOptions['llm']>;
+  signal: AbortSignal;
+  timeouts?: {
+    requestTimeoutMs?: number;
+    firstByteTimeoutMs?: number;
+    idleTimeoutMs?: number;
+  };
+  streamFn: (messages: ChatTurn[], opts?: StreamChatOptions) => AsyncIterable<LlmStreamPart>;
+  /** 工具白名单查表；返回 undefined = 未授权 */
+  resolveTool: (name: string) => AgentToolEntry | undefined;
+  /**
+   * 结果包裹标签。`kind='reject'` 仅覆盖「未授权 / 参数非法 / beforeTool 拦截」；
+   * 工具执行抛错仍走 `kind='result'`（与三个 runner 现状一致，别把执行错误标成拒绝）。
+   */
+  tagFor: (name: string, kind: 'reject' | 'result') => string;
+  /** 序列化字符上限（码点口径） */
+  maxChars: number;
+  /** 工具轮次上限；缺省 = 不限（analysis） */
+  maxRounds?: number;
+  /** 强制作答轮注入的消息（sink 用 user 指令 / ask 用 system）；返回 null = 不注入 */
+  forceAnswer?: (round: number) => ChatTurn | null;
+  /** 每轮开始（ask 的 runId CAS 复查 / sink 的收口提示） */
+  beforeRound?: (round: number) => void | Promise<void>;
+  /**
+   * 单轮产出后、push assistant 之前调用（ask 的过渡语步骤 `r{round}-note` 依赖此时机）。
+   * 仅在 `turn.calls.length > 0` 时触发。
+   */
+  onTurnProduced?: (round: number, turn: StreamTurnResult) => void | Promise<void>;
+  /** 特殊工具（analysis 的 use_skill）：返回 'handled' 表示调用方已自行 push 消息 */
+  onSpecialTool?: (call: AgentToolCall, round: number) => Promise<'handled' | 'fallthrough'>;
+  /** 执行前拦截（analysis 的取图额度）；返回 reject 则打包拒绝体并跳过 run */
+  beforeTool?: (call: AgentToolCall, args: Record<string, unknown>, round: number) => { reject: unknown } | null;
+  afterTool?: (e: ToolRoundEvent) => void | Promise<void>;
+  afterRound?: (e: TurnRoundEvent) => void | Promise<void>;
+  /**
+   * 单轮异常策略：retry=同轮重来（强制作答轮上按 abort 处理，避免重复注入消息）；
+   * abort=返回 stopReason:'turnError'；throw=向上抛（缺省）。
+   */
+  onTurnError?: (err: unknown, round: number) => 'retry' | 'abort' | 'throw';
+  onThinking?: (chunk: string, accumulated: string, round: number) => void | Promise<void>;
+  onContent?: (chunk: string, accumulated: string, round: number) => void | Promise<void>;
+}
+
+export interface RunToolRoundsResult {
+  finalText: string;
+  /** 工具轮次（模型发起 tool_calls 的轮数） */
+  rounds: number;
+  /** 模型往返（一次 streamTurn 计 1，含终答轮与强制作答轮） */
+  turns: number;
+  promptTokens: number;
+  completionTokens: number;
+  /** 退出原因（单一来源，不设 aborted 布尔避免两套口径） */
+  stopReason: 'final' | 'aborted' | 'turnError';
+}
+
+/**
+ * 跑「模型 → 工具 → 再模型」轮次循环。
+ *
+ * 骨架零 IO：不读配置、不写存储、不判断取消来源；领域语义全部经钩子注入。
+ * 钩子顺序（单测锁定）：beforeRound → streamTurn → onTurnProduced → assistant push
+ * → 每个 call（onSpecialTool → resolveTool → parse → beforeTool → run → abort 复查 →
+ * pack → afterTool）→ afterRound → abort 复查。
+ */
+export async function runToolRounds(input: RunToolRoundsInput): Promise<RunToolRoundsResult> {
+  const {
+    messages, tools, llm, signal, timeouts, streamFn,
+    resolveTool, tagFor, maxChars, maxRounds, forceAnswer,
+    beforeRound, onTurnProduced, onSpecialTool, beforeTool, afterTool, afterRound,
+    onTurnError, onThinking, onContent,
+  } = input;
+
+  /** 已完成的工具轮数（钩子里的 round 一律 0 基，与 r{round} / writeResume.round 一致） */
+  let round = 0;
+  let turns = 0;
+  let promptTokens = 0;
+  let completionTokens = 0;
+
+  const result = (finalText: string, stopReason: RunToolRoundsResult['stopReason']): RunToolRoundsResult => ({
+    finalText,
+    rounds: round,
+    turns,
+    promptTokens,
+    completionTokens,
+    stopReason,
+  });
+
+  /** 包一层把 round 透给回调（streamTurn 的原语签名保持两参不变） */
+  const callTurn = (turnTools: ToolDef[]): Promise<StreamTurnResult> => streamTurn({
+    messages,
+    tools: turnTools,
+    llm,
+    signal,
+    ...(timeouts ? { timeouts } : {}),
+    streamFn,
+    ...(onThinking ? { onThinking: (chunk: string, acc: string) => onThinking(chunk, acc, round) } : {}),
+    ...(onContent ? { onContent: (chunk: string, acc: string) => onContent(chunk, acc, round) } : {}),
+  });
+
+  while (true) {
+    if (signal.aborted) return result('', 'aborted');
+
+    await beforeRound?.(round);
+
+    if (maxRounds !== undefined && round >= maxRounds) {
+      const injected = forceAnswer?.(round) ?? null;
+      if (injected) messages.push(injected);
+      let turn: StreamTurnResult;
+      try {
+        turn = await callTurn([]);
+      } catch (err) {
+        const action = onTurnError?.(err, round) ?? 'throw';
+        // 强制作答轮消息已注入：retry 会回到循环头重复注入，按 abort 处理
+        if (action === 'retry' || action === 'abort') return result('', 'turnError');
+        throw err;
+      }
+      turns += 1;
+      promptTokens += turn.promptTokens;
+      completionTokens += turn.completionTokens;
+      return result(turn.content, 'final');
+    }
+
+    let turn: StreamTurnResult;
+    try {
+      turn = await callTurn(tools);
+    } catch (err) {
+      const action = onTurnError?.(err, round) ?? 'throw';
+      if (action === 'retry') continue;
+      if (action === 'abort') return result('', 'turnError');
+      throw err;
+    }
+    turns += 1;
+    promptTokens += turn.promptTokens;
+    completionTokens += turn.completionTokens;
+
+    if (turn.calls.length === 0) return result(turn.content, 'final');
+
+    await onTurnProduced?.(round, turn);
+    round += 1;
+    messages.push({
+      role: 'assistant',
+      content: turn.content,
+      tool_calls: turn.calls.map((c) => ({
+        id: c.id,
+        type: 'function' as const,
+        function: { name: c.name, arguments: c.arguments },
+      })),
+    });
+
+    const roundStarted = Date.now();
+    const events: ToolRoundEvent[] = [];
+
+    for (const call of turn.calls) {
+      if (signal.aborted) break;
+      const t0 = Date.now();
+
+      if (await onSpecialTool?.(call, round) === 'handled') {
+        events.push({ round, call, name: call.name, args: {}, ms: Date.now() - t0 });
+        continue;
+      }
+
+      const entry = resolveTool(call.name);
+      if (!entry) {
+        const packed = packToolResult({
+          messages,
+          toolCallId: call.id,
+          result: { error: `工具 ${call.name} 未启用或不存在于本次工具白名单` },
+          tag: tagFor(call.name, 'reject'),
+          maxChars,
+        });
+        const ev: ToolRoundEvent = {
+          round, call, name: call.name, args: {}, error: '未授权工具', packed, ms: Date.now() - t0,
+        };
+        events.push(ev);
+        await afterTool?.(ev);
+        continue;
+      }
+
+      let args: Record<string, unknown> = {};
+      let parseFailed = false;
+      try {
+        args = call.arguments ? (JSON.parse(call.arguments) as Record<string, unknown>) : {};
+      } catch {
+        parseFailed = true;
+      }
+      if (parseFailed) {
+        const packed = packToolResult({
+          messages,
+          toolCallId: call.id,
+          result: { error: '工具参数不是合法 JSON' },
+          tag: tagFor(call.name, 'reject'),
+          maxChars,
+        });
+        const ev: ToolRoundEvent = {
+          round, call, name: entry.name, args: {}, error: '参数解析失败', packed, ms: Date.now() - t0,
+        };
+        events.push(ev);
+        await afterTool?.(ev);
+        continue;
+      }
+
+      const rejected = beforeTool?.(call, args, round);
+      if (rejected) {
+        const packed = packToolResult({
+          messages,
+          toolCallId: call.id,
+          result: rejected.reject,
+          tag: tagFor(call.name, 'reject'),
+          maxChars,
+        });
+        const ev: ToolRoundEvent = {
+          round, call, name: entry.name, args, error: '执行前拦截', packed, ms: Date.now() - t0,
+        };
+        events.push(ev);
+        await afterTool?.(ev);
+        continue;
+      }
+
+      let resultBody: unknown;
+      let callErr: string | undefined;
+      try {
+        resultBody = await entry.run(args);
+        if (resultBody && typeof resultBody === 'object') {
+          const rec = resultBody as Record<string, unknown>;
+          if (typeof rec.error === 'string') callErr = rec.error;
+          else if (rec.ok === false) callErr = '工具返回 ok:false（细节见返回体）';
+        }
+      } catch (err) {
+        callErr = (err as Error).message;
+        resultBody = { error: callErr };
+      }
+
+      /*
+       * abort 晚返回复查（W3）：KB 工具不接 signal，用户停止后仍可能返回。
+       * 命中则不打包、不进 events、不触发 afterTool —— 别把结果再喂给上游。
+       */
+      if (signal.aborted) break;
+
+      const packed = packToolResult({
+        messages,
+        toolCallId: call.id,
+        result: resultBody,
+        tag: tagFor(call.name, 'result'),
+        maxChars,
+      });
+      const ev: ToolRoundEvent = {
+        round,
+        call,
+        name: entry.name,
+        args,
+        result: resultBody,
+        ...(callErr ? { error: callErr } : {}),
+        packed,
+        ms: Date.now() - t0,
+      };
+      events.push(ev);
+      await afterTool?.(ev);
+    }
+
+    await afterRound?.({ round, turn, events, ms: Date.now() - roundStarted });
+    if (signal.aborted) return result('', 'aborted');
+  }
 }
