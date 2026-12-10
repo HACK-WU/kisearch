@@ -40,7 +40,7 @@ import { resolveCodeRoots } from '../code-roots.js';
 import { getChatTool, type ChatToolDescribe } from '../chat/mcp-tool-registry.js';
 import { serializeToolResponse } from '../chat/retrieval/tool-response.js';
 // 取图结果分流（REQ-20261123-008 B5）：与对话链路同一套判据/转换，避免两处口径漂移
-import { streamTurn, packToolResult } from '../agent-turn.js';
+import { runToolRounds } from '../agent-turn.js';
 import { buildFormatRetryInstruction } from './format-retry.js';
 import { CHAT_BUDGET } from '../chat/chat-contract.js';
 import { executeGetImage } from '../asset-image.js';
@@ -1955,8 +1955,6 @@ async function executeAnalysisBackground(input: {
   };
 
   try {
-    // 续跑从上次的轮次编号接着走：前端「第 N 轮探索」不会跳回 1
-    let round = resume?.round ?? 0;
     /**
      * 模型侧超时的自动重试次数（2026-11-20）：一次运行最多重试 1 次。
      *
@@ -1965,78 +1963,164 @@ async function executeAnalysisBackground(input: {
      * 只重试 1 次是因为——连续两次都不出数据，多半是上游真的挂了，再重试只是让用户多等。
      */
     let llmTimeoutRetries = 0;
-    while (true) {
-      if (controller.signal.aborted) {
-        // 2026-11-18 取消总超时后 abort 只来自用户「停止」；仍读标记做兜底（未来若接外部 signal）
-        if (isCanceledByUser()) canceledByUser = true;
-        break;
-      }
+    /** 本次运行起始 token（续跑时含上次累计） */
+    const tokensBase = tokens;
+    /** 本轮最后一次增量落盘的时刻（0 = 本轮还没写过，首段 reasoning 立即落一次） */
+    let lastLiveWrite = 0;
 
-      let roundContent = '';
-      /** 本轮模型的思考片段（reasoning 流）：只给过程区展示，不回喂模型 */
-      let roundThinking = '';
-      let pendingCalls: Array<{ id: string; name: string; arguments: string }> = [];
-      /** 本轮最后一次增量落盘的时刻（0 = 本轮还没写过，首段 reasoning 立即落一次） */
-      let lastLiveWrite = 0;
+    /*
+     * 轮次循环交给公共骨架（事件 #141 · L3 S-03）：
+     * 轮次计数 / 工具分发 / 结果打包由 agent-turn 统一；分析领域语义
+     * （use_skill、取图额度、liveThinking、步骤、草稿 CAS、断点续跑）走钩子。
+     */
+    let readCountThisRound = 0;
+    const specialStepByCall = new Map<string, AnalysisStepCall>();
+    const imageRejectByCall = new Map<string, string>();
 
-      try {
-        /*
-         * ★ 单轮请求的累加交给 `streamTurn`（与 AI 沉淀共用，见 `lib/agent-turn.ts`）：
-         *   超时 / abort 一律向上抛，由本函数的 catch 决定「重试同轮」还是 fatalError。
-         *   历史上这条调用曾经把整个 options 当第一个参数传（`streamFn({messages,tools,llm})`），
-         *   于是 `opts` 恒为 undefined ⇒ 「LLM 配好了却报未配置模型」—— 现在参数形状只在
-         *   `streamTurn` 里拼一次，两个调用方不再各写一遍。
-         */
-        const turn = await streamTurn({
-          messages,
-          tools: toolDefs,
-          llm: llmOpts,
-          signal: controller.signal,
-          timeouts: {
-            requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-            firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-            idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
-          },
-          streamFn,
-          /*
-           * 增量落盘（2026-11-18）：此前 thinking 只在该轮工具跑完后随 step 一次性写，
-           * 长思考时过程区长时间一动不动（用户看到的是一轮跳一次）。
-           * 这里按 ~1s 节流写 `liveThinking`，由前端边跑边渲染。
-           *
-           * 失败**不能**影响分析本身（写盘异常会掉进外层 catch 变成 fatalError），
-           * 轮末还会随 step 再写一次完整的。
-           */
-          onThinking: async (_chunk, accumulated) => {
-            const liveNow = nowFn();
-            if (liveNow - lastLiveWrite < LIVE_THINKING_WRITE_MS) return;
-            lastLiveWrite = liveNow;
-            try {
-              await updateDraftIfMatch(scope, event.id, runId, (cur) => ({
-                ...cur,
-                liveThinking: {
-                  round: round + 1,
-                  text: accumulated.slice(0, THINKING_MAX_CHARS),
-                  chars: accumulated.length,
-                },
-                updatedAt: liveNow,
-              }));
-            } catch { /* 增量落盘是尽力而为，不阻断分析 */ }
-          },
-        });
-        roundContent = turn.content;
-        roundThinking = turn.thinking;
-        pendingCalls = turn.calls;
+    const loopResult = await runToolRounds({
+      messages,
+      tools: toolDefs,
+      llm: llmOpts,
+      signal: controller.signal,
+      timeouts: {
+        requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+        firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
+        idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+      },
+      streamFn,
+      resolveTool: (name) => entryMap.get(name),
+      tagFor: (name) => name.startsWith('fs_')
+        ? 'source_code'
+        : ANALYSIS_WRITE_TOOL_NAMES.includes(name) ? 'kb_write_result' : 'kb_doc',
+      maxChars: ANALYSIS_TOOL_RESPONSE_CHARS,
+      onSpecialTool: async (call) => {
+        if (call.name !== USE_SKILL_TOOL_NAME) return 'fallthrough';
+        const t0 = nowFn();
+        let id = '';
+        try {
+          const parsed = JSON.parse(call.arguments || '{}') as { id?: string };
+          id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+        } catch { /* ignore */ }
+        const skill = callableSkills.find((s) => s.id === id);
+        if (!skill) {
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: `未找到可用分析 skill：${id}` }) });
+          specialStepByCall.set(call.id, { kind: 'skill', name: id || 'unknown', label: '加载 Skill 失败', ms: nowFn() - t0, note: '不存在或已停用' });
+        } else if (loadedSkillIds.has(skill.id)) {
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, alreadyLoaded: true }) });
+          specialStepByCall.set(call.id, { kind: 'skill', name: skill.name, label: '已加载 Skill', ms: nowFn() - t0 });
+        } else {
+          loadedSkillIds.add(skill.id);
+          messages.push({ role: 'tool', tool_call_id: call.id, content: renderSkillLoadedBlock(skill) });
+          specialStepByCall.set(call.id, { kind: 'skill', name: skill.name, label: '加载 Skill', ms: nowFn() - t0 });
+        }
+        return 'handled';
+      },
+      beforeTool: (call, args) => {
+        // ★ 图片累计闸（REQ-20261123-008 B5）：与对话链路同口径，超限直接拒并说清剩余额度
+        if (call.name !== 'ki_get_image') return null;
+        const want = Array.isArray(args.refs) ? args.refs.length : 1;
+        if (imagesUsedThisAnalysis + want > CHAT_BUDGET.maxImagesPerRun) {
+          const limitMsg = `本次分析已取图 ${imagesUsedThisAnalysis} 张，上限 ${CHAT_BUDGET.maxImagesPerRun} 张；`
+            + `剩余额度 ${Math.max(0, CHAT_BUDGET.maxImagesPerRun - imagesUsedThisAnalysis)} 张，本次要取 ${want} 张，已拒绝`;
+          imageRejectByCall.set(call.id, limitMsg);
+          return { reject: { error: limitMsg } };
+        }
+        return null;
+      },
+      afterTool: (e) => {
+        if (e.name === 'fs_read' && !e.error) readCountThisRound += 1;
+        if (e.packed?.imageResult) imagesUsedThisAnalysis += e.packed.images;
+      },
+      afterRound: async ({ round, turn, events, ms }) => {
         tokens += turn.promptTokens + turn.completionTokens;
-      } catch (err) {
+        // 保持原口径：turns 只数工具轮（终答轮不计）
+        turns += 1;
+        const stepCalls: AnalysisStepCall[] = events.map((e) => {
+          const special = specialStepByCall.get(e.call.id);
+          if (special) return special;
+          const entry = entryMap.get(e.name);
+          const desc = (() => {
+            try { return entry?.describe ? entry.describe(e.args) : { label: e.name, summary: '' }; } catch { return { label: e.name, summary: '' }; }
+          })();
+          const imageReject = imageRejectByCall.get(e.call.id);
+          const label = imageReject ? '取图额度已用完'
+            : e.error === '未授权工具' ? '未授权工具'
+              : e.error === '参数解析失败' ? '参数解析失败'
+                : `${desc.label}：${desc.summary}`;
+          const note = imageReject ? imageReject.slice(0, 80)
+            : e.error === '未授权工具' ? '未启用'
+              : e.error === '参数解析失败' ? 'JSON 非法'
+                : e.error ? e.error.slice(0, 80) : undefined;
+          return {
+            kind: 'tool' as const,
+            name: e.name,
+            label,
+            ms: e.ms,
+            ...(note ? { note } : {}),
+            args: (e.call.arguments || '').slice(0, 300),
+            response: e.packed?.text.slice(0, 2000) ?? '',
+            responseChars: e.packed?.chars ?? 0,
+          };
+        });
+        const trimmedThinking = turn.thinking.trim();
+        steps.push({
+          name: `round-${round}`,
+          title: `第 ${round} 轮探索：${stepCalls.map((c) => c.name).join('、')}`,
+          ms,
+          ...(trimmedThinking
+            ? {
+                thinking: trimmedThinking.slice(0, THINKING_MAX_CHARS),
+                thinkingChars: trimmedThinking.length,
+              }
+            : {}),
+          metrics: {
+            calls: stepCalls.length,
+            filesRead: fsCtx.filesRead.size,
+            ...(readCountThisRound > 0 ? { newReads: readCountThisRound } : {}),
+          },
+          calls: stepCalls,
+        });
+        readCountThisRound = 0;
+        specialStepByCall.clear();
+        imageRejectByCall.clear();
+
+        const now = nowFn();
+        await updateDraftIfMatch(scope, event.id, runId, (cur) => ({
+          ...cur,
+          // 本轮思考已并入 steps —— 必须清空实时副本，否则前端会看到同一段思考两遍
+          liveThinking: undefined,
+          steps: [...steps],
+          stats: { turns, filesRead: fsCtx.filesRead.size, tokens, ms: elapsedBaseMs + (now - segmentStart) },
+          updatedAt: now,
+        }));
+
+        /*
+         * 断点落盘（2026-11-20）：每轮**工具结果都进 messages 之后**写一次 ——
+         * 这是恢复时唯一能"接着往下跑"的位置。写失败不影响分析（见 writeResume 注释）。
+         */
+        writeResume(scope, event.id, {
+          version: 1,
+          eventId: event.id,
+          runId,
+          round,
+          turns,
+          tokens,
+          elapsedMs: elapsedBaseMs + (nowFn() - segmentStart),
+          messages,
+          steps,
+          filesRead: [...fsCtx.filesRead],
+          startedAt: resume?.startedAt ?? startedAt,
+          updatedAt: nowFn(),
+        });
+      },
+      onTurnError: (err, round) => {
         if (controller.signal.aborted) {
-          // abort 只来自用户点「停止」（总超时已于 2026-11-18 取消）
           if (isCanceledByUser()) canceledByUser = true;
-          break;
+          return 'abort';
         }
         /*
-         * 模型侧超时（首块 / 静默 / 整体）不是业务失败：连接可能已经僵死，
-         * 主动中断后**重发同一轮**，比让用户盯着「正在思考」等满 5 分钟更可接受。
-         * 之前这一分支直接落 fatalError，用户看到的就是「一直转 → 突然失败」。
+         * 模型侧超时不是业务失败：连接可能已经僵死，主动中断后**重发同一轮**。
+         * 只重试 1 次 —— 连续两次不出数据，多半是上游真的挂了。
          */
         if (err instanceof LlmTimeoutError && llmTimeoutRetries < 1) {
           llmTimeoutRetries += 1;
@@ -2046,224 +2130,36 @@ async function executeAnalysisBackground(input: {
             ms: 0,
             metrics: { phase: err.phase, attempt: llmTimeoutRetries },
           });
-          await persistSteps();
-          continue;
+          void persistSteps();
+          return 'retry';
         }
         fatalError = err instanceof LlmTimeoutError
           ? `${err.message}（已重试 ${llmTimeoutRetries} 次仍未拿到输出，分析终止）`
           : (err as Error).message;
-        break;
-      }
-
-      if (pendingCalls.length === 0) {
-        finalText = roundContent;
-        break;
-      }
-
-      round += 1;
-      turns += 1;
-      messages.push({
-        role: 'assistant',
-        content: roundContent,
-        tool_calls: pendingCalls.map((c) => ({
-          id: c.id,
-          type: 'function' as const,
-          function: { name: c.name, arguments: c.arguments },
-        })),
-      });
-
-      const roundStarted = nowFn();
-      const calls: AnalysisStepCall[] = [];
-      let readCountThisRound = 0;
-
-      for (const call of pendingCalls) {
-        if (controller.signal.aborted) break;
-        const t0 = nowFn();
-
-        if (call.name === USE_SKILL_TOOL_NAME) {
-          let id = '';
-          try {
-            const parsed = JSON.parse(call.arguments || '{}') as { id?: string };
-            id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
-          } catch { /* ignore */ }
-          const skill = callableSkills.find((s) => s.id === id);
-          if (!skill) {
-            const errJson = JSON.stringify({ error: `未找到可用分析 skill：${id}` });
-            messages.push({ role: 'tool', tool_call_id: call.id, content: errJson });
-            calls.push({ kind: 'skill', name: id || 'unknown', label: '加载 Skill 失败', ms: nowFn() - t0, note: '不存在或已停用' });
-          } else if (loadedSkillIds.has(skill.id)) {
-            messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: true, alreadyLoaded: true }) });
-            calls.push({ kind: 'skill', name: skill.name, label: '已加载 Skill', ms: nowFn() - t0 });
-          } else {
-            loadedSkillIds.add(skill.id);
-            messages.push({ role: 'tool', tool_call_id: call.id, content: renderSkillLoadedBlock(skill) });
-            calls.push({ kind: 'skill', name: skill.name, label: '加载 Skill', ms: nowFn() - t0 });
-          }
-          continue;
-        }
-
-        const entry = entryMap.get(call.name);
-        if (!entry) {
-          const errPayload = serializeToolResponse(
-            { error: `工具 ${call.name} 未启用或不存在于本次 AI 分析工具白名单` },
-            ANALYSIS_TOOL_RESPONSE_CHARS,
-          );
-          messages.push({ role: 'tool', tool_call_id: call.id, content: errPayload.text });
-          calls.push({ kind: 'tool', name: call.name, label: '未授权工具', ms: nowFn() - t0, note: '未启用' });
-          continue;
-        }
-
-        let parsedArgs: Record<string, unknown> = {};
+        return 'abort';
+      },
+      onThinking: async (_chunk, accumulated, round) => {
+        const liveNow = nowFn();
+        if (liveNow - lastLiveWrite < LIVE_THINKING_WRITE_MS) return;
+        lastLiveWrite = liveNow;
         try {
-          parsedArgs = call.arguments ? (JSON.parse(call.arguments) as Record<string, unknown>) : {};
-        } catch {
-          const errPayload = serializeToolResponse({ error: '工具参数不是合法 JSON' }, ANALYSIS_TOOL_RESPONSE_CHARS);
-          messages.push({ role: 'tool', tool_call_id: call.id, content: errPayload.text });
-          calls.push({
-            kind: 'tool',
-            name: entry.name,
-            label: '参数解析失败',
-            ms: nowFn() - t0,
-            note: 'JSON 非法',
-            args: (call.arguments || '').slice(0, 300),
-          });
-          continue;
-        }
+          await updateDraftIfMatch(scope, event.id, runId, (cur) => ({
+            ...cur,
+            liveThinking: {
+              round: round + 1,
+              text: accumulated.slice(0, THINKING_MAX_CHARS),
+              chars: accumulated.length,
+            },
+            updatedAt: liveNow,
+          }));
+        } catch { /* 增量落盘是尽力而为，不阻断分析 */ }
+      },
+    });
 
-        // ★ 图片累计闸（REQ-20261123-008 B5）：与对话链路同口径，超限直接拒并说清剩余额度
-        if (entry.name === 'ki_get_image') {
-          const want = Array.isArray(parsedArgs.refs) ? parsedArgs.refs.length : 1;
-          if (imagesUsedThisAnalysis + want > CHAT_BUDGET.maxImagesPerRun) {
-            const limitMsg = `本次分析已取图 ${imagesUsedThisAnalysis} 张，上限 ${CHAT_BUDGET.maxImagesPerRun} 张；`
-              + `剩余额度 ${Math.max(0, CHAT_BUDGET.maxImagesPerRun - imagesUsedThisAnalysis)} 张，本次要取 ${want} 张，已拒绝`;
-            const payload = serializeToolResponse({ error: limitMsg }, ANALYSIS_TOOL_RESPONSE_CHARS);
-            messages.push({ role: 'tool', tool_call_id: call.id, content: payload.text });
-            calls.push({
-              kind: 'tool',
-              name: entry.name,
-              label: '取图额度已用完',
-              ms: Math.max(0, nowFn() - t0),
-              note: limitMsg.slice(0, 80),
-              args: (call.arguments || '').slice(0, 300),
-              response: payload.text.slice(0, 2000),
-              responseChars: payload.text.length,
-            });
-            continue;
-          }
-        }
-
-        const desc = entry.describe(parsedArgs);
-        let resultObj: Record<string, unknown>;
-        let callErr: string | undefined;
-        try {
-          resultObj = await entry.run(parsedArgs);
-          /*
-           * 失败判定必须同时看 `ok === false`：批量写（ki_bulk_sync_relation）部分失败时
-           * 返回的是 `{ ok:false, results:[…] }` 而**没有** error 字段 —— 只看 error 会把
-           * 部分失败记成"写入成功"（假成功，过程区与 unconfirmed 都不会提醒）。
-           */
-          if (typeof resultObj.error === 'string') callErr = resultObj.error;
-          else if (resultObj.ok === false) callErr = '工具返回 ok:false（细节见返回体）';
-        } catch (err) {
-          callErr = (err as Error).message;
-          resultObj = { error: callErr };
-        }
-        if (entry.name === 'fs_read' && !callErr) readCountThisRound += 1;
-
-        /*
-         * KB 只读工具不接 signal（走 OperationCoordinator + 自身超时），用户点「停止」后
-         * 这一条可能还要跑到工具超时（READ 30s）才返回。返回后立刻复查，
-         * 别把结果再喂给上游、也别再发下一轮。
-         */
-        if (controller.signal.aborted) {
-          // 总超时已取消，abort 只剩用户「停止」（这里复查是因为 KB 工具不接 signal，可能晚返回）
-          if (isCanceledByUser()) canceledByUser = true;
-          break;
-        }
-
-        // 写工具与「读知识库」分开包裹：模型能一眼看出这是写入结果，而不是又读了一篇文档（R7）
-        const tagWrap = entry.name.startsWith('fs_')
-          ? 'source_code'
-          : ANALYSIS_WRITE_TOOL_NAMES.includes(entry.name)
-            ? 'kb_write_result'
-            : 'kb_doc';
-        /*
-         * ★ 打包交给 `packToolResult`（与 AI 沉淀共用）：图片结果必须**先抽 base64 再序列化**，
-         *   否则 JSON 串会撞穿 `ANALYSIS_TOOL_RESPONSE_CHARS` 被截断 —— 截断后的 base64 不可解码，
-         *   模型拿到坏图、过程区显示乱码（2026-11 真机取证）。图片降级也在 push 前完成，
-         *   保证任何时刻最多一条消息带图。
-         */
-        const packed = packToolResult({
-          messages,
-          toolCallId: call.id,
-          result: resultObj,
-          tag: tagWrap,
-          maxChars: ANALYSIS_TOOL_RESPONSE_CHARS,
-        });
-        if (packed.imageResult) imagesUsedThisAnalysis += packed.images;
-        calls.push({
-          kind: 'tool',
-          name: entry.name,
-          label: `${desc.label}：${desc.summary}`,
-          ms: Math.max(0, nowFn() - t0),
-          ...(callErr ? { note: callErr.slice(0, 80) } : {}),
-          args: (call.arguments || '').slice(0, 300),
-          // 返回体已在 packToolResult 里按 10k 截过一次；这里再按展示口径截 2000
-          response: packed.text.slice(0, 2000),
-          responseChars: packed.chars,
-        });
-      }
-
-      const roundMs = Math.max(0, nowFn() - roundStarted);
-      const trimmedThinking = roundThinking.trim();
-      steps.push({
-        name: `round-${round}`,
-        title: `第 ${round} 轮探索：${calls.map((c) => c.name).join('、')}`,
-        ms: roundMs,
-        ...(trimmedThinking
-          ? {
-              thinking: trimmedThinking.slice(0, THINKING_MAX_CHARS),
-              // 原文长度：前端据此提示"已截断"，与工具响应的 responseChars 同口径
-              thinkingChars: trimmedThinking.length,
-            }
-          : {}),
-        metrics: {
-          calls: calls.length,
-          filesRead: fsCtx.filesRead.size,
-          ...(readCountThisRound > 0 ? { newReads: readCountThisRound } : {}),
-        },
-        calls,
-      });
-
-      const now = nowFn();
-      await updateDraftIfMatch(scope, event.id, runId, (cur) => ({
-        ...cur,
-        // 本轮思考已并入 steps —— 必须清空实时副本，否则前端会看到同一段思考两遍
-        liveThinking: undefined,
-        steps: [...steps],
-        stats: { turns, filesRead: fsCtx.filesRead.size, tokens, ms: elapsedBaseMs + (now - segmentStart) },
-        updatedAt: now,
-      }));
-
-      /*
-       * 断点落盘（2026-11-20）：每轮**工具结果都进 messages 之后**写一次 ——
-       * 这是恢复时唯一能"接着往下跑"的位置。写失败不影响分析（见 writeResume 注释）。
-       */
-      writeResume(scope, event.id, {
-        version: 1,
-        eventId: event.id,
-        runId,
-        round,
-        turns,
-        tokens,
-        elapsedMs: elapsedBaseMs + (nowFn() - segmentStart),
-        messages,
-        steps,
-        filesRead: [...fsCtx.filesRead],
-        startedAt: resume?.startedAt ?? startedAt,
-        updatedAt: nowFn(),
-      });
-    }
+    finalText = loopResult.finalText;
+    if (loopResult.stopReason === 'aborted' && isCanceledByUser()) canceledByUser = true;
+    // 终态 token 以骨架全程累计为准（afterRound 里的累加只用于实时快照）
+    tokens = tokensBase + loopResult.promptTokens + loopResult.completionTokens;
 
     // 汇总与二次校验（防幻觉）
     const verifyStart = nowFn();

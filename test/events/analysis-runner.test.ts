@@ -37,6 +37,7 @@ import {
   type AnalysisRunnerDeps,
 } from '../../src/lib/events/analysis-runner.js';
 import type { ChatTurn, StreamChatOptions, StreamPart } from '../../src/lib/chat/llm-client.js';
+import { LlmTimeoutError } from '../../src/lib/chat/llm-client.js';
 
 const scope = `ana-run-${Date.now()}`;
 let tmpDir = '';
@@ -686,5 +687,29 @@ describe('S-04 异步分析 Pipeline', () => {
     assert.ok(retryPrompts[0]?.includes('不是合法 JSON'), '纠正提示必须明确指出是格式问题');
     assert.ok(retryPrompts[0]?.includes('不要'), '纠正提示要给出可执行的格式要求');
     assert.equal(callTurn, 2, '只应重发一次（拿到合法 JSON 就停）');
+  });
+
+  it('⑦ 单轮超时自动重试 1 次：llm-retry 步骤 + 最终正常收尾', async () => {
+    const ev = await createEvent(scope, { title: '超时重试', typeId: 'et_1' });
+    savePromptConfig(cfg, { analysis: { targetDirs: { byScope: { [scope]: repoDir } } } });
+    let call = 0;
+    const stream = async function* (): AsyncGenerator<StreamPart> {
+      call += 1;
+      if (call === 1) throw new LlmTimeoutError('idle');
+      yield { type: 'content', text: JSON.stringify({ conclusion: '重试后拿到结论', candidates: [], unconfirmed: [] }) };
+      yield { type: 'usage', promptTokens: 10, completionTokens: 5 };
+    };
+    await startEventAnalysis(scope, ev.id, {
+      deps: {
+        loadConfigFn: () => cfg,
+        resolveLlmStatusFn: okLlmStatus,
+        streamChatFn: stream as never,
+      },
+    });
+    const doc = await waitDone(scope, ev.id);
+    assert.equal(call, 2, '超时只重试 1 次');
+    assert.ok((doc.draft?.steps ?? []).some((s) => s.name === 'llm-retry'), '过程区要能看到重试步骤');
+    assert.equal(doc.draft?.conclusion, '重试后拿到结论');
+    assert.notEqual(doc.draft?.status, 'failed');
   });
 });
