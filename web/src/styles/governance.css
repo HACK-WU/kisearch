@@ -62,9 +62,11 @@
   gap: var(--ki-space-2);
   min-width: 0;
 }
-/* 页头搜索框：只过滤左侧列表，宽度固定一档，避免把右侧分段按钮挤走 */
-.gov-head__search { display: flex; align-items: center; gap: 6px; flex: none; }
-.gov-head__search .gov-input { width: 220px; }
+/* 页头搜索框：只过滤左侧列表，宽度固定一档，避免把右侧分段按钮挤走。
+   2026-12-10 用户反馈「太短」：220 → 320。外层改 `0 1 auto` + `min-width:0`，
+   空间不够时由内层 `.gov-input`（自带 min-width:120px）收缩，不再整块溢出。 */
+.gov-head__search { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.gov-head__search .gov-input { width: 320px; }
 
 /*
  * 事件页页头栅格（2026-11-20 用户要求「类型按钮与事件详情卡片左对齐」）。
@@ -105,8 +107,9 @@
   .gov-head__mid { flex-wrap: wrap; }
 }
 @media (max-width: 1200px) {
-  /* 一行放不下时，搜索框先缩宽；再窄就整体换行（.gov-head 已 flex-wrap） */
-  .gov-head__search .gov-input { width: 160px; }
+  /* 一行放不下时，搜索框先缩宽；再窄就整体换行（.gov-head 已 flex-wrap）
+     2026-12-10 用户反馈「太短」：160 → 220（320 在中等屏会把筛选按钮挤换行） */
+  .gov-head__search .gov-input { width: 220px; }
 }
 /* 页头说明跟全站页头副标题对齐：12px + 弱化色（表格里的 `.gov-cell-muted` 不受影响，仍是 12px subtle） */
 .gov-head__path .gov-cell-muted { font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
