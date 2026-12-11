@@ -1281,6 +1281,7 @@ export function LifecyclePage(): JSX.Element {
           key={`${docTarget.scope}/${docTarget.group}/${docTarget.name}`}
           /* 必须用条目所属库：传顶栏 scope（视图名）会读不到正文，跨库重名还会直接报错 */
           scope={docTarget.scope}
+          navigationScope={scope}
           module={docTarget.name}
           group={docTarget.group}
           fetcher={getDocContent}

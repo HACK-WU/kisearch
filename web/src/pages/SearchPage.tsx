@@ -1027,6 +1027,8 @@ export function SearchPage(): JSX.Element {
           /* ★ 用文档实际所属的库，而不是顶栏值：视图模式下顶栏是视图名，
              传下去会让 doc/get 读到空目录、useScopeReadonly 也查不到只读态 */
           scope={viewing.scope ?? scope}
+          /* 顶栏可能是聚合视图：定位入口据此决定「停在视图内」还是切到单库 */
+          navigationScope={scope}
           module={viewing.module}
           /* apiGroup = 后端真实 group（视图下 viewing.group 带库名前缀，直接查会「未匹配到有效路径」） */
           group={viewing.apiGroup ?? viewing.group}

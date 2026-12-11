@@ -484,6 +484,8 @@ export function EventsPage(): JSX.Element {
    * `scope` 必须跟着行一起带（2026-11-20）：参考文档可能是跨库引用，
    * 只有 `group + name` 时只能退回事件所属库去读 —— 视图下还会叠上「组名被拼成展示文案」
    * 的老问题（`Group "kisearch-memory · 错误库" 未匹配到有效路径`）。口径与分类页一致。
+   * 关联文档读事件库、参考文档读来源库：抽屉的 `scope` 一律给条目所属库，
+   * 顶栏值另走 `navigationScope`（定位入口用它决定停在视图还是切单库）。
    */
   const [docTarget, setDocTarget] = useState<{ scope: string; group: string; name: string } | null>(null);
 
@@ -2559,8 +2561,9 @@ export function EventsPage(): JSX.Element {
         <ModuleDrawer
           /* key 含所属库：同名同组的两篇文档存在于不同库时，换篇也必须重挂载 */
           key={`${docTarget.scope}/${docTarget.group}/${docTarget.name}`}
-          /* 必须用条目所属库（关联文档=事件库 / 参考文档=来源库）：传顶栏 scope（视图名）会读不到正文 */
+          /* 必须用条目所属库：视图名下会读不到正文 */
           scope={docTarget.scope}
+          navigationScope={scope}
           module={docTarget.name}
           group={docTarget.group}
           fetcher={getDocContent}

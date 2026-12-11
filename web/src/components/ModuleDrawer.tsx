@@ -15,7 +15,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { MarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
 import { getChatConfig } from '@/api/chatApi';
@@ -31,6 +31,7 @@ import { DocDeleteDialog } from '@/components/DocDeleteDialog';
 import { WikiWritebackDialog } from '@/components/WikiWritebackDialog';
 import type { DeleteDocumentResponse, DocTrashHit, MoveDocumentResponse } from '@/api/httpApi';
 import { anchorBlock, findAnchorBlocks } from '@/lib/kiLinks';
+import { docDirectoryHref } from '@/lib/docLocation';
 // 根散文件的 group 是内部保留键（`__root__`）：路径段位置整段省略（连分隔符一起）
 import { groupPathSegment } from '@/lib/groupTree';
 import { selectHighlightTerms } from '@/lib/searchText';
@@ -517,6 +518,21 @@ interface ModuleDrawerProps {
    * 文档删除时 assets 被整目录复制进 `.trash/{group}/{dirName}/`，原位置未必还在。
    */
   assetTrashDir?: string;
+  /**
+   * 头部身份行是否渲染「在知识目录中定位」入口（缺省 `true`）。
+   *
+   * 唯一的关闭方是回收站阅读器：那里的正文来自 `.trash/` 快照，文档已从 KB 摘除，
+   * 跳过去只能落到组里再报"读不到"。其余接入方的文档都在 KB 内，一律可定位。
+   */
+  showDirectoryLink?: boolean;
+  /**
+   * 顶栏 scope（视图模式 = 视图名）；缺省 = `scope`。
+   *
+   * 治理页 / 检索页的 `scope` 是**文档真实所属库**（正文从那里读），顶栏却可能是聚合视图。
+   * 不传这一项，「在知识目录中定位」会把用户从视图切到单库；传了才能停在视图里定位
+   * （视图树的 group 是 `${库}/${组}`，由 lib/docLocation.ts 统一补前缀）。
+   */
+  navigationScope?: string;
 }
 
 /**
@@ -577,6 +593,8 @@ export function ModuleDrawer({
   initialNotice,
   notice,
   assetTrashDir,
+  showDirectoryLink = true,
+  navigationScope,
 }: ModuleDrawerProps): JSX.Element {
   const [content, setContent] = useState<string | null>(initialContent ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -1755,6 +1773,30 @@ export function ModuleDrawer({
     </footer>
   ) : null;
 
+  /**
+   * 身份行的 group 路径：可点时跳「知识目录」并定位本文档（REQ-20261211-001）。
+   *
+   * 根散文件（`__root__`）没有路径段、回收站又显式关闭 ⇒ 两者都退回纯文本，
+   * 不额外写分支（`groupPathSegment` 已把根组归零，见 lib/rootGroup.ts）。
+   * 视图上下文按 `navigationScope` 判（缺省 = scope），保证跳过去**仍是视图**：
+   * 只给真实库会让顶栏悄悄切库（用户 2026-12-11 拍板：视图内跳转仍停在视图）。
+   */
+  const groupPath = groupPathSegment(group);
+  const directoryHref = showDirectoryLink
+    ? docDirectoryHref({ scope, module, group, member, navigationScope })
+    : null;
+
+  /**
+   * 拖选守卫：在路径文字上按住拖动选字、松手落在链接上时，浏览器仍会触发一次 click，
+   * 那一下会把用户从正文里拽走。选区起点在本链接内且非空 ⇒ 视为拖选，不导航。
+   */
+  const handleDirectoryClick = (event: ReactMouseEvent<HTMLAnchorElement>): void => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    const anchor = selection.anchorNode;
+    if (anchor && event.currentTarget.contains(anchor)) event.preventDefault();
+  };
+
   return (
     <>
       {!inline && <div className="ki-drawer__scrim ki-drawer__scrim--show" onClick={onClose} />}
@@ -1900,10 +1942,23 @@ export function ModuleDrawer({
                 </div>
                 <div className="ki-drawer__meta">
                   <span className="ki-badge ki-badge--kb" style={{ fontSize: 11 }}>{scope}</span>
-                  {groupPathSegment(group) ? (
+                  {groupPath ? (
                     <>
                       <span className="ki-drawer__sep">·</span>
-                      <span className="ki-drawer__path">{groupPathSegment(group)}</span>
+                      {/* 可点：回知识目录并定位本文档（REQ-20261211-001）。
+                          用 <Link> 而不是 span+onClick：中键/右键"新标签页打开"等浏览器语义
+                          由路由接管，深链接参数与浏览页读取侧同源（lib/docLocation.ts）。 */}
+                      {directoryHref ? (
+                        <Link
+                          className="ki-drawer__path ki-drawer__path--link"
+                          to={directoryHref}
+                          title={`${groupPath} · 在知识目录中定位此文档`}
+                          aria-label={`在知识目录中定位此文档：${groupPath} / ${module}`}
+                          onClick={handleDirectoryClick}
+                        >{groupPath}</Link>
+                      ) : (
+                        <span className="ki-drawer__path">{groupPath}</span>
+                      )}
                     </>
                   ) : null}
                 </div>

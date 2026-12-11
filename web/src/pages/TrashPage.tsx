@@ -482,6 +482,8 @@ export function TrashPage(): JSX.Element {
           fetcher={trashFetcher}
           /* 图片附件从条目目录的 assets 副本读（`writeTrashItem` 入站时整目录复制过一份） */
           assetTrashDir={docTarget.dirName}
+          /* 快照文档已从 KB 摘除：跳「知识目录」只会落到组里再报读不到，故关闭定位入口 */
+          showDirectoryLink={false}
           notice={(
             <span>
               正在查看<strong>回收站快照</strong>（删除时的正文，不可编辑）。恢复后才会回到知识库，并重建检索索引。
