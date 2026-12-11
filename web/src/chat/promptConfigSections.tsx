@@ -376,6 +376,50 @@ export interface ToolGroupView {
   /** 危险组：独立配色、默认关、开启需二次确认 */
   danger: boolean;
   rows: ToolRowView[];
+  /**
+   * 整套开关（2026-12-11 · 事件 #143）：组内工具互为导航，拆开会出现半开状态。
+   * `true` 时组标题只暴露一个开关，组内行收起为只读说明（不再逐行可关）。
+   * 缺省 = 逐行开关（旧版 daemon 不下发该字段时按现状渲染）。
+   */
+  atomic?: boolean;
+}
+
+/**
+ * 组开关（2026-12-11 · 事件 #143；对话 / 分析 / 沉淀三处共用）。
+ *
+ * **只负责呈现**：`state` 由调用方按自己能力的缺键口径算好
+ * （对话 `off`、分析 `group`、沉淀 `!== false` 三套口径语义不同，不得在这里统一）。
+ * `off` / `partial` 点击 = 写「全开」（partial 不提供"只关掉一部分"的入口）；
+ * `on` 点击 = 写「全关」。**任何路径都不产出半开** —— 半开正是本次要消灭的状态。
+ *
+ * 无障碍：`role="switch"` 的 `aria-checked` 只接受二值（switch 不支持 mixed），
+ * 因此「部分开启」用 `aria-label` 明说 n/total，避免读屏用户听到误导性的「关闭」。
+ */
+export function GroupSwitch(props: {
+  label: string;
+  state: 'on' | 'off' | 'partial';
+  onCount: number;
+  total: number;
+  readOnly: boolean;
+  /** `anchor` 供确认浮层定位（与 `SwitchRow` 同约定） */
+  onChange: (anchor: HTMLElement) => void;
+}): JSX.Element {
+  const { label, state, onCount, total, readOnly, onChange } = props;
+  const ariaLabel = state === 'partial'
+    ? `${label}，已开启 ${onCount}/${total}，点击开启全部`
+    : (state === 'on' ? `${label}，已开启 ${onCount}/${total}` : `${label}，已关闭`);
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={state === 'on'}
+      aria-label={ariaLabel}
+      data-partial={state === 'partial' ? 'true' : 'false'}
+      disabled={readOnly}
+      className="ki-chat-cfg__sw ki-chat-cfg__group-sw"
+      onClick={(e) => onChange(e.currentTarget)}
+    />
+  );
 }
 
 /**
@@ -383,6 +427,7 @@ export interface ToolGroupView {
  *
  * 开启 / 关闭的**后果**（危险确认、依赖联动）由调用方的 `onToggle` 决定 ——
  * 对话在对话里执行、分析在后台无人值守执行，文案与拦截强度本就不同。
+ * 组开关（`atomic` 组）同理：`onToggleGroup` 的写入与联动由调用方负责，本组件只呈现三态。
  */
 export function ToolsSection(props: {
   groups: ReadonlyArray<ToolGroupView>;
@@ -391,37 +436,82 @@ export function ToolsSection(props: {
   hint: ReactNode;
   readOnly: boolean;
   onToggle: (name: string, next: boolean, group: ToolGroupView, anchor: HTMLElement) => void;
+  /**
+   * 组开关（`atomic` 组专用，2026-12-11 · 事件 #143）：`next` = 目标整组状态。
+   *
+   * 不传 → 即使组标了 `atomic` 也按逐行渲染（旧调用方 / 只读场景零变化）。
+   * 三个能力的缺键语义不同，所以「组当前是开/关/部分」由调用方算好，本组件不判。
+   */
+  onToggleGroup?: (group: ToolGroupView, next: boolean, anchor: HTMLElement) => void;
   /** 分组标题后插入的只读清单（对话页的源码目录块） */
   afterGroupHeader?: (groupKey: string) => ReactNode;
 }): JSX.Element {
-  const { groups, badge, hint, readOnly, onToggle, afterGroupHeader } = props;
+  const { groups, badge, hint, readOnly, onToggle, onToggleGroup, afterGroupHeader } = props;
   return (
     <SectionShell label="工具与权限" badge={badge} hint={hint}>
-      {groups.map((g) => (
-        <div key={g.key}>
-          <p className={`ki-chat-cfg__group${g.danger ? ' ki-chat-cfg__group--danger' : ''}`}>
-            <span className="ki-chat-cfg__group-dot" aria-hidden="true" />
-            {g.label}
-            <span className="ki-chat-cfg__group-n">
-              {g.rows.length} 个{g.danger ? ' · 危险 · 默认关' : ' · 默认开'}
-            </span>
-          </p>
-          {afterGroupHeader ? afterGroupHeader(g.key) : null}
-          {g.rows.map((r) => (
-            // data-tool：依赖它的 skill 点「去启用」时，靠它 scrollIntoView + 高亮（见 revealTool）
-            <SwitchRow
-              key={r.name}
-              name={r.name}
-              {...(r.desc ? { desc: r.desc } : {})}
-              on={r.on}
-              danger={g.danger}
-              readOnly={readOnly}
-              anchorName={r.name}
-              onToggle={(anchor) => onToggle(r.name, !r.on, g, anchor)}
-            />
-          ))}
-        </div>
-      ))}
+      {groups.map((g) => {
+        const total = g.rows.length;
+        const onCount = g.rows.filter((r) => r.on).length;
+        // 组开关只对 `atomic` 组生效，且必须由调用方给出写入通道；任一缺失即保持逐行（零回归）。
+        // `danger` 组即使被误标 atomic 也退回逐行：组开关只有一个 onChange，无法像 `SwitchRow`
+        // 那样按行弹「后台无人值守写库」的危险确认，开组会静默绕过该确认。
+        const groupHandler = g.atomic === true && g.danger !== true && total > 0 ? onToggleGroup : undefined;
+        const state: 'on' | 'off' | 'partial' = onCount === 0 ? 'off' : (onCount === total ? 'on' : 'partial');
+        return (
+          <div key={g.key}>
+            <p
+              className={`ki-chat-cfg__group${g.danger ? ' ki-chat-cfg__group--danger' : ''}`}
+              // 组内行收起时，skill「去启用」靠这个别名定位到组标题（见 revealTool）
+              {...(groupHandler !== undefined ? { 'data-tool-alias': g.rows.map((r) => r.name).join(' ') } : {})}
+            >
+              <span className="ki-chat-cfg__group-dot" aria-hidden="true" />
+              {g.label}
+              <span className="ki-chat-cfg__group-n">
+                {groupHandler !== undefined
+                  ? (state === 'on'
+                    ? `${total} / ${total} 已开`
+                    : (state === 'partial' ? `部分开启 ${onCount}/${total}` : '已关闭'))
+                  : `${total} 个${g.danger ? ' · 危险 · 默认关' : ' · 默认开'}`}
+              </span>
+              {groupHandler !== undefined ? (
+                <GroupSwitch
+                  label={g.label}
+                  state={state}
+                  onCount={onCount}
+                  total={total}
+                  readOnly={readOnly}
+                  onChange={(anchor) => groupHandler(g, state !== 'on', anchor)}
+                />
+              ) : null}
+            </p>
+            {afterGroupHeader ? afterGroupHeader(g.key) : null}
+            {groupHandler !== undefined ? (
+              // 组内工具收起为只读说明：可展开看名字与用途，但**不承载开关**（REQ-01）
+              <details className="ki-chat-cfg__group-more">
+                <summary>查看具体工具（{g.rows.map((r) => r.name).join(' / ')}）</summary>
+                {g.rows.map((r) => (
+                  <p key={r.name} className="ki-chat-cfg__group-more-row">
+                    <span className="ki-chat-cfg__group-more-name">{r.name}</span>
+                    {r.desc ? <span className="ki-chat-cfg__tool-desc">{r.desc}</span> : null}
+                  </p>
+                ))}
+              </details>
+            ) : g.rows.map((r) => (
+              // data-tool：依赖它的 skill 点「去启用」时，靠它 scrollIntoView + 高亮（见 revealTool）
+              <SwitchRow
+                key={r.name}
+                name={r.name}
+                {...(r.desc ? { desc: r.desc } : {})}
+                on={r.on}
+                danger={g.danger}
+                readOnly={readOnly}
+                anchorName={r.name}
+                onToggle={(anchor) => onToggle(r.name, !r.on, g, anchor)}
+              />
+            ))}
+          </div>
+        );
+      })}
     </SectionShell>
   );
 }
@@ -539,6 +629,8 @@ export function toToolGroupViews(
     names: string[];
     descs?: Record<string, string>;
     danger?: boolean;
+    /** 整套开关（事件 #143）：服务端下发，前端只透传，不在这里判缺键 */
+    atomic?: boolean;
   }>,
   tools: Readonly<Record<string, boolean>>,
   mode: ToolDefaultMode,
@@ -547,6 +639,7 @@ export function toToolGroupViews(
     key: g.key,
     label: g.label,
     danger: g.danger === true,
+    ...(g.atomic === true ? { atomic: true } : {}),
     rows: g.names.map((n) => ({
       name: n,
       on: resolveToolOn(tools, n, g, mode),

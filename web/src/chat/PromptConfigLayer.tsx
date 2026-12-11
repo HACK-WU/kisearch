@@ -39,6 +39,7 @@ import {
   type SkillEntryView,
 } from '@/chat/promptConfigSections';
 import { clonePromptConfig } from '@/chat/promptConfigClone';
+import { collectGroupDependents } from '@/chat/toolGroupDeps';
 import { usePromptConfig } from '@/chat/usePromptConfig';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
 import { useScopeList } from '@/lib/hooks';
@@ -1285,6 +1286,21 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   }, [modal, confirm, closeConfirm, handleClose, hideHeader]);
 
   const groups = data?.toolGroups ?? [];
+  // 上移到此处（原在 `toggleAnalysisSkill` 之后）：skill 依赖提示要用它判断「该工具是否属于
+  // 整组开关的组」，而在函数体内引用后声明的 const 会被 TS 判为 used before declaration。
+  const analysisGroups = data?.analysisToolGroups ?? [];
+
+  /**
+   * skill 依赖提示文案（事件 #143）：`atomic` 组（源码只读）整组一个开关后，
+   * 提示必须指向组，而不是让用户去找一个已经不出现在页面上的 `fs_*` 行。
+   */
+  const groupNeedText = (
+    need: string,
+    list: ReadonlyArray<{ label: string; names: string[]; atomic?: boolean }>,
+  ): string => {
+    const g = list.find((x) => x.names.includes(need));
+    return g?.atomic === true ? `需先开启「${g.label}」` : `需先启用 ${need} 工具`;
+  };
 
   /**
    * "默认 / 已修改"判定。
@@ -1317,7 +1333,12 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    * 这里只负责让他一眼看到该点哪一行（危险工具本身还要走一次二次确认）。
    */
   const revealTool = (name: string): void => {
-    const el = cfgRef.current?.querySelector(`[data-tool="${name}"]`) as HTMLElement | null;
+    // 事件 #143：组开关把行收起后 `[data-tool]` 已不存在 —— 回退到组标题的
+    // `data-tool-alias`（`~=` 按空格分词匹配，由 `ToolsSection` 把组内工具名写进去），
+    // 否则「去启用」会静默无反应（本函数找不到元素就 return）。
+    const el = cfgRef.current?.querySelector(
+      `[data-tool="${name}"], [data-tool-alias~="${name}"]`,
+    ) as HTMLElement | null;
     if (!el) return;
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.classList.add('ki-chat-cfg__tool--hint');
@@ -1366,8 +1387,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     const need = ANALYSIS_SKILL_REQUIRED_TOOLS[id];
     if (target && !target.enabled && need && !analysisToolOn(need)) {
       setConfirm({
-        title: `需先启用 ${need} 工具`,
-        text: '请先开启这个只读工具，再回来启用该 skill。',
+        title: groupNeedText(need, analysisGroups),
+        text: '请先开启这个只读工具组，再回来启用该 skill。',
         yesLabel: '去启用',
         yesDanger: false,
         onYes: () => revealTool(need),
@@ -1381,7 +1402,6 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     }));
   };
 
-  const analysisGroups = data?.analysisToolGroups ?? [];
   /**
    * 某工具当前是否启用（**缺键按所属组默认**：危险组关、只读组开）。
    *
@@ -1523,7 +1543,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
       enabled: s.enabled,
       isDefault: isDefaultAnalysisSkill(s),
       stale: isStaleBuiltin(s, data?.defaults.analysis?.skills.find((d) => d.id === s.id)?.content),
-      ...(notReady ? { note: { text: `需先启用 ${need} 工具`, tool: need } } : {}),
+      ...(notReady ? { note: { text: groupNeedText(need, analysisGroups), tool: need } } : {}),
     };
     // ★ 依赖必须带 `analysisCfg.tools`：开关工具时 `skills` 数组引用不变（`{...a, tools}` 只换
     //   tools），只依赖 skills 会让「需先启用 X 工具」的提示在开启后仍然挂着 —— 用户以为没生效。
@@ -1784,9 +1804,20 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
             <ToolsSection
               groups={chatToolGroups}
-              hint="开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读工具（fs_*）在「AI 分析」「AI 对话」各自独立开关；MCP 问答由 ki_ask 的 read_source 单次整体控制。"
+              hint="开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读（fs_*）整组一个开关：开即四个工具全开、关即全关；「AI 分析」与「AI 对话」两组各自独立；MCP 问答由 ki_ask 的 read_source 单次整体控制。"
               readOnly={readOnly}
               afterGroupHeader={(key) => (key === 'code' ? <CodeRootsBlock codeRoots={data.codeRoots} /> : null)}
+              onToggleGroup={(g, next) => {
+                // 事件 #143：组开关一次写四键；仍走 commit 串行队列，不新增并发写路径。
+                // 对话侧 skill（doc-editing）依赖 ki_edit_relation，不在 fs 组内，故无需依赖联动；
+                // 若将来给对话加「依赖 fs_*」的 skill，这里要像分析侧那样收集 dependents。
+                const names = g.rows.map((r) => r.name);
+                commit((d) => {
+                  const tools = { ...d.tools };
+                  for (const n of names) tools[n] = next;
+                  return { ...d, tools };
+                });
+              }}
               onToggle={(name, next, g, anchor) => {
                 // 即时生效（B 方案）：确认后立刻落盘，不再等底部「保存」
                 const apply = (): void => commit((d) => ({ ...d, tools: { ...d.tools, [name]: next } }));
@@ -2194,7 +2225,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 <>
                   只读工具默认全开；写入为<b>危险工具</b>，默认关闭 —— 开启即授权 AI 在分析过程中直接改动
                   「事件所在知识库」（全局生效，对所有库的所有分析），且分析在后台运行、执行时不会有逐次确认。
-                  源码只读工具（fs_*）与「AI 对话」各自独立开关，互不影响。
+                  源码只读（fs_*）整组一个开关；与「AI 对话」两组各自独立，互不影响。
                 </>
               )}
               readOnly={readOnly}
@@ -2229,6 +2260,33 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                   return;
                 }
                 mutateAnalysis((a) => ({ ...a, tools: { ...a.tools, [name]: next } }));
+              }}
+              onToggleGroup={(g, next, anchor) => {
+                // 事件 #143：组内四键同真同假。依赖收集按「组内任一名」（`collectGroupDependents`）——
+                // 只按单个 name 比较会漏掉依赖 fs_read 的 skill，留下调不到工具的 skill。
+                const names = g.rows.map((r) => r.name);
+                const dependents = collectGroupDependents(analysisCfg.skills, ANALYSIS_SKILL_REQUIRED_TOOLS, names);
+                const apply = (on: boolean, dependentIds?: ReadonlySet<string>): void => {
+                  mutateAnalysis((a) => {
+                    const tools = { ...a.tools };
+                    for (const n of names) tools[n] = on;
+                    if (dependentIds === undefined) return { ...a, tools };
+                    return {
+                      ...a,
+                      tools,
+                      skills: a.skills.map((s) => (dependentIds.has(s.id) ? { ...s, enabled: false } : s)),
+                    };
+                  });
+                };
+                if (!next && dependents.length > 0) {
+                  setConfirm({
+                    ...disableToolConfirm(g.label, dependents),
+                    onYes: () => apply(false, new Set(dependents.map((s) => s.id))),
+                    anchor,
+                  });
+                  return;
+                }
+                apply(next);
               }}
             />
           </>

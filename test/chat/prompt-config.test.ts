@@ -14,10 +14,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  ANALYSIS_TOOL_GROUPS,
   CAPABILITY_PROMPT_MAX_CHARS,
+  FIND_TOOL_GROUPS,
   MAX_SKILLS,
+  MCP_TOOL_GROUPS,
   MCP_TOOL_NAMES,
   PROMPT_MAX_CHARS,
+  SINK_TOOL_GROUPS,
   SKILL_DESC_MAX_CHARS,
   SKILL_MAX_CHARS,
   PromptConfigError,
@@ -896,5 +900,48 @@ describe('内置条目「未改动则跟随代码升级」（2026-11-19）', () 
       false,
       '内置 skill 同理：内容/描述都等于默认就补标记',
     );
+  });
+});
+
+describe('源码只读组：整套开关标记（2026-12-11 · 事件 #143）', () => {
+  it('对话 code 组与分析 code-read 组都标 atomic，且组内工具一致', () => {
+    const chatCode = MCP_TOOL_GROUPS.find((g) => g.key === 'code');
+    const analysisCode = ANALYSIS_TOOL_GROUPS.find((g) => g.key === 'code-read');
+    assert.ok(chatCode, '对话侧源码只读组必须存在');
+    assert.ok(analysisCode, '分析侧源码只读组必须存在');
+    assert.equal(chatCode.atomic, true, '对话侧源码只读必须整组一个开关');
+    assert.equal(analysisCode.atomic, true, '分析侧源码只读必须整组一个开关');
+    assert.deepEqual([...chatCode.names], ['fs_read', 'fs_grep', 'fs_find', 'fs_ls']);
+    assert.deepEqual([...analysisCode.names], [...chatCode.names], '两侧组内工具必须一致，否则"组开关"语义不同');
+  });
+
+  it('沉淀 fs 组同样标 atomic（三处同一口径）', () => {
+    assert.equal(SINK_TOOL_GROUPS.fs.atomic, true);
+    assert.deepEqual([...SINK_TOOL_GROUPS.fs.tools], ['fs_read', 'fs_grep', 'fs_find', 'fs_ls']);
+  });
+
+  it('其它组不得标 atomic：危险组与知识库只读仍需逐行取舍', () => {
+    for (const g of MCP_TOOL_GROUPS.filter((x) => x.key !== 'code')) {
+      assert.notEqual(g.atomic, true, `${g.key} 不应是原子组`);
+    }
+    for (const g of ANALYSIS_TOOL_GROUPS.filter((x) => x.key !== 'code-read')) {
+      assert.notEqual(g.atomic, true, `${g.key} 不应是原子组`);
+    }
+    for (const g of FIND_TOOL_GROUPS) {
+      assert.notEqual(g.atomic, true, `查找侧 ${g.key} 不折（不含 fs_*）`);
+    }
+    for (const key of ['kb-read', 'wiki-write', 'event-edit', 'delete'] as const) {
+      assert.notEqual(SINK_TOOL_GROUPS[key].atomic, true, `沉淀侧 ${key} 不应是原子组`);
+    }
+  });
+
+  it('原子组不得同时是危险组（组开关没有危险确认通道）', () => {
+    for (const g of MCP_TOOL_GROUPS.filter((x) => x.atomic === true)) {
+      assert.notEqual(g.danger, true, `对话 ${g.key}：atomic + danger 会绕过二次确认`);
+    }
+    for (const g of ANALYSIS_TOOL_GROUPS.filter((x) => x.atomic === true)) {
+      assert.notEqual(g.danger, true, `分析 ${g.key}：atomic + danger 会绕过二次确认`);
+    }
+    // `ToolsSection` 还有一道结构化兜底：danger 组即使标 atomic 也退回逐行
   });
 });

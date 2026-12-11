@@ -20,8 +20,11 @@ const api = read('src/api/chatApi.ts');
 const contract = read('src/api/chatContract.ts');
 
 describe('S-03 · 文案口径', () => {
-  it('对话面板声明 fs_* 与 AI 分析各自独立', () => {
-    assert.match(layer, /各自独立开关/);
+  it('对话面板声明 fs_* 整组一个开关（与 AI 分析各自独立）', () => {
+    assert.match(layer, /源码只读（fs_\*）整组一个开关/);
+    assert.match(layer, /两组各自独立/);
+    // 逐行口径的旧文案必须彻底消失（不是只换掉某一处）
+    assert.doesNotMatch(layer, /各自独立开关/);
   });
 
   it('分析 / 查找面板不再声称 fs_* 仅限 AI 分析', () => {

@@ -70,13 +70,17 @@ describe('SinkConfigPanel · 复用共享卡片', () => {
     assert.match(html, /默认/, '内容等于内置正文时应标「默认」');
   });
 
-  it('工具行是**具体工具名**（与对话/分析一致），组标题只做分组', () => {
+  it('工具行是**具体工具名**；「源码只读」收成一个组开关（事件 #143）', () => {
     const html = render({ config: CONFIG });
-    // 13 个工具 + 2 个行为开关 = 15
-    assert.equal((html.match(/role="switch"/g) ?? []).length, 15);
-    for (const name of ['fs_read', 'ki_search', 'ki_sync_relation', 'ki_event_edit', 'ki_sink_delete']) {
+    // 其它组 9 个逐行 + 源码只读 1 个组开关 + 2 个行为开关 = 12
+    assert.equal((html.match(/role="switch"/g) ?? []).length, 12);
+    for (const name of ['ki_search', 'ki_sync_relation', 'ki_event_edit', 'ki_sink_delete']) {
       assert.match(html, new RegExp(`aria-label="${name}"`), `缺少工具行：${name}`);
     }
+    // 源码只读：行收起，只剩组开关；不得再暴露逐行 fs_* 开关
+    assert.match(html, /aria-label="源码只读，已开启 4\/4"/);
+    assert.doesNotMatch(html, /aria-label="fs_read"/, '原子组不得再暴露逐行开关');
+    assert.match(html, /查看具体工具（fs_read \/ fs_grep \/ fs_find \/ fs_ls）/);
     // 分组标题仍作为组头出现（不是开关）
     for (const group of ['源码只读', '知识库检索', '写入沉淀 wiki', '事件绑定编辑', '提出删除']) {
       assert.match(html, new RegExp(group));
@@ -89,9 +93,9 @@ describe('SinkConfigPanel · 复用共享卡片', () => {
     assert.match(html, /删除需人工确认/);
   });
 
-  it('只读：15 个开关全部 disabled', () => {
+  it('只读：12 个开关全部 disabled', () => {
     const html = render({ config: CONFIG, readOnly: true });
-    assert.equal((html.match(/role="switch"/g) ?? []).length, 15);
-    assert.equal((html.match(/disabled=""/g) ?? []).length, 15);
+    assert.equal((html.match(/role="switch"/g) ?? []).length, 12);
+    assert.equal((html.match(/disabled=""/g) ?? []).length, 12);
   });
 });

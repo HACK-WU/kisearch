@@ -1521,7 +1521,7 @@ export async function startEventAnalysis(
   if (!hasFsTool) {
     throw new GovernanceError(
       'ANALYSIS_TOOLS_ALL_DISABLED',
-      '已关闭全部源码只读工具（fs_*），请先在「AI 设置 → AI 分析」中至少启用一个工具',
+      '已关闭「源码只读」组，请先在「AI 设置 → AI 分析 → 工具与权限」中开启该组开关',
     );
   }
 

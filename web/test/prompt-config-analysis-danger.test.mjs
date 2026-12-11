@@ -31,6 +31,7 @@ const vite = await createServer({
   logLevel: 'silent',
 });
 const { analysisToolOn, dangerToolConfirm, ToolsSection } = await vite.ssrLoadModule('/src/chat/promptConfigSections.tsx');
+const { collectGroupDependents } = await vite.ssrLoadModule('/src/chat/toolGroupDeps.ts');
 after(async () => { await vite.close(); });
 
 const layer = fs.readFileSync(path.join(webRoot, 'src/chat/PromptConfigLayer.tsx'), 'utf8');
@@ -81,5 +82,46 @@ describe('AI 分析 · 写入组危险开关（REQ-20261123-004）', () => {
 
   it('文案不再声称「全部为只读工具且默认全开」', () => {
     assert.doesNotMatch(layer, /全部为只读工具且默认全开/);
+  });
+});
+
+describe('组开关 · skill 依赖收集（事件 #143）', () => {
+  const REQUIRED = {
+    'code-locate': 'fs_read',
+    'grep-skill': 'fs_grep',
+    'doc-editing': 'ki_edit_relation',
+    'disabled-skill': 'fs_read',
+  };
+  const SKILLS = [
+    { id: 'code-locate', enabled: true },
+    { id: 'grep-skill', enabled: true },
+    { id: 'doc-editing', enabled: true },
+    { id: 'disabled-skill', enabled: false },
+    { id: 'unknown-skill', enabled: true },
+  ];
+  const FS_NAMES = ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'];
+
+  it('组关：依赖组内任一工具的 skill 都要收集（不只认第一个名字）', () => {
+    const hit = collectGroupDependents(SKILLS, REQUIRED, FS_NAMES);
+    assert.deepEqual(hit.map((s) => s.id).sort(), ['code-locate', 'grep-skill']);
+    // 关键：`grep-skill` 依赖 fs_grep（组内非首个工具）也必须命中
+    assert.ok(hit.some((s) => s.id === 'grep-skill'), '只按单个 name 比较会漏掉依赖 fs_grep 的 skill');
+  });
+
+  it('组外依赖不收集，已停用的 skill 也不收集', () => {
+    const hit = collectGroupDependents(SKILLS, REQUIRED, FS_NAMES);
+    assert.ok(!hit.some((s) => s.id === 'doc-editing'), 'doc-editing 依赖 ki_edit_relation（组外）');
+    assert.ok(!hit.some((s) => s.id === 'disabled-skill'), '已停用的 skill 不需要再停用');
+  });
+
+  it('无映射的 skill 不被误收（requiredTools 缺该 id）', () => {
+    const hit = collectGroupDependents([{ id: 'unknown-skill', enabled: true }], REQUIRED, FS_NAMES);
+    assert.equal(hit.length, 0);
+  });
+
+  it('层里用同一个收集函数与组标题回退选择器（不再内联第二份判据）', () => {
+    assert.match(layer, /collectGroupDependents\(analysisCfg\.skills/, '组关必须走共享收集函数');
+    // 组内行收起后 revealTool 靠组标题别名锚点定位（否则「去启用」静默无反应）
+    assert.match(layer, /\[data-tool-alias~="\$\{name\}"\]/, 'revealTool 必须有组标题回退选择器');
   });
 });

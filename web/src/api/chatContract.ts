@@ -572,6 +572,11 @@ export interface AnalysisToolGroup {
    * 可选 —— 旧版 daemon 不返回该字段，此时按只读组（默认开）处理。
    */
   danger?: boolean;
+  /**
+   * 整套开关（2026-12-11 · 事件 #143）：`code-read` 的四个 `fs_*` 互为导航，
+   * `true` 时页面只暴露一个组开关。旧版 daemon 不返回 → 按逐行开关渲染。
+   */
+  atomic?: boolean;
 }
 
 /** 能力级提示词载体（与后端 `CapabilityPrompt` 同形状） */
@@ -648,11 +653,13 @@ export type SinkToolGroupKey = (typeof SINK_TOOL_GROUP_KEYS)[number];
  * 分组文案 + 组内工具名（与服务端 `SINK_TOOL_GROUPS` **手工同源**：
  * 服务端是最终闸门，这里只用于渲染分组标题与行；两边同时增删工具需同步）。
  */
-export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; description: string; tools: readonly string[] }> = {
+export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; description: string; tools: readonly string[]; atomic?: boolean }> = {
   fs: {
     label: '源码只读',
     description: '读事件相关源码（可选：未配置代码目录时不生效）',
     tools: ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'],
+    // 事件 #143：与对话 / 分析同口径 —— 四个 fs_* 一套能力，只给一个组开关
+    atomic: true,
   },
   'kb-read': {
     label: '知识库检索',
@@ -758,6 +765,11 @@ export interface PromptToolGroup {
   label: string;
   danger: boolean;
   names: string[];
+  /**
+   * 整套开关（2026-12-11 · 事件 #143）：`true` 时页面只暴露一个组开关，
+   * 开 = 组内全部工具为真，关 = 全部为假。旧版 daemon 不返回 → 按逐行开关渲染。
+   */
+  atomic?: boolean;
   /** 工具短描述（走查 #7；服务端 `MCP_TOOL_GROUPS.descs` 下发，UI 文案非工具契约。
    *  可选：旧版 daemon 响应无此字段，前端必须容忍缺失而不是假设一定有 */
   descs?: Record<string, string>;

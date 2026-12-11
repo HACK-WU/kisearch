@@ -127,6 +127,12 @@ export interface McpToolGroup {
   label: string;
   /** 危险组：默认关闭，开启需二次确认 */
   danger: boolean;
+  /**
+   * 整套开关（2026-12-11 · 事件 #143）：组内工具互为导航（read / grep / find / ls），
+   * 单独关掉任一都会出现「已开启但缺一条腿」的半开态，模型行为与 skill 依赖判断都无法解释。
+   * 为 `true` 时页面只暴露一个组开关：开 = 组内全部为真，关 = 全部为假。
+   */
+  atomic?: boolean;
   names: readonly string[];
   /**
    * 工具短描述（走查 #7：配置层工具行要能看出这个工具干什么）。
@@ -167,6 +173,8 @@ export const MCP_TOOL_GROUPS: readonly McpToolGroup[] = [
     key: 'code',
     label: '源码只读（需已配代码目录）',
     danger: false,
+    // 事件 #143：四个 fs_* 是一套能力，页面只给一个组开关（见 `McpToolGroup.atomic`）
+    atomic: true,
     names: ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'],
     descs: {
       fs_read: '读取代码片段（≤200 行 / 64 KB）',
@@ -213,6 +221,11 @@ export interface AnalysisToolGroup {
   key: 'code-read' | 'kb-read' | 'kb-write';
   label: string;
   names: readonly string[];
+  /**
+   * 整套开关（2026-12-11 · 事件 #143）：与 `McpToolGroup.atomic` 同义 ——
+   * `code-read` 的四个 `fs_*` 互为导航，页面只暴露一个组开关，不允许半开。
+   */
+  atomic?: boolean;
   descs: Readonly<Record<string, string>>;
   /**
    * 危险组：**默认关闭**，开启需在设置页二次确认（REQ-20261123-004）。
@@ -242,6 +255,8 @@ export const ANALYSIS_TOOL_GROUPS: readonly AnalysisToolGroup[] = [
     key: 'code-read',
     label: '源码只读（分析）',
     names: ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'],
+    // 事件 #143：与分析侧其它只读组不同，这四个工具是一套能力，页面只给一个组开关
+    atomic: true,
     descs: {
       fs_read: '读取目标目录下代码片段（≤200 行 / 64 KB）',
       fs_grep: '按正则关键词检索目标目录源码（≤60 条）',
@@ -581,11 +596,13 @@ export const SINK_TOOL_GROUP_KEYS = ['fs', 'kb-read', 'wiki-write', 'event-edit'
 export type SinkToolGroupKey = (typeof SINK_TOOL_GROUP_KEYS)[number];
 
 /** 五组工具：`tools` 是该组包含的工具名（与实现里的工具名一一对应） */
-export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; description: string; tools: readonly string[] }> = {
+export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; description: string; tools: readonly string[]; atomic?: boolean }> = {
   fs: {
     label: '源码只读',
     description: '读事件相关源码（可选：未配置代码目录时不生效）',
     tools: ['fs_read', 'fs_grep', 'fs_find', 'fs_ls'],
+    // 事件 #143：与对话 / 分析同口径 —— 四个 fs_* 一套能力，只给一个组开关
+    atomic: true,
   },
   'kb-read': {
     label: '知识库检索',

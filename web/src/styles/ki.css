@@ -9899,3 +9899,22 @@ select.ki-chat-cfg__ta--select {
 @media (prefers-reduced-motion: reduce) {
   .ki-toast, .ki-toast--leaving { animation: none; }
 }
+
+/* ── 组开关（2026-12-11 · 事件 #143）─────────────────────────
+   复用 `.ki-chat-cfg__sw` 的开关外观（同一套开关语言，不新造样式），
+   只缩小尺寸以放进组标题行；`partial` 用半填充 + 居中圆点表达「组内部分开启」，
+   不提供半开入口（点击一律全开）。 */
+.ki-chat-cfg__group-sw { width: 32px; height: 18px; }
+.ki-chat-cfg__group-sw::after { width: 12px; height: 12px; }
+.ki-chat-cfg__group-sw[aria-checked="true"]::after { transform: translateX(14px); }
+.ki-chat-cfg__group-sw[data-partial="true"] {
+  background: color-mix(in srgb, var(--ki-color-primary) 38%, var(--ki-color-surface-muted));
+  border-color: color-mix(in srgb, var(--ki-color-primary) 70%, var(--ki-color-border-strong));
+}
+.ki-chat-cfg__group-sw[data-partial="true"]::after { transform: translateX(7px); }
+
+/* 组内工具的只读说明（收起态）：可展开查看名字与用途，但行上没有开关 */
+.ki-chat-cfg__group-more { margin: 2px 0 var(--ki-space-2); color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); }
+.ki-chat-cfg__group-more > summary { cursor: pointer; padding: 3px 0; color: var(--ki-color-text-muted); }
+.ki-chat-cfg__group-more-row { display: flex; gap: var(--ki-space-2); margin: 0; padding: 2px 0 2px 14px; }
+.ki-chat-cfg__group-more-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ki-color-text-muted); }

@@ -257,6 +257,70 @@ describe('③ 工具与权限的呈现', () => {
     assert.ok(inserted > readLabel, '必须插在「只读」组标题之后（不能跑到最前面）');
     assert.ok(inserted < writeLabel, '必须插在「写入」组标题之前（不能串到下一个分组）');
   });
+
+  it('原子组：只给一个组开关，组内行不再有开关（事件 #143）', () => {
+    const atomicGroup = {
+      key: 'code',
+      label: '源码只读',
+      danger: false,
+      atomic: true,
+      rows: [
+        { name: 'fs_read', on: true },
+        { name: 'fs_grep', on: true },
+        { name: 'fs_find', on: false },
+        { name: 'fs_ls', on: false },
+      ],
+    };
+    const html = render(React.createElement(ToolsSection, {
+      groups: [atomicGroup], hint: 'hint', readOnly: false,
+      onToggle: () => {}, onToggleGroup: () => {},
+    }));
+    assert.equal((html.match(/role="switch"/g) ?? []).length, 1, '四个 fs_* 只剩一个组开关');
+    assert.match(html, /aria-label="源码只读，已开启 2\/4，点击开启全部"/, '部分开启必须明说 n/total（switch 不支持 mixed）');
+    assert.match(html, /data-partial="true"/);
+    assert.match(html, /部分开启 2\/4/);
+    // 组内行收起为只读说明（可展开查看，但不是开关）
+    assert.match(html, /查看具体工具（fs_read \/ fs_grep \/ fs_find \/ fs_ls）/);
+    // 组标题带别名锚点：行收起后 skill「去启用」靠它定位（见 revealTool）
+    assert.match(html, /data-tool-alias="fs_read fs_grep fs_find fs_ls"/);
+    assert.doesNotMatch(html, /aria-label="fs_read"/, '原子组不得再暴露逐行开关');
+  });
+
+  it('原子组：调用方没给 onToggleGroup 时按逐行渲染（旧调用方零回归）', () => {
+    const atomicGroup = {
+      key: 'code', label: '源码只读', danger: false, atomic: true,
+      rows: [{ name: 'fs_read', on: true }, { name: 'fs_grep', on: false }],
+    };
+    const html = render(React.createElement(ToolsSection, {
+      groups: [atomicGroup], hint: 'hint', readOnly: false, onToggle: () => {},
+    }));
+    assert.equal((html.match(/role="switch"/g) ?? []).length, 2, '没有写入通道时必须退回逐行开关');
+    assert.match(html, /aria-label="fs_read"/);
+    assert.match(html, /data-tool="fs_read"/, '逐行渲染仍带 revealTool 锚点');
+    assert.doesNotMatch(html, /部分开启/);
+  });
+
+  it('原子组：全开 / 全关是二值，不存在第三态', () => {
+    const make = (rows) => render(React.createElement(ToolsSection, {
+      groups: [{ key: 'code', label: '源码只读', danger: false, atomic: true, rows }],
+      hint: 'hint', readOnly: false, onToggle: () => {}, onToggleGroup: () => {},
+    }));
+    const allOn = make([{ name: 'a', on: true }, { name: 'b', on: true }]);
+    assert.match(allOn, /aria-checked="true"/);
+    assert.match(allOn, /2 \/ 2 已开/);
+    const allOff = make([{ name: 'a', on: false }, { name: 'b', on: false }]);
+    assert.match(allOff, /aria-checked="false"/);
+    assert.match(allOff, /已关闭/);
+    assert.doesNotMatch(allOff, /部分开启/);
+  });
+
+  it('原子组：readOnly 下组开关 disabled', () => {
+    const html = render(React.createElement(ToolsSection, {
+      groups: [{ key: 'code', label: '源码只读', danger: false, atomic: true, rows: [{ name: 'fs_read', on: true }] }],
+      hint: 'hint', readOnly: true, onToggle: () => {}, onToggleGroup: () => {},
+    }));
+    assertDisabled(html, 'aria-label="源码只读，已开启 1/1"');
+  });
 });
 
 describe('④ 思考级别的降级 fail-loud', () => {
