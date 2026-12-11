@@ -152,6 +152,13 @@ export interface ModuleInfoResult {
 
 export interface StoreResult {
   ok?: boolean;
+  /** ok=false 时的失败原因（MCP 工具把可预期失败以 `{ok:false,error}` 正常返回） */
+  error?: string;
+  /** ok=true 但需要用户知道的降级（如正文超长、向量写入不全） */
+  warning?: string;
+  /** dense 向量是否写入；false 时内容仍在 KB，只是检索降级 */
+  vectorStored?: boolean;
+  vectorReason?: string;
   [k: string]: unknown;
 }
 
@@ -195,11 +202,34 @@ function isUnauthorized(err: unknown): boolean {
   return code === 401 || code === '401';
 }
 
+/**
+ * 工具层失败（MCP `isError: true`）。
+ *
+ * ★ 必须与「连接断了」分开：`callTool` 原来把所有异常都当成传输故障，
+ *   重连后**重放同一次写入**。业务失败重放不但没用，还可能把一次已被服务端
+ *   拒绝的写操作再打一遍。这里用独立类型把它挡在重试之前。
+ */
+export class McpToolError extends Error {
+  readonly code = 'MCP_TOOL_ERROR';
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpToolError';
+  }
+}
+
 async function callOnce<T>(name: string, args: Record<string, unknown>): Promise<T> {
   const c = await getClient();
   const res = await c.callTool({ name, arguments: args });
   const content = res.content as { type?: string; text?: unknown }[] | undefined;
   const text = content?.[0]?.text;
+  /**
+   * `isError` 是 MCP 的「工具执行失败」标准位，此前被整条链路忽略：
+   * 它的 text 不是结构化结果，却被当成正常返回值继续往下走 —— Web 写入页因此
+   * 把失败渲染成「写入成功」（本次 bug 的直接原因）。工具错误一律抛出。
+   */
+  if (res.isError) {
+    throw new McpToolError(typeof text === 'string' && text.trim() ? text : `工具 ${name} 执行失败`);
+  }
   if (typeof text !== 'string') return text as T;
   try {
     return JSON.parse(text) as T;
@@ -217,6 +247,8 @@ export async function callTool<T = unknown>(name: string, args: Record<string, u
       notifyUnauthorized('mcp');
       throw err;
     }
+    // 业务失败：重试必然同一结果，直接交给调用方
+    if (err instanceof McpToolError) throw err;
     // 其它错误（如服务重启）→ 重建后重试一次
     await reconnect();
     try {
@@ -346,7 +378,7 @@ export async function kiSyncRelation(args: {
   vector?: boolean;
   tags?: string[];
 }): Promise<StoreResult> {
-  return callTool<StoreResult>('ki_sync_relation', {
+  const result = await callTool<StoreResult>('ki_sync_relation', {
     scope: args.scope,
     group: args.group,
     relation: args.relation,
@@ -354,4 +386,13 @@ export async function kiSyncRelation(args: {
     ...(args.vector !== undefined ? { vector: args.vector } : {}),
     ...(args.tags && args.tags.length > 0 ? { tags: args.tags.join(',') } : {}),
   });
+  /**
+   * `ki_sync_relation` 把**可预期失败**（参数校验、scope 写锁、向量前置检查…）
+   * 以 `{ok:false,error}` 正常返回，不改用 isError —— 只看 isError 仍会把失败当成功。
+   * 这里统一转成异常，让所有 UI 调用方走既有的 `catch → 写入失败` 分支。
+   */
+  if (result && result.ok === false) {
+    throw new McpToolError(String(result.error ?? '写入失败（服务端未给出原因）'));
+  }
+  return result;
 }

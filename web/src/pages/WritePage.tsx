@@ -19,6 +19,7 @@ import { ScopePathSelect } from '@/components/ScopePathSelect';
 import { WriteTabs } from '@/components/WriteTabs';
 import { groupError, relationError, scopeError, tagError } from '@/lib/validators';
 import { resolveWriteGroup } from '@/lib/writeGroup';
+import { ROOT_GROUP_KEY } from '@/lib/rootGroup';
 import { humanizeHealthError, useScopeReadonly, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
 import { Notice } from '@/components/Notice';
 import { SCOPE_READONLY_BLOCKED_HINT, scopeReadonlyNotice } from '@/lib/scopeReadonly';
@@ -208,7 +209,12 @@ export function WritePage(): JSX.Element {
     setSubmitting(true);
     try {
       const target = { scope, group: targetGroup };
-      await kiSyncRelation({ scope: target.scope, group: target.group, relation: relation.trim(), content: markdown, vector: effectiveVector, tags: selectedTags });
+      /**
+       * ★ 必须消费返回值（2026-12-11）：`kiSyncRelation` 对 `{ok:false}` 已改为抛错，
+       *   但「成功但降级」（内容进了 KB、向量没写成）仍以 ok:true 返回 —— 回执里要如实说明，
+       *   否则用户以为语义检索也能命中。
+       */
+      const stored = await kiSyncRelation({ scope: target.scope, group: target.group, relation: relation.trim(), content: markdown, vector: effectiveVector, tags: selectedTags });
       void queryClient.invalidateQueries({ queryKey: ['scopeList'] });
       void queryClient.invalidateQueries({ queryKey: ['docList', target.scope] });
       void queryClient.invalidateQueries({ queryKey: ['fullTextSearch', target.scope] });
@@ -217,9 +223,16 @@ export function WritePage(): JSX.Element {
       }).catch(() => {});
       setResult(
         `写入成功${groupFellBack ? '（Group 留空 → 写入根目录）' : ''}` +
-        `${effectiveVector ? '' : '（未向量化）'}${selectedTags.length > 0 ? `（标签：${selectedTags.join(', ')}）` : ''}`,
+        `${effectiveVector ? '' : '（未向量化）'}${selectedTags.length > 0 ? `（标签：${selectedTags.join(', ')}）` : ''}` +
+        `${effectiveVector && stored.vectorStored === false
+          ? `（向量未写入：${String(stored.vectorReason ?? '原因未返回')}；KB 已写入，可按 Group/Relation 浏览）`
+          : ''}`,
       );
-      setSavedTarget(target);
+      /**
+       * 回执链接用**真实存储键**（根 = `__root__`），与提交给后端的空串分开：
+       * 提交空串是后端「留空 → 根」的协议，浏览页定位需要的是 group 键本身。
+       */
+      setSavedTarget({ scope: target.scope, group: groupFellBack ? ROOT_GROUP_KEY : target.group });
       setScopeConfirmed(false);
       setGroup('');
       setRelation('');
@@ -385,7 +398,7 @@ export function WritePage(): JSX.Element {
                 scope={scope || currentScope}
                 value={group}
                 onChange={setGroup}
-                placeholder={`留空 = 写入「${scope || currentScope}」组，或输入路径如：告警系统/告警收敛`}
+                placeholder="留空 = 写入「根」目录，或输入路径如：告警系统/告警收敛"
                 hint={
                   scopeConfirmed
                     ? `斜杠分隔层级，下拉选择已有 Group 或直接输入新建；留空则写入「根」目录。禁止包含 \\ 和 ..`
@@ -534,7 +547,9 @@ export function WritePage(): JSX.Element {
             <button className="ki-btn ki-btn--secondary" onClick={reset}>
               清空
             </button>
-            {!submitting && saveBlockedReason && (
+            {/* 成功回执与「请先确认目标」不同屏（2026-12-11）：成功后按设计会重置确认态，
+                两条并排会被读成「写入成功但又没选目标」。此时按钮 title 仍带原因。 */}
+            {!submitting && saveBlockedReason && !result && (
               <span className="ki-cell-sub" style={{ color: 'var(--ki-color-warning)' }}>
                 {saveBlockedReason}
               </span>

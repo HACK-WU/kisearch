@@ -11,16 +11,20 @@
  *   一个与 scope 同名的子目录」共用同一个 group 键，两篇不同来源的同名文档被判成
  *   「幂等重导」，后一篇内容静默丢失。改成保留键后二者天然分离。
  *
- * ★ 根是「留空」的落点，用户不能手写：前端提交前把 `__root__` 视为空（与后端
- *   `isUserAssignableGroup` 的拒收口径对齐）。
+ * ★ 根是「留空」的落点，用户不能手写：前端提交给后端的一律是**空串**，由后端把它映射成
+ *   `__root__`（`sync-relation.ts`：`group.trim() === '' → ROOT_GROUP_KEY`）。
+ *   提交保留键会被后端当「用户手写保留名」拒收（`--group 不能使用保留名「__root__」`）——
+ *   这正是 2026-12-11 用户「Group 留空保存，界面显示成功但库里没有文档」的真因。
  */
 
-import { ROOT_GROUP_KEY } from './groupTree';
+import { isRootGroup } from './rootGroup';
 
 export interface WriteGroupTarget {
   /**
-   * 实际提交给后端的 Group（保证非空；group 与 scope 都为空时返回空串，
-   * 由调用方的 scope 确认/校验先行拦截，不应以该状态提交）。
+   * 实际提交给后端的 Group。
+   *
+   * ★ 根 = **空串**（不是 `__root__`）：空串是后端唯一认可的「留空 → 根」表达，
+   *   手写保留键会被 `isUserAssignableGroup` 拒收，写入必然失败。
    */
   group: string;
   /** 是否走了"留空 → 根"的兜底（用于成功提示回显落点） */
@@ -35,8 +39,8 @@ export interface WriteGroupTarget {
 export function resolveWriteGroup(group: string, scope: string): WriteGroupTarget {
   const trimmedGroup = (group ?? '').trim();
   // 保留名一律当"留空"处理：根只能通过留空到达（后端也会拒收手写的保留名）
-  if (trimmedGroup && trimmedGroup !== ROOT_GROUP_KEY) return { group: trimmedGroup, fellBack: false };
+  if (trimmedGroup && !isRootGroup(trimmedGroup)) return { group: trimmedGroup, fellBack: false };
   const trimmedScope = (scope ?? '').trim();
-  // scope 为空时交回空串，由调用方的 scope 校验给出可读错误（不要凭空造一个根）
-  return { group: trimmedScope ? ROOT_GROUP_KEY : '', fellBack: trimmedScope.length > 0 };
+  // scope 为空时同样交回空串，由调用方的 scope 校验给出可读错误（不要凭空造一个根）
+  return { group: '', fellBack: trimmedScope.length > 0 };
 }
