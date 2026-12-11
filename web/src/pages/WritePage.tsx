@@ -19,7 +19,7 @@ import { ScopePathSelect } from '@/components/ScopePathSelect';
 import { WriteTabs } from '@/components/WriteTabs';
 import { groupError, relationError, scopeError, tagError } from '@/lib/validators';
 import { resolveWriteGroup } from '@/lib/writeGroup';
-import { useScopeReadonly, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
+import { humanizeHealthError, useScopeReadonly, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
 import { Notice } from '@/components/Notice';
 import { SCOPE_READONLY_BLOCKED_HINT, scopeReadonlyNotice } from '@/lib/scopeReadonly';
 
@@ -89,6 +89,19 @@ export function WritePage(): JSX.Element {
   const [errorField, setErrorField] = useState<'relation' | 'body' | null>(null);
   const relationRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+
+  /**
+   * 知识服务整体不可达（fetch 层失败）：保存、Scope 列表、向量探测会同时失败。
+   * ★ 与"向量能力不可用"分开呈现：连不上服务时不要把它说成所选/新建 Scope 的向量问题
+   *   （2026-12-11 用户报：新建 Scope 后仍提示"无法确定向量可用性"）。
+   * ★ `useHealth` 60s staleTime + retry:false，恢复后失败态不会自己消失，故给显式重探。
+   */
+  const serviceUnreachable = vectorAvailability.serviceUnreachable === true;
+  const retryConnection = (): void => {
+    setError(null);
+    void queryClient.invalidateQueries({ queryKey: ['health'] });
+    void queryClient.invalidateQueries({ queryKey: ['scopeList'] });
+  };
 
   /**
    * Group 允许留空：落点由 `resolveWriteGroup` 统一推导（留空 → 根），
@@ -226,10 +239,16 @@ export function WritePage(): JSX.Element {
         void queryClient.invalidateQueries({ queryKey: ['scopeList'] });
         setError(`${SCOPE_READONLY_BLOCKED_HINT}（已刷新该库状态）`);
       } else {
-        setError(message);
+        // 浏览器网络层黑话（Failed to fetch）换成可行动人话；业务错误原样透出。
+        setError(humanizeHealthError(message));
       }
       setErrorField(null);
-      setScopeConfirmed(false);
+      /**
+       * ★ 失败后**不清**目标确认态（2026-12-11）：本地校验都在 try 之前 return，走到 catch 的是
+       *   后端 / 网络失败，目标 Scope 并没有变。清掉会让按钮旁出现「请先在上方确认目标 Scope」
+       *   ——用户明明刚确认过；还会让只读 409 的提示条因 `scopeConfirmed=false` 消失、保存键重新可点。
+       *   成功路径（上面）仍重置，切 tab / 清空时也照旧重置，保证"每次保存前重新确认"的约束不丢。
+       */
     } finally {
       setSubmitting(false);
     }
@@ -304,6 +323,22 @@ export function WritePage(): JSX.Element {
         </Notice>
       )}
 
+      {/*
+        服务整体不可达（2026-12-11）：这时保存、Scope 列表与向量探测会一起失败，
+        但用户看到的却是「请先确认目标 Scope」「无法确定向量可用性」两句像在挑他毛病的话。
+        页级提示把原因摆在最前面，并给一次显式重探（health 60s staleTime、失败不自动重试）。
+      */}
+      {serviceUnreachable && (
+        <Notice tone="warn" title="知识服务未连接">
+          保存、Scope 列表与向量探测都会失败；本提示与所选 Scope 无关。
+          <div style={{ marginTop: 8 }}>
+            <button type="button" className="ki-btn ki-btn--secondary ki-btn--small" onClick={retryConnection}>
+              重试连接
+            </button>
+          </div>
+        </Notice>
+      )}
+
       <div className="ki-write-split">
         {/* 左：元数据卡（Scope / Group / 文档名 / Tags / 向量化 / 操作） */}
         <div className="ki-card">
@@ -335,7 +370,7 @@ export function WritePage(): JSX.Element {
               }}
               placeholder="按名称筛选已有 Scope，如：kafka"
               onDraftChange={setScopeDraft}
-              hint="每次保存前都要重新确认目标；切到「新建 Scope」直接输入名称即可，无需再点创建。"
+              hint="每次保存前都要重新确认目标；切到「新建 Scope」直接输入名称即可，无需再点创建（首次保存成功后才会出现在 Scope 列表）。"
               error={scopeErr}
               disabled={submitting}
             />

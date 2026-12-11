@@ -29,8 +29,9 @@ describe('S-03 · 文案口径', () => {
     assert.doesNotMatch(layer, /属「AI 分析」专属，不在此提供/);
   });
 
-  it('目录卡片改名为「代码目录（分析 / 对话共用）」', () => {
-    assert.match(layer, /代码目录（分析 \/ 对话共用）/);
+  it('目录卡片改名为「代码目录（分析 / 对话 / MCP 问答共用）」', () => {
+    // 2026-12-11：ki_ask 支持 read_source 后，卡片文案追加「MCP 问答」；断言随文案更新。
+    assert.match(layer, /代码目录（分析 \/ 对话 \/ MCP 问答共用）/);
     assert.match(layer, /视图会话不适用默认目录/);
   });
 });

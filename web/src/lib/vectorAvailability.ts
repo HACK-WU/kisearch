@@ -32,6 +32,16 @@ export interface VectorAvailability {
   status: VectorAvailabilityStatus;
   /** 面向用户的原因（后端 detail 自带修复指引，原样透出）；无需说明时为 undefined */
   reason?: string;
+  /**
+   * 服务在 **fetch 层**就连不上（不是"服务应答了但向量不可用"）。
+   *
+   * ★ 为什么单列一位（2026-12-11）：`unknown` 同时覆盖三种原因 —— 连接失败、服务 `ok:false`、
+   *   后端未返回向量探测项。三者给用户的话不一样：连接失败要讲"服务没连上"（与所选 Scope 无关），
+   *   旧 daemon 要讲"重启 ki mcp"。原先只靠 `reason` 文本让调用方猜，写入页把
+   *   「连不上服务」渲染成「无法确认向量可用性」，被读成"这个新 Scope 不能向量化"。
+   * ★ 纯增量字段：旧调用方忽略它即可，`status` / `reason` 语义未变。
+   */
+  serviceUnreachable?: boolean;
 }
 
 /** 一路 query 的最小投影：只取判据用得到的三个字段 */
@@ -54,6 +64,22 @@ function queryErrorMessage(error: unknown): string | undefined {
   if (error === undefined || error === null) return undefined;
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
   return humanizeHealthError(raw);
+}
+
+/**
+ * 是否属于「请求根本没到服务」的失败。
+ *
+ * ★ 判据来自两类错误的真实形态：
+ *   - `/api/*` 走 `httpApi.req()`，非 2xx 时抛 `Object.assign(new Error(...), { status })`；
+ *     只有 fetch 直接 reject（服务未启动 / 网络断）才没有 `status`。
+ *   - MCP 走 SDK，HTTP 层失败抛 `StreamableHTTPError`（带数值 `code`），fetch 失败原样抛 TypeError。
+ *   ⇒ **同时没有 `status` 与 `code`** 才判不可达；有其一说明服务/协议已应答，不能归成"连不上"。
+ */
+function isFetchFailure(error: unknown): boolean {
+  if (error === undefined || error === null) return false;
+  const status = (error as { status?: unknown }).status;
+  const code = (error as { code?: unknown }).code;
+  return status === undefined && code === undefined;
 }
 
 /**
@@ -84,6 +110,8 @@ export function resolveVectorAvailability(input: VectorAvailabilityInput): Vecto
     return {
       status: 'unknown',
       reason: queryErrorMessage(scopeList.error) ?? queryErrorMessage(health.error),
+      // 只有"请求没到服务"才置位；服务应答了 ok:false / 500 属于另一类问题。
+      ...(isFetchFailure(scopeList.error) || isFetchFailure(health.error) ? { serviceUnreachable: true } : {}),
     };
   }
 
@@ -144,6 +172,14 @@ export function vectorAvailabilityHint(availability: VectorAvailability): string
     case 'checking':
       return '正在检查向量可用性，检查完成前暂按全文检索处理';
     default:
+      /**
+       * ★ 连接失败要说"服务没连上"，不能套"无法确认向量可用性"：后者挂在写入表单里会被读成
+       *   「这个（新建的）Scope 不能向量化」，而真正原因是浏览器根本没连到 ki 服务
+       *   （2026-12-11 用户报：新建 Scope 后仍提示无法确定向量可用性）。
+       */
+      if (availability.serviceUnreachable) {
+        return '知识服务未连接（与所选 Scope 无关），暂时无法判断向量能力；请确认 ki mcp --http --web 正在运行，刷新页面可重试';
+      }
       // ★ 给出动作：三页面没有独立的"重新检查"入口，而 `useHealth` 有 60s staleTime，
       //   不提示的话用户只能猜（典型场景：/api/health 探测超时 → unknown）。
       return `无法确认向量可用性，暂按全文检索处理${suffix}（刷新页面可重试）`;
@@ -178,7 +214,10 @@ export function editorVectorizeHint(availability: VectorAvailability, indexMode?
     case 'checking':
       return '正在检查向量可用性，本次只写全文索引（FTS）';
     default:
-      return '无法确认向量可用性，本次只写全文索引（FTS）';
+      // 连接失败时点明"服务没连上"，避免与"向量能力未知"混为一谈；仍保持行内单句长度。
+      return availability.serviceUnreachable
+        ? '知识服务未连接，本次只写全文索引（FTS）'
+        : '无法确认向量可用性，本次只写全文索引（FTS）';
   }
 }
 

@@ -158,8 +158,22 @@ describe('四态判定（顺序不可调换）', () => {
       scopeList: { data: undefined, error: undefined, isPending: false },
     });
     assert.equal(v.status, 'unknown');
+    assert.equal(v.serviceUnreachable, true, 'fetch 层失败必须标成服务不可达');
     assert.match(v.reason, /无法连接服务/);
     assert.doesNotMatch(v.reason, /Failed to fetch/);
+  });
+
+  it('服务应答了（有 HTTP status / MCP code）→ unknown 但不算服务不可达', () => {
+    const httpError = Object.assign(new Error('HTTP 500'), { status: 500 });
+    const mcpError = Object.assign(new Error('MCP 401'), { code: 401 });
+    for (const error of [httpError, mcpError]) {
+      const v = resolveVectorAvailability({
+        health: { data: undefined, error, isPending: false },
+        scopeList: { data: undefined, error: undefined, isPending: false },
+      });
+      assert.equal(v.status, 'unknown');
+      assert.notEqual(v.serviceUnreachable, true, `有应答就不能说"连不上"：${error.message}`);
+    }
   });
 
   it('探测项不全（后端未跑完）→ 保守 unknown，不误放行为 available', () => {
@@ -194,6 +208,13 @@ describe('展示文案', () => {
     assert.match(vectorAvailabilityHint({ status: 'unavailable', reason: '密钥无效' }), /向量服务不可用.*密钥无效/);
     assert.match(vectorAvailabilityHint({ status: 'checking' }), /正在检查/);
     assert.match(vectorAvailabilityHint({ status: 'unknown', reason: 'timeout' }), /无法确认.*timeout/);
+  });
+
+  it('服务不可达：主诉说「知识服务未连接」且点明与 Scope 无关（不再读成按 Scope 判定）', () => {
+    const text = vectorAvailabilityHint({ status: 'unknown', reason: '无法连接服务', serviceUnreachable: true });
+    assert.match(text, /知识服务未连接/);
+    assert.match(text, /Scope/);
+    assert.doesNotMatch(text, /无法确认向量可用性/, '连不上服务时不得再说"无法确认向量可用性"');
   });
 
   it('available 态返回空串（不得在正常界面上挂「无法确认」）', () => {
@@ -291,6 +312,13 @@ describe('editorVectorizeHint（编辑器开关说明）', () => {
     const text = editorVectorizeHint({ status: 'unknown' });
     assert.ok(text.includes('无法确认'), text);
     assert.ok(text.includes('只写全文索引（FTS）'), text);
+  });
+
+  it('unknown + 服务不可达：点明服务未连接，同时守住行内单句长度', () => {
+    const text = editorVectorizeHint({ status: 'unknown', serviceUnreachable: true });
+    assert.ok(text.includes('知识服务未连接'), text);
+    assert.ok(text.includes('只写全文索引（FTS）'), text);
+    assert.ok([...text].length <= 24, `文案过长（${[...text].length}）：${text}`);
   });
 
   it('除 available 外，任一只读态都必须讲清"只写全文索引"', () => {
