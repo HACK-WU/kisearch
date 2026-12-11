@@ -1698,11 +1698,7 @@ a:hover { text-decoration: underline; }
 .ki-tree-root { display: flex; flex-direction: column; gap: 1px; width: max-content; min-width: 100%; }
 .ki-tree-root > .ki-tree-dir { font-size: var(--ki-font-size-lg); font-weight: 700; padding: 7px 8px; margin-top: 4px; }
 .ki-tree-root > .ki-tree-dir:first-child { margin-top: 0; }
-.ki-tree-group { padding-left: 14px; margin-left: 9px; border-left: 1px solid var(--ki-color-border); display: flex; flex-direction: column; gap: 2px; margin-top: 4px; margin-bottom: 2px; animation: ki-tree-expand 0.15s ease; }
-@keyframes ki-tree-expand {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
+.ki-tree-group { padding-left: 14px; margin-left: 9px; border-left: 1px solid var(--ki-color-border); display: flex; flex-direction: column; gap: 2px; margin-top: 4px; margin-bottom: 2px; }
 .ki-tree-group > .ki-tree-dir { font-size: var(--ki-font-size-md); font-weight: 600; padding: 4px 8px; }
 .ki-tree-group .ki-tree-group > .ki-tree-dir { font-size: var(--ki-font-size-sm); font-weight: 500; color: var(--ki-color-text-muted); }
 .ki-tree-dir { display: flex; align-items: center; gap: 6px; border-radius: var(--ki-radius-sm); cursor: pointer; user-select: none; white-space: nowrap; line-height: 1.5; transition: background var(--ki-motion-fast); color: var(--ki-color-text); }
