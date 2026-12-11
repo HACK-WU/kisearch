@@ -1,4 +1,4 @@
-# knowledge-sink 参考手册
+# wiki-sink 参考手册
 
 > 主流程见 [SKILL.md](SKILL.md)。本文件只放「判值示例、取证清单、落点表、清理护栏、完整示例」。
 

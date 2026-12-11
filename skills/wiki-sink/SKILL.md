@@ -1,9 +1,9 @@
 ---
-name: knowledge-sink
+name: wiki-sink
 description: 判断值不值得留、读代码取证，把任务或模块的实现逻辑沉淀成一篇可检索的长期 wiki。触发："沉淀一下"、"沉淀这个任务"、"沉淀这个模块"、"写入 wiki"。
 ---
 
-# knowledge-sink 任务 / 模块沉淀
+# wiki-sink 任务 / 模块沉淀
 
 ## 概述
 
