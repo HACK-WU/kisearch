@@ -115,7 +115,7 @@ description: 初始化或刷新项目根目录 AGENTS.md 的结构、索引缓�
 
 ### 2.0 目标 memory scope 判定（必做）
 
-> **背景**：`ki_scope_list` 返回的是本机全部 scope（实测同一台机器可有 100+ 个，其中多个 `*-memory` 并存）。**"对每个 `${scope}-memory` 都写一节"是错的** —— 会把历史测试 scope 与其他项目的项目记忆写进本项目的 AGENTS.md。
+> **背景**：`ki_scope_list` 返回的是本机的 scope 清单（实测同一台机器可有 100+ 个，其中多个 `*-memory` 并存）。**默认只回热度前 10（`limit: 0` 才全量），凡要"判断有没有某个 scope"必须传 `limit: 0` 或确认 `hasMore: false`**，否则会把"排在第 11 名之后"误判成"不存在"。**"对每个 `${scope}-memory` 都写一节"是错的** —— 会把历史测试 scope 与其他项目的项目记忆写进本项目的 AGENTS.md。
 
 **判定顺序**（命中即停）：
 
@@ -223,7 +223,7 @@ description: 初始化或刷新项目根目录 AGENTS.md 的结构、索引缓�
 
 ```
 ① 读取 AGENTS.md，取其中已记录的 memory scope 名（§2.0 ①，不再重新推断）
-② ki_scope_list → 确认该 scope 仍存在（不存在 → 提示用户，不静默改写）
+② ki_scope_list(limit: 0) → 确认该 scope 仍存在（不存在 → 提示用户，不静默改写；不传 `limit: 0` 只能看到热度前 10，会把靠后的库误判成"已删除"）
 ③ 漂移自检（本次核心）：以 ki 为权威，与文件逐项比对
    - Group 结构：ki_group_list(mode: "full") 的每个组/子组 ↔ 索引章节的列表项
        · ki 有、文件无 → 补

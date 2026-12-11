@@ -171,7 +171,8 @@ function isInitializeBody(body: unknown): boolean {
 }
 
 /**
- * 无 scope 参数的工具白名单（schema 为 `{}`，输出由工具层按 authScopes 过滤）。
+ * 无 scope 参数的工具白名单（schema **不含 `scope` 参数**；可含 limit / offset 等分页参数，
+ * 输出由工具层按 authScopes 过滤）。
  *
  * 这类「枚举/元数据」工具的授权语义是「按 Token 权限集合过滤输出」，而非「校验单点
  * scope」，不适用「缺省 default」的单点越权规则——否则受限 Token（授权不含 default）

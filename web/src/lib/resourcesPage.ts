@@ -126,7 +126,7 @@ export const MCP_TOOLS: McpToolGroup[] = [
       { name: 'ki_recall', purpose: '开工前预取：给任务画像 + 范围，由模型读正文后返回该先读哪几篇（需模型；只读 Token 可用）' },
       { name: 'ki_group_list', purpose: 'Group 树与 Relations，支持 hot / full 等分区与向量兜底' },
       { name: 'ki_get_module_info', purpose: '读取本地 KB 原文（同 Group 批量 ≤10 条）' },
-      { name: 'ki_scope_list', purpose: '列出所有 scope 及 KB / 向量状态、只读标记与 Wiki 回写可用性' },
+      { name: 'ki_scope_list', purpose: '按热度列出 scope（默认前 10，offset 翻页、limit=0 全量）及 KB / 向量状态、只读标记与 Wiki 回写可用性' },
       { name: 'ki_view_list', purpose: '列出知识视图（多个库的只读聚合，可当 scope 用）' },
       { name: 'ki_tag_list', purpose: '列出 scope 下用过的 tag 及文档数' },
       { name: 'ki_lifecycle_list', purpose: '列出文档分类（wiki / temp / event）、期限选项与 Group 有效默认分类' },

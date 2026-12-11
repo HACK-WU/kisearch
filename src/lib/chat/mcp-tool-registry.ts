@@ -44,6 +44,7 @@ import {
 } from './write-target.js';
 import { hasDraft } from '../relation-edit-draft.js';
 import { executeScopeList } from '../../scope.js';
+import { pageScopes, projectViews, type ScopeSortKey, type ScopeWindowDays, type ViewsMode } from '../scope-list-page.js';
 import { executeGroupCreate } from '../group-create.js';
 import { executeGroupDelete } from '../group-delete.js';
 import { executeStore } from '../../store.js';
@@ -1034,20 +1035,83 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_scope_list',
-        description: '列出所有知识库 scope（KB 目录层 + 向量语义层并集，标注存在层与注册状态）。注意：对话工具固定作用于当前会话 scope，本工具仅用于了解 scope 全貌。',
-        parameters: { type: 'object', properties: {} },
+        description: '列出知识库 scope（KB 目录层 + 向量语义层并集，标注存在层与注册状态）。'
+          + '默认按热度降序返回前 10 个，每条顶层带 heat / read / write；翻页用 offset（响应带 total / hasMore / nextOffset），'
+          + 'limit=0 取全量；views 默认只回摘要，要成员只读态/文档数传 views="full"；要原始三档统计传 verbose=true。'
+          + '注意：对话工具固定作用于当前会话 scope，本工具仅用于了解 scope 全貌。',
+        parameters: {
+          type: 'object',
+          properties: {
+            window: { type: 'integer', enum: [7, 30, 90], description: '热度统计窗口（天），默认 7' },
+            limit: { type: 'integer', minimum: 0, maximum: 100, description: '每页条数：默认 10，上限 100，0 = 全量' },
+            offset: { type: 'integer', minimum: 0, description: '偏移量，默认 0；翻页用上一页的 nextOffset' },
+            sort: { type: 'string', enum: ['heat', 'name', 'docs'], description: '排序：heat=热度降序（默认）/ name=名字升序 / docs=文档数降序' },
+            verbose: { type: 'boolean', description: '是否随每条下发 usage 三档（d7/d30/d90），默认 false' },
+            views: { type: 'string', enum: ['summary', 'full', 'none'], description: '视图块详细度：summary（默认，省 memberMeta）/ full / none' },
+          },
+        },
       },
     },
     recallDef: {
       type: 'function',
       function: {
         name: 'ki_scope_list',
-        description: '列出你**有权访问**的知识库与视图（换库 / 换视图前先看这个）。',
-        parameters: { type: 'object', properties: {} },
+        description: '列出你**有权访问**的知识库与视图（换库 / 换视图前先看这个）：默认按热度降序前 10 个，可用 offset 翻页。',
+        parameters: {
+          type: 'object',
+          properties: {
+            window: { type: 'integer', enum: [7, 30, 90], description: '热度统计窗口（天），默认 7' },
+            limit: { type: 'integer', minimum: 0, maximum: 100, description: '每页条数：默认 10，0 = 全量' },
+            offset: { type: 'integer', minimum: 0, description: '偏移量，默认 0' },
+            sort: { type: 'string', enum: ['heat', 'name', 'docs'], description: '排序主键，默认 heat' },
+            views: { type: 'string', enum: ['summary', 'full', 'none'], description: '视图块详细度，默认 summary' },
+          },
+        },
       },
     },
-    specs: [],
-    run: () => runDirect(() => withTimeout(executeScopeList(), TOOL_TIMEOUT.READ, 'ki_scope_list')),
+    specs: [
+      // 用 int 而不是 enum：JSON schema 里 window 的合法值是**数字** 7/30/90，
+      // 而 `parseToolArgs` 的 enum 分支只认字符串 —— 模型按 schema 发 30 会落回默认 '7'。
+      // int + 下方归一化（非 30/90 一律 7）既拿到真值，也保持「钳制不报错」的既有哲学。
+      { key: 'window', type: 'int', default: 7, min: 7, max: 90 },
+      { key: 'limit', type: 'int', default: 10, min: 0, max: 100 },
+      { key: 'offset', type: 'int', default: 0, min: 0 },
+      { key: 'sort', type: 'enum', default: 'heat', values: ['heat', 'name', 'docs'] },
+      { key: 'verbose', type: 'boolean', default: false },
+      { key: 'views', type: 'enum', default: 'summary', values: ['summary', 'full', 'none'] },
+    ],
+    run: (_scope, a) => runDirect(async () => {
+      const result = await withTimeout(executeScopeList(), TOOL_TIMEOUT.READ, 'ki_scope_list');
+      // 分页口径与应用内 MCP 工具同源（`lib/scope-list-page.ts`），避免同一工具名两套「前 10」
+      const windowDays = Number(a.window);
+      const page = pageScopes(result.scopes, {
+        window: (windowDays === 30 ? 30 : windowDays === 90 ? 90 : 7) as ScopeWindowDays,
+        limit: typeof a.limit === 'number' ? a.limit : undefined,
+        offset: typeof a.offset === 'number' ? a.offset : undefined,
+        sort: (a.sort === 'name' || a.sort === 'docs' ? a.sort : 'heat') as ScopeSortKey,
+        verbose: a.verbose === true,
+      });
+      // 视图块同样默认瘦身（对话侧没有"本地切窗口"的需求，memberMeta 纯占额度）
+      const projectedViews = projectViews(
+        result.views,
+        (a.views === 'full' || a.views === 'none' ? a.views : 'summary') as ViewsMode,
+      );
+      return {
+        ...result,
+        count: page.total,
+        scopes: page.scopes,
+        total: page.total,
+        returned: page.returned,
+        hasMore: page.hasMore,
+        nextOffset: page.nextOffset,
+        window: page.window,
+        sort: page.sort,
+        ...(page.statsUnavailable ? { statsUnavailable: true } : {}),
+        ...(page.statsSince === undefined ? {} : { statsSince: page.statsSince }),
+        ...(page.statsUpdatedAt === undefined ? {} : { statsUpdatedAt: page.statsUpdatedAt }),
+        ...(projectedViews === undefined ? { views: undefined } : { views: projectedViews }),
+      };
+    }),
   }),
 
   // ── 写入 6（默认关闭；配置层显式开启后才暴露给模型）────────────

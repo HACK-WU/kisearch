@@ -315,10 +315,40 @@ export interface ScopeListResponse {
   vectorAvailable?: boolean;
   /** 向量层不可用原因（降级时用于悬停提示） */
   vectorReason?: string;
+  /**
+   * 分页元信息（`ki_scope_list` 默认只回热度前 10）。
+   *
+   * ★ 本页请求的是 `limit: 0`（全量），故 `returned === total`、`hasMore === false`；
+   *   收这几个字段只为让契约可见 —— 将来若总览页改成分页，不必再改接口。
+   *   缺省 = 旧版 daemon 不支持分页参数（此时 `scopes` 本就是全量）。
+   */
+  total?: number;
+  returned?: number;
+  hasMore?: boolean;
+  nextOffset?: number | null;
+  /** 热度统计窗口（天）：本次请求固定 7 天（页面切窗口走本地 usage 三档） */
+  window?: number;
+  /** 排序主键：本次固定 heat（页面自己再按列排，见 scopeUsageTable） */
+  sort?: string;
+  /** 统计不可用（所有行 usage 为 null）→ 服务端按文档数降序兜底，此时「前 N」不是热榜 */
+  statsUnavailable?: boolean;
+  /** 统计起始日期（YYYY-MM-DD）；缺省 = 统计不可用 */
+  statsSince?: string;
+  /** 统计最近一次落盘时间（ISO）；缺省 = 统计不可用 */
+  statsUpdatedAt?: string;
 }
 
 export async function kiScopeList(): Promise<ScopeListResponse> {
-  return callTool<ScopeListResponse>('ki_scope_list', {});
+  /*
+   * ★ 三个参数缺一不可，否则页面会静默缺数据：
+   *   · `limit: 0`     —— 工具默认只回热度前 10，本页要「一次拿全量、切 7/30/90 天纯本地」
+   *                       （见 DashboardPage 的 windowDays 注释）；顶栏 scope 选择器与只读态
+   *                       判断共用这份列表，被截断会连带范围缩水。
+   *   · `verbose: true` —— 默认不下发 `usage` 三档，而冷热表切窗口完全依赖它（不发即全变 `—`）。
+   *   · `views: 'full'` —— 默认视图块只有摘要（无 `memberMeta`），而视图成员的只读态 / 文档数
+   *                       只有这里拿得到（`useMemberReadonly`、`ScopeSelect` 的只读徽标）。
+   */
+  return callTool<ScopeListResponse>('ki_scope_list', { limit: 0, verbose: true, views: 'full' });
 }
 
 export async function kiSearch(

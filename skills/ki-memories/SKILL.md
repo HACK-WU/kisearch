@@ -61,7 +61,7 @@ description: ki 记忆的唯一入口（指 ki 知识库，不是项目内 memor
 ## 1. Scope 约定
 
 - `${scope}` 未指定时**必须暂停问用户**
-- 不确定有哪些 scope → `ki_scope_list()`
+- 不确定有哪些 scope → `ki_scope_list()`（默认按热度给前 10，翻页用响应里的 `nextOffset`；要全量传 `limit: 0`）
 - 想跨多个库一起查 → `ki_view_list()` 看有没有现成视图（视图名可直接当 scope 用；**视图只读，不能写入**）
 - **`${scope}` 仍是字面量时，禁止执行任何 ki MCP 工具调用**
 
