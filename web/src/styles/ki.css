@@ -227,8 +227,10 @@ a:hover { text-decoration: underline; }
      与下方导航图标（左边缘 24px）错位更多，得不偿失。 */
   padding: 0 4px;
   /* 32 → 24（2026-11-16）：与「组间 / 组标题→首项」构成递减阶梯（原为 32 / 0 / 12，倒挂）。
-     2026-11-25 组间与组标题间距同步压到 10 / 6（768 高兜底），本值随之收到 20 —— 阶梯 20 / 10 / 6 仍递减。 */
-  margin-bottom: 20px;
+     2026-11-25 组间与组标题间距同步压到 10 / 6（768 高兜底），本值随之收到 20 —— 阶梯 20 / 10 / 6 仍递减。
+     2026-12-11 改为随窗口高度自适应（用户 920 高："上下太挤，下面还有很多空间"）：
+     2.6vh 在 768 高 = 19.97 → 被 20 下限截住，短窗口与改前一致；高窗口放到 28 封顶。 */
+  margin-bottom: clamp(20px, 2.6vh, 28px);
   flex-shrink: 0;
 }
 .ki-logo {
@@ -263,14 +265,17 @@ a:hover { text-decoration: underline; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* 分组：项间距 2px；**组与组之间必须靠留白分开**（2026-11-16 用户反馈"分组是否合适"）。
+/* 分组：项间距 1px（注释原写 2px，2026-11-25 已压到 1；2026-12-11 行高自适应时**刻意不跟着放大** ——
+   768 高只余 16px 余量，gap 每加 1px 要多吃 9px，且行距的松弛感由行高承担，不靠项间隙）。
+   **组与组之间必须靠留白分开**（2026-11-16 用户反馈"分组是否合适"）。
    原实现两段 `<nav>` 直接相邻、组间 0px，而组标题离下一项有 12px ⇒「知识治理」读起来是
    上一组末项（资源）的兄弟项，而不是一个新组的开头 —— 空白阶梯必须是 组间 > 组标题→首项。 */
 .ki-sidebar__section { display: grid; gap: 1px; }
 /* 组间 20 → 14（2026-11-25）：第 4 组「帮助与接入」上线后侧栏多出一个组标题，
    1440×768 实测内容 826px > 768，页脚被挤出视口（见 `.ki-sidebar__footer` 的 sticky 说明）。
-   先压到 14，仍差 28px（「资源」整项被页脚压住）⇒ 再压到 10，与组标题间距 6 的阶梯保持成立。 */
-.ki-sidebar__section + .ki-sidebar__section { margin-top: 10px; }
+   先压到 14，仍差 28px（「资源」整项被页脚压住）⇒ 再压到 10，与组标题间距 6 的阶梯保持成立。
+   2026-12-11 随行高一起自适应：1.3vh 在 768 高 = 9.98 → 仍被 10 下限截住，短窗口不变；高窗口长到 16。 */
+.ki-sidebar__section + .ki-sidebar__section { margin-top: clamp(10px, 1.3vh, 16px); }
 /* 8 → 6：同为 768 高兜底，四项累计省 8px */
 .ki-sidebar__section-head { padding: 0 12px; margin-bottom: 6px; }
 /* 组标题的层级必须**弱于**可点项，靠"更小字号 + 更浅颜色 + 上方留白"拉开，不靠字重压制：
@@ -286,10 +291,16 @@ a:hover { text-decoration: underline; }
    42 + 3 的节距是 45px，对 14px 字偏高（3.2 倍），12 项累计 534px 把侧栏拉成一条长楼梯。
    改后 34 + 2 = 36px 节距，累计省 88px —— 顺带解掉一个隐患：侧栏总高原约 779px，
    768 高的笔记本窗口会溢出，而 `.ki-sidebar` 的滚动条是隐藏的（`::-webkit-scrollbar{width:0}`），
-   页脚（版本号 / 主题切换）会静默沉底且无任何可滚动提示。 */
+   页脚（版本号 / 主题切换）会静默沉底且无任何可滚动提示。
+   2026-12-11 改为随窗口高度自适应（用户 920 高："上下太挤，下面还有 168px 空白"）：
+   4.4vh 在 768 高 = 33.8 → 被 34 下限截住，**短窗口与改前逐像素一致**（不重犯 826 > 768 的溢出）；
+   高窗口长到 42 封顶（**不超过 2026-11-16 被否掉的 42px 档**，只把节距 45 → 43）——
+   13 项若无限拉长会把导航变成稀疏长楼梯，剩余空白仍由 spacer 吸收。
+   ⚠️ 行高不再是常数后，所有"绑死 34px"的派生值必须改成百分比 / 居中计算：
+   `.ki-nav-item--active::before` 的竖条、窄轨 `.ki-nav-item__notice/__running` 的 top。 */
 .ki-nav-item {
   display: flex; align-items: center; gap: 12px;
-  height: 34px; padding: 0 12px; border-radius: var(--ki-radius-md);
+  height: clamp(34px, 4.4vh, 42px); padding: 0 12px; border-radius: var(--ki-radius-md);
   cursor: pointer;
   transition: background var(--ki-motion-fast), color var(--ki-motion-fast);
   font-size: var(--ki-font-size-md); color: var(--ki-color-text-muted);
@@ -305,8 +316,9 @@ a:hover { text-decoration: underline; }
 }
 .ki-nav-item--active .ki-icon { color: var(--ki-color-primary); }
 .ki-nav-item--active::before {
-  /* 9 → 7px：随行高 42→34 等比收，保持竖条占行高约 60% */
-  content: ""; position: absolute; left: 0; top: 7px; bottom: 7px;
+  /* 9 → 7px：随行高 42→34 等比收，保持竖条占行高约 60%；
+     2026-12-11 行高改为自适应后改用百分比（上下各 20% ⇒ 竖条恒占 60%），不再绑死 34px */
+  content: ""; position: absolute; left: 0; top: 20%; bottom: 20%;
   width: 3px; background: var(--ki-color-primary); border-radius: 0 3px 3px 0;
 }
 .ki-nav-item__icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -401,9 +413,11 @@ a:hover { text-decoration: underline; }
      改为绝对定位到图标右上角（left:50% 是行中心，恰好与图标中心重合，+8px 落在图标右缘）。
      ⚠️ notice（事件红点）同一结构、同一缺陷，只是一直没同时点亮才没暴露，一并修。 */
   .ki-nav-item { position: relative; }
+  /* top 5px 是行高 34px 时的实测值（= 行中心 − 12）；2026-12-11 行高改为自适应后按行中心计算，
+     否则高窗口行高 44px 时点会飘到图标上方 8px，与图标脱开。 */
   .ki-nav-item__notice,
   .ki-nav-item__running {
-    position: absolute; top: 5px; left: 50%;
+    position: absolute; top: calc(50% - 12px); left: 50%;
     margin: 0 0 0 8px;
   }
   /* 计数在 72px 内侧栏会被挤到图标上（2026-11-25 实测：图标 18 + 数字 11 + padding 0，
@@ -2049,6 +2063,19 @@ a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 280px;
+}
+/* 可点的 group 路径（跳知识目录定位本文档）：与检索页 `.ki-qr-group-browse` 同一视觉语言
+   （主色 + hover 下划线），焦点态按全站口径补 outline —— 身份行不能被误认成纯文本。 */
+.ki-drawer__path--link {
+  color: var(--ki-color-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+.ki-drawer__path--link:hover { text-decoration: underline; }
+.ki-drawer__path--link:focus-visible {
+  outline: 2px solid var(--ki-color-primary);
+  outline-offset: 1px;
+  border-radius: 2px;
 }
 
 /* 头部右侧操作区 */
