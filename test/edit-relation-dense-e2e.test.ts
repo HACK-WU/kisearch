@@ -18,6 +18,14 @@ it('真实 dense 链路：finish 前保留旧向量，完成后仅保留最终�
       model: 'local-test', dimension: 4, apiKey: 'local-test-key' },
   }));
   process.env.KI_CONFIG_PATH = path.join(root, 'config.json');
+  /**
+   * 回归（2026-12-11）：同目录存在一个「打不开」的其它 scope Collection 时，
+   * 本 scope 的 dense 发布不得被阻断。旧实现 `vectorFetchDocs` 会遍历所有库，
+   * 在 finish 的查重阶段被它拖垮（实测报错还指向无关 scope）。
+   */
+  const poison = path.join(root, 'vector', 'collections', 'aaa-broken');
+  fs.mkdirSync(path.join(poison, 'idmap.0'), { recursive: true });
+  fs.writeFileSync(path.join(poison, 'manifest.0'), 'not-a-zvec-manifest');
   const scope = 'edit_real_dense';
   let vectorClient: typeof import('../src/lib/vector-client.js') | undefined;
   try {

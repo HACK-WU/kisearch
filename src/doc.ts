@@ -92,9 +92,12 @@ export async function executeDocList(params: { scope: string; tags?: string[]; l
   return executeDocListLocal(params);
 }
 
+/** 删前预览时无法打开、因而被跳过的库（不阻断其它库的查找） */
+export interface DocDeleteSkippedScope { scope: string; reason: string }
+
 export type DocDeleteResult =
-  | { ok: true; scope: string; requested: number; deleted: number; errors: { id: string; reason: string }[] }
-  | { ok: false; error: string; requireConfirm?: boolean; willDelete?: VectorDocInfo[]; notFound?: string[]; scopeMismatch?: VectorDocInfo[] };
+  | { ok: true; scope: string; requested: number; deleted: number; errors: { id: string; reason: string }[]; skippedScopes?: DocDeleteSkippedScope[] }
+  | { ok: false; error: string; requireConfirm?: boolean; willDelete?: VectorDocInfo[]; notFound?: string[]; scopeMismatch?: VectorDocInfo[]; skippedScopes?: DocDeleteSkippedScope[] };
 
 async function executeDocDeleteLocal(params: {
   scope: string;
@@ -110,8 +113,20 @@ async function executeDocDeleteLocal(params: {
       return { ok: false, error: `向量服务暂不可用（${avail.reason || '未检测到向量服务'}）` };
     }
 
-    // 删前取回，用于预览 / 核对（docid 不透明，防删错）
-    const found = await vectorFetchDocs(params.ids);
+    // 删前取回，用于预览 / 核对（docid 不透明，防删错）。
+    // ★ 先只查目标 scope：正常删除只开一个库，避免遍历全部集合时顺带触发
+    //   旧库自动迁移写盘，也避免无关库打不开就阻断本次删除
+    //   （实测：ai-docs-v3 旧集合曾让无关 scope 的删除/预览整体失败）。
+    const skippedScopes: DocDeleteSkippedScope[] = [];
+    const foundInScope = await vectorFetchDocs(params.ids, { scope: params.scope });
+    const foundIdsInScope = new Set(foundInScope.map((d) => d.docId));
+    // 仅当有 id 不在本 scope 时才跨库兜底查（用于回显「不属于本 scope」），
+    // 兜底同样逐库容错，不影响真正的删除。
+    const missing = params.ids.filter((id) => !foundIdsInScope.has(id));
+    const otherScopeDocs = missing.length === 0 ? [] : await vectorFetchDocs(missing, {
+      onScopeError: (scope, error) => { skippedScopes.push({ scope, reason: error.message }); },
+    });
+    const found = [...foundInScope, ...otherScopeDocs.filter((d) => d.scope !== params.scope)];
     const foundIds = new Set(found.map((d) => d.docId));
     const notFound = params.ids.filter((id) => !foundIds.has(id));
     // scope 护栏：docid = sha256(text+scope)，一条 doc 只属于一个 scope。
@@ -124,6 +139,7 @@ async function executeDocDeleteLocal(params: {
       const extra = [
         notFound.length ? `${notFound.length} 条未找到` : '',
         scopeMismatch.length ? `${scopeMismatch.length} 条不属于 scope "${params.scope}"（已跳过）` : '',
+        skippedScopes.length ? `${skippedScopes.length} 个库无法打开、未参与查找（${skippedScopes.map((s) => s.scope).join('，')}）` : '',
       ].filter((s) => s.length > 0).join('，');
       return {
         ok: false,
@@ -132,13 +148,17 @@ async function executeDocDeleteLocal(params: {
         willDelete: inScope.map((d) => ({ ...d, content: truncate(d.content) })),
         notFound,
         scopeMismatch: scopeMismatch.map((d) => ({ ...d, content: truncate(d.content) })),
+        ...(skippedScopes.length > 0 ? { skippedScopes } : {}),
       };
     }
 
     // 确认后：只删归属本 scope 的 docid（scope 护栏在此强制生效）
     const inScopeIds = inScope.map((d) => d.docId);
     if (inScopeIds.length === 0) {
-      return { ok: true, scope: params.scope, requested: params.ids.length, deleted: 0, errors: [] };
+      return {
+        ok: true, scope: params.scope, requested: params.ids.length, deleted: 0, errors: [],
+        ...(skippedScopes.length > 0 ? { skippedScopes } : {}),
+      };
     }
     const res = await vectorDelete({ scope: params.scope, ids: inScopeIds });
     // 管理面按 id 逐条回显：NOT_FOUND 在向量层属幂等成功，但用户需要知道它没删到东西
@@ -151,6 +171,7 @@ async function executeDocDeleteLocal(params: {
         ...res.errors,
         ...res.notFoundIds.map((id) => ({ id, reason: 'doc 不存在（未删除任何内容）' })),
       ],
+      ...(skippedScopes.length > 0 ? { skippedScopes } : {}),
     };
   } catch (err) {
     return { ok: false, error: (err as Error).message };

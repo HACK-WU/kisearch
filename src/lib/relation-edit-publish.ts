@@ -445,7 +445,9 @@ async function runFinish(editId: string, scope: string): Promise<void> {
       // docId 按正文、scope、tag 生成，可能已被 ki_store 等非 Relation 写入口占用。
       // 仅首次提交前记录既存 ID；重试时重新扫描会把本草稿的部分写入误认成外部数据。
       if (plan.mode === 'dense' && draft.preexistingDenseIds === undefined) {
-        const existing = await vectorFetchDocs(plan.denseIds);
+        // ★ 必须限定当前 scope：denseIds 由 generateDocId(text, scope) 生成，只可能属于
+        //   本草稿；不限定会遍历其它库，任一旧 schema / 迁移中断的库都会阻断本次发布。
+        const existing = await vectorFetchDocs(plan.denseIds, { scope });
         draft.preexistingDenseIds = existing.map((doc) => doc.docId);
       }
       draft.newDenseIds = plan.mode === 'dense' ? plan.denseIds : [];

@@ -30,14 +30,19 @@ let failDense = false;
 let schemaFailure: Error | undefined;
 let failedDenseDeletes = new Set<string>();
 let preexistingDenseIds = new Set<string>();
+/** dense 发布查重时实际传入的 scope（应始终为本草稿 scope，不得缺省为跨库扫描） */
+let fetchDocsScopes: Array<string | undefined> = [];
 let afterDenseWrite: (() => void) | undefined;
 let wikiWrites: Array<{ scope: string; relation: string; content: string }> = [];
 
 before(async () => {
   const vectorClient = await import('../src/lib/vector-client.js');
-  (vectorClient as any).vectorFetchDocs = async (ids: string[]) => ids
-    .filter((id) => preexistingDenseIds.has(id))
-    .map((docId) => ({ docId, content: 'existing' }));
+  (vectorClient as any).vectorFetchDocs = async (ids: string[], opts?: { scope?: string }) => {
+    fetchDocsScopes.push(opts?.scope);
+    return ids
+      .filter((id) => preexistingDenseIds.has(id))
+      .map((docId) => ({ docId, content: 'existing' }));
+  };
   (vectorClient as any).vectorBulkStore = async (params: { entries: Array<{ text: string; tags?: string }> }) => {
     if (schemaFailure) throw schemaFailure;
     denseWrites.push(params);
@@ -256,6 +261,25 @@ describe('ki_edit_relation', () => {
     await waitForStatus(scope, created.editId as string, 'published');
     assert.equal(store.readJson<Record<string, string>>(scopePath.getLocalKbDir(scope, 'Docs'))?.B, 'old\nnew body');
     assert.ok(denseDeletes.some((ids) => ids.includes('old-dense-B')));
+  });
+
+  it('dense 发布查重只扫当前 scope（不遍历其它库）', async () => {
+    const scope = 'edit_dense_scope_bounded';
+    seed(scope, 'S', 'scope bounded', 'dense');
+    preexistingDenseIds = new Set();
+    fetchDocsScopes = [];
+    const created = await edit.executeEditRelationLocal({ action: 'edit', scope, group: 'Docs', relation: 'S',
+      expectedRevision: draftModule.contentRevision('scope bounded'),
+      edits: [{ start_line: 1, end_line: 1, new_text: 'scope bounded v2' }] });
+    assert.equal(created.ok, true);
+    await edit.executeEditRelationLocal({ action: 'finish', scope, editId: created.editId as string,
+      expectedRevision: created.revision as string, requestId: 'scope-bounded' });
+    await waitForStatus(scope, created.editId as string, 'published');
+    assert.ok(fetchDocsScopes.length > 0, 'dense 发布应触发查重');
+    assert.ok(
+      fetchDocsScopes.every((item) => item === scope),
+      `查重必须限定在本草稿 scope，实际：${fetchDocsScopes.join(',')}`,
+    );
   });
 
   it('导入的 FTS 文档保持 chunk、sourcePath 和 locator，不把全文压成单条', async () => {

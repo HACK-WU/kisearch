@@ -1024,12 +1024,15 @@ export function getEngine(scope = 'default'): Promise<ZvecEngine> {
           const head = dimensionIssue
             ? `scope "${normalizedScope}" 的向量维度与当前 embedding 配置不一致，无法就地迁移：`
             : `scope "${normalizedScope}" 的向量集合 schema 不兼容，自动就地迁移失败：`;
+          /**
+           * 内层（`migrateLegacyDenseCollection`）的失败原因已经带同一条重建指引时不再拼，
+           * 否则文案会重复成「…重建。。请执行 ki restore … 重建。」（实测：ai-docs-v3 拦截保存）。
+           */
+          const remedy = inner.includes(`ki restore ${normalizedScope} --rebuild-vector --yes`)
+            ? ''
+            : `。请执行 ki restore ${normalizedScope} --rebuild-vector --yes 重建。`;
           throw Object.assign(
-            new Error(
-              `${head}${inner}。请执行 `
-              + `ki restore ${normalizedScope} --rebuild-vector --yes 重建。`,
-              { cause: err },
-            ),
+            new Error(`${head}${inner}${remedy}`, { cause: err }),
             { code: dimensionIssue ? 'VECTOR_DIMENSION_MISMATCH' : 'VECTOR_SCHEMA_MIGRATION_FAILED' },
           );
         }
@@ -2080,11 +2083,37 @@ export async function vectorListDocs(params: {
   });
 }
 
+export interface VectorFetchDocsOptions {
+  /**
+   * 只在该 scope 内查找。
+   *
+   * ★ 发布路径（`runFinish`）的 docId 由 `generateDocId(text, draft.scope)` 生成，
+   *   必然属于当前 scope。不限定 scope 会打开其它 Collection：旧 schema 库在 open
+   *   阶段触发自动迁移，既可能把无关库写盘，也会让「另一个库打不开」变成当前 scope
+   *   的保存失败（实测：wiki-test 保存被 ai-docs-v3 阻断，报错还指向后者）。
+   */
+  scope?: string;
+  /**
+   * 跨 scope 扫描时某个库无法打开：记录后跳过，不再让单个坏库中断整体查找。
+   * 需要知道跳过了哪些库的调用方传此回调（doc delete 预览用它如实提示）。
+   */
+  onScopeError?: (scope: string, error: Error) => void;
+}
+
 /**
- * 按 doc id 批量取回文档（供 doc delete 删前预览）。
+ * 按 doc id 批量取回文档（供发布查重与 doc delete 删前预览）。
  */
-export async function vectorFetchDocs(ids: string[]): Promise<VectorDocInfo[]> {
+export async function vectorFetchDocs(ids: string[], opts: VectorFetchDocsOptions = {}): Promise<VectorDocInfo[]> {
   if (ids.length === 0) return [];
+  // 已知归属：只打开目标 scope，避免无关集合被 open（open 旧库会触发就地迁移）。
+  // 用 !== undefined 而非 truthy 判断：误传空串时应被 validateScope 拒绝，
+  // 而不是静默退化成「跨 scope 全量扫描」——那正是本函数要修的缺陷。
+  if (opts.scope !== undefined) {
+    validateScope(opts.scope);
+    if (!scopeCollectionExists(opts.scope)) return [];
+    const docs = await withEngine(opts.scope, (engine) => engine.fetch(ids, false));
+    return docs.map(toDocInfo);
+  }
   const config = loadConfig();
   ensureVectorLayout(config);
   const root = getCollectionsRoot(config);
@@ -2095,9 +2124,14 @@ export async function vectorFetchDocs(ids: string[]): Promise<VectorDocInfo[]> {
     .filter((scope) => /^[a-zA-Z0-9_-]+$/.test(scope));
   const found: VectorDocInfo[] = [];
   for (const scope of scopes) {
-    if (!scopeCollectionExists(scope)) continue;
-    const docs = await withEngine(scope, (engine) => engine.fetch(ids, false));
-    found.push(...docs.map(toDocInfo));
+    try {
+      // scopeCollectionExists 也会 assertNoPendingVectorMigration，同样必须逐库隔离
+      if (!scopeCollectionExists(scope)) continue;
+      const docs = await withEngine(scope, (engine) => engine.fetch(ids, false));
+      found.push(...docs.map(toDocInfo));
+    } catch (error) {
+      opts.onScopeError?.(scope, error as Error);
+    }
     if (found.length >= ids.length) break;
   }
   return found;
