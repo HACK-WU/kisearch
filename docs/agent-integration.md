@@ -1,12 +1,13 @@
 # Agent 集成：Skill 与记忆规则
 
-kisearch 面向 AI Agent 提供三类资产：**记忆入口 Skill**（`ki-memories`，检索与写入的唯一入口）、**记忆行为 Skill**（`agents-md-init`，记忆规则也由它承载）、**外部配套 Skill**。
+kisearch 面向 AI Agent 提供四类资产：**记忆入口 Skill**（`ki-memories`，检索与写入的唯一入口）、**记忆行为 Skill**（`agents-md-init`，记忆规则也由它承载）、**沉淀执行 Skill**（`knowledge-sink`，任务 / 模块 → 一篇长期 wiki）、**外部配套 Skill**。
 
 | 资产 | 位置 | 作用 |
 |---|---|---|
 | `ki-memories` | [`skills/ki-memories/SKILL.md`](../skills/ki-memories/SKILL.md) | 记忆唯一入口：`ki_recall` 预取该读哪几篇 → 读正文 → `ki_search` 四步走兜底 + scope 约定 / 落点白名单 / 写入边界（原 `ki-search` skill 已并入） |
 | `task-recall` | [`skills/task-recall/SKILL.md`](../skills/task-recall/SKILL.md) | 开工前预取：任务画像 → `ki_recall` → 按清单读正文；含触发判据与 6 条禁忌 |
 | `agents-md-init` | [`skills/agents-md-init/SKILL.md`](../skills/agents-md-init/SKILL.md) | 记忆行为口径真源：初始化 AGENTS.md 结构 + 主动沉淀（何时写、写哪、怎么查重）+ 代码片段格式 + 会话收尾自查与汇报四要素（+ 写工具返回 url 时的「文档链接」条件要素）+ 近期工作归档 |
+| `knowledge-sink` | [`skills/knowledge-sink/SKILL.md`](../skills/knowledge-sink/SKILL.md) | 任务 / 模块沉淀执行：判值（四条判据）→ 只读取证 → 查重选落点 → 写 1 篇 `lifecycle=wiki` → 回查 + 清理提议；有未收口事件在跟转 `event-report`，不建事件 |
 | `ki-search-first` | [HACK-WU/skills](https://github.com/HACK-WU/skills/tree/master/skills/ki-search-first) | 所有任务的记忆前置：先查项目记忆，再进入代码/专家/解决方案路径 |
 | `ki-memory-lookup` | [HACK-WU/skills](https://github.com/HACK-WU/skills/tree/master/skills/ki-memory-lookup) | 只读查询 SSOT，按记忆类型选择目录导航或语义检索 |
 | `ki-memory-write` | [HACK-WU/skills](https://github.com/HACK-WU/skills/tree/master/skills/ki-memory-write) | 统一查重、格式校验、双写、刷新、校验与结账删除 |
