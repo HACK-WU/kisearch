@@ -201,6 +201,9 @@ export function readDocumentForEdit(identity: DocumentIdentity) {
     content: doc.content,
     revision: contentRevision(doc.content),
     indexMode: relationIndexMode(doc.relation as Relation),
+    // 文档级自定义标签：前端「AI 修复」应用时必须原样回传 —— ki_sync_relation 不传 tags
+    // 会 `delete relation.tags`（见 src/sync-relation.ts），标签会静默丢失。
+    tags: doc.relation.tags ?? [],
     sourceConfigured,
     ...(sourceRevision ? { sourceRevision } : {}),
     ...(sourceError ? { sourceError } : {}),

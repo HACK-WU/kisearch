@@ -3103,6 +3103,17 @@ a:hover { text-decoration: underline; }
 .ki-code-copy:disabled { cursor: default; opacity: 0.75; }
 .ki-code-copy[data-copy-state="success"] { color: var(--ki-color-success); }
 .ki-code-copy[data-copy-state="error"] { color: var(--ki-color-danger, #d93025); }
+/* 「AI 修复」：与复制按钮同尺寸，主色描边以示"这是可执行动作"；禁用态（未配模型）保留可见性 */
+.ki-code-fix {
+  flex: none;
+  padding: 3px 8px; border: 1px solid var(--ki-color-primary); border-radius: 5px;
+  background: var(--ki-color-surface); color: var(--ki-color-primary);
+  font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer;
+}
+.ki-code-fix:hover:not(:disabled), .ki-code-fix:focus-visible {
+  background: var(--ki-color-primary-soft, rgba(59, 130, 246, 0.12));
+}
+.ki-code-fix:disabled { cursor: default; opacity: 0.6; }
 .ki-code-copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* 多语言代码块（VitePress `::: code-group` 容器）：工具条左侧变成语言标签组，右侧仍是复制按钮；
    标签沿用 .ki-segmented 的选中态口径（浅主色底 + 主色字），不另造一套视觉。

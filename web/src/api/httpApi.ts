@@ -169,6 +169,11 @@ export interface EditableDocument {
   dataSource?: { type: 'git' | 'directory'; target: string };
   warning?: string;
   indexMode: 'fts' | 'dense';
+  /**
+   * 文档级自定义标签（2026-12-11 新增）：AI 修复应用时必须原样回传 ——
+   * `ki_sync_relation` 不传 tags 会清空文档标签。旧 daemon 不返回时按空数组处理。
+   */
+  tags?: string[];
 }
 
 export interface SaveDocumentResponse {
@@ -606,6 +611,43 @@ export async function saveEditableDocument(args: {
   force?: boolean;
 }): Promise<SaveDocumentResponse> {
   return req<SaveDocumentResponse>('/api/doc/edit', { method: 'POST', body: JSON.stringify(args) });
+}
+
+/** 「AI 修复」图表源码的返回体（`POST /api/doc/fix-diagram`，2026-12-11） */
+export interface DiagramFixResponse {
+  ok: boolean;
+  /** ok=true 时：修正后的整块源码（不含围栏） */
+  source?: string;
+  code?: string;
+  error?: string;
+  retryable?: boolean;
+}
+
+/**
+ * 请求 AI 修一块图表源码（纯转换，不写库）。
+ *
+ * 非 2xx 时 `req` 会抛错，但错误体里带着结构化 code（AI_FIX_BAD_OUTPUT / AI_FIX_UNAVAILABLE…），
+ * 这里统一转成返回值，让上层按 code 决定"重试 / 停止"。
+ */
+export async function requestDiagramFix(args: {
+  scope: string;
+  group: string;
+  relation: string;
+  kind: 'mermaid' | 'plantuml' | 'echarts';
+  source: string;
+  error?: string;
+  attempt: number;
+}): Promise<DiagramFixResponse> {
+  try {
+    return await req<DiagramFixResponse>('/api/doc/fix-diagram', {
+      method: 'POST',
+      body: JSON.stringify(args),
+    });
+  } catch (error) {
+    const body = (error as { body?: DiagramFixResponse }).body;
+    if (body && typeof body === 'object' && typeof body.ok === 'boolean') return body;
+    return { ok: false, error: (error as Error).message };
+  }
 }
 
 /** 移动文档的返回体（`POST /api/doc/move`，REQ-20261112-002） */

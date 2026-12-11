@@ -171,6 +171,8 @@ import { moveDocument } from './doc-move.js';
 import { deleteDocument, precheckDocDelete } from './doc-delete.js';
 // 回写 Wiki（2026-12-07）：把这一篇的 KB 正文覆盖到 wiki 仓库的同名文件（纯单向导出，不动索引）
 import { precheckDocWikiWriteback, writebackDocToWiki } from './doc-wiki-writeback.js';
+// AI 修复图表源码（2026-12-11）：纯转换端点，不读写 KB；应用仍走 ki_sync_relation（前端调用）
+import { diagramFixHttpStatus, fixDiagramSource, normalizeDiagramFixInput } from './doc-fix-diagram.js';
 // 正文响应里的 `wiki` 判定（按钮显隐）：纯路径函数，不产生 fs IO
 import { resolveWikiDocPath } from './wiki-doc-path.js';
 // 读详情（浏览页正文）：noVectorFallback 精确读，使 /api/doc/get 可安全走 read 通道
@@ -1899,6 +1901,33 @@ export async function handleApiRequest(
         })),
         [scope],
       );
+      return;
+    }
+    if (p === '/doc/fix-diagram' && req.method === 'POST') {
+      /*
+       * AI 修复图表源码（2026-12-11）：**纯转换**——不读 KB、不写 KB、不写索引、不留会话。
+       * 应用（KB 正文 + 向量 + wiki）由前端在拿到修正源码并本地校验通过后走 `ki_sync_relation`，
+       * 因此这里不取 scope 写锁（避免一次模型调用把整库写操作串行十几秒）。
+       *
+       * 仍按写能力 + 只读库/视图门禁：它会烧模型额度，且调用方紧接着就要落库。
+       */
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'doc-fix-diagram', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/doc/fix-diagram')) return;
+      const normalized = normalizeDiagramFixInput(body);
+      if (!normalized.ok) {
+        sendJson(res, diagramFixHttpStatus(normalized.code), normalized);
+        return;
+      }
+      const result = await fixDiagramSource(normalized.value, requestConfig, {
+        ...(requestConfig._configPath ? { configPath: requestConfig._configPath } : {}),
+      });
+      sendJson(res, result.ok ? 200 : diagramFixHttpStatus(result.code), result);
       return;
     }
     if (p === '/asset' && req.method === 'GET') {

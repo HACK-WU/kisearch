@@ -2024,3 +2024,31 @@ describe('/api/tags', () => {
     }
   });
 });
+
+describe('/api/doc/fix-diagram', () => {
+  // 2026-12-11：AI 修复图表源码（纯转换端点）。这里锁两条不变量：
+  // ① 未配置模型 → 503 AI_FIX_UNAVAILABLE（fail-loud，不返回空源码）；
+  // ② kind 非法 → 400（在调模型之前就拒绝）。
+  const post = (body: Record<string, unknown>) => fetch(`${handle!.base}/api/doc/fix-diagram`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  it('未配置模型时返回 503 AI_FIX_UNAVAILABLE', async () => {
+    const res = await post({ scope: 'default', kind: 'mermaid', source: 'flowchart TD\nA-->', error: 'Parse error', attempt: 1 });
+    assert.equal(res.status, 503);
+    const body = await res.json() as { ok: boolean; code: string; error: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'AI_FIX_UNAVAILABLE');
+    assert.match(body.error, /AI 不可用/);
+  });
+
+  it('kind 非法时返回 400 DIAGRAM_KIND_INVALID', async () => {
+    const res = await post({ scope: 'default', kind: 'dot', source: 'digraph { A }' });
+    assert.equal(res.status, 400);
+    const body = await res.json() as { ok: boolean; code: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'DIAGRAM_KIND_INVALID');
+  });
+});

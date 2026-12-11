@@ -109,6 +109,9 @@ const RULES: Rule[] = [
   // ⚠ 两条都要登记：未登记的路由默认 404，漏一条的表现是「按钮永远弹不出预检」。
   exact('GET', '/doc/wiki-writeback', 'permission', 'knowledge.read'),
   exact('POST', '/doc/wiki-writeback', 'permission', 'knowledge.write'),
+  // AI 修复图表源码（2026-12-11）：不写库但会调用上游模型（外发该块源码），
+  // 与写能力同级 + 标记 modelConsuming（只读 Token 一律拒绝）。
+  modelRoute('POST', /^\/doc\/fix-diagram$/, 'knowledge.write'),
   // 图集（REQ-20261120-003 S-06）：分片上传与卸载都属写入；scope 判定在 handler 内按 body/query 做
   exact('POST', '/atlas/package', 'permission', 'knowledge.write'),
   exact('DELETE', '/atlas/package', 'permission', 'knowledge.write'),

@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -15,7 +16,15 @@ import {
   type ReactNode,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { MarkdownPreview } from '@/components/MarkdownPreview';
+import { useQuery } from '@tanstack/react-query';
+import { MarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
+import { getChatConfig } from '@/api/chatApi';
+import { getEditableDocument, requestDiagramFix } from '@/api/httpApi';
+import { kiSyncRelation } from '@/api/mcpClient';
+import { useAuth } from '@/lib/authContext';
+import { useDocumentTheme } from '@/lib/theme';
+import { validateDiagramSource } from '@/lib/diagramValidate';
+import { runDiagramFix } from '@/lib/docDiagramFix';
 import { ReaderLinkComposer, type ReaderLinkSelection } from '@/components/ReaderLinkComposer';
 import { DocMoveDialog } from '@/components/DocMoveDialog';
 import { DocDeleteDialog } from '@/components/DocDeleteDialog';
@@ -1344,6 +1353,79 @@ export function ModuleDrawer({
   const viewMemberReadonly = useViewMemberReadonly(topScope, docScope);
   const scopeReadonly = directReadonly || viewMemberReadonly;
 
+  /*
+   * 「AI 修复」入口（2026-12-11）：
+   * - 只在文档正文提供（其它 MarkdownPreview 接入点不传这个 prop）；
+   * - 写权限 + 非只读库 + 编辑器未打开时才给；未配置模型时按钮可见但禁用（fail-loud）；
+   * - 修复流程 = 请求修正源码 → 三引擎本地校验（最多 3 轮）→ 重读正文比 revision →
+   *   只替换目标块 → ki_sync_relation（沿用文档现有索引模式，原样回传 tags）。
+   */
+  const { can } = useAuth();
+  const docTheme = useDocumentTheme();
+  const chatConfigQuery = useQuery({ queryKey: ['chatConfig'], queryFn: getChatConfig, retry: false });
+  const aiReady = chatConfigQuery.data ? chatConfigQuery.data.enabled !== false : true;
+  // 与对话面板同口径：未确认「知识库内容外发」时不允许把正文发给模型（后端也会 403 兜底）
+  const aiDisclosureOk = chatConfigQuery.data ? chatConfigQuery.data.ackRequired !== true : true;
+  const diagramFix = useMemo<DiagramFixOptions | undefined>(() => {
+    if (!editable || scopeReadonly || editor.isOpen || !can('knowledge.write') || !group) return undefined;
+    return {
+      enabled: aiReady && aiDisclosureOk,
+      ...(aiReady && aiDisclosureOk ? {} : {
+        disabledReason: aiReady
+          ? '需先在 AI 对话面板确认「知识库内容外发」，才能用 AI 修复'
+          : '未配置模型（config.yaml 的 llm 段），暂时无法使用 AI 修复',
+      }),
+      onFix: async ({ kind, source, error, onRound }) => {
+        // 点击那一刻的正文作为基线：修复可能持续数秒，越晚取基线越能避免覆盖他人改动
+        const base = await getEditableDocument(docScope, group, module);
+        /*
+         * tags 必须拿到才能写：ki_sync_relation 不传 tags 会清空文档标签。
+         * 旧 daemon 的 `/api/doc/edit` 不返回该字段（undefined）——宁可中止，也不静默丢标签。
+         */
+        if (!Array.isArray(base.tags)) {
+          return { ok: false, message: '当前服务端版本不支持回传文档标签，已取消写入（升级后重试）' };
+        }
+        const result = await runDiagramFix({
+          kind,
+          source,
+          error,
+          baseRevision: base.revision,
+          tags: base.tags,
+          requestFix: (request) => requestDiagramFix({
+            scope: docScope,
+            group,
+            relation: module,
+            ...request,
+          }),
+          validate: (candidate) => validateDiagramSource(kind, candidate, { dark: docTheme === 'dark' }),
+          readDocument: () => getEditableDocument(docScope, group, module),
+          apply: async ({ content, tags }) => {
+            const applied = await kiSyncRelation({
+              scope: docScope,
+              // 根散文件的存储键是 `__root__`，但 MCP 写入口只认「Group 留空」——
+              // 传保留键会被 executeSyncRelation 直接拒绝（"要写入根目录请留空 Group"）。
+              group: group === '__root__' ? '' : group,
+              relation: module,
+              content,
+              // 沿用文档现有索引模式：dense 文档写向量；fts-only（--no-vector 导入）不能被悄悄升级成 dense
+              vector: base.indexMode !== 'fts',
+              tags,
+            });
+            if (applied.ok === false) {
+              throw new Error(String((applied as { error?: string }).error ?? '写入失败'));
+            }
+            return applied as Record<string, unknown>;
+          },
+          onRound,
+        });
+        if (!result.ok) return { ok: false, message: result.error };
+        setContent(result.content);
+        showSavedNotice(result.receipt);
+        return { ok: true };
+      },
+    };
+  }, [editable, scopeReadonly, editor.isOpen, can, group, module, docScope, docTheme, aiReady, aiDisclosureOk, setContent, showSavedNotice]);
+
   const openReaderLinkComposer = useCallback((): void => {
     // 只读库入口兜底（按钮已置灰；防键盘/程序触发）
     if (scopeReadonly) return;
@@ -1657,6 +1739,7 @@ export function ModuleDrawer({
                  视图名会让正文里的图片全部 404（同族缺陷，与编辑/删除同一处来源）。 */
               assetBase={group ? { scope: docScope, group, ...(assetTrashDir ? { trashDir: assetTrashDir } : {}) } : undefined}
               onLocalLink={onLocalLink}
+              diagramFix={showingFallback ? undefined : diagramFix}
             />
           </article>
         </>

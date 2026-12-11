@@ -984,6 +984,90 @@ interface DiagramNotice {
 }
 
 /**
+ * 「AI 修复」入口（2026-12-11）：只有文档正文（ModuleDrawer）传入。
+ *
+ * 组件只负责按钮与三态展示，修复流程（请求 → 校验 → 应用）由调用方注入 ——
+ * 这样对话回答 / 写页预览等没有 KB 归属的场景天然不会出现这个按钮。
+ */
+export interface DiagramFixOptions {
+  /** false = 按钮可见但禁用（如未配置模型），title 说明原因 */
+  enabled: boolean;
+  disabledReason?: string;
+  onFix: (request: {
+    kind: DiagramKind;
+    source: string;
+    error: string;
+    onRound: (round: number) => void;
+  }) => Promise<{ ok: boolean; message?: string }>;
+}
+
+/** 只有"源码写错"类失败才值得让 AI 修：引擎不可用 / 输出被拦 / 空图不提供入口 */
+function isFixableNotice(label: string): boolean {
+  return label === '⚠ 图表渲染失败'
+    || label === '⚠ PlantUML 渲染失败'
+    || label === '⚠ PlantUML 语法错误'
+    || label === '⚠ 配置不是合法 JSON';
+}
+
+/** 在失败块的工具条上挂「AI 修复」按钮（位于 ⚠ 标记与复制之间） */
+function attachFixButton(block: HTMLElement, notice: DiagramNotice, fix: DiagramFixOptions): void {
+  if (block.querySelector('.ki-code-fix')) return;
+  const kind = (block.dataset.kiDiagram as DiagramKind | undefined) ?? 'plantuml';
+  const source = block.querySelector<HTMLElement>('[data-ki-code-panel="1"] pre code')?.textContent ?? '';
+  if (!source.trim()) return;
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'ki-code-fix';
+  button.textContent = 'AI 修复';
+  if (!fix.enabled) {
+    button.disabled = true;
+    button.dataset.kiFixPending = '1';
+    button.title = fix.disabledReason ?? '当前不可用';
+  } else {
+    button.title = '用 AI 修好这一块并写回文档（KB + wiki）';
+  }
+
+  button.addEventListener('click', () => {
+    if (button.dataset.busy === '1' || !fix.enabled) return;
+    button.dataset.busy = '1';
+    button.disabled = true;
+    button.textContent = 'AI 修复中…（1/3）';
+    void fix.onFix({
+      kind,
+      source,
+      error: notice.reason,
+      onRound: (round) => { button.textContent = `AI 修复中…（${round}/3）`; },
+    }).then((result) => {
+      if (result.ok) {
+        // 成功：父级会 setContent 换掉整段 html，按钮随 DOM 一起消失；这里只给终态文案兜底
+        button.textContent = '已修复';
+        return;
+      }
+      button.dataset.busy = '0';
+      button.disabled = false;
+      button.textContent = 'AI 修复';
+      button.title = result.message ?? '修复失败，可重试';
+    }).catch((error: unknown) => {
+      // onFix 抛错（网络 / 写库失败）也必须把按钮恢复，否则会永远停在"修复中"
+      button.dataset.busy = '0';
+      button.disabled = false;
+      button.textContent = 'AI 修复';
+      button.title = (error as Error | undefined)?.message ?? '修复失败，可重试';
+    });
+  });
+
+  const bar = block.querySelector<HTMLElement>('.ki-code-block__bar');
+  const copy = bar?.querySelector<HTMLElement>('.ki-code-copy');
+  if (bar) {
+    if (copy) bar.insertBefore(button, copy);
+    else bar.appendChild(button);
+    return;
+  }
+  block.append(button);
+}
+
+/**
  * 图表渲染失败：按已确认的界面口径退回「纯代码块」形态（PlantUML / ECharts 共用）。
  *
  * 三步都要做，缺一用户就会看到一个空图表面板：
@@ -991,10 +1075,13 @@ interface DiagramNotice {
  * ② 图表面板隐藏、代码面板显示；
  * ③ 工具条挂「⚠ …」标记说明原因与去路。
  */
-function failDiagramBlock(block: HTMLElement, notice: DiagramNotice): void {
+function failDiagramBlock(block: HTMLElement, notice: DiagramNotice, fix?: DiagramFixOptions): void {
   // 打上失败标记：标签组到此已被换成语言名（不可逆），再重试成功只会把图填进隐藏面板、
   // 标记还挂着 —— 反而更让人困惑。文案已给出「刷新页面可重试」，由刷新真正重来。
   block.dataset.kiDiagramFailed = '1';
+  // 记录原因/标签：AI 可用性可能在失败之后才解析出来，届时由下方 effect 补挂按钮
+  block.dataset.kiDiagramLabel = notice.label;
+  block.dataset.kiDiagramReason = notice.reason;
   const tabs = block.querySelector<HTMLElement>('[data-ki-diagram-tabs]');
   if (tabs) {
     const language = /\blanguage-([\w+-]+)/.exec(
@@ -1015,6 +1102,8 @@ function failDiagramBlock(block: HTMLElement, notice: DiagramNotice): void {
     panel?.removeAttribute('aria-labelledby');
   }
   markBlockFallback(block, notice);
+  // 只给"源码写错"类失败挂 AI 修复入口（引擎不可用 / 空图 / 输出被拦不挂）
+  if (fix && isFixableNotice(notice.label)) attachFixButton(block, notice, fix);
 }
 
 /** 占位块展示用的原始路径：/api/asset 路由还原 path 参数，其余原样 */
@@ -1137,10 +1226,17 @@ export interface MarkdownPreviewProps {
   assetBase?: AssetBase;
   /** 返回 true 表示已在当前应用内处理该本地文档链接，应阻止浏览器默认跳转。 */
   onLocalLink?: (href: string) => boolean;
+  /**
+   * 「AI 修复」入口（2026-12-11）：只有文档正文传入；其余场景不传 = 完全不出现按钮。
+   */
+  diagramFix?: DiagramFixOptions;
 }
 
-export function MarkdownPreview({ text, assetBase, onLocalLink, renderedHtml, deferMermaid = false }: MarkdownPreviewProps): JSX.Element {
+export function MarkdownPreview({ text, assetBase, onLocalLink, renderedHtml, deferMermaid = false, diagramFix }: MarkdownPreviewProps): JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null);
+  // 入口用 ref 透传给 effect：对象每次渲染都是新引用，进依赖会让整批图重绘
+  const diagramFixRef = useRef<DiagramFixOptions | undefined>(diagramFix);
+  diagramFixRef.current = diagramFix;
   const [ready, setReady] = useState(false);
   // 读者首选语言：变化时重算 html，已打开的多语言组随之换成命中语言（见 codeLangPreference）
   const preferredLang = usePreferredLang();
@@ -1408,7 +1504,7 @@ export function MarkdownPreview({ text, assetBase, onLocalLink, renderedHtml, de
           if (cancelled) return;
           if (notice) {
             console.warn(`[ki] ${kind} 图表未渲染，已保留源码块：`, notice.reason);
-            failDiagramBlock(block, notice);
+            failDiagramBlock(block, notice, diagramFixRef.current);
             continue;
           }
           const panel = block.querySelector<HTMLElement>('[data-ki-code-panel="0"]');
@@ -1433,7 +1529,7 @@ export function MarkdownPreview({ text, assetBase, onLocalLink, renderedHtml, de
           failDiagramBlock(block, kind === 'echarts'
             ? echartsFallbackNotice('failed', detail)
             : kind === 'mermaid' ? mermaidFallbackNotice('failed', detail)
-              : plantumlFallbackNotice('failed', detail));
+              : plantumlFallbackNotice('failed', detail), diagramFixRef.current);
         }
       }
       // data-mermaid="done" 供既有走查脚本判定"图都画完了"。
@@ -1446,6 +1542,31 @@ export function MarkdownPreview({ text, assetBase, onLocalLink, renderedHtml, de
     };
     // 主题进依赖：引擎把配色写进 svg（dark 选项），只有重绘才能跟随深浅切换
   }, [html, deferMermaid, theme]);
+
+  /*
+   * AI 可用性可能在图表失败之后才解析出来（例如 chat 配置查询慢于首屏）。
+   * 失败块已把 label/reason 记在 dataset 上，这里在入口变化时补挂按钮，
+   * 避免"图已经失败了、按钮却永远不出现"；原本因未配模型而禁用的按钮也会被替换成可用态。
+   */
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !diagramFix) return;
+    for (const block of Array.from(root.querySelectorAll<HTMLElement>('[data-ki-diagram-failed="1"]'))) {
+      const label = block.dataset.kiDiagramLabel ?? '';
+      if (!isFixableNotice(label)) continue;
+      const existing = block.querySelector<HTMLButtonElement>('.ki-code-fix');
+      if (existing) {
+        if (diagramFix.enabled && existing.dataset.kiFixPending === '1') existing.remove();
+        else continue;
+      }
+      attachFixButton(block, {
+        label,
+        title: '',
+        reason: block.dataset.kiDiagramReason ?? '',
+        hint: '',
+      }, diagramFix);
+    }
+  }, [diagramFix]);
 
   // 附件缺失 fail-loud：加载/解码失败的 img 替换为可见占位块（REQ-20260904-001）。
   // 以 decode() 结果判定而非 naturalWidth：Firefox 对无固有尺寸的 SVG 返回 naturalWidth=0 且 complete=true，

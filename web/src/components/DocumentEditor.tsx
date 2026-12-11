@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { getEditableDocument, saveEditableDocument, type EditableDocument, type SaveDocumentResponse } from '@/api/httpApi';
-import { MarkdownPreview } from '@/components/MarkdownPreview';
+import { useQuery } from '@tanstack/react-query';
+import {
+  getEditableDocument, requestDiagramFix, saveEditableDocument,
+  type EditableDocument, type SaveDocumentResponse,
+} from '@/api/httpApi';
+import { getChatConfig } from '@/api/chatApi';
+import { MarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
 import { editorVectorizeHint, useVectorAvailability } from '@/lib/hooks';
+import { useDocumentTheme } from '@/lib/theme';
+import { validateDiagramSource } from '@/lib/diagramValidate';
+import { replaceDiagramBlock, requestFixedDiagram } from '@/lib/docDiagramFix';
 // 根散文件的 group 是保留键（`__root__`）：编辑器头部路径段整段省略
 import { groupPathSegment } from '@/lib/groupTree';
 
@@ -30,6 +38,48 @@ export function DocumentEditor({ scope, group, relation, readerSelection, onSave
   const [forceOpen, setForceOpen] = useState(false);
   const forceCancelRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /**
+   * 草稿最新值：AI 修复按钮可能挂在某次渲染的旧回调上，直接闭包读 `draft` 会拿旧内容
+   * 覆盖用户刚敲的修改；这里统一读 ref。
+   */
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const docTheme = useDocumentTheme();
+  const chatConfigQuery = useQuery({ queryKey: ['chatConfig'], queryFn: getChatConfig, retry: false });
+  const aiReady = chatConfigQuery.data ? chatConfigQuery.data.enabled !== false : true;
+  // 未确认「知识库内容外发」时不把正文发给模型（后端同口径 403）
+  const aiDisclosureOk = chatConfigQuery.data ? chatConfigQuery.data.ackRequired !== true : true;
+  /**
+   * 编辑器预览里的「AI 修复」（2026-12-11）：只改**草稿**，不直接写 KB。
+   *
+   * 与阅读态不同：编辑器里 KB 正文不是用户眼前这份（可能有未保存修改），直接落库会
+   * 与草稿分叉、还会绕过既有的保存/回写/索引链路。因此这里只把修好的块替换进草稿，
+   * 由用户点「保存」走原有链路（KB + wiki + 索引一次完成）。
+   */
+  const diagramFix = useMemo<DiagramFixOptions>(() => ({
+    enabled: aiReady && aiDisclosureOk && !busy,
+    ...(aiReady && aiDisclosureOk ? {} : {
+      disabledReason: aiReady
+        ? '需先在 AI 对话面板确认「知识库内容外发」，才能用 AI 修复'
+        : '未配置模型（config.yaml 的 llm 段），暂时无法使用 AI 修复',
+    }),
+    onFix: async ({ kind, source, error, onRound }) => {
+      const fixed = await requestFixedDiagram({
+        kind,
+        source,
+        error,
+        onRound,
+        requestFix: (request) => requestDiagramFix({ scope, group, relation, ...request }),
+        validate: (candidate) => validateDiagramSource(kind, candidate, { dark: docTheme === 'dark' }),
+      });
+      if (!fixed.ok) return { ok: false, message: fixed.error };
+      const replaced = replaceDiagramBlock(draftRef.current, kind, source, fixed.source);
+      if (!replaced.ok) return { ok: false, message: replaced.error };
+      setDraft(replaced.content);
+      setMessage('图表已修复（草稿），请点击「保存」写入 KB / wiki');
+      return { ok: true };
+    },
+  }), [aiReady, aiDisclosureOk, busy, scope, group, relation, docTheme]);
   /**
    * 向量可用性（2026-11-02）：判据与顶栏徽标 / 导入 / 检索 / 写入共用 `useVectorAvailability`
    * （两路既有 query 的薄封装，不产生额外请求），不在此自判一套。
@@ -229,7 +279,7 @@ export function DocumentEditor({ scope, group, relation, readerSelection, onSave
                 onChange={(event) => { setMessage(''); setIndexError(''); setDraft(event.target.value); }}
                 spellCheck={false} aria-label="Markdown 正文" />
             ) : (
-              <div className="ki-editor__preview ki-markdown"><MarkdownPreview text={draft} assetBase={{ scope, group }} /></div>
+              <div className="ki-editor__preview ki-markdown"><MarkdownPreview text={draft} assetBase={{ scope, group }} diagramFix={diagramFix} /></div>
             )}
           </div>
         </div>
