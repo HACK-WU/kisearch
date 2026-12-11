@@ -56,12 +56,17 @@ export interface AskLogFields {
   retryable?: boolean;
   promptTokens?: number;
   completionTokens?: number;
+  /** 本次是否请求源码只读（`read_source=true`；2026-12-10） */
+  readSource?: boolean;
+  /** 本次可读源码根数（0 = 未配置 / 不可读 / 未开启；仅 `readSource=true` 时有意义） */
+  sourceRoots?: number;
 }
 
 /** 输出字段顺序（固定，便于日志并排比较与 grep） */
 const FIELD_ORDER: readonly (keyof AskLogFields)[] = [
   'scope', 'principalKey', 'rounds', 'elapsedMs', 'truncated', 'truncatedReason',
   'questionChars', 'backgroundChars', 'code', 'retryable', 'promptTokens', 'completionTokens',
+  'readSource', 'sourceRoots',
 ];
 
 /** 高置信度敏感形态（纵深防御：即便调用方误传也在出口遮罩） */

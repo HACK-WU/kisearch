@@ -54,7 +54,7 @@ import { executeDeleteRelation } from '../../delete-relation.js';
 // 取图（REQ-20261123-008 B2）：返回 { kind:'images' } 判别形状，由 tool-loop 分流
 import { executeGetImage, MAX_IMAGES_PER_CALL } from '../asset-image.js';
 // 源码只读（REQ-20261127-001）：条目静态定义、根在运行时由 tool-loop 注入
-import { createChatCodeToolEntries } from './code-tools.js';
+import { createChatCodeToolEntries, isCodeTool } from './code-tools.js';
 import type { ChatToolRunContext } from './code-tools-types.js';
 
 /** 模型给的原始参数（JSON 解析 + 白名单取键 + 钳制后的结果） */
@@ -1444,7 +1444,15 @@ export function getRecallTool(name: string): ToolDef | undefined {
 /**
  * 工具开关过滤：注册表 ∩ `PromptConfig.tools`（值为 true 才暴露）。
  * 开关里未登记的名字一律视为关闭（保守侧）。
+ *
+ * `forceCodeTools`（2026-12-10）：`ki_ask` 的 `read_source=true` 是一条**单次整体开关**，
+ * 不读页面那 4 个逐项开关；本次调用需要把四个 `fs_*` 一起强制放进工具面。
+ * 页面对话永不传它，行为不变。
  */
-export function enabledChatToolEntries(tools: Record<string, boolean>): ChatMcpToolEntry[] {
-  return CHAT_MCP_TOOLS.filter((t) => tools[t.name] === true);
+export function enabledChatToolEntries(
+  tools: Record<string, boolean>,
+  opts?: { forceCodeTools?: boolean },
+): ChatMcpToolEntry[] {
+  return CHAT_MCP_TOOLS.filter((t) => tools[t.name] === true
+    || (opts?.forceCodeTools === true && isCodeTool(t.name)));
 }

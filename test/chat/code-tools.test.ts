@@ -26,7 +26,7 @@ import type { KiConfig } from '../../src/lib/config.js';
 import type { Capability } from '../../src/lib/auth/capabilities.js';
 import { FS_READ_MAX_FILE_BYTES } from '../../src/lib/events/analysis-fs-tools.js';
 import { selectToolEntries } from '../../src/lib/chat/retrieval/tool-loop.js';
-import { CHAT_MCP_TOOLS } from '../../src/lib/chat/mcp-tool-registry.js';
+import { CHAT_MCP_TOOLS, enabledChatToolEntries } from '../../src/lib/chat/mcp-tool-registry.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-code-tools-'));
 const demoDir = path.join(tmpRoot, 'repo');
@@ -353,10 +353,27 @@ describe('S-01 · 通道隔离（工具面选择）', () => {
     for (const name of CODE_TOOL_NAMES) assert.ok(!selected.includes(name));
   });
 
-  it('ki_ask 通道即使有根也不装配 fs_*', () => {
+  it('ki_ask 默认关闭 + 有根 → 14 个，无 fs_*', () => {
     const selected = names({ toolFace: 'ask', codeRoots: roots });
     assert.equal(selected.length, 14);
     for (const name of CODE_TOOL_NAMES) assert.ok(!selected.includes(name));
+  });
+
+  it('ki_ask + read_source=true + 有根 → 18 个，四个 fs_* 整体装配', () => {
+    const selected = names({ toolFace: 'ask', codeRoots: roots, allowCodeTools: true });
+    assert.equal(selected.length, 18);
+    for (const name of CODE_TOOL_NAMES) assert.ok(selected.includes(name));
+  });
+
+  it('ki_ask + read_source=true + 无根 → 14 个（整体不可用）', () => {
+    const selected = names({ toolFace: 'ask', codeRoots: { roots: [], skipped: [] }, allowCodeTools: true });
+    assert.equal(selected.length, 14);
+    for (const name of CODE_TOOL_NAMES) assert.ok(!selected.includes(name));
+  });
+
+  it('ki_ask + 页面只开 fs_read + forceCodeTools → 四个 fs_* 仍整体出现', () => {
+    const selected = enabledChatToolEntries({ fs_read: true }, { forceCodeTools: true }).map((e) => e.name);
+    for (const name of CODE_TOOL_NAMES) assert.ok(selected.includes(name));
   });
 
   it('无 knowledge.read 能力 → 读工具全部被过滤', () => {

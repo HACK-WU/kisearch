@@ -101,17 +101,12 @@ const EMPTY: CodeRootsResolution = { roots: [], skipped: [], truncated: 0, views
 /**
  * 解析可读代码根（**全仓唯一入口**）。
  *
- * ⚠️ **为什么没有「一次性问答」模式**：`chat/ask/ask-runner.ts` 的通道整条不装配
- *    `fs_*`（`toolFace === 'ask'` 时连解析都不做）。给它留一个 `includeLinked` 开关
- *    等于留一条永远走不到的代码路径 —— 早先版本有过，已按"不写死分支"原则删掉。
- *    若将来该通道真要读代码，它应该直接调本函数，而不是加旁路。
- *
- * 顺序：展开视图 → 取主/成员根（`byScope`，单库可回落 `defaultDir`）→ 按 realRoot 去重
- * → 追加关联库（仅 `byScope`）→ 截断到 {@link MAX_CODE_ROOTS}。
+ * ⚠️ **一次性问答（`ki_ask`）的开关在工具层**：`read_source=true` 时由
+ *    `mcp-tools/ask.ts` 解析并下传 `codeRoots`，本函数只负责“给定 scope 能读哪些根”。
+ *    默认关闭时 ask 通道不会走到这里（`toolFace === 'ask'` 且未开启）。
  */
 export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolution {
   const { config, scope, targetDirs } = args;
-  const includeLinked = args.includeLinked !== false;
 
   // ① 展开视图。`ViewError` 的两种码与旧实现保持一字不差。
   let targets;

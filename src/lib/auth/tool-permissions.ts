@@ -29,7 +29,8 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, Capability>> = {
    */
   ki_get_image: 'knowledge.read',
   /**
-   * 源码只读（REQ-20261127-001）：只在页面对话工具面装配，不进 `/mcp` / `ki_ask`。
+   * 源码只读（REQ-20261127-001 / 2026-12-10）：页面对话默认装配；`ki_ask` 仅在
+   * `read_source=true` 时按整体装配四个；`/mcp` 不注册。
    * 与读知识库同档（`knowledge.read`）：能看到该库对话的人，就能读该库映射的代码目录。
    */
   fs_read: 'knowledge.read',

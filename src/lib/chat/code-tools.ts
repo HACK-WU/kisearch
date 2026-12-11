@@ -4,8 +4,8 @@
  * ═══ 三条硬约束 ═══
  * 1. **复用沙箱，不复制实现**：读 / 搜 / 找 / 列全部调用
  *    `events/analysis-fs-tools.ts` 的 `runFs*`；越界防护与限额只有一份。
- * 2. **通道隔离**：本模块的条目只由 `tool-loop` 在 `toolFace === 'chat'` 时保留；
- *    `ki_ask` / `/mcp` 不装配。执行查表也必须用过滤后的工具面（见 tool-loop）。
+ * 2. **通道隔离**：页面对话默认保留四个；`ki_ask` 仅在 `read_source=true` 时按整体装配四个
+ *    （2026-12-10）；`/mcp` 仍不注册。执行查表也必须用过滤后的工具面（见 tool-loop）。
  * 3. **只读 + 超时**：单次调用 10s 超时，与会话 AbortSignal 手动合并
  *    （`engines` 为 Node ≥18.0，不用 `AbortSignal.any`）。
  */

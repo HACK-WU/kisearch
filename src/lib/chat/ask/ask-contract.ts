@@ -22,6 +22,7 @@
  */
 
 import type { Capability } from '../../auth/capabilities.js';
+import type { ChatCodeRootsResult } from '../code-tools-types.js';
 import type { SourceRef } from '../chat-contract.js';
 
 /**
@@ -111,6 +112,23 @@ export const ASK_HARD_BUDGET_MS = 45_000;
  */
 export const ASK_TOOL_MAX_ROUNDS = 5;
 
+/**
+ * `read_source=true` 时随结果返回的源码可用性（2026-12-10 需求）。
+ *
+ * 只有显式开启才出现；默认 `false` 时结果 JSON 与旧版逐字段一致。
+ * `available` 是**整体**判定：四个 `fs_*` 要么全可用，要么全不可用。
+ */
+export interface AskSourceCodeInfo {
+  requested: true;
+  available: boolean;
+  /** `available=true`：本次可读的根标签（已按 authScopes 剔除无权关联库） */
+  roots?: string[];
+  /** `available=false`：不可用原因 */
+  reason?: 'unmapped' | 'unreadable' | 'strict-skipped' | 'view-error';
+  /** `available=false`：给调用方转述的用户提示 */
+  message?: string;
+}
+
 /** `runAsk` 入参 */
 export interface AskInput {
   /** 单个知识库名（S-02 已校验形态与存在性；一期不接受视图名/逗号多库） */
@@ -149,6 +167,14 @@ export interface AskInput {
    * 缺省按 `principalKey` 推导（单测 / 回环直连 → `local`）。
    */
   origin?: AskOrigin;
+  /**
+   * 源码只读（2026-12-10）：由工具层在 `read_source=true` 时解析并下传。
+   *
+   * `allowCodeTools=true` 表示四个 `fs_*` 作为一个整体装配；缺省 / false = 一个都不装。
+   * `codeRoots` 一并下传，避免 `tool-loop` 为了 ask 通道重复读 prompt config。
+   */
+  codeRoots?: ChatCodeRootsResult;
+  allowCodeTools?: boolean;
   /**
    * **内层工具面的能力上界**（不是"调用方权限校验"）。
    *

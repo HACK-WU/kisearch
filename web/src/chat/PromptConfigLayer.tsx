@@ -1784,7 +1784,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
             <ToolsSection
               groups={chatToolGroups}
-              hint="开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读工具（fs_*）在「AI 分析」「AI 对话」各自独立开关。"
+              hint="开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读工具（fs_*）在「AI 分析」「AI 对话」各自独立开关；MCP 问答由 ki_ask 的 read_source 单次整体控制。"
               readOnly={readOnly}
               afterGroupHeader={(key) => (key === 'code' ? <CodeRootsBlock codeRoots={data.codeRoots} /> : null)}
               onToggle={(name, next, g, anchor) => {
@@ -1831,13 +1831,13 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             {/* 1. 分析目标目录（按 scope 映射 + 默认目录；块级草稿 + 显式保存） */}
             <div className="ki-chat-cfg__field">
               <span className="ki-chat-cfg__label">
-                代码目录（分析 / 对话共用）
+                代码目录（分析 / 对话 / MCP 问答共用）
                 <em className={`ki-chat-cfg__badge${analysisDirsBadge.cls}`}>
                   {analysisDirsBadge.text}
                 </em>
               </span>
               <p className="ki-chat-cfg__hint">
-                配置「AI 分析」与「AI 对话」允许只读访问的本地代码目录或 Git 仓库根目录（不限必须是 Git 仓库）；
+                配置「AI 分析」「AI 对话」与 MCP 问答（ki_ask 的 read_source）允许只读访问的本地代码目录或 Git 仓库根目录（不限必须是 Git 仓库）；
                 按 scope 映射优先，未单独映射的 scope 使用默认目录。视图会话不适用默认目录，只按成员库各自的映射读取。
                 映射行改动<b>即时保存</b>（选 scope / 路径失焦 / 点「确认」），默认目录点「保存」生效。
               </p>

@@ -101,4 +101,29 @@ describe('ki_ask · 注册装配', () => {
     assert.ok(!ro.includes('ki_ask'), '只读会话不得注册（会消耗模型额度并外发内容）');
     assert.deepEqual(ro, [...READ_ONLY_TOOL_NAMES].sort(), '只读会话仍只有 6 个纯读工具');
   });
+
+  it('⑨ read_source 是默认 false 的布尔参数，描述写清“整体 / 非当前工作区”', () => {
+    const server = buildKiMcpServer({ scopes: ['all'], readOnly: false });
+    const tool = (server as unknown as {
+      _registeredTools?: Record<string, {
+        inputSchema?: {
+          def?: {
+            shape?: Record<string, {
+              description?: string;
+              def?: {
+                defaultValue?: unknown;
+                innerType?: { def?: { innerType?: { def?: { type?: string } } } };
+              };
+            }>;
+          };
+        };
+      }>;
+    })._registeredTools?.['ki_ask'];
+    const field = tool?.inputSchema?.def?.shape?.read_source;
+    assert.ok(field, 'ki_ask schema 必须包含 read_source');
+    assert.equal(field?.def?.defaultValue, false, '默认必须关闭');
+    assert.equal(field?.def?.innerType?.def?.innerType?.def?.type, 'boolean');
+    assert.match(field?.description ?? '', /整体/);
+    assert.match(field?.description ?? '', /当前工作区/);
+  });
 });

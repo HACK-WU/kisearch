@@ -44,7 +44,7 @@ import {
   type AskInput,
   type AskResult,
 } from './ask-contract.js';
-import { MCP_ASK_ADAPT_BLOCK, composeAskUserText } from './ask-prompt.js';
+import { MCP_ASK_ADAPT_BLOCK, MCP_ASK_SOURCE_BLOCK, composeAskUserText } from './ask-prompt.js';
 import {
   appendAskTurn,
   askSessionExpiresAt,
@@ -393,14 +393,20 @@ export async function runAsk(input: AskInput): Promise<AskResult> {
       userText: composeAskUserText(input.question, input.background),
       // ★ MCP 通道适配块：`buildSystemMessages` 会把它追加在注入块之后（硬性规则之后），
       //   故无需改 tool-loop（见 ask-prompt.ts 文件头）
-      convSystemPrompt: [input.rulesBlock?.trim(), MCP_ASK_ADAPT_BLOCK].filter(Boolean).join('\n\n'),
+      convSystemPrompt: [
+        input.rulesBlock?.trim(),
+        MCP_ASK_ADAPT_BLOCK,
+        input.allowCodeTools === true ? MCP_ASK_SOURCE_BLOCK : '',
+      ].filter(Boolean).join('\n\n'),
       ...(input.capabilities ? { capabilities: input.capabilities } : {}),
       // 始终传内部 controller：它已与 input.signal 联动（任一触发即中止）
       signal: controller.signal,
       maxToolRounds: maxRounds,
       budgetMs: ASK_SOFT_BUDGET_MS,
-      // 源码只读（REQ-20261127-001）：MCP 问答通道不装配 fs_*
+      // 源码只读（2026-12-10）：read_source=true 时工具层下传根，按整体装配四个 fs_*
       toolFace: 'ask',
+      ...(input.codeRoots ? { codeRoots: input.codeRoots } : {}),
+      ...(input.allowCodeTools === true ? { allowCodeTools: true } : {}),
     })) {
       switch (ev.type) {
         case 'content':

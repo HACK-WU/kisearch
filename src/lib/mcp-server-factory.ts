@@ -118,7 +118,7 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
     //    所以按"只读 Token 不可用"处理 —— 与写工具同块，理由是准入相同而非语义相同。
     //    注意读白名单方向：`ki_ask` 不在 READ_ONLY_TOOL_NAMES，只读会话看不见它也调不动
     //    （tools/call 侧另有 mcp-http 的模型消耗型闸门兜住缓存/构造调用）。
-    registerAskTool(server, auth?.id ?? 'local');
+    registerAskTool(server, auth?.id ?? 'local', authScopes);
   }
   return server;
 }

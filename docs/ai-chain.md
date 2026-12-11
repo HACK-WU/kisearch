@@ -158,7 +158,7 @@ src/lib/
 │   ├── llm-client.ts             # streamChat（唯一上游出口）
 │   ├── retrieval/tool-loop.ts    # runToolLoop（对话 / ki_ask）
 │   ├── mcp-tool-registry.ts      # CHAT_MCP_TOOLS（KB 工具唯一来源）
-│   ├── code-tools.ts             # 对话侧 fs_*（包装 analysis-fs-tools）
+│   ├── code-tools.ts             # 对话 / ki_ask(read_source) fs_*（包装 analysis-fs-tools）
 │   ├── prompt-config.ts          # 提示词 / skill / targetDirs
 │   └── ask/ask-runner.ts         # ki_ask
 ├── recall/

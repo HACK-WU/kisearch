@@ -15,7 +15,9 @@
  * 2. **隐私确认不可绕过**：内部检索会把知识库内容发给上游模型，与页面 `/api/chat/*`
  *    的 `DISCLOSURE_REQUIRED` 是同一件事，不得因为换了 MCP 通道就放行。
  * 3. **内层恒只读**：固定传 `READ_ONLY_CAPABILITIES`，与用户在对话配置里打开了
- *    哪些工具**无关**（否则一个"问答"工具会带写库副作用）。
+ *    哪些工具**无关**（否则一个"问答"工具会带写库副作用）。源码只读是
+ *    `read_source=true` 的单次整体开关（默认关）：开启后四个 `fs_*` 一起装配，
+ *    仍走同一只读沙箱，不与写工具混用。
  */
 
 import { z } from 'zod';
@@ -32,15 +34,19 @@ import { resolveLlmStatus } from '../chat/llm-client.js';
 import { runAsk } from '../chat/ask/ask-runner.js';
 import { acquireAskSlot, releaseAskSlot } from '../chat/ask/ask-limiter.js';
 import { ASK_LOG_EVENTS, askLog } from '../chat/ask/ask-log.js';
-import { ASK_QUESTION_MAX_CHARS, type AskOrigin, type AskResult } from '../chat/ask/ask-contract.js';
+import { ASK_QUESTION_MAX_CHARS, type AskOrigin, type AskResult, type AskSourceCodeInfo } from '../chat/ask/ask-contract.js';
 import { normalizeAskBackground } from '../chat/ask/ask-prompt.js';
+import { resolveChatCodeRoots } from '../chat/code-tools.js';
+import { readPromptConfig } from '../chat/prompt-config.js';
+import type { ChatCodeRootsResult } from '../chat/code-tools-types.js';
 import type { Capability } from '../auth/capabilities.js';
 import { TOOL_TIMEOUT, ToolTimeoutError, withTimeout } from './util.js';
 
 /**
  * 内层工具面的**能力上界**（S-01 §7「内层恒只读」）。
  *
- * `canUseTool` 只放行 `knowledge.read` 的工具 ⇒ 内层只剩 6 个只读检索工具。
+ * `canUseTool` 只放行 `knowledge.read` 的工具 ⇒ 内层默认只剩 6 个只读检索工具；
+ * `read_source=true` 时按整体追加 4 个源码只读工具（同样只读，仍受本上界约束）。
  * 这不是"调用方权限校验"，而是**给内层设上界**，因此不受 Token 能力集影响。
  */
 const READ_ONLY_CAPABILITIES: ReadonlySet<Capability> = new Set<Capability>(['knowledge.read']);
@@ -80,11 +86,44 @@ function failResult(
   };
 }
 
+/**
+ * `read_source=true` 时的源码可用性（2026-12-10）。
+ *
+ * **整体判定**：四个 `fs_*` 要么全可用（roots > 0），要么全不可用。
+ * 不可用时只返回提示，不阻断 KB 回答。
+ */
+export function buildAskSourceCodeInfo(codeRoots: ChatCodeRootsResult): AskSourceCodeInfo {
+  if (codeRoots.roots.length > 0) {
+    return {
+      requested: true,
+      available: true,
+      roots: codeRoots.roots.map((root) => root.label),
+    };
+  }
+  const raw = codeRoots.skipped[0]?.reason;
+  const reason: AskSourceCodeInfo['reason'] = raw === 'unreadable' || raw === 'linked-unreadable'
+    ? 'unreadable'
+    : raw === 'view-error' || raw === 'view-empty'
+      ? 'view-error'
+      : raw === 'strict-skipped'
+        ? 'strict-skipped'
+        : 'unmapped';
+  const message = reason === 'unreadable'
+    ? '该知识库配置的源码目录不可读；本次只基于知识库作答。请检查目录是否存在、进程是否有读权限。'
+    : reason === 'view-error'
+      ? '该知识库的源码目录解析失败；本次只基于知识库作答。请在「AI 设置 → AI 分析 → 代码目录」检查配置。'
+      : reason === 'strict-skipped'
+        ? '该知识库的源码目录未通过当前授权 / 治理白名单；本次只基于知识库作答。'
+        : '该知识库未配置可读的源码目录；本次只基于知识库作答。可在「AI 设置 → AI 分析 → 代码目录」为该库配置源码目录后重试。';
+  return { requested: true, available: false, reason, message };
+}
+
 /** 成功形状：与其它工具一致（`content[0].text` 是 JSON 字符串） */
 function okResult(
   result: AskResult,
   scope: string,
   rules?: RulesPayload,
+  sourceCode?: AskSourceCodeInfo,
 ): { content: Array<{ type: 'text'; text: string }> } {
   const payload = {
     ok: true,
@@ -103,6 +142,8 @@ function okResult(
     ...(result.truncatedReason ? { truncatedReason: result.truncatedReason } : {}),
     ...(rules ? { rules } : {}),
     ...(result.degraded ? { degraded: result.degraded } : {}),
+    // 只有显式 read_source=true 才出现；默认 false 时结果形状与旧版逐字段一致
+    ...(sourceCode ? { sourceCode } : {}),
   };
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
 }
@@ -118,6 +159,8 @@ function okResult(
  */
 const TOOL_DESCRIPTION = '用 ki 的知识库回答问题：多轮检索后合成答案与来源。'
   + '**用户提问时优先调用**（为什么 / 怎么做 / 是什么 / 有没有做过 / 上次怎么定）：先拿库里的既有结论与背景，再结合代码回答。'
+  + '需要读该知识库映射的源码时把 `read_source` 设为 true（默认 false，把四个源码只读工具作为一个整体开启）；'
+  + '只用于该知识库对应的源码——你当前工作区的项目源码请直接用你自己的文件工具读，不要通过本工具绕行。'
   + '分工：本工具面向「用户的问题」，`ki_recall` 面向「你要做的任务」（该读哪几篇文档）。'
   + '追问把上次返回的 `contextId` 作为 `context_id` 传回（10 分钟有效）；有前提用 `background` 传 2~3 句。'
   + '要原始片段（含整段日志 / 代码）用 `ki_search`。单次 5~30 秒，超 45 秒返回部分答案（truncated=true）。'
@@ -127,8 +170,13 @@ const TOOL_DESCRIPTION = '用 ki 的知识库回答问题：多轮检索后合�
 /**
  * 注册 `ki_ask`。
  * @param principalKey 调用方键（`tokenId` / `'local'`），用于限流归属与审计
+ * @param authScopes 调用方授权 scope 集（`null` = 本机不限权）；`read_source` 解析关联库根时用它剔除无权项
  */
-export function registerAskTool(server: McpServer, principalKey = 'local'): void {
+export function registerAskTool(
+  server: McpServer,
+  principalKey = 'local',
+  authScopes: readonly string[] | null = null,
+): void {
   server.tool(
     'ki_ask',
     TOOL_DESCRIPTION,
@@ -153,6 +201,15 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
       include_rules: z.boolean().optional().default(false).describe(
         '是否在答案旁附带该库的项目规则文本（默认 false）。本会话首次调用 / 从未获取过规则时请设为 true；'
         + '同一知识库距上次调用超过 10 分钟时服务端会自动返回一次，无需手动开启',
+      ),
+      read_source: z.boolean().optional().default(false).describe(
+        '是否允许本次问答读取该知识库映射的源码目录（默认 false）。'
+        + '只有问题针对这个知识库对应的另一套代码库时才设为 true；'
+        + '如果你要查的是自己当前工作区的项目源码，请直接用你自己的文件工具读，不要通过 ki_ask 绕行。'
+        + '开启后四个源码只读工具（fs_read / fs_grep / fs_find / fs_ls）作为一个整体提供，不能只开其中一个。'
+        + '该库未配置可读源码目录时会在 sourceCode 字段返回提示，不会报错；'
+        + '若 sourceCode.available=false，请把 sourceCode.message 转述给用户。'
+        + '每次调用独立：追问传 context_id 时也要重新传 read_source。',
       ),
     },
     async (args) => {
@@ -233,7 +290,13 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
       if (!slot.ok) {
         const code = slot.code;
         askLog(ASK_LOG_EVENTS.THROTTLED, {
-          scope, principalKey, questionChars: question.length, backgroundChars: background.value.length, code, retryable: true,
+          scope,
+          principalKey,
+          questionChars: question.length,
+          backgroundChars: background.value.length,
+          readSource: args.read_source === true,
+          code,
+          retryable: true,
         });
         return failResult(
           code,
@@ -246,6 +309,10 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
       }
 
       // ⑥⑦⑧ 执行 → 审计 → 释放（释放必须在 finally）
+      // 源码可用性提示要在失败路径也能透出，故声明在 try 外
+      let sourceCode: AskSourceCodeInfo | undefined;
+      let codeRoots: ChatCodeRootsResult | undefined;
+      let allowCodeTools = false;
       try {
         const contextIdArg = typeof args.context_id === 'string' ? args.context_id.trim() : '';
         /*
@@ -259,6 +326,27 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
         } catch {
           rulesBlock = '';
         }
+        /*
+         * 源码只读（2026-12-10）：read_source 是**单次整体开关**。
+         * 只有显式 true 才解析该库可读根；四个 fs_* 要么全装、要么全不装。
+         * 解析失败不阻断问答 —— 返回不可用提示，KB 照常回答。
+         */
+        if (args.read_source === true) {
+          try {
+            const promptConfig = readPromptConfig(config).config;
+            codeRoots = resolveChatCodeRoots(scope, config, promptConfig.analysis?.targetDirs, authScopes);
+            allowCodeTools = codeRoots.roots.length > 0;
+            sourceCode = buildAskSourceCodeInfo(codeRoots);
+          } catch (err) {
+            process.stderr.write(`[ki_ask] 解析源码根失败：${(err as Error).message}\n`);
+            sourceCode = {
+              requested: true,
+              available: false,
+              reason: 'view-error',
+              message: '该知识库的源码目录解析失败；本次只基于知识库作答。请在「AI 设置 → AI 分析 → 代码目录」检查配置。',
+            };
+          }
+        }
         const result = await withTimeout(
           runAsk({
             scope,
@@ -266,6 +354,9 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
             ...(background.value.length > 0 ? { background: background.value } : {}),
             ...(rulesBlock ? { rulesBlock } : {}),
             ...(contextIdArg.length > 0 ? { contextId: contextIdArg } : {}),
+            // 源码只读：工具层解析好的根 / 整体开关（缺省 = 不装配）
+            ...(codeRoots ? { codeRoots } : {}),
+            ...(allowCodeTools ? { allowCodeTools: true } : {}),
             // 归属校验用：不同 Token 不能续接同一个 contextId（S-03 §4.3）
             principalKey,
             // 来源标识（REQ-20261116-003）：页面左栏按它分组，落盘留痕
@@ -281,6 +372,8 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
           rounds: result.rounds,
           elapsedMs: result.elapsedMs,
           truncated: result.truncated,
+          readSource: args.read_source === true,
+          sourceRoots: codeRoots?.roots.length ?? 0,
           ...(result.truncatedReason ? { truncatedReason: result.truncatedReason } : {}),
           questionChars: question.length,
           backgroundChars: background.value.length,
@@ -291,7 +384,7 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
 
         if (!result.ok) {
           const err = result.error ?? { code: 'ASK_INTERNAL', message: '问答失败（无错误详情）', retryable: true };
-          return failResult(err.code, err.message, err.retryable);
+          return failResult(err.code, err.message, err.retryable, sourceCode ? { sourceCode } : undefined);
         }
         /*
          * S-02 / 2026-11-30：规则默认不返回；显式 include_rules 或静默 >10 分钟时补一次。
@@ -300,12 +393,19 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
         const include = shouldReturnRules([scope], args.include_rules === true);
         markToolsCalled([scope]);
         const rules = include ? buildRulesPayload(config, [scope]) : undefined;
-        return okResult(result, scope, rules);
+        return okResult(result, scope, rules, sourceCode);
       } catch (err) {
         const timedOut = err instanceof ToolTimeoutError;
         const code = timedOut ? 'ASK_TIMEOUT' : 'ASK_INTERNAL';
         askLog(ASK_LOG_EVENTS.ERROR, {
-          scope, principalKey, questionChars: question.length, backgroundChars: background.value.length, code, retryable: true,
+          scope,
+          principalKey,
+          questionChars: question.length,
+          backgroundChars: background.value.length,
+          readSource: args.read_source === true,
+          sourceRoots: codeRoots?.roots.length ?? 0,
+          code,
+          retryable: true,
         });
         return failResult(
           code,
@@ -313,6 +413,7 @@ export function registerAskTool(server: McpServer, principalKey = 'local'): void
             ? `问答超过 ${Math.round(TOOL_TIMEOUT.ASK / 1000)} 秒仍未返回：建议缩小问题范围后重试。`
             : `问答内部错误：${(err as Error).message}`,
           true,
+          sourceCode ? { sourceCode } : undefined,
         );
       } finally {
         releaseAskSlot();

@@ -118,12 +118,12 @@ export interface ToolLoopInput {
   /** 当前 principal 能力；缺省 = 不按能力过滤（兼容旧调用方/测试） */
   capabilities?: ReadonlySet<Capability>;
   /**
-   * 当前 Token 的授权 scope 集合（`null` = 鉴权未启用，全放行）。
+   * 当前 Token 的授权 scope 集合（`null` = 鉴权未启用，全放行；`undefined` = 未知 / 保持锁定）。
    *
-   * ★ 仅写工具消费（`ki_sync_relation` 等的 `member` 参数）：会话 scope 是视图时，
-   *   模型可以指定 `member` 落到某个成员库 —— 必须按这份授权集合校验，
-   *   否则它会变成绕过视图成员授权的**写入**通道。
-   *   读工具不需要它：读侧早已在 `scope-access.ts` 统一判定。
+   * 三处消费：
+   * · 写工具的 `member` 校验（会话 scope 是视图时，模型可指定落库）；
+   * · 可读代码根的关联库剔除（路径即信息，无权库名不得外泄）；
+   * · 模型自选 scope 的边界（`undefined` = 保持旧锁定行为）。
    */
   authScopes?: readonly string[] | null;
   /**
@@ -145,17 +145,14 @@ export interface ToolLoopInput {
   budgetMs?: number;
   /**
    * 工具面通道（REQ-20261127-001）：`chat` = 页面对话；`ask` = `ki_ask` / 外部 MCP。
-   * `ask` 一律不装配源码只读 `fs_*`；缺省 `chat`（存量调用方零改动）。
+   * 缺省 `chat`（存量调用方零改动）。`ask` 默认不装配 `fs_*`；
+   * 只有 `allowCodeTools === true` 时按**整体**装配四个（2026-12-10）。
    */
   toolFace?: 'chat' | 'ask';
-  /**
-   * 调用方授权集（2026-12-02 · REQ-20261201-002）。
-   *
-   * **不传 = 保持范围锁定**（旧调用 / 单测 / `ki_ask` 通道行为完全不变）；
-   * 传了（含显式 `null` = 本机不限权）才开启模型自选 scope。
-   * 与 `analysis-runner.ts::AnalysisRunnerInput.authScopes` 同口径。
-   */
-  authScopes?: string[] | null;
+  /** `ki_ask.read_source=true` 且库有可读根：四个 `fs_*` 整体装配；缺省 false */
+  allowCodeTools?: boolean;
+  /** 工具层解析好的可读根；提供时优先于按 scope 重新解析（ask 通道用） */
+  codeRoots?: ChatCodeRootsResult;
 }
 
 /** 运行期上下文（从配置解析；不改变冻结的 ToolLoopInput 签名） */
@@ -269,7 +266,8 @@ function scopeResolverFor(input: ToolLoopInput, runtime: LoopRuntime): ChatScope
   // 与 recall 侧同源：失败不回落默认，回可行动错误
   return makeScopeResolver({
     config: runtime.config,
-    tokenScopes: input.authScopes,
+    // 输入侧允许 readonly；makeScopeResolver 的契约是可变数组，这里复制一份（不共享引用）
+    tokenScopes: input.authScopes === null ? null : [...input.authScopes],
     defaultTargets: [input.scope],
   });
 }
@@ -555,7 +553,7 @@ async function resolveUserImageParts(
 }
 
 /**
- * 每轮解析一次可读根；ask 通道恒为空（不装配 fs_*）。
+ * 每轮解析一次可读根；ask 通道默认不装配，`allowCodeTools=true` 时用工具层下传的根。
  *
  * 2026-12-02（事件 #121）：`authScopes` 透传下去 —— 关联库要按调用方授权剔除，
  * 否则受限 Token 的上下文里会出现它无权访问的库名（路径即信息）。
@@ -563,6 +561,8 @@ async function resolveUserImageParts(
  * 不缓存等于每轮多读一遍 `views.json` + 库清单（`listAllScopes` 会 readdir 整个 dataDir）。
  */
 function codeRootsFor(input: ToolLoopInput, runtime: LoopRuntime): ChatCodeRootsResult {
+  // 工具层已解析（ki_ask 的 read_source 通道）：直接采用，避免重复读 prompt config
+  if (input.codeRoots !== undefined) return input.codeRoots;
   if ((input.toolFace ?? 'chat') === 'ask') return { roots: [], skipped: [] };
   const authKey = input.authScopes === undefined
     ? 'undefined'
@@ -582,15 +582,17 @@ function codeRootsFor(input: ToolLoopInput, runtime: LoopRuntime): ChatCodeRoots
 }
 
 /**
- * KB-first 块是否注入：必须同时满足「页面对话 / 模型支持工具 / 能力允许 /
- * 用户至少开了一个 fs_* / 有可读根」，否则会出现"提示说可用、工具面却没有"。
- * 纯聊天路径（模型不可用）也不例外。
+ * KB-first 块是否注入：页面对话要求「模型支持工具 / 能力允许 / 用户至少开了一个 fs_* /
+ * 有可读根」；ki_ask 要求「`allowCodeTools=true` / 能力允许 / 有可读根」。
+ * 否则会出现"提示说可用、工具面却没有"。纯聊天路径（模型不可用）也不例外。
  */
 function codeBlockFor(input: ToolLoopInput, runtime: LoopRuntime): string | null {
-  if ((input.toolFace ?? 'chat') !== 'chat') return null;
+  const isAsk = (input.toolFace ?? 'chat') === 'ask';
+  if (isAsk && input.allowCodeTools !== true) return null;
   if (!runtime.enabled || !runtime.supportsTools) return null;
   if (input.capabilities && !canUseTool(input.capabilities, 'fs_read')) return null;
-  if (!CODE_TOOL_NAMES.some((name) => runtime.promptConfig.tools[name] === true)) return null;
+  // 页面对话沿用用户逐项开关；ki_ask 的 read_source 是单次整体开关，不看页面逐项开关
+  if (!isAsk && !CODE_TOOL_NAMES.some((name) => runtime.promptConfig.tools[name] === true)) return null;
   const roots = codeRootsFor(input, runtime);
   return roots.roots.length > 0 ? renderCodeReadBlock(roots.roots) : null;
 }
@@ -606,13 +608,17 @@ export function selectToolEntries(
     capabilities?: ReadonlySet<Capability>;
     toolFace: 'chat' | 'ask';
     codeRoots: ChatCodeRootsResult;
+    /** `ki_ask.read_source=true`：ask 通道也保留四个 `fs_*`（整体） */
+    allowCodeTools?: boolean;
   },
 ): ChatMcpToolEntry[] {
   const byCapability = opts.capabilities
     ? entries.filter((entry) => canUseTool(opts.capabilities!, entry.name))
     : [...entries];
+  // chat 恒保留（有根时）；ask 只有显式 allowCodeTools 才保留
+  const allowCode = opts.toolFace === 'chat' || opts.allowCodeTools === true;
   return byCapability.filter((entry) => !isCodeTool(entry.name)
-    || (opts.toolFace === 'chat' && opts.codeRoots.roots.length > 0));
+    || (allowCode && opts.codeRoots.roots.length > 0));
 }
 
 function buildUpstreamMessages(
@@ -897,7 +903,17 @@ async function* toolLoopPath(
    * `null` = 范围锁定（`authScopes` 未传）。
    */
   const scopeResolver = scopeResolverFor(input, runtime);
-  const toolEntries = selectToolEntries(runtime.toolEntries, { capabilities, toolFace, codeRoots });
+  // ki_ask 的 read_source=true：单次整体开关，强制把四个 fs_* 放进本次工具面
+  // （页面对话不传 allowCodeTools，仍走 runtime.toolEntries，行为不变）
+  const baseEntries = input.allowCodeTools === true
+    ? enabledChatToolEntries(runtime.promptConfig.tools, { forceCodeTools: true })
+    : runtime.toolEntries;
+  const toolEntries = selectToolEntries(baseEntries, {
+    capabilities,
+    toolFace,
+    codeRoots,
+    ...(input.allowCodeTools !== undefined ? { allowCodeTools: input.allowCodeTools } : {}),
+  });
   /** 执行查表用**过滤后的工具面**（堵构造式调用：未暴露的工具一律按未知工具拒绝） */
   const entryByName = new Map(toolEntries.map((entry) => [entry.name, entry]));
   const toolDefs = toolEntries.map((e) => e.def);
