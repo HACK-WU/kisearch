@@ -17,9 +17,9 @@ import {
 } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { MarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
+import { MemoMarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
 import { getChatConfig } from '@/api/chatApi';
-import { getEditableDocument, requestDiagramFix } from '@/api/httpApi';
+import { getEditableDocument, requestDiagramFix, blockDocument } from '@/api/httpApi';
 import { kiSyncRelation } from '@/api/mcpClient';
 import { useAuth } from '@/lib/authContext';
 import { useDocumentTheme } from '@/lib/theme';
@@ -29,7 +29,7 @@ import { ReaderLinkComposer, type ReaderLinkSelection } from '@/components/Reade
 import { DocMoveDialog } from '@/components/DocMoveDialog';
 import { DocDeleteDialog } from '@/components/DocDeleteDialog';
 import { WikiWritebackDialog } from '@/components/WikiWritebackDialog';
-import type { DeleteDocumentResponse, DocTrashHit, MoveDocumentResponse } from '@/api/httpApi';
+import type { BlockDocumentResponse, DeleteDocumentResponse, DocTrashHit, MoveDocumentResponse } from '@/api/httpApi';
 import { anchorBlock, findAnchorBlocks } from '@/lib/kiLinks';
 import { docDirectoryHref } from '@/lib/docLocation';
 // 根散文件的 group 是内部保留键（`__root__`）：路径段位置整段省略（连分隔符一起）
@@ -493,6 +493,18 @@ interface ModuleDrawerProps {
    */
   onDeleted?: (result: DeleteDocumentResponse) => void;
   /**
+   * 文档被屏蔽后的回调（REQ-20261210-002）：与 onDeleted 同口径 —— 屏蔽后本组件会关闭，
+   * 调用方负责「关掉阅读区 / 重取列表 / 给回执」。没有该回调的调用方（AI 引用预览）不渲染屏蔽入口。
+   */
+  onBlocked?: (result: BlockDocumentResponse) => void;
+  /**
+   * 当前文档已被屏蔽（只由分类页「已屏蔽」的管理员阅读传入）：
+   * 显示顶部状态条与「解除屏蔽」，菜单里不再出现「屏蔽」。
+   */
+  blocked?: { reason?: string };
+  /** 解除屏蔽（与 blocked 成对出现）：调用方负责接口与后续刷新 */
+  onUnblock?: () => void;
+  /**
    * 挂载后显示一次的成功提示（3.5s 自动消失）。
    *
    * 为什么需要：「移动文档」会改变 group/relation，而本组件的 React `key` 含这两项 ⇒ 整块重挂载，
@@ -590,6 +602,9 @@ export function ModuleDrawer({
   bodySlot,
   onMoved,
   onDeleted,
+  onBlocked,
+  blocked,
+  onUnblock,
   initialNotice,
   notice,
   assetTrashDir,
@@ -656,6 +671,11 @@ export function ModuleDrawer({
   const [moveOpen, setMoveOpen] = useState(false);
   /** 「删除文档」确认弹窗（2026-11-13）：比移动更不可逆，同样与「编辑文档」共用写门禁 */
   const [deleteOpen, setDeleteOpen] = useState(false);
+  /** 屏蔽确认弹窗（REQ-20261210-002）：原因可选，确认后才写 */
+  const [blockOpen, setBlockOpen] = useState(false);
+  const [blockReason, setBlockReason] = useState('');
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [blockError, setBlockError] = useState<string | null>(null);
   /** 「回写 Wiki」确认弹窗（2026-12-07）：覆盖会丢弃 wiki 侧手写内容，必须先确认 */
   const [wikiWritebackOpen, setWikiWritebackOpen] = useState(false);
   /** 「添加链接」待选模式：点按钮后等待用户在正文中选中片段，选中即自动弹面板（用户要求的新顺序） */
@@ -1513,7 +1533,7 @@ export function ModuleDrawer({
     document.body.style.overflow = 'hidden';
     const handler = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return;
-      if (editor.isOpen || readerLinkComposerOpen || moveOpen || deleteOpen || wikiWritebackOpen) return;
+      if (editor.isOpen || readerLinkComposerOpen || moveOpen || deleteOpen || blockOpen || wikiWritebackOpen) return;
       // 浮层最先关（⋯ 菜单排在查找栏之前）：否则一次 Esc 会连抽屉一起收掉
       if (overflowOpen) { setOverflowOpen(false); return; }
       // 查找栏优先：Esc 只关查找栏，再按一次才退全屏 / 关抽屉（Q3：三个 Esc 语义不能撞车）
@@ -1528,7 +1548,7 @@ export function ModuleDrawer({
       document.body.style.overflow = prev;
       window.removeEventListener('keydown', handler);
     };
-  }, [clearSelectionWarning, closeFindBar, deleteOpen, editor.isOpen, findOpen, fullscreen, linkArmed, moveOpen, onClose, overflowOpen, readerLinkComposerOpen, updateFullscreen, wikiWritebackOpen]);
+  }, [blockOpen, clearSelectionWarning, closeFindBar, deleteOpen, editor.isOpen, findOpen, fullscreen, linkArmed, moveOpen, onClose, overflowOpen, readerLinkComposerOpen, updateFullscreen, wikiWritebackOpen]);
 
   /** 「⋯」菜单：点面板外关闭（与 ScopeSelect 同款做法；ESC 由上面的统一链处理） */
   useEffect(() => {
@@ -1683,6 +1703,15 @@ export function ModuleDrawer({
     return '用知识库正文覆盖 wiki 里对应的 .md 文件（会丢弃 wiki 侧的手写内容）';
   };
 
+  /*
+   * 正文的资产基址必须**引用稳定**：它每次渲染新建对象会让 `MemoMarkdownPreview`
+   * 的浅比较失效，等于没做隔离（点 ⋯ 依旧重渲染长正文）。
+   */
+  const markdownAssetBase = useMemo(
+    () => (group ? { scope: docScope, group, ...(assetTrashDir ? { trashDir: assetTrashDir } : {}) } : undefined),
+    [group, docScope, assetTrashDir],
+  );
+
   const body = (
     <div
       className={`ki-drawer__body${fullscreen && !fullscreenWide ? ' ki-drawer__body--narrow' : ''}${bodySlot ? ' ki-drawer__body--slot' : ''}`}
@@ -1750,12 +1779,12 @@ export function ModuleDrawer({
             </div>
           )}
           <article className="ki-markdown ki-markdown--drawer" onMouseUp={() => { captureReaderSelection(); }} onKeyUp={() => { captureReaderSelection(); }}>
-            <MarkdownPreview
+            <MemoMarkdownPreview
               text={displayedContent}
               /* 回收站：附件从条目目录的 assets 副本读（原位置可能已随组删除而不存在）。
                  scope 必须是**真实库**（`docScope`）：`/api/asset` 只认 `dataDir/<库名>`，
                  视图名会让正文里的图片全部 404（同族缺陷，与编辑/删除同一处来源）。 */
-              assetBase={group ? { scope: docScope, group, ...(assetTrashDir ? { trashDir: assetTrashDir } : {}) } : undefined}
+              assetBase={markdownAssetBase}
               onLocalLink={onLocalLink}
               diagramFix={showingFallback ? undefined : diagramFix}
             />
@@ -2106,18 +2135,6 @@ export function ModuleDrawer({
                 onClick={() => setWikiWritebackOpen(true)}
               >回写 Wiki</button>
             )}
-            {/* 移动文档（REQ-20261112-002）：与「编辑文档」同一门禁 —— 都是改归属/改内容的写操作。
-                没有 onMoved 的调用方（如 AI 引用预览）不渲染入口：移动后没人负责跟进导航。 */}
-            {editable && group && content !== null && onMoved && (
-              <button
-                className="ki-drawer__copy ki-drawer__copy--move"
-                type="button"
-                disabled={docWriteDisabled}
-                aria-disabled={docWriteDisabled}
-                title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : '移动到其他 Group（可同时改名）'}
-                onClick={() => setMoveOpen(true)}
-              >移动</button>
-            )}
             {displayedContent && (
               <button
                 className={`ki-drawer__copy ki-drawer__copy--copy${copied ? ' ki-drawer__copy--done' : ''}`}
@@ -2146,21 +2163,6 @@ export function ModuleDrawer({
                 onClick={handleDownload}
               >下载</button>
             )}
-            {/* 删除文档（2026-11-13）：与「编辑文档」同一写门禁 + 额外一条「编辑器开着时不许删」——
-                编辑器里改的就是这篇，删了之后保存会 404（草稿卫兵也只挡未结束的草稿，挡不住"编辑中"）。
-                没有 onDeleted 的调用方（AI 引用预览）不渲染：删完没人负责导航，等于半截体验。 */}
-            {editable && group && content !== null && onDeleted && (
-              <button
-                className="ki-drawer__copy ki-drawer__copy--danger"
-                type="button"
-                disabled={docWriteDisabled || editor.isOpen}
-                aria-disabled={docWriteDisabled || editor.isOpen}
-                title={scopeReadonly
-                  ? SCOPE_READONLY_BLOCKED_HINT
-                  : editor.isOpen ? '请先关闭编辑器再删除' : '删除这篇文档（不可恢复，会先二次确认）'}
-                onClick={() => setDeleteOpen(true)}
-              >删除</button>
-            )}
             {/* 窄容器的「⋯」入口：宽容器里按钮自身 display:none（菜单不可达），动作照旧平铺 */}
             <div className="ki-drawer__overflow" ref={overflowRef}>
               <button
@@ -2174,13 +2176,50 @@ export function ModuleDrawer({
               >⋯</button>
               {overflowOpen && (
                 <div className="ki-drawer__overflow-menu" role="menu" aria-label="更多文档动作">
+                  {/*
+                    管理动作（REQ-20261210-002）：移动 / 屏蔽 / 删除统一收进 ⋯ 菜单，且 ⋯ 常驻 ——
+                    直排只留日常动作（添加链接/编辑文档/回写/复制/下载），避免误触破坏性操作。
+                  */}
+                  {editable && group && content !== null && onMoved && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={docWriteDisabled}
+                      aria-disabled={docWriteDisabled}
+                      className="ki-drawer__overflow-item"
+                      onClick={() => { setOverflowOpen(false); setMoveOpen(true); }}
+                    >移动</button>
+                  )}
+                  {editable && group && content !== null && onBlocked && !blocked && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={docWriteDisabled}
+                      aria-disabled={docWriteDisabled}
+                      className="ki-drawer__overflow-item"
+                      title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : '屏蔽这篇文档（不再出现在检索与列表）'}
+                      onClick={() => { setOverflowOpen(false); setBlockError(null); setBlockOpen(true); }}
+                    >屏蔽</button>
+                  )}
+                  {editable && group && content !== null && onDeleted && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={docWriteDisabled || editor.isOpen}
+                      aria-disabled={docWriteDisabled || editor.isOpen}
+                      className="ki-drawer__overflow-item ki-drawer__overflow-item--danger"
+                      onClick={() => { setOverflowOpen(false); setDeleteOpen(true); }}
+                    >删除</button>
+                  )}
+                  {/* 窄屏才出现：分隔线 + 日常动作的收纳项（宽屏直排已有，不重复展示） */}
+                  <div className="ki-drawer__overflow-sep ki-drawer__overflow-item--narrow" role="separator" />
                   {editable && group && content !== null && (
                     <button
                       type="button"
                       role="menuitem"
                       disabled={docWriteDisabled}
                       aria-disabled={docWriteDisabled}
-                      className={`ki-drawer__overflow-item${linkArmed ? ' ki-drawer__overflow-item--armed' : ''}`}
+                      className={`ki-drawer__overflow-item ki-drawer__overflow-item--narrow${linkArmed ? ' ki-drawer__overflow-item--armed' : ''}`}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => { setOverflowOpen(false); openReaderLinkComposer(); }}
                     >{linkArmed ? '选择片段…' : '添加链接'}</button>
@@ -2191,7 +2230,7 @@ export function ModuleDrawer({
                       role="menuitem"
                       disabled={docWriteDisabled}
                       aria-disabled={docWriteDisabled}
-                      className="ki-drawer__overflow-item"
+                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
                       onClick={() => { setOverflowOpen(false); openEditor(); }}
                     >编辑文档</button>
                   )}
@@ -2203,27 +2242,17 @@ export function ModuleDrawer({
                       role="menuitem"
                       disabled={wikiWritebackDisabled}
                       aria-disabled={wikiWritebackDisabled}
-                      className="ki-drawer__overflow-item"
+                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
                       title={wikiWritebackTitle()}
                       onClick={() => { setOverflowOpen(false); setWikiWritebackOpen(true); }}
                     >回写 Wiki</button>
-                  )}
-                  {editable && group && content !== null && onMoved && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docWriteDisabled}
-                      aria-disabled={docWriteDisabled}
-                      className="ki-drawer__overflow-item"
-                      onClick={() => { setOverflowOpen(false); setMoveOpen(true); }}
-                    >移动</button>
                   )}
                   {displayedContent && (
                     <button
                       type="button"
                       role="menuitem"
                       disabled={docActionsDisabled}
-                      className="ki-drawer__overflow-item"
+                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
                       onClick={() => { setOverflowOpen(false); void handleCopy(); }}
                     >{copied ? '已复制' : '复制'}</button>
                   )}
@@ -2232,19 +2261,9 @@ export function ModuleDrawer({
                       type="button"
                       role="menuitem"
                       disabled={docActionsDisabled}
-                      className="ki-drawer__overflow-item"
+                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
                       onClick={() => { setOverflowOpen(false); handleDownload(); }}
                     >下载</button>
-                  )}
-                  {editable && group && content !== null && onDeleted && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docWriteDisabled || editor.isOpen}
-                      aria-disabled={docWriteDisabled || editor.isOpen}
-                      className="ki-drawer__overflow-item ki-drawer__overflow-item--danger"
-                      onClick={() => { setOverflowOpen(false); setDeleteOpen(true); }}
-                    >删除</button>
                   )}
                 </div>
               )}
@@ -2260,6 +2279,31 @@ export function ModuleDrawer({
             </button>
           </div>
         </header>
+
+        {/*
+          已屏蔽状态条（REQ-20261210-002）：只由分类页「已屏蔽」的管理员阅读传入。
+          屏蔽态必须一直可见，所以不给「关闭」；解除就地完成，不必回列表。
+        */}
+        {blocked ? (
+          <div className="ki-drawer__blocked-bar" role="status">
+            <span className="ki-drawer__blocked-icon" aria-hidden="true">⚠</span>
+            <span className="ki-drawer__blocked-text">
+              本篇已被屏蔽，不会出现在检索与列表中
+              <span className="ki-drawer__blocked-reason">
+                {' · 原因：'}{blocked.reason?.trim() ? blocked.reason : '未填写'}
+              </span>
+            </span>
+            {onUnblock ? (
+              <button
+                type="button"
+                className="ki-drawer__blocked-unblock"
+                disabled={docWriteDisabled}
+                title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : '解除屏蔽，恢复可检索'}
+                onClick={() => onUnblock()}
+              >解除屏蔽</button>
+            ) : null}
+          </div>
+        ) : null}
 
         {outlineHeadings.length > 0 && (
           <DocumentOutline
@@ -2364,6 +2408,79 @@ export function ModuleDrawer({
       {/* 删除文档（2026-11-13）：成功与否都由页面接手 —— 删除成功会连这篇一起从列表消失，
           查看器不该自己猜"接下来显示什么"。 */}
       {/* 删除是写路径：视图名会被后端拒；用真实所属库，预检才拿得到 exists / 草稿状态 */}
+      {blockOpen && group && content !== null && onBlocked && !blocked && (
+        <div className="ki-overlay ki-overlay--show ki-overlay--front" role="presentation">
+          <section
+            className="ki-dialog ki-dialog--form"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ki-doc-block-title"
+            style={{ maxWidth: 440 }}
+          >
+            <header className="ki-dialog__head">
+              <div>
+                <h3 className="ki-dialog__title" id="ki-doc-block-title">屏蔽文档</h3>
+                <p className="ki-dialog__sub">屏蔽后不会出现在检索与列表中，可在分类页「已屏蔽」解除</p>
+              </div>
+              <button
+                type="button"
+                className="ki-dialog__close"
+                aria-label="关闭屏蔽弹窗"
+                disabled={blockBusy}
+                onClick={() => setBlockOpen(false)}
+              >✕</button>
+            </header>
+            <div className="ki-dialog__body">
+              <label className="ki-block-dialog__label" htmlFor="ki-doc-block-reason">屏蔽原因（可选）</label>
+              <input
+                id="ki-doc-block-reason"
+                className="ki-form-input ki-block-dialog__input"
+                type="text"
+                value={blockReason}
+                maxLength={200}
+                disabled={blockBusy}
+                placeholder="如：内容已过时 / 接口已迁移"
+                onChange={(e) => setBlockReason(e.target.value)}
+              />
+              {blockError ? (
+                <p className="ki-block-dialog__error" role="alert">{blockError}</p>
+              ) : null}
+            </div>
+            <footer className="ki-dialog__foot">
+              <button type="button" className="ki-btn ki-btn--secondary" disabled={blockBusy} onClick={() => setBlockOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="ki-btn ki-btn--danger"
+                disabled={blockBusy}
+                onClick={() => {
+                  void (async () => {
+                    setBlockBusy(true);
+                    setBlockError(null);
+                    try {
+                      const trimmed = blockReason.trim();
+                      const result = await blockDocument({
+                        scope: docScope,
+                        group,
+                        relation: module,
+                        ...(trimmed ? { reason: trimmed } : {}),
+                      });
+                      setBlockOpen(false);
+                      setBlockReason('');
+                      onBlocked?.(result);
+                    } catch (err) {
+                      const body = (err as { body?: { error?: string } }).body;
+                      setBlockError(body?.error ?? (err as Error).message ?? '屏蔽失败');
+                    } finally {
+                      setBlockBusy(false);
+                    }
+                  })();
+                }}
+              >{blockBusy ? '屏蔽中…' : '确认屏蔽'}</button>
+            </footer>
+          </section>
+        </div>
+      )}
+
       {deleteOpen && group && content !== null && onDeleted && (
         <DocDeleteDialog
           scope={docScope}

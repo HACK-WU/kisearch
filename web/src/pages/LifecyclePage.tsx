@@ -238,7 +238,7 @@ export function LifecyclePage(): JSX.Element {
    * 复用全站阅读器 `ModuleDrawer`（与浏览页 / 任务页 / 数据源页 / 事件页同一形态）：
    * 分类页最常问的是「这篇为什么是临时/事件」，跳转过去看原文比反复跨页便宜。
    */
-  const [docTarget, setDocTarget] = useState<{ scope: string; group: string; name: string; blocked?: boolean } | null>(null);
+  const [docTarget, setDocTarget] = useState<{ scope: string; group: string; name: string; blocked?: boolean; reason?: string } | null>(null);
 
   /**
    * 切 scope 时收起正文抽屉：`ModuleDrawer` 载入正文后不再重取（`if (content !== null) return`），
@@ -665,7 +665,7 @@ export function LifecyclePage(): JSX.Element {
   };
 
   /** 解除屏蔽（REQ-20261210-002）：只在页面侧提供，MCP 无此能力 */
-  const unblockOne = (doc: GovernanceDocItem): void => {
+  const unblockOne = (doc: { scope: string; group: string; name: string }): void => {
     void run(async () => {
       const r = await unblockDoc(doc.scope, doc.group, doc.name);
       return r.hint ?? `已解除屏蔽：${doc.name}`;
@@ -1038,7 +1038,7 @@ export function LifecyclePage(): JSX.Element {
                         type="button"
                         className="gov-cell-name gov-cell-name--link"
                         title={`查看「${doc.name}」正文（已屏蔽，仅管理员可读）`}
-                        onClick={() => setDocTarget({ scope: doc.scope, group: doc.group, name: doc.name, blocked: true })}
+                        onClick={() => setDocTarget({ scope: doc.scope, group: doc.group, name: doc.name, blocked: true, reason: doc.blockedReason })}
                       >
                         {doc.name}
                       </button>
@@ -1360,6 +1360,13 @@ export function LifecyclePage(): JSX.Element {
           fetcher={docTarget.blocked
             ? (s, g, r) => getBlockedDocContent(s, g, r)
             : getDocContent}
+          /* 已屏蔽态：顶部状态条 + 就地解除；菜单不出现「屏蔽」（onBlocked 不传） */
+          {...(docTarget.blocked
+            ? {
+                blocked: { reason: docTarget.reason },
+                onUnblock: () => unblockOne({ scope: docTarget.scope, group: docTarget.group, name: docTarget.name }),
+              }
+            : {})}
           onClose={() => setDocTarget(null)}
         />
       ) : null}

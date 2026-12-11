@@ -20,7 +20,7 @@
  *   而非静默破图或空白）
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Marked, Renderer, type Token, type TokenizerAndRendererExtension } from 'marked';
 import { highlightCodeHtml } from '@/lib/codeHighlight';
 import { pickPreferredIndex, usePreferredLang } from '@/lib/codeLangPreference';
@@ -1602,3 +1602,10 @@ export function MarkdownPreview({ text, assetBase, onLocalLink, renderedHtml, de
     />
   );
 }
+
+/**
+ * 阅读抽屉专用包装：工具条状态（⋯ 菜单开合、提示条）变化会重渲染整棵抽屉 ——
+ * 不隔离的话每次点开菜单都要把长正文重新 diff 一遍（实测可达数百毫秒）。
+ * 原函数保持导出不变，其它调用方行为不受影响。
+ */
+export const MemoMarkdownPreview = memo(MarkdownPreview);

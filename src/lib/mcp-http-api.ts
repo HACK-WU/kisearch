@@ -184,6 +184,7 @@ import { readTaskLog } from './task-log.js';
 // REQ-20261019-004：任务台账的参数快照 / 结果摘要（与 CLI、daemon 同一实现）
 import { MAX_SNAPSHOT_CREATED, toParamSnapshot, toResultSnapshot } from './task-snapshot.js';
 import { withScopeWriteLock } from './scope-write-lock.js';
+import { executeDocBlock } from './mcp-tools/doc-block.js';
 import { isViewRequest, resolveScopeTargets } from './scope-view.js';
 import { isScopeAccessAllowed } from './scope-access.js';
 import { readVectorDimensionSnapshot, refreshVectorDimensionSnapshot } from './vector-dimension-snapshot.js';
@@ -1798,6 +1799,44 @@ export async function handleApiRequest(
       );
       return;
     }
+    if (p === '/doc/block' && req.method === 'POST') {
+      /*
+       * 屏蔽文档（REQ-20261210-002）：阅读器 ⋯ 菜单的入口。
+       * 与删除同范式——视图名写操作一律拒绝（不猜成员库）、只读库放行（`doc-block` 已登记 EXEMPT）、
+       * 写锁 + 元数据提交窗口内落盘；原因可选，写进 relation 供分类页展示。
+       */
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      const group = typeof body?.group === 'string' ? body.group : '';
+      const relation = typeof body?.relation === 'string' ? body.relation : '';
+      if (!group || !relation) {
+        sendJson(res, 400, { ok: false, code: 'DOC_ID_INVALID', error: '缺少屏蔽参数（group / relation）' });
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'doc-block', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/doc/block')) return;
+      const rawReason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+      const reason = rawReason.length > 0 ? rawReason.slice(0, 500) : undefined;
+      await getSharedOperationCoordinator().submit(
+        { operation: 'doc-block', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, () => withScopeWriteLock(scope, 'doc-block', async () => {
+          try {
+            const result = await executeDocBlock({ scope, docs: [{ group, name: relation, reason }] });
+            docListCache.delete(scope);
+            sendJson(res, result.summary.failed > 0 ? 500 : 200, result);
+          } catch (error) {
+            sendDocEditError(res, error);
+          }
+        })),
+        [scope],
+      );
+      return;
+    }
+
     if (p === '/doc/delete' && req.method === 'POST') {
       // 删除文档（2026-11-13）。两段式：
       //   ├─ `dryRun: true`（确认弹窗打开时）→ **read 通道**，回答「源文件会不会一起没 / 有没有未结束的草稿 /

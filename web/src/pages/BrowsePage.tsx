@@ -20,7 +20,7 @@ import { chatOpenFromSearch, withChatOpenParam } from '@/lib/chatOpenUrl';
 import { useScope } from '@/lib/scopeContext';
 import { useDocList, useGroupDocs, fetchGroupDocsAll } from '@/lib/hooks';
 // 移动文档的返回体（REQ-20261112-002）：页面据此把 URL / 目录选中 / 列表一起搬过去
-import type { DeleteDocumentResponse, MoveDocumentResponse } from '@/api/httpApi';
+import type { BlockDocumentResponse, DeleteDocumentResponse, MoveDocumentResponse } from '@/api/httpApi';
 import { isViewDocList, normalizeDocData, decodeGroupPath, type DocListViewPayload } from '@/lib/viewBuckets';
 import { getTasks, scopeImportRunning, type TaskRecord } from '@/api/tasksApi';
 import { getDocContent, type DocItem } from '@/api/httpApi';
@@ -1480,6 +1480,24 @@ export function BrowsePage(): JSX.Element {
     closeDocument();
   }, [closeDocument, queryClient]);
 
+  /**
+   * 文档被屏蔽（REQ-20261210-002）：与删除同款三件事 —— 列表失效、组缓存失效、收起阅读态。
+   * 回执走既有 notice 条（`trashed:false`，不出现回收站入口），文案指路分类页解除。
+   */
+  const handleDocBlocked = useCallback((result: BlockDocumentResponse): void => {
+    void queryClient.invalidateQueries({ queryKey: ['docList'] });
+    const first = result.results[0];
+    if (first?.group) loadedGroupsRef.current.delete(first.group);
+    const groupLabel = first?.group === ROOT_GROUP_KEY ? ROOT_GROUP_FIELD_LABEL : (first?.group ?? '');
+    setDeleteNotice({
+      text: `已屏蔽：${groupLabel} / ${first?.name ?? ''}`
+        + '；不再出现在检索与列表，可在分类页「已屏蔽」中解除'
+        + (result.summary.failed > 0 ? '；⚠ 索引摘除未完成，稍后请检查诊断' : ''),
+      trashed: false,
+    });
+    closeDocument();
+  }, [closeDocument, queryClient]);
+
   const renderViewer = (asDrawer: boolean, slot?: ReactNode): JSX.Element | null => {
     if (!currentViewing) return null;
     return (
@@ -1521,6 +1539,8 @@ export function BrowsePage(): JSX.Element {
         /* 删除入口同样只给「页内阅读态」：抽屉态的主区是检索结果列表，
            删掉后既没有稳定的落点可回，也没有页面级回执的承载处。 */
         onDeleted={asDrawer ? undefined : handleDocDeleted}
+        /* 屏蔽入口与删除同口径：只给「页内阅读态」，抽屉态没有稳定的回执与落点 */
+        onBlocked={asDrawer ? undefined : handleDocBlocked}
         initialNotice={asDrawer ? undefined : moveNotice}
         canGoBack={history.length > 0}
         onBack={goBack}

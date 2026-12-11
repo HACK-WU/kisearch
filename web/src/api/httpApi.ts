@@ -762,6 +762,38 @@ export async function deleteDocument(args: {
   return req<DeleteDocumentResponse>('/api/doc/delete', { method: 'POST', body: JSON.stringify(args) });
 }
 
+// ─── 屏蔽文档（REQ-20261210-002）────────────────────────
+
+export interface BlockDocumentResponse {
+  ok: boolean;
+  scope: string;
+  results: Array<{
+    group: string;
+    name: string;
+    status: 'blocked' | 'alreadyBlocked' | 'notFound' | 'duplicate' | 'failed';
+    from?: string;
+    failed?: Array<{ kind: string; error: string }>;
+  }>;
+  summary: {
+    blocked: number; alreadyBlocked: number; notFound: number; duplicate: number; failed: number;
+    pending: string[];
+  };
+  hint?: string;
+}
+
+/**
+ * 屏蔽一篇文档（阅读器 ⋯ 菜单）。原因可选，会显示在分类页「已屏蔽」。
+ * 屏蔽后该文档退出检索 / 列表 / 精确读；解除只能去分类页（本接口不提供）。
+ */
+export async function blockDocument(args: {
+  scope: string;
+  group: string;
+  relation: string;
+  reason?: string;
+}): Promise<BlockDocumentResponse> {
+  return req<BlockDocumentResponse>('/api/doc/block', { method: 'POST', body: JSON.stringify(args) });
+}
+
 // ─── 回写 Wiki（2026-12-07）──────────────────────────────
 
 /**

@@ -83,6 +83,16 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   'doc-move-write',
   // 文档删除（2026-11-13）：只读库同样不许删 —— 删除比移动更不可逆
   'doc-relation-delete',
+  // AI 沉淀处置的删除（既有通道，2026-12-10 补登记）：同样是删除，只读库拦截
+  'sink-disposition-delete',
+  /*
+   * 文档屏蔽 / 解除（REQ-20261210-002）：虽然只改本地元数据、不碰源文件，但 HTTP 通道的
+   * 只读判定是**库级**（`assertHttpChannelWritable` 不看 op），只读库上这两条本来就会被 409。
+   * 登记在 BLOCKED 才是如实表达 —— 放 EXEMPT 会让人以为"只读库可屏蔽"，与实际相反，
+   * 也违背"只读 = 禁止写入"的既有契约。数据源同步来的库不是 scope readonly，不受影响。
+   */
+  'doc-block',
+  'doc-unblock',
   // 回写 Wiki（2026-12-07）：覆盖 wiki 仓库里的文件，是"改库内容"的写操作，只读库一律拦
   'doc-wiki-writeback',
   // 知识治理（REQ-20261113-004）：只读库不许改治理状态与文档生命周期

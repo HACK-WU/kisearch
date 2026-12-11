@@ -2231,7 +2231,43 @@ a:hover { text-decoration: underline; }
 }
 
 /* 「⋯」更多动作（窄容器）：菜单与平铺版共用同一批节点，按容器宽度互斥显示 */
-.ki-drawer__overflow { position: relative; display: none; }
+.ki-drawer__overflow { position: relative; display: inline-flex; }
+/* ⋯ 常驻后菜单分两段：管理动作（移动/屏蔽/删除）始终在菜单里；
+   日常动作（添加链接/编辑文档/回写/复制/下载）只在窄容器里收进菜单，宽屏直排已有。 */
+.ki-drawer__overflow-item--narrow { display: none; }
+.ki-drawer__overflow-sep { height: 1px; margin: 4px 2px; background: var(--ki-color-border); }
+/* 已屏蔽状态条（REQ-20261210-002）：只在分类页「已屏蔽」的管理员阅读里出现 */
+.ki-drawer__blocked-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px;
+  background: var(--ki-color-warning-bg, #fff8e6);
+  border-bottom: 1px solid var(--ki-color-border);
+  color: var(--ki-color-warning-ink, #92400e);
+  font-size: var(--ki-font-size-sm, 13px);
+}
+.ki-drawer__blocked-icon { flex: 0 0 auto; font-size: 14px; }
+.ki-drawer__blocked-text { flex: 1 1 auto; min-width: 0; }
+.ki-drawer__blocked-reason { color: var(--ki-color-text-secondary, #64748b); }
+.ki-drawer__blocked-unblock {
+  flex: 0 0 auto; padding: 3px 10px; border-radius: 6px;
+  border: 1px solid var(--ki-color-border); background: var(--ki-color-surface, #fff);
+  color: var(--ki-color-text); font-size: 12px; cursor: pointer;
+}
+.ki-drawer__blocked-unblock:hover:not(:disabled) { border-color: var(--ki-color-primary); color: var(--ki-color-primary); }
+.ki-drawer__blocked-unblock:disabled { opacity: .55; cursor: not-allowed; }
+/* 屏蔽弹窗的输入框：聚焦时保持静默（用户 2026-12-11 要求「输入时边框不要变亮」）。
+   覆盖全局 .ki-form-input:focus 的主色边框、光晕与可能的焦点描边。
+   用双类名 + !important 兜底：这条是产品明确要的「无聚焦高亮」，宁可强制也不允许被后续规则改回去。 */
+.ki-dialog .ki-block-dialog__input,
+.ki-dialog .ki-block-dialog__input:focus,
+.ki-dialog .ki-block-dialog__input:focus-visible {
+  border-color: var(--ki-color-border-strong) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+/* 屏蔽确认弹窗的字段与错误文案（输入框复用 .ki-form-input） */
+.ki-block-dialog__label { display: block; margin: 0 0 6px; font-size: 12px; color: var(--ki-color-text-secondary); }
+.ki-block-dialog__error { margin: 8px 0 0; font-size: 12px; color: var(--ki-color-danger-ink); }
 .ki-drawer__overflow-toggle { min-width: 32px; font-size: 15px; line-height: 1; }
 .ki-drawer__overflow-menu {
   position: absolute;
@@ -2284,6 +2320,8 @@ a:hover { text-decoration: underline; }
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--danger,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--copy { display: none; }
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__overflow { display: inline-flex; }
+  /* 窄屏把日常动作也收进 ⋯ 菜单（宽屏直排已有，故默认隐藏） */
+  .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__overflow-item--narrow { display: block; }
   /* 窄容器把搜索框下限从 240 收到 230（其内部固定件：分段 106 + 清空 46 + 输入框最小 64 + gaps）。
      实测各档：1100（容器 597）1 行、414（371）2 行、375（332）3 行 —— 375 是物理极限
      （Tag 112 + 230 + 动作 192 = 534 > 332），此时搜索框自然换行独占一行（输入框反而宽敞），
