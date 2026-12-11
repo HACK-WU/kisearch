@@ -27,6 +27,7 @@ import { loadConfig, resolveScope } from './lib/config.js';
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { matchPath } from './lib/path-match.js';
 import { loadCacheShape, hasShardedLayout, getRelationsManifestPath } from './lib/group-cache.js';
+import { filterHiddenRelations } from './lib/visibility-filter.js';
 import type { ResolveResult } from './lib/group-resolve.js';
 import { vectorSearch, ensureVectorAvailable, closeEngine } from './lib/vector-client.js';
 import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
@@ -856,7 +857,12 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
 
     const now = Date.now();
     const config = relationsCache?.partition_config || DEFAULT_PARTITION_CONFIG;
-    const groupsData = relationsCache?.groups || {};
+    /*
+     * 屏蔽文档对 Group 导航整体不可见（REQ-20261210-002）：在**数据入口**过滤一次，
+     * 子树 / groups / 默认全局视图三条渲染路径自动生效，不逐个 format 函数改判。
+     * 纯 wiki 无 override 的库经 `mayHaveHiddenRelations` 短路，不付判定成本。
+     */
+    const groupsData = filterHiddenRelations(scope, relationsCache?.groups || {});
 
     // 子树视图：以指定 Group 为根输出结构树（结构导航视角，不受 hot/warm/cold mode 过滤）
     if (subtreeParam) {

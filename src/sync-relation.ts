@@ -492,6 +492,9 @@ export interface SyncRelationParams {
     lifecycle?: 'event' | 'temp';
     eventId?: string;
     visibilityOverride?: 'full' | 'hidden';
+    /** 显式屏蔽标记（REQ-20261210-002）：移动屏蔽文档时必须一并携带，否则移动即解除屏蔽 */
+    blockedAt?: number;
+    blockedReason?: string;
     expiresAt?: number;
     ttlDays?: number;
   };
@@ -726,6 +729,13 @@ async function executeBulkSyncRelationLocal(params: {
     let failed = 0;
     /** 批次 2：触达组采集（阶段 4 只批写这些组） */
     const bulkTouchedGroups = new Set<string>();
+    /**
+     * hidden 条目补摘清单（事件 #135）：批量通道此前只「不写新索引」，不摘**旧索引** ——
+     * 一篇已带索引的文档被批量覆盖写后档位变 hidden，旧 dense/FTS 没人删，
+     * 而 `ki_search` 无读侧过滤 ⇒ 用户的「不可检索」静默失效。
+     * 落盘后（阶段 4）按改字段前的档位补一次 `applyVisibility`。
+     */
+    const hiddenToPrune: Array<{ group: string; relation: string; from: Visibility }> = [];
 
     // Group 路径自动补全：读取一次 groupIndex 供所有 item 复用
     // （对齐单条模式 executeSyncRelation:809-819 的 resolveGroupPath 逻辑）
@@ -875,6 +885,23 @@ async function executeBulkSyncRelationLocal(params: {
         itemPriorFtsIds[i] = [...(relBefore?.ftsIds ?? [])];
         itemPriorDenseIds[i] = relationDenseIds(relBefore);
 
+        /*
+         * 屏蔽文档拒绝同名覆盖写入（REQ-20261210-002）：批量通道此前会复用旧 relation 对象，
+         * 新内容写完仍继承 hidden —— 用户以为"重写一篇"，实际还是搜不到。与单条同口径。
+         */
+        if (relBefore?.visibilityOverride === 'hidden' && relBefore.blockedAt !== undefined) {
+          results.push({
+            group: resolvedGroup,
+            relation,
+            evicted: null,
+            skipped: true,
+            skipReason: 'DOC_BLOCKED: 文档已被屏蔽，不能同名覆盖写入（请改名另写，或由人工在 Web「分类」页解除）',
+          });
+          failed++;
+          itemCustomTags.push([]);
+          continue;
+        }
+
         // 分类校验与单条同口径：失败只影响本条（S-01 §5.2）
         const lifecycleCheck = precheckLifecycle({
           scope,
@@ -901,6 +928,15 @@ async function executeBulkSyncRelationLocal(params: {
           itemCustomTags.push([]);
           continue;
         }
+
+        /** 改字段前的档位（hidden 条目补摘旧索引用它，写死 full 会让 fts-only→hidden 漏摘） */
+        const previousVisibilityForItem: Visibility = relBefore
+          ? resolveVisibility({
+              relation: relBefore,
+              lookupEvent: (id) => eventsById.get(id) ?? null,
+              lookupType: (id) => typesById.get(id) ?? null,
+            }).mode
+          : 'full';
 
         const result = syncSingleRelation(cache, scope, resolvedGroup, relation, moduleInfo);
         bulkTouchedGroups.add(resolvedGroup);
@@ -948,6 +984,10 @@ async function executeBulkSyncRelationLocal(params: {
         if (vector && itemVisibility[i] === 'full') {
           allEntries.push({ text: moduleInfo, tags: customTags });
           entryMetas.push({ itemIdx: i, relation, group: resolvedGroup });
+        }
+        // hidden：新索引不写，但**旧索引必须摘**（#135；实际摘除在阶段 4 落盘后）
+        if (itemVisibility[i] === 'hidden') {
+          hiddenToPrune.push({ group: resolvedGroup, relation, from: previousVisibilityForItem });
         }
 
         results.push({
@@ -1266,6 +1306,22 @@ async function executeBulkSyncRelationLocal(params: {
     migrateLegacyRelationsCache(scope);
     getSharedOperationCoordinator().withMetadataCommitSync(scope, () => persistCacheShape(scope, cache as unknown as LegacyRelationsCacheShape, bulkTouchedGroups));
 
+    /*
+     * hidden 条目补摘旧索引（事件 #135）：必须在落盘之后 —— `applyVisibility` 会重新读盘，
+     * 早于落盘读到的是旧 Relation（新写下的 memoryIds/ftsIds 还不在盘上，摘不掉）。
+     * 失败不中断整批：applyVisibility 已把明细写进 `.visibility-failures.json`，可重试。
+     */
+    for (const h of hiddenToPrune) {
+      try {
+        const applied = await applyVisibility({ scope, group: h.group, relation: h.relation, to: 'hidden', from: h.from });
+        if (applied.failed.length > 0) {
+          hints.push(`⚠ ${h.group}/${h.relation} 的旧索引未能完全摘除（${applied.failed.join(',')}），可能仍被检索到`);
+        }
+      } catch (err) {
+        hints.push(`⚠ ${h.group}/${h.relation} 旧索引摘除失败：${(err as Error).message}`);
+      }
+    }
+
     // ─── 阶段 5：各自 wiki 写回（文件路径不同，无冲突） ───
     for (let i = 0; i < items.length; i++) {
       if (results[i].skipped) continue;
@@ -1546,6 +1602,33 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     }
     const lifecycleSummary: LifecycleSummary = lifecycleCheck.summary;
 
+    /**
+     * 文档屏蔽冲突（REQ-20261210-002）：屏蔽文档仍占 group + relation 名，
+     * `syncSingleRelation` 会复用旧 relation 对象 —— 同名新内容写入后会**静默继承 hidden**，
+     * 用户以为"重写一篇就恢复了"，实际仍是搜不到。必须在写任何数据之前拒绝。
+     *
+     * 豁免 `carryOver`（doc-move）：移动的是同一篇文档，不是"同名新文档"。
+     * 解除屏蔽只在 Web「分类」页，本通道没有解除口子。
+     */
+    if (
+      !params.carryOver
+      && existingRelation?.visibilityOverride === 'hidden'
+      && existingRelation.blockedAt !== undefined
+    ) {
+      return {
+        ok: false,
+        code: 'DOC_BLOCKED',
+        error: `文档「${group}/${relation}」已被屏蔽（内容错误/过时），不能同名覆盖写入：`
+          + '请改用新名称另写一篇，或由人工在 Web「分类」页解除屏蔽后再写入',
+        details: {
+          group,
+          relation,
+          blockedAt: existingRelation.blockedAt,
+          ...(existingRelation.blockedReason ? { reason: existingRelation.blockedReason } : {}),
+        },
+      };
+    }
+
     /*
      * `visibility` 只对事件文档有意义（绑定/覆盖到事件后才会落 override）。
      * 必须在写任何数据之前判定：否则先写正文再报错，会留下「正文已写、档位没落」的半成品。
@@ -1647,6 +1730,8 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
         if (c.eventId) relRec.eventId = c.eventId; else delete relRec.eventId;
         if (c.visibilityOverride) relRec.visibilityOverride = c.visibilityOverride;
         else delete relRec.visibilityOverride;
+        if (c.blockedAt !== undefined) relRec.blockedAt = c.blockedAt; else delete relRec.blockedAt;
+        if (c.blockedReason) relRec.blockedReason = c.blockedReason; else delete relRec.blockedReason;
         if (c.expiresAt !== undefined) relRec.expiresAt = c.expiresAt; else delete relRec.expiresAt;
         if (c.ttlDays !== undefined) relRec.ttlDays = c.ttlDays; else delete relRec.ttlDays;
       }

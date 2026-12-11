@@ -32,6 +32,7 @@ import { registerEventCreateTool } from './mcp-tools/event-create.js';
 import { registerEventDeleteTool } from './mcp-tools/event-delete.js';
 /** 事件编辑（2026-11-23 · REQ-20261123-009）：docs / refs / set_stage / 上传结论 / 改描述 合并为一个工具 */
 import { registerEventEditTool } from './mcp-tools/event-edit.js';
+import { registerDocBlockTool } from './mcp-tools/doc-block.js';
 import { registerAskTool } from './mcp-tools/ask.js';
 import { registerRecallTool } from './mcp-tools/recall.js';
 import { READ_ONLY_INSTRUCTIONS } from './mcp-tools/tool-access.js';
@@ -104,6 +105,11 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
     registerSyncRelationTool(server);
     registerEditRelationTool(server);
     registerBulkSyncRelationTool(server);
+    /**
+     * 文档屏蔽（REQ-20261210-002）：**只屏蔽**，不提供解除/已屏蔽列表——
+     * 解除只在 Web「分类」页由人工完成（屏蔽后的文档对 Agent 不可见，工具无法再定位）。
+     */
+    registerDocBlockTool(server);
     registerGroupTools(server);
     registerStoreTool(server);
     registerBulkStoreTool(server);

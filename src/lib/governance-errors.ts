@@ -42,6 +42,8 @@ export const GOVERNANCE_CODE_NUMBERS = {
    * 却看到整库列表，比直接报错更难察觉。
    */
   INVALID_LIFECYCLE: 1014,
+  /** 分类页 `visibility` 参数非法（目前仅支持 `blocked`）：不静默当"不过滤" */
+  INVALID_VISIBILITY: 1015,
   /**
    * 删除事件的 `docAction` 非法（REQ-20261207-001）：只认 auto / wiki / trash。
    *
@@ -94,6 +96,12 @@ export const GOVERNANCE_CODE_NUMBERS = {
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
   VISIBILITY_PARTIAL: 1202,
+  /**
+   * 文档已被显式屏蔽（REQ-20261210-002）：禁止同名覆盖写入。
+   * 屏蔽文档仍占 group + relation 名，直接覆盖会静默继承 hidden；
+   * 解除只在 Web「分类」页由人工执行。
+   */
+  DOC_BLOCKED: 1203,
 
   // ── S-04 回收站（1300-1399）──
   TRASH_WRITE_FAILED: 1301,
@@ -390,6 +398,8 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   ANALYSIS_DRAFT_EXISTS: 409,
   REF_LIMIT_EXCEEDED: 409,
   DOC_BOUND_TO_OTHER_EVENT: 409,
+  /** 屏蔽文档拒绝同名覆盖写入（REQ-20261210-002）：状态冲突，解除后可重试 */
+  DOC_BLOCKED: 409,
   EVENT_MEMBER_LIMIT_EXCEEDED: 409,
   EVENT_DELETE_FORCE_CONFLICT: 409,
   EVENT_DELETE_PLAN_STALE: 409,

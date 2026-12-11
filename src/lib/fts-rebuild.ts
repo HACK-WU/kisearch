@@ -11,6 +11,7 @@ import path from 'node:path';
 import { loadConfig, getScopeCleanConfig } from './config.js';
 import { getLocalKbDir, getRelationsCachePath, getSource } from './scope.js';
 import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShardedLayout, type LegacyRelationsCacheShape } from './group-cache.js';
+import { collectHiddenRelations } from './visibility-index.js';
 import { buildChunkEntries } from './chunk-entries.js';
 import { DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP } from './chunker.js';
 import { cleanMarkdownText, runCleanHooks } from './clean.js';
@@ -87,11 +88,19 @@ export async function rebuildFtsOnlyScope(scope: string, groupFilter?: string): 
   const records: { group: string; relation: FtsRelation; original: string; oldIds: string[]; entryStart: number; entryEnd: number; chunks: Array<{ index: number; text: string }> }[] = [];
   const errors: FtsRebuildResult['errors'] = [];
   let completionStateChanged = false;
+  /**
+   * 屏蔽文档不得重建全文索引（REQ-20261210-002）：屏蔽时只删了索引、没清 `ftsIds`，
+   * 而下面只按 `hasDenseRelation` 判「要不要重建」—— 不跳过的话，一次 `fts-rebuild`
+   * 会把屏蔽文档的全文索引整套写回，`ki_search --mode fulltext` 立刻又能命中。
+   */
+  const hidden = collectHiddenRelations(scope);
 
   for (const [group, groupData] of Object.entries(cache.groups ?? {})) {
     if (groupFilter && group !== groupFilter && !group.startsWith(`${groupFilter}/`)) continue;
     for (const relation of groupData.hot_relations ?? []) {
       if (!relation.text || hasDenseRelation(relation)) continue;
+      // 屏蔽/不可检索文档：跳过重建（见上方 hidden 说明）
+      if (hidden.has(`${group}\u0000${relation.text}`)) continue;
       if (relation.ftsIndexComplete !== false) {
         relation.ftsIndexComplete = false;
         completionStateChanged = true;

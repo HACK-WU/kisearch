@@ -74,6 +74,11 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, Capability>> = {
   /** AI 规则写工具（S-04）：只写 AI 池，人工规则必须走设置页 */
   ki_rule_add: 'knowledge.write',
   ki_rule_delete: 'knowledge.write',
+  /**
+   * 文档屏蔽（REQ-20261210-002）：单向写——只屏蔽，不解除、不列已屏蔽。
+   * 解除是人工动作，只在 Web「分类」页存在，因此这里没有对应的 unblock 能力。
+   */
+  ki_doc_block: 'knowledge.write',
 };
 
 export const ALL_TOOL_NAMES: readonly string[] = Object.keys(TOOL_CAPABILITIES);

@@ -231,9 +231,16 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
     lifecycle?: 'event' | 'temp';
     eventId?: string;
     visibilityOverride?: 'full' | 'hidden';
+    /** 显式屏蔽（REQ-20261210-002）：移动不能把屏蔽文档变回可检索 */
+    blockedAt?: number;
+    blockedReason?: string;
     expiresAt?: number;
     ttlDays?: number;
   } | undefined;
+  const blockedCarry = {
+    ...(record.blockedAt !== undefined ? { blockedAt: record.blockedAt } : {}),
+    ...(record.blockedReason ? { blockedReason: record.blockedReason } : {}),
+  };
   if (record.lifecycle === 'event' && record.eventId) {
     const boundEvent = findEventIn(readAllEvents(scope), record.eventId);
     if (boundEvent && isEventClosed(boundEvent)) {
@@ -246,6 +253,7 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
         lifecycle: 'event',
         eventId: record.eventId,
         ...(record.visibilityOverride ? { visibilityOverride: record.visibilityOverride } : {}),
+        ...blockedCarry,
       };
     }
     // 事件悬空（eventId 指向不存在的事件）：不携带，交给同步链路按 wiki 兜底并清掉
@@ -254,6 +262,14 @@ export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocume
       lifecycle: 'temp',
       ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
       ...(record.ttlDays !== undefined ? { ttlDays: record.ttlDays } : {}),
+      ...blockedCarry,
+    };
+  } else if (record.blockedAt !== undefined) {
+    // 普通 wiki 屏蔽文档：必须显式携带 override + 屏蔽标记，
+    // 否则 sync-relation 的「非事件文档清 override」会把它静默解除屏蔽。
+    carryOver = {
+      visibilityOverride: 'hidden',
+      ...blockedCarry,
     };
   }
 

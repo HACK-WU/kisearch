@@ -814,6 +814,10 @@ export interface GovernanceDocItem {
   eventId?: string;
   lifecycleWarning?: string;
   visibility: Visibility;
+  /** 显式屏蔽时间（ms，REQ-20261210-002）：仅「已屏蔽」视图返回 */
+  blockedAt?: number;
+  /** 屏蔽原因（可选）：仅「已屏蔽」视图返回 */
+  blockedReason?: string;
   imported: boolean;
   /** 仅 temp：剩余天数（服务端算）；其他档位为 null */
   remainDays: number | null;
@@ -855,6 +859,11 @@ export interface GovernanceLifecycleCounts {
   wiki: number;
   temp: number;
   event: number;
+  /**
+   * 显式屏蔽（黑名单）篇数（REQ-20261210-002）：与 wiki/temp/event 正交。
+   * 旧 daemon 不返回 → 前端按 0 处理（tab 不显示数字）。
+   */
+  blocked?: number;
 }
 
 export interface GovernanceDocsResponse extends GovernanceViewMeta {
@@ -896,6 +905,11 @@ export function listGovernanceDocs(
      * 「没加载到的」错判成「没有」—— 实测事件篇数少且时间戳较旧时全部落在 200 条之外。
      */
     lifecycle?: 'wiki' | 'temp' | 'event';
+    /**
+     * 只看「已屏蔽」（REQ-20261210-002）：只返回显式屏蔽的文档。
+     * 该视图由分类页「已屏蔽」tab 使用，也是页面侧唯一的屏蔽管理入口。
+     */
+    visibility?: 'blocked';
   } = {},
 ): Promise<GovernanceDocsResponse> {
   const params = new URLSearchParams({ scope });
@@ -906,7 +920,47 @@ export function listGovernanceDocs(
   if (opts.since) params.set('since', opts.since);
   if (opts.change) params.set('change', opts.change);
   if (opts.lifecycle) params.set('lifecycle', opts.lifecycle);
+  if (opts.visibility) params.set('visibility', opts.visibility);
   return req(`/api/governance/docs?${params.toString()}`);
+}
+
+/**
+ * 查看已屏蔽文档正文（REQ-20261210-002）：仅「分类页 → 已屏蔽」的管理员核对入口。
+ * 权限 knowledge.write —— 能解除的人才能看到被屏蔽内容；MCP 与普通阅读仍拒绝。
+ */
+export async function getBlockedDocContent(
+  scope: string,
+  group: string,
+  name: string,
+): Promise<{ ok: true; scope: string; group: string; name: string; content: string }> {
+  const params = new URLSearchParams({ scope, group, name });
+  try {
+    return await req(`/api/governance/docs/content?${params.toString()}`);
+  } catch (err) {
+    /*
+     * 旧 daemon 没有这条路由（2026-12-10 新增）：原生 404 文案是 "Not Found: /api/...",
+     * 直接展示给用户等于让人去查接口文档。换成一句可执行的提示。
+     */
+    if (/not\s*found/i.test((err as Error).message)) {
+      throw new Error('当前后端版本较旧，暂不支持查看已屏蔽正文；请重启 / 升级 ki mcp 后重试');
+    }
+    throw err;
+  }
+}
+
+/**
+ * 解除文档屏蔽（REQ-20261210-002）：页面侧唯一入口，MCP 不提供。
+ * 解除后 dense/FTS 索引由服务端入队补写，可能短暂「索引重建中」。
+ */
+export function unblockDoc(
+  scope: string,
+  group: string,
+  name: string,
+): Promise<{ ok: true; scope: string; group: string; name: string; hint?: string }> {
+  return req('/api/governance/docs/unblock', {
+    method: 'POST',
+    body: JSON.stringify({ scope, group, name }),
+  });
 }
 
 export function applyLifecycleBatch(

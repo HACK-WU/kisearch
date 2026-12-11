@@ -15,8 +15,9 @@ import { useScopeValue } from '@/lib/scopeContext';
 import { useAuth } from '@/lib/authContext';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { getDocContent } from '@/api/httpApi';
+import { getBlockedDocContent } from '@/api/governanceApi';
 import {
-  applyLifecycle, applyLifecycleBatch, listEventTypes, listGovernanceDocs,
+  applyLifecycle, applyLifecycleBatch, listEventTypes, listGovernanceDocs, unblockDoc,
   GovernanceApiError,
   type EventTypeView, type GovernanceDocItem, type GovernanceLifecycleCounts, type LifecycleKind,
 } from '@/api/governanceApi';
@@ -60,7 +61,11 @@ import {
  *   的冷热分档已占用这个词，再叫「最近」会和「按最近活跃排序」混淆。
  */
 type TimeFilter = 'new' | 'updated';
-type Filter = 'all' | LifecycleKind | TimeFilter;
+/**
+ * `blocked` = 「已屏蔽」视图（REQ-20261210-002）：与生命周期正交的独立筛选，
+ * 只由服务端按 `visibility=blocked` 返回显式屏蔽文档，也是唯一的解除入口。
+ */
+type Filter = 'all' | LifecycleKind | TimeFilter | 'blocked';
 
 /** 伪分类集合（判断某个 filter 是否走时间维度） */
 const TIME_FILTERS: readonly Filter[] = ['new', 'updated'];
@@ -233,7 +238,7 @@ export function LifecyclePage(): JSX.Element {
    * 复用全站阅读器 `ModuleDrawer`（与浏览页 / 任务页 / 数据源页 / 事件页同一形态）：
    * 分类页最常问的是「这篇为什么是临时/事件」，跳转过去看原文比反复跨页便宜。
    */
-  const [docTarget, setDocTarget] = useState<{ scope: string; group: string; name: string } | null>(null);
+  const [docTarget, setDocTarget] = useState<{ scope: string; group: string; name: string; blocked?: boolean } | null>(null);
 
   /**
    * 切 scope 时收起正文抽屉：`ModuleDrawer` 载入正文后不再重取（`if (content !== null) return`），
@@ -291,10 +296,19 @@ export function LifecyclePage(): JSX.Element {
        */
       const list = await listGovernanceDocs(scope, {
         ...(group ? { group } : {}), ...(keyword ? { q: keyword } : {}), limit: 200,
-        since,
-        ...(timeScoped
-          ? { change: filter }
-          : filter === 'all' ? {} : { lifecycle: filter }),
+        /*
+         * 「已屏蔽」视图的**列表**不受时间窗 / 伪分类影响：它展示的是全部显式屏蔽文档。
+         * 但 `since` 仍要传 —— 服务端的 `since` **只用于统计** changeCounts（「新增/变更」
+         * 两个 tab 的数字），列表收窄只由 `change` 参数决定。不传会让那两个数字变空。
+         */
+        ...(filter === 'blocked'
+          ? { visibility: 'blocked' as const, since }
+          : {
+              since,
+              ...(timeScoped
+                ? { change: filter }
+                : filter === 'all' ? {} : { lifecycle: filter }),
+            }),
       });
       const view = isGovernanceView(list);
       /*
@@ -307,7 +321,15 @@ export function LifecyclePage(): JSX.Element {
        *   旧后端会给全库列表 —— 必须回落 wiki（见下方分支）。wiki/临时/事件 视角本来就是
        *   全库，不受影响，不打扰用户。
        */
-      const backendNoTime = !list.changeCounts;
+      /*
+       * ★ 判据必须区分「请求带没带 since」（REQ-20261210-002 修）：
+       *   服务端只在**带 since 时**返回 `changeCounts`。切到「已屏蔽」tab 时我们刻意
+       *   不下发 since（否则已屏蔽列表会被时间窗收窄），响应自然没有 `changeCounts` ——
+       *   旧判据 `!list.changeCounts` 会把它误判成"旧后端不支持时间筛选"，
+       *   进而把「新增 / 变更」两个 tab 置灰、并把真分类降级成前端筛（漏数据）。
+       *   正确口径：非「已屏蔽」视角才以 changeCounts 判后端能力。
+       */
+      const backendNoTime = filter !== 'blocked' && !list.changeCounts;
       setTimeUnsupported(backendNoTime);
       /*
        * 旧 daemon **也不认识 `lifecycle`**（2026-12-07 引入该参数时的新闸门）：
@@ -500,7 +522,7 @@ export function LifecyclePage(): JSX.Element {
    */
   const counts = useMemo(() => {
     if (lifecycleCounts) return lifecycleCounts;
-    const base = { all: docs.length, wiki: 0, temp: 0, event: 0 };
+    const base = { all: docs.length, wiki: 0, temp: 0, event: 0, blocked: 0 };
     for (const doc of docs) base[doc.lifecycle] += 1;
     return base;
   }, [docs, lifecycleCounts]);
@@ -519,7 +541,7 @@ export function LifecyclePage(): JSX.Element {
      *   列表，这里必须退回前端筛兜底 —— 虽然只能筛前 200 条（结果可能偏少），
      *   但总好过把整库文档都列在「事件」tab 下（类别都不对）。
      */
-    const list = lifecycleUnsupported && filter !== 'all' && !isTimeFilter(filter)
+    const list = lifecycleUnsupported && filter !== 'all' && filter !== 'blocked' && !isTimeFilter(filter)
       ? docs.filter((d) => d.lifecycle === filter)
       : docs;
     if (!sortByRemain) return list;
@@ -642,8 +664,15 @@ export function LifecyclePage(): JSX.Element {
     }
   };
 
-  const submitEdit = (): void => {
-    if (!editing) return;
+  /** 解除屏蔽（REQ-20261210-002）：只在页面侧提供，MCP 无此能力 */
+  const unblockOne = (doc: GovernanceDocItem): void => {
+    void run(async () => {
+      const r = await unblockDoc(doc.scope, doc.group, doc.name);
+      return r.hint ?? `已解除屏蔽：${doc.name}`;
+    });
+  };
+
+  const submitEdit = (): void => {    if (!editing) return;
     void run(async () => {
       const applied = await applyLifecycle(scope, {
         group: editing.group,
@@ -721,6 +750,8 @@ export function LifecyclePage(): JSX.Element {
                 key={key}
                 type="button"
                 aria-pressed={filter === key}
+                /* 固定最小宽度：数字从无到有、从 9 变 10 时按钮不跟着伸缩（切换分类不再抖） */
+                style={{ minWidth: 78, justifyContent: 'center' }}
                 /* 后端不支持时间参数时禁用：这两个 tab 现在**是默认视角**，可点却点不动
                    （点了会被兼容闸门弹回 wiki）比直接禁用更让人困惑。 */
                 disabled={timeUnsupported}
@@ -747,7 +778,12 @@ export function LifecyclePage(): JSX.Element {
                     aria-label={`有未看过的${label}文档`}
                   />
                 ) : null}
-                {timeCounts ? `${label} ${timeCounts[key]}` : label}
+                {label}
+                {timeCounts ? (
+                  <span style={{ marginLeft: 4, fontVariantNumeric: 'tabular-nums' }}>
+                    {timeCounts[key]}
+                  </span>
+                ) : null}
               </button>
             ))}
           </div>
@@ -762,13 +798,15 @@ export function LifecyclePage(): JSX.Element {
               不再出现在界面上。
             */}
             {([
-              ['event', `事件 ${counts.event}`],
-              ['temp', `临时 ${counts.temp}`],
-              ['wiki', `wiki ${counts.wiki}`],
-            ] as Array<[Filter, string]>).map(([key, label]) => (
+              ['event', '事件', counts.event],
+              ['temp', '临时', counts.temp],
+              ['wiki', 'wiki', counts.wiki],
+              ['blocked', '已屏蔽', counts.blocked ?? 0],
+            ] as Array<[Filter, string, number]>).map(([key, label, count]) => (
               <button
                 key={key}
                 type="button"
+                style={{ minWidth: 86, justifyContent: 'center' }}
                 aria-pressed={filter === key}
                 onClick={() => {
                   // 只在**真的换了视角**时清空：重复点当前 tab 不该把辛苦勾好的选择清掉
@@ -780,6 +818,9 @@ export function LifecyclePage(): JSX.Element {
                 }}
               >
                 {label}
+                <span style={{ marginLeft: 4, fontVariantNumeric: 'tabular-nums' }}>
+                  {count}
+                </span>
               </button>
             ))}
           </div>
@@ -987,15 +1028,35 @@ export function LifecyclePage(): JSX.Element {
               <tr key={keyOf(doc)} className={isRowUnread(doc) ? 'gov-row-hl' : undefined}>
                 <td><input type="checkbox" aria-label={`选择 ${doc.name}`} checked={selected.has(keyOf(doc))} onChange={() => toggle(doc)} /></td>
                 <td>
-                  {/* 文档名是按钮：点开右侧阅读抽屉看正文（此前的纯文本行点了没有任何反应） */}
-                  <button
-                    type="button"
-                    className="gov-cell-name gov-cell-name--link"
-                    title={`查看「${doc.name}」正文`}
-                    onClick={() => setDocTarget({ scope: doc.scope, group: doc.group, name: doc.name })}
-                  >
-                    {doc.name}
-                  </button>
+                  {filter === 'blocked' ? (
+                    /*
+                     * 已屏蔽文档：文档名可点开正文核对（走管理员接口 `docs/content`，
+                     * 普通 `/api/doc/get` 对 Agent 与普通读仍拒绝）；行内同时展示原因。
+                     */
+                    <>
+                      <button
+                        type="button"
+                        className="gov-cell-name gov-cell-name--link"
+                        title={`查看「${doc.name}」正文（已屏蔽，仅管理员可读）`}
+                        onClick={() => setDocTarget({ scope: doc.scope, group: doc.group, name: doc.name, blocked: true })}
+                      >
+                        {doc.name}
+                      </button>
+                      <span className="gov-cell-muted" title="屏蔽原因">
+                        {doc.blockedReason ? ` · ${doc.blockedReason}` : ' · 未填写原因'}
+                      </span>
+                    </>
+                  ) : (
+                    /* 文档名是按钮：点开右侧阅读抽屉看正文（此前的纯文本行点了没有任何反应） */
+                    <button
+                      type="button"
+                      className="gov-cell-name gov-cell-name--link"
+                      title={`查看「${doc.name}」正文`}
+                      onClick={() => setDocTarget({ scope: doc.scope, group: doc.group, name: doc.name })}
+                    >
+                      {doc.name}
+                    </button>
+                  )}
                   {/*
                     无障碍（2026-12-08 auto-review）：高亮是**纯视觉信号**，读屏用户
                     只听到文档名，会完全错过"这行有更新"。补一段仅读屏可见的文字，
@@ -1105,6 +1166,17 @@ export function LifecyclePage(): JSX.Element {
                   >
                     {doc.imported ? '锁定' : '编辑'}
                   </button>
+                  {filter === 'blocked' ? (
+                    <button
+                      type="button"
+                      className="gov-btn gov-btn--sm"
+                      disabled={busy || !canWrite || isView}
+                      title={isView ? VIEW_WRITE_HINT : '解除屏蔽后恢复可检索（索引重建可能稍晚生效）'}
+                      onClick={() => unblockOne(doc)}
+                    >
+                      解除
+                    </button>
+                  ) : null}
                 </td>
               </tr>
             ))}
@@ -1284,7 +1356,10 @@ export function LifecyclePage(): JSX.Element {
           navigationScope={scope}
           module={docTarget.name}
           group={docTarget.group}
-          fetcher={getDocContent}
+          /* 已屏蔽文档走管理员核对接口：普通 /api/doc/get 会拒绝（对 Agent 不可见） */
+          fetcher={docTarget.blocked
+            ? (s, g, r) => getBlockedDocContent(s, g, r)
+            : getDocContent}
           onClose={() => setDocTarget(null)}
         />
       ) : null}

@@ -91,6 +91,8 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['DELETE', '/governance/events/evt_1/analysis/confirmed/loc_1', 'knowledge.write'],
   ['GET', '/governance/docs', 'knowledge.read'],
   ['GET', '/governance/docs/search', 'knowledge.read'],
+  ['POST', '/governance/docs/unblock', 'knowledge.write'],
+  ['GET', '/governance/docs/content', 'knowledge.write'],
   ['GET', '/governance/trash', 'knowledge.read'],
   // 回收站正文快照（2026-11-23）：漏登记 = 404，页面「点开看原文」整条链路失效
   ['GET', '/governance/trash/content', 'knowledge.read'],
@@ -108,7 +110,7 @@ const WRITE_TOOLS = ['ki_event_edit'];
 const FORBIDDEN_CREATE_TOOLS = ['ki_event_create', 'ki_lifecycle_create', 'ki_event_type_create', 'ki_event_delete', 'ki_event_type_write'];
 
 describe('① 路由权限登记（漏一条就是 404）', () => {
-  it('49 条全部命中 permission 且能力正确', () => {
+  it('51 条全部命中 permission 且能力正确', () => {
     const problems: string[] = [];
     for (const [method, p, capability] of ROUTES) {
       const match = matchRoute(method, p);
@@ -124,7 +126,7 @@ describe('① 路由权限登记（漏一条就是 404）', () => {
   });
 
   it('表里正好 49 条（新增/删除路由必须同步这张表）', () => {
-    assert.equal(ROUTES.length, 49);
+    assert.equal(ROUTES.length, 51);
   });
 
   it('未登记的治理子路径仍被判 unknown（防"多登记"造成越权面扩大）', () => {

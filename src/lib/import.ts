@@ -220,11 +220,13 @@ export interface ImportConflict {
   action: ImportConflictAction;
   /**
    * R4（2026-10-10）：仅 `action === 'skip'` 时有意义——跳过成因为
-   * `already-imported`（本文件此前已导入，同 sourcePath，跳过=不重算）或
-   * `same-name`（同 Group 内同名但来源不同，真正的"同名冲突"）。
+   * `already-imported`（本文件此前已导入，同 sourcePath，跳过=不重算）、
+   * `same-name`（同 Group 内同名但来源不同，真正的"同名冲突"）；
+   * `blocked`（REQ-20261210-002：目标文档已被显式屏蔽，禁止同名覆盖——屏蔽仍占文件名，
+   * 覆盖会静默继承 hidden；改名另写或到 Web「分类」页人工解除后再导）。
    * 供 CLI/Web 摘要区分，避免把"重导同一目录"的跳过写成「同名冲突」。
    */
-  skipReason?: 'already-imported' | 'same-name';
+  skipReason?: 'already-imported' | 'same-name' | 'blocked';
   /**
    * 实际结果补充（2026-10-19 debug）：该条冲突**最终没有执行**——增量导入判定「内容未变」后跳过。
    * ★ `action` 表达的是"按策略将如何处理"，不是"实际做了什么"：不区分时前端会把
@@ -1261,6 +1263,29 @@ async function handleDirectImportUnlocked(
     }
     const relation = resolution.relation;
     const previousRelation = groupData?.hot_relations.find((item) => item.text === relation);
+    /**
+     * 文档屏蔽冲突（REQ-20261210-002）：目标已是**显式屏蔽**文档，且本次不是同一源文件的
+     * 幂等更新（`sourcePath` 不同）→ 跳过并记 `blocked` 冲突。
+     *
+     * 为什么必须拦：屏蔽文档仍占 group + relation 名，Phase 4 的 `upsertRelation` 会复用旧
+     * relation 对象 ⇒ 新内容写完仍带 hidden，用户以为"重写一篇就恢复了"，结果还是搜不到。
+     * 同一 sourcePath 的覆盖（数据源同步 / 重导同一目录）放行：那是同一篇文档的内容更新，
+     * 屏蔽状态应当保留。
+     */
+    if (
+      previousRelation?.blockedAt !== undefined
+      // 数据源同步：同一 sourcePath 是同一篇文档的内容更新，放行（屏蔽保留）；
+      // 上传通道（isDatasourceDocument === false）：同名即视为"重写一篇"，一律拒绝——
+      // 上传的 sourcePath 常常与原文相同（都叫 xxx.md），不能拿它当"同一篇"的判据。
+      && (args.isDatasourceDocument !== false || previousRelation.sourcePath !== rel)
+    ) {
+      conflicts.push({ path: rel, originalRelation, relation, action: 'skip', skipReason: 'blocked' });
+      skipped.push(rel);
+      processedFileCount++;
+      args.onProgress?.({ phase: 'scan', done: processedFileCount, total: effectiveFiles.length });
+      logWarn(`目标文档已被屏蔽，已跳过：${groupPath}/${relation}（请改名另写，或由人工在 Web「分类」页解除后再导入）`);
+      continue;
+    }
     /**
      * 上传通道的分类决策（2026-11-16）：**写入任何数据之前**判定，失败只影响本条
      * （与批量写入「单条失败不影响其他条」同口径，不因一个文件毁掉整批）。

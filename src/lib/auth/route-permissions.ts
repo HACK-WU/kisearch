@@ -223,6 +223,10 @@ const RULES: Rule[] = [
   pattern('DELETE', /^\/governance\/events\/[^/]+$/, 'permission', 'knowledge.write'),
   exact('GET', '/governance/docs', 'permission', 'knowledge.read'),
   exact('GET', '/governance/docs/search', 'permission', 'knowledge.read'),
+  /** 解除文档屏蔽（REQ-20261210-002）：人工写操作，只在页面侧提供（MCP 无此能力） */
+  exact('POST', '/governance/docs/unblock', 'permission', 'knowledge.write'),
+  /** 查看已屏蔽文档正文（REQ-20261210-002）：只有能解除的人（写权限）可核对内容 */
+  exact('GET', '/governance/docs/content', 'permission', 'knowledge.write'),
   exact('GET', '/governance/trash', 'permission', 'knowledge.read'),
   // 回收站条目的正文快照（2026-11-23）：读操作，与列表同档；漏登记 = 404「接口不存在」
   exact('GET', '/governance/trash/content', 'permission', 'knowledge.read'),

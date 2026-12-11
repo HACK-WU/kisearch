@@ -981,7 +981,13 @@ export function searchDocsForAdd(
   );
   const eventsById = new Map(readAllEvents(scope).map((e) => [e.id, e] as const));
 
-  return hits.map((hit) => {
+  /*
+   * 屏蔽文档不出现在「添加关联 / 参考」候选里（REQ-20261210-002）：
+   * 原实现只把 visibility=hidden 标给前端，但「完全隐藏」要求连候选列表也不出现，
+   * 否则用户点进去等于把屏蔽文档重新挂进事件（可能覆盖生命周期语义）。
+   */
+  const selectable = hits.filter((hit) => visibility.get(`${hit.group}\u0000${hit.name}`) !== 'hidden');
+  return selectable.map((hit) => {
     const rel = hit.relation!;   // withRelation: true
     const owner = rel.eventId && rel.eventId !== opts.eventId ? eventsById.get(rel.eventId) : undefined;
     const boundToOther = owner && !isEventClosed(owner)
@@ -994,8 +1000,7 @@ export function searchDocsForAdd(
       ...(hit.path ? { path: hit.path } : {}),
       ...(hit.matchedBy ? { matchedBy: hit.matchedBy } : {}),
       logicalPath: hit.logicalPath,
-      visibility: visibility.get(`${hit.group}\u0000${hit.name}`) ?? 'full',
-      ...boundToOther,
+      visibility: visibility.get(`${hit.group}\u0000${hit.name}`) ?? 'full',      ...boundToOther,
     };
   });
 }

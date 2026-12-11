@@ -151,6 +151,7 @@ import { getRelationsCacheIdentity, readAllGroupCaches, onScopeRelationsInvalida
 import { logicalDocPath, matchDocQuery } from './doc-path.js';
 // 文档搜索命中附带的治理元数据（可见性 / 所属事件）：事件弹窗与浏览页共用同一份口径
 import { resolveVisibilityBatch } from './visibility-index.js';
+import { filterVisibleDocList } from './visibility-filter.js';
 import { isEventClosed, readAllEvents } from './events/store.js';
 // 筛选（REQ-20261120-001）：解析 + 匹配纯函数（只读 URL ⇒ 视图逐成员生效）
 import {
@@ -2839,7 +2840,20 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
   const offsetRaw = url.searchParams.get('offset');
   const offset = Math.max(parseInt(offsetRaw ?? '0', 10) || 0, 0);
 
-  const all = buildDocList(scope);
+  /*
+   * 可见性过滤（REQ-20261210-002）：
+   *   · 缺省 `visible` = 排除全部 hidden（屏蔽文档 + 事件阶段不可检索）；
+   *   · `blocked` = 只返回显式屏蔽（分类页「已屏蔽」管理入口，也是唯一的可见途径）；
+   *   · `all` = 不过滤（内部兼容，不作为常规视图暴露）。
+   * 入口过滤一次，后续 groups / tags / 检索 / 分页全部基于过滤后的集合，
+   * 避免计数与列表各算一套（历史「tab 说 3 条、列表 0 条」就是双口径造成的）。
+   */
+  const visibilityMode = url.searchParams.get('visibility');
+  const all = filterVisibleDocList(
+    scope,
+    buildDocList(scope),
+    visibilityMode === 'blocked' || visibilityMode === 'all' ? visibilityMode : 'visible',
+  );
   // Group 树需要完整 group 集合 + 每组文档数量，不受 docs 分页 limit 影响
   // （否则后写入的独立 group 如 tag 若排在前 500 条 docs 之外，前端 Group 树会缺失该节点）
   const groupCounts = new Map<string, number>();

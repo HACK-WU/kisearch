@@ -22,6 +22,8 @@ import type { PartitionConfig } from './lib/constants.js';
 import { DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { hasShardedLayout, listGroupPaths, loadGroupCache, loadPartitionConfig, writeGroupCache, buildGroupMatchContext } from './lib/group-cache.js';
+// 文档屏蔽（REQ-20261210-002）：屏蔽文档对"精确读"同样不可见
+import { resolveVisibilityOfRelation, collectHiddenRelations } from './lib/visibility-index.js';
 // S-04 I2 补口（2026-10-10）：本文件是**读详情**路径，但会回写评分（元数据）→ 必须入提交窗口
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
 import { matchRelation } from './lib/path-match.js';
@@ -267,6 +269,14 @@ async function findRelationWithFuzzy(
  */
 export interface GetModuleInfoReadOptions {
   noVectorFallback?: boolean;
+  /**
+   * 允许读取**已屏蔽**文档（REQ-20261210-002）。
+   *
+   * 只给「分类页已屏蔽 tab」的管理员核对入口用（HTTP `/api/governance/docs/content`，
+   * 权限 `knowledge.write`）。MCP 的 `ki_get_module_info` 与普通页面读取**不得**打开它 ——
+   * 屏蔽的产品语义就是「对 Agent 不可见」，管理员可读是为了决定是否解除。
+   */
+  includeHidden?: boolean;
 }
 
 export async function executeGetModuleInfoLocal(
@@ -356,6 +366,21 @@ export async function executeGetModuleInfoLocal(
         ok: false,
         error: `Relation "${relation}" 不存在于 Group "${resolvedGroup}" 中`,
         hint: relationHint,
+      };
+    }
+
+    /*
+     * 屏蔽文档拒绝精确读取（REQ-20261210-002）：「完全隐藏」必须覆盖按名直读，
+     * 否则 Agent 拿到用户随口提到的名字后仍会读到过时内容。解除只能在 Web「分类」页。
+     */
+    if (!opts.includeHidden && resolveVisibilityOfRelation(scope, rel).mode === 'hidden') {
+      return {
+        ok: false,
+        error: `文档「${resolvedGroup}/${rel.text}」已被屏蔽，拒绝读取`,
+        hint: [
+          '该文档已被人工屏蔽（内容错误/过时），对 Agent 与检索均不可见。',
+          '如需查看原因或恢复：请在 Web「分类」页的「已屏蔽」中操作（本工具不提供解除）。',
+        ].join('\n'),
       };
     }
 
@@ -577,7 +602,10 @@ export interface BatchGetModuleInfoParams {
  *   - 超上限 fail-loud 报错（不静默截断）；
  *   - 整体性失败（cache/group/KB 缺失）返回 ok:false，与单条链路同语义。
  */
-async function executeGetModuleInfoBatchLocal(params: BatchGetModuleInfoParams): Promise<GetModuleInfoBatchResult> {
+async function executeGetModuleInfoBatchLocal(
+  params: BatchGetModuleInfoParams,
+  opts: GetModuleInfoReadOptions = {},
+): Promise<GetModuleInfoBatchResult> {
   try {
     const { scope } = params;
     const group = String(params.group).replace(/^\/+|\/+$/g, '');
@@ -668,6 +696,11 @@ async function executeGetModuleInfoBatchLocal(params: BatchGetModuleInfoParams):
     const now = Date.now();
     const config = batchPartitionConfig;
     const results: BatchRelationResult[] = [];
+    /**
+     * 屏蔽判定只算一次（REQ-20261210-002）：逐条 `resolveVisibilityOfRelation` 会为每条
+     * 重读全库事件与类型（10 条 = 10 次全量扫盘），批量读面不能这样放大。
+     */
+    const hiddenInScope = collectHiddenRelations(scope);
     let scoreUpdated = false;
     /**
      * 整批窗口均分给每条：批量本来就是为了「一次多拿」，让总量守住预算才算真的省。
@@ -698,6 +731,16 @@ async function executeGetModuleInfoBatchLocal(params: BatchGetModuleInfoParams):
       }
 
       const { rel, fuzzyHint } = found;
+      // 屏蔽文档在批量读取里同样拒绝（REQ-20261210-002）
+      if (!opts.includeHidden && hiddenInScope.has(`${resolvedGroup}\u0000${rel.text}`)) {
+        results.push({
+          relation,
+          ok: false,
+          error: `文档「${resolvedGroup}/${rel.text}」已被屏蔽，拒绝读取`,
+          hint: '如需查看原因或恢复：请在 Web「分类」页的「已屏蔽」中操作（本工具不提供解除）',
+        });
+        continue;
+      }
       const markdown = localKb[rel.text] ?? null;
       if (!markdown) {
         results.push({

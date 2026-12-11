@@ -31,10 +31,9 @@ import {
   readGovernance, writeGovernance, validateTrashSettings, validatePresetKind, BUILTIN_PRESETS, TRASH_KEEP_DAYS,
   type GovernanceConfig, type LifecyclePreset,
 } from './governance-store.js';
-import { changeLifecycle } from './relation-lifecycle.js';
-import { resolveLifecycle } from './lifecycle.js';
-import { resolveVisibilityOfRelation } from './visibility-index.js';
-import { readAllGroupCaches } from './group-cache.js';
+import { changeLifecycle } from './relation-lifecycle.js';import { resolveLifecycle } from './lifecycle.js';
+import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
+import { readAllGroupCaches, loadGroupCache, writeGroupCache } from './group-cache.js';
 /*
  * 时间窗与「新增/变更」判定的唯一出处（REQ-20261204-002）。
  * 直接复用而不是在本文件内联：`since` 白名单、非法值抛错口径、60 秒分界都只有一份，
@@ -64,6 +63,8 @@ import { toEventListView } from './events/event-view.js';
 import { bindMembers, unbindMember, setMemberVisibility, type BindMembersOutcome, type MemberVisibilityChoice } from './events/members.js';
 import { readLastFind, saveLastFind } from './events/refs-store.js';
 import { listRefs, addRefs, removeRef, searchRefCandidates, searchDocsForAdd, REF_LIMIT } from './events/refs-service.js';
+/** 管理员核对「已屏蔽」文档正文（REQ-20261210-002，仅 knowledge.write 的路由调用） */
+import { executeGetModuleInfoLocal } from '../get-module-info.js';
 import {
   cancelSinkRun,
   getSinkDoc,
@@ -338,10 +339,16 @@ function buildDocsPayload(
   timeFilter?: { since?: { key: SinceKey; fromMs: number }; change?: ChangeKind },
   /** 只看某个生命周期分类（wiki / temp / event）；缺省 = 全部分类 */
   lifecycleFilter?: 'wiki' | 'temp' | 'event',
+  /**
+   * 只看「已屏蔽」（REQ-20261210-002）：传 `blocked` 时**只返回显式屏蔽**的文档
+   * （`blockedAt` 存在），供分类页管理入口；缺省时排除**所有** hidden（屏蔽 + 事件阶段）。
+   * 屏蔽与生命周期正交，故不复用 `lifecycleFilter`（避免把 blocked 灌进 LifecycleKind）。
+   */
+  visibilityFilter?: 'blocked',
 ): {
   total: number;
   items: Record<string, unknown>[];
-  lifecycleCounts: { all: number; wiki: number; temp: number; event: number };
+  lifecycleCounts: { all: number; wiki: number; temp: number; event: number; blocked: number };
   /** 当前时间窗内「新增 / 变更」各多少篇（不受 change 参数影响）；无 since 时为 undefined */
   changeCounts?: { new: number; updated: number };
   /** 本该命中、但因缺时间字段被时间窗排除的篇数（仅带 since 时统计） */
@@ -372,8 +379,8 @@ function buildDocsPayload(
   const since = timeFilter?.since;
   const change = timeFilter?.change;
   const items: Record<string, unknown>[] = [];
-  const lifecycleCounts: { all: number; wiki: number; temp: number; event: number } = {
-    all: 0, wiki: 0, temp: 0, event: 0,
+  const lifecycleCounts: { all: number; wiki: number; temp: number; event: number; blocked: number } = {
+    all: 0, wiki: 0, temp: 0, event: 0, blocked: 0,
   };
   let changeNew = 0;
   let changeUpdated = 0;
@@ -395,9 +402,16 @@ function buildDocsPayload(
       }
       const lifecycle = resolveLifecycle(rel);
       const visibility = resolveVisibilityOfRelation(scope, rel).mode;
-      // lifecycleCounts 在时间窗之前统计（见上方口径说明）
-      lifecycleCounts.all += 1;
-      lifecycleCounts[lifecycle.kind as 'wiki' | 'temp' | 'event'] += 1;
+      /*
+       * 计数口径（REQ-20261210-002）：与「列表可见集合」一致 —— hidden 文档（屏蔽 /
+       * 事件阶段不可检索）不计入 all/wiki/temp/event，否则 tab 显示 418、点进去只有 416。
+       * 屏蔽单独计入 `blocked`，供「已屏蔽」tab。
+       */
+      if (rel.blockedAt !== undefined) lifecycleCounts.blocked += 1;
+      if (visibility !== 'hidden') {
+        lifecycleCounts.all += 1;
+        lifecycleCounts[lifecycle.kind as 'wiki' | 'temp' | 'event'] += 1;
+      }
 
       /*
        * 时间窗过滤。`rel` 已是 Relation，字段形状满足 FilterableDoc 所需的最小集
@@ -455,6 +469,18 @@ function buildDocsPayload(
        */
       if (lifecycleFilter && lifecycle.kind !== lifecycleFilter) continue;
 
+      /*
+       * 可见性过滤（REQ-20261210-002）：
+       *   · `visibilityFilter='blocked'` → 只留**显式屏蔽**（管理入口）；
+       *   · 缺省 → 排除所有 hidden（屏蔽 + 事件阶段不可检索），分类页常规 tab 一律看不见。
+       * 放在 counts 累加之后：`lifecycleCounts` 是整库口径，不能因当前视图收窄。
+       */
+      if (visibilityFilter === 'blocked') {
+        if (rel.blockedAt === undefined || visibility !== 'hidden') continue;
+      } else if (visibility === 'hidden') {
+        continue;
+      }
+
       items.push({
         /**
          * 条目所属物理库。**单库也带**：前端键统一为 `scope\0group\0name`，
@@ -464,6 +490,8 @@ function buildDocsPayload(
         group,
         name: rel.text,
         lifecycle: lifecycle.kind,
+        ...(rel.blockedAt !== undefined ? { blockedAt: rel.blockedAt } : {}),
+        ...(rel.blockedReason ? { blockedReason: rel.blockedReason } : {}),
         ...(lifecycle.expiresAt !== undefined ? { expiresAt: lifecycle.expiresAt } : {}),
         ...(rel.ttlDays !== undefined ? { ttlDays: rel.ttlDays } : {}),
         ...(rel.eventId ? { eventId: rel.eventId } : {}),
@@ -2445,6 +2473,22 @@ export async function handleGovernanceRoutes(
         lifecycleFilter = lifecycleRaw;
       }
 
+      /*
+       * 已屏蔽视图（REQ-20261210-002）：`visibility=blocked` 只返回显式屏蔽文档，
+       * 由分类页「已屏蔽」tab 使用。其它处调用本列表默认已排除全部 hidden。
+       */
+      const visibilityRaw = (str(q.get('visibility')) ?? '').trim();
+      let visibilityFilter: 'blocked' | undefined;
+      if (visibilityRaw) {
+        if (visibilityRaw !== 'blocked') {
+          throw new GovernanceError(
+            'INVALID_VISIBILITY',
+            `visibility 仅支持 blocked，收到 "${visibilityRaw}"`,
+          );
+        }
+        visibilityFilter = 'blocked';
+      }
+
       /**
        * 视图分支：逐成员读 → 合并 → 条目带 `scope`。
        *
@@ -2454,7 +2498,7 @@ export async function handleGovernanceRoutes(
       if (targets.view) {
         const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
         const items: Record<string, unknown>[] = [];
-        const lifecycleCounts = { all: 0, wiki: 0, temp: 0, event: 0 };
+        const lifecycleCounts = { all: 0, wiki: 0, temp: 0, event: 0, blocked: 0 };
         /*
          * 时间维度计数必须**逐成员累加**。只取第一个库的值是这类改动最典型的错：
          * 单库测试全绿，多库合并时数字只反映第一个库（甚至为 0）。
@@ -2470,7 +2514,7 @@ export async function handleGovernanceRoutes(
         let docsMaxUpdatedAt = 0;
         for (const member of targets.members) {
           try {
-            const payload = buildDocsPayload(member, groupFilter, keyword, now, timeFilter, lifecycleFilter);
+            const payload = buildDocsPayload(member, groupFilter, keyword, now, timeFilter, lifecycleFilter, visibilityFilter);
             buckets.push({ scope: member, total: payload.total });
             /*
              * 每库各取 `limit` 条后直接拼接，**不再按总条数二次截断**。
@@ -2485,6 +2529,7 @@ export async function handleGovernanceRoutes(
             lifecycleCounts.wiki += payload.lifecycleCounts.wiki;
             lifecycleCounts.temp += payload.lifecycleCounts.temp;
             lifecycleCounts.event += payload.lifecycleCounts.event;
+            lifecycleCounts.blocked += payload.lifecycleCounts.blocked;
             if (payload.changeCounts) {
               changeCounts.new += payload.changeCounts.new;
               changeCounts.updated += payload.changeCounts.updated;
@@ -2526,7 +2571,7 @@ export async function handleGovernanceRoutes(
         });
       }
 
-      const payload = buildDocsPayload(targets.members[0], groupFilter, keyword, now, timeFilter, lifecycleFilter);
+      const payload = buildDocsPayload(targets.members[0], groupFilter, keyword, now, timeFilter, lifecycleFilter, visibilityFilter);
       return sendJson(res, 200, {
         ok: true,
         scope: targets.requested,
@@ -2538,6 +2583,77 @@ export async function handleGovernanceRoutes(
         // 与视图分支同口径：无条件下发（侧栏红点不依赖时间窗参数）
         docsMaxCreatedAt: payload.docsMaxCreatedAt,
         docsMaxUpdatedAt: payload.docsMaxUpdatedAt,
+      });
+    }
+
+    // ─── 查看已屏蔽文档正文（管理员核对用，REQ-20261210-002）───
+    if (segs[0] === 'docs' && segs[1] === 'content' && method === 'GET') {
+      const scope = scopeFromQuery();
+      const group = (str(q.get('group')) ?? '').trim();
+      const name = (str(q.get('name')) ?? str(q.get('relation')) ?? '').trim();
+      if (!group || !name) {
+        throw new GovernanceError('INVALID_CHANGE', 'content 需要 group 与 name');
+      }
+      /*
+       * 只给管理员（路由能力 = knowledge.write）：能解除的人才能看到被屏蔽内容。
+       * 普通阅读（`/api/doc/get`、MCP `ki_get_module_info`）仍一律拒绝。
+       */
+      const r = await executeGetModuleInfoLocal(
+        { scope, group, relation: name },
+        { noVectorFallback: true, includeHidden: true },
+      );
+      if (!r.ok) {
+        return sendJson(res, 404, { ok: false, error: r.error, ...(r.hint ? { hint: r.hint } : {}) });
+      }
+      return sendJson(res, 200, { ok: true, scope, group, name, content: r.content });
+    }
+
+    // ─── 解除文档屏蔽（REQ-20261210-002：只在页面侧提供，MCP 无此能力）───
+    if (segs[0] === 'docs' && segs[1] === 'unblock' && method === 'POST') {
+      const b = await body();
+      const scope = scopeFromBody(b);
+      const group = String(b.group ?? '').trim();
+      const name = String(b.name ?? b.relation ?? '').trim();
+      if (!group || !name) {
+        throw new GovernanceError('INVALID_CHANGE', 'unblock 需要 group 与 name');
+      }
+      const outcome = await withScopeWriteLock(scope, 'doc-unblock', async () => {
+        const doc = loadGroupCache(scope, group);
+        const rel = doc?.hot_relations.find((r) => r.text === name);
+        if (!doc || !rel) return { kind: 'notFound' as const };
+        if (rel.blockedAt === undefined) return { kind: 'notBlocked' as const };
+        // `from` 必须在清字段之前算：清完再算会变成 full → full 的空操作，索引一条都不补
+        const from = resolveVisibilityOfRelation(scope, rel).mode;
+        delete rel.visibilityOverride;
+        delete rel.blockedAt;
+        delete rel.blockedReason;
+        writeGroupCache(scope, group, doc);
+        const applied = await applyVisibility({
+          scope,
+          group,
+          relation: name,
+          to: 'full',
+          from: from === 'hidden' ? 'hidden' : from,
+        });
+        return { kind: 'ok' as const, applied };
+      });
+      if (outcome.kind === 'notFound') {
+        return sendJson(res, 404, { ok: false, code: 'DOC_NOT_FOUND', error: `文档不存在：${group}/${name}` });
+      }
+      if (outcome.kind === 'notBlocked') {
+        return sendJson(res, 409, { ok: false, code: 'DOC_NOT_BLOCKED', error: `文档未被屏蔽：${group}/${name}` });
+      }
+      // 补索引要 embedding：走 pending 队列后台消费，不阻塞页面（失败留在诊断文件可重试）
+      void scheduleConsume(scope).catch(() => {});
+      return sendJson(res, 200, {
+        ok: true,
+        scope,
+        group,
+        name,
+        applied: outcome.applied,
+        hint: outcome.applied.pending.length > 0
+          ? '已解除屏蔽，索引重建中（稍后恢复可检索）'
+          : '已解除屏蔽，已恢复可检索',
       });
     }
 
