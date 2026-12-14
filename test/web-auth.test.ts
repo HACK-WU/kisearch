@@ -116,6 +116,21 @@ describe('web-auth', () => {
     assert.equal(invalid.rejected, 'invalid-token');
   });
 
+  it('Bearer 取值放宽：scheme 大小写不敏感、允许多空格；无值仍按未携带', () => {
+    const base = { authEnabled: true, token: 'secret', clientAddr: '8.8.8.8', usersPath };
+    for (const authorization of ['bearer secret', 'BEARER secret', 'Bearer  secret', 'Bearer\tsecret']) {
+      const r = resolveWebPrincipal(fakeReq({ host: '8.8.8.8', authorization }), base);
+      assert.equal(r.principal?.kind, 'token', `应识别为 token：${authorization}`);
+    }
+
+    // 只放宽 scheme 与空白，不放宽「必须有值」：空值仍按未携带 → 落到匿名分支
+    for (const authorization of ['bearer', 'bearer ', 'Bearer   ']) {
+      const r = resolveWebPrincipal(fakeReq({ host: '8.8.8.8', authorization }), base);
+      assert.equal(r.principal, null, `无值不应通过：${authorization}`);
+      assert.equal(r.rejected, undefined);
+    }
+  });
+
   it('会话：有效 / 禁用 / 改密后失效', () => {
     const user = createUser({ username: 'alice', password: 'Passw0rd!', role: 'editor' }, usersPath);
     const session = createSession(user.id, user.passwordUpdatedAt);

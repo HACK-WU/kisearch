@@ -27,10 +27,9 @@
 import type http from 'node:http';
 
 import { recordScopeUsage } from '../../scope-usage.js';
-import { isViewName } from '../../scope-view.js';
-import { isScopeAuthorized } from '../../mcp-token.js';
 import { validateScope } from '../../scope.js';
 import { logDownload } from '../audit.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 import { sendJson, sendOpenApiError } from '../respond.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
@@ -76,29 +75,18 @@ export async function handleOpenApiDoc(input: {
     return;
   }
 
-  // ③ 视图名
-  if (isViewName(ctx.config, scope)) {
-    sendOpenApiError(
-      res,
-      400,
-      'OPEN_API_VIEW_UNSUPPORTED',
-      '视图不支持取件：请改用成员库名，如 scope=<库名>',
-      { hint: '用 ki_scope_list 或 ping 的 scopes 取成员库名' },
-    );
-    return;
-  }
-
-  // ④ 越权（scope 名只进服务端日志，响应不回显）
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] doc 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权访问所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
-    );
-    return;
-  }
+  // ③ 视图名 / ④ 越权（scope 名只进服务端日志，响应不回显）—— 统一走 scope-guard
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'doc',
+    view: {
+      message: '视图不支持取件：请改用成员库名，如 scope=<库名>',
+      hint: '用 ki_scope_list 或 ping 的 scopes 取成员库名',
+    },
+  })) return;
 
   try {
     // ⑤ 读内核（动态 import：不把 CLI/向量内核拉进 HTTP 模块图）

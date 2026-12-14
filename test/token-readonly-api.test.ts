@@ -29,6 +29,7 @@ import {
   type Capability,
 } from '../src/lib/auth/capabilities.js';
 import { canUseTool } from '../src/lib/auth/tool-permissions.js';
+import { matchRoute } from '../src/lib/auth/route-permissions.js';
 import { TOKEN_MODEL_FORBIDDEN, TOKEN_READONLY } from '../src/lib/mcp-tools/tool-access.js';
 
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-token-ro-api-'));
@@ -244,24 +245,20 @@ describe('只读 Token × /api 写接口', () => {
 describe('只读身份的 scope 越权（跨库读）', () => {
   /**
    * 为什么单独一条：上面的 `WRITE_SAMPLES` 只覆盖**写**路由，而「带 scope 参数的 GET 接口」
-   * 若漏进 `mcp-http-api.ts` 的越权白名单，表现是**跨库信息泄露**（能读别库的正文 / 路径 /
-   * 文件大小 / 草稿数），却是 200 而不是 403 —— 只读门禁与写门禁都抓不到。
+   * 若漏了越权校验，表现是**跨库信息泄露**（能读别库的正文 / 路径 / 文件大小 / 草稿数），
+   * 却是 200 而不是 403 —— 只读门禁与写门禁都抓不到。
    *
    * 2026-12-07 实测发生过一次：新增 `GET /doc/wiki-writeback` 时漏登记，本条即为回归锚点。
-   * 用源码解析而非手工清单：手工清单的下场就是下一个新接口继续漏。
+   * 2026-12-11（R-04）：判据从「解析 `mcp-http-api.ts` 里的白名单字面量」改为
+   * **查路由表 `matchRoute(...).scopeInQuery`** —— 白名单位置已不复存在，标记才是唯一来源。
    */
-  it('读 query scope 的 GET 路由：必须进越权白名单，或在 handler 内自查', () => {
+  it('读 query scope 的 GET 路由：必须在路由表打 scopeInQuery，或在 handler 内自查', () => {
     const api = fs.readFileSync(path.join(process.cwd(), 'src/lib/mcp-http-api.ts'), 'utf8');
-    // 白名单块：全局兜底的那段（新增只读接口必须往这里加）
-    const block = /req\.method === 'GET'[\s\S]{0,400}?\)\) \{/.exec(api)?.[0] ?? '';
-    const whitelisted = new Set([...block.matchAll(/p === '([^']+)'/g)].map((m) => m[1]));
-    assert.ok(whitelisted.size >= 8, `白名单解析异常（${whitelisted.size} 条）`);
 
     /*
      * 逐路由切片判定（不是全局清单）：只有「从 query 读 scope」的路由才有越权面。
-     * 而其中一部分在 handler 内部自己调了 `scopeAllowed`（如 /import/status、/datasource/list），
-     * 那些同样安全 —— 所以判据是「进白名单 **或** 切片里出现 scopeAllowed」，二者之一即可。
-     * 这样既不会把已自查的路由误报，也不会因为新增一个例外就把守卫削成摆设。
+     * 其中一部分在 handler 内部自己调了 `scopeAllowed`（如 /import/status、/datasource/list），
+     * 那些同样安全 —— 判据是「路由表打标 **或** 切片里出现 scopeAllowed」，二者之一即可。
      */
     /*
      * 切片的**边界必须是下一条任意方法的路由**，不能只找下一条 GET ——
@@ -270,17 +267,23 @@ describe('只读身份的 scope 越权（跨库读）', () => {
      */
     const markers = [...api.matchAll(/if \(p === '([^']+)' && req\.method === '(GET|POST|PUT|PATCH|DELETE)'\)/g)];
     const unprotected: string[] = [];
+    let derived = 0;
     for (let i = 0; i < markers.length; i++) {
       const route = markers[i][1];
       if (markers[i][2] !== 'GET') continue;
-      if (whitelisted.has(route)) continue;
+      if (matchRoute('GET', route).scopeInQuery === true) {
+        derived++;
+        continue;
+      }
       const seg = api.slice(markers[i].index, markers[i + 1]?.index ?? api.length);
       if (!seg.includes("searchParams.get('scope')")) continue; // 不吃 query scope → 无越权面
       if (seg.includes('scopeAllowed')) continue; // handler 内自查
       unprotected.push(route);
     }
     assert.deepEqual(unprotected, [],
-      `以下只读路由读了 query scope 却既未进白名单、也未在 handler 自查（跨库可读）：${unprotected.join(', ')}`);
+      `以下只读路由读了 query scope 却既未在路由表打 scopeInQuery、也未在 handler 自查（跨库可读）：${unprotected.join(', ')}`);
+    // 解析有效性：标记数异常说明 `matchRoute` 与登记失配，本用例会空转成摆设
+    assert.ok(derived >= 8, `路由表 scopeInQuery 标记异常（${derived} 条）`);
   });
 });
 

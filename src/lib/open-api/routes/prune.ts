@@ -28,8 +28,7 @@
 
 import type http from 'node:http';
 
-import { isScopeAuthorized } from '../../mcp-token.js';
-import { readViews } from '../../scope-view.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 import { isUserAssignableGroup, resolveGroupForSource } from '../../import-path.js';
 import { planImportPrune, type ImportPrunePlan } from '../../import-prune.js';
 import { readBody } from '../../http-body.js';
@@ -59,28 +58,19 @@ export async function handleOpenApiImportPrune(input: RouteInput): Promise<void>
   const { req, res, url, ctx, principal } = input;
   const scope = (url.searchParams.get('scope') ?? '').trim() || 'default';
 
-  // ── 1) scope 授权（脱敏：scope 名只进服务端日志）──
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] prune 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '该 Token 未被授权访问所请求的 scope（用 ki mcp token list 核对授权范围）');
-    return;
-  }
+  // ── 1) 视图名 / scope 授权（脱敏：scope 名只进服务端日志）──
+  // 视图没有自己的存储、不是可寻址落点；候选按物理库的文档来源算 → 400。
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'prune',
+    brief: true,
+    view: { message: `"${scope}" 是知识视图：候选按物理库的文档来源计算，请改为具体的库名` },
+  })) return;
 
-  // ── 2) 视图名：候选按物理库的 group cache 算（视图没有自己的存储，不是可寻址落点）──
-  try {
-    const views = readViews(ctx.config);
-    if (Object.prototype.hasOwnProperty.call(views, scope)) {
-      sendOpenApiError(
-        res,
-        400,
-        'OPEN_API_VIEW_UNSUPPORTED',
-        `"${scope}" 是知识视图：候选按物理库的文档来源计算，请改为具体的库名`,
-      );
-      return;
-    }
-  } catch { /* 视图表损坏不影响查询（与上传通道一致：不阻塞授权） */ }
-
-  // ── 3) 收集请求体（先按 Content-Length 预检：够早就能回 413，连接还没被烧掉）──
+  // ── 2) 收集请求体（先按 Content-Length 预检：够早就能回 413，连接还没被烧掉）──
   const declared = Number(req.headers['content-length'] ?? '');
   if (Number.isFinite(declared) && declared > MAX_PRUNE_BODY) {
     sendOpenApiError(res, 413, 'OPEN_API_PAYLOAD_TOO_LARGE', `请求体 ${declared} 字节超过上限 ${MAX_PRUNE_BODY}；请缩小 --group 范围后重试`);
@@ -116,7 +106,7 @@ export async function handleOpenApiImportPrune(input: RouteInput): Promise<void>
     }
   }
 
-  // ── 4) 参数：group 与 scannedRels ──
+  // ── 3) 参数：group 与 scannedRels ──
   // group 语义与上传完全一致：'' = 全 scope（差集覆盖整库），子路径 = 只在该子树内算
   const groupRaw = url.searchParams.get('group') ?? (typeof body.group === 'string' ? body.group : '');
   const group = groupRaw.trim();
@@ -151,7 +141,7 @@ export async function handleOpenApiImportPrune(input: RouteInput): Promise<void>
   }
   const preserveRels = sanitizeRels(body.preserveRels);
 
-  // ── 5) 与 run 同源计算（importedGroups 由 rel 推导，规则与导入内核一致）──
+  // ── 4) 与 run 同源计算（importedGroups 由 rel 推导，规则与导入内核一致）──
   try {
     const plan = planImportPrune({
       scope,

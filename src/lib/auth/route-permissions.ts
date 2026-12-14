@@ -17,6 +17,14 @@ export interface RouteMatch {
   kind: RouteKind | 'unknown';
   capability?: Capability;
   /**
+   * 该路由用 `?scope=` 指定库，`/api` 闸门需按 query scope 做越权校验（R-04）。
+   *
+   * 为什么挂在**路由**上而不是 handler 里：此前闸门维护一份路径清单
+   * （`mcp-http-api.ts` 的 `p === '/tags' || p === '/doc/list' || …`），与路由表是两份，
+   * 新增路由漏改就静默不受 scope 校验（fail-open）。现在从本表派生，标记即唯一来源。
+   */
+  scopeInQuery?: true;
+  /**
    * 会触发**上游模型调用**的路由（#96 · 与 `/mcp` 的 `TOKEN_MODEL_FORBIDDEN` 同口径）。
    *
    * 与「写能力」是两条正交的维度：发起 AI 追问不写数据，但会消耗模型额度并外发知识库片段，
@@ -31,6 +39,7 @@ interface Rule {
   test: (path: string) => boolean;
   kind: RouteKind;
   capability?: Capability;
+  scopeInQuery?: true;
   modelConsuming?: true;
 }
 
@@ -40,6 +49,20 @@ function exact(method: string, path: string, kind: RouteKind, capability?: Capab
 
 function pattern(method: string, regex: RegExp, kind: RouteKind, capability?: Capability): Rule {
   return { method, test: (p) => regex.test(p), kind, ...(capability ? { capability } : {}) };
+}
+
+/**
+ * 带 `?scope=` 的精确路由：登记 + `scopeInQuery` 标记（R-04）。
+ * 只用于「按 query scope 取数、需做越权校验」的只读端点。
+ */
+function queryScoped(method: string, path: string, capability: Capability): Rule {
+  return {
+    method,
+    test: (p) => p === path,
+    kind: 'permission',
+    capability,
+    scopeInQuery: true,
+  };
 }
 
 /** 模型消耗型路由：`permission` + 指定能力 + `modelConsuming` 标记 */
@@ -80,20 +103,26 @@ const RULES: Rule[] = [
   // ── 知识读 ──
   exact('GET', '/health', 'permission', 'knowledge.read'),
   exact('GET', '/search-config', 'permission', 'knowledge.read'),
-  exact('GET', '/tags', 'permission', 'knowledge.read'),
-  exact('GET', '/doc/list', 'permission', 'knowledge.read'),
-  exact('GET', '/doc/get', 'permission', 'knowledge.read'),
-  exact('GET', '/doc/edit', 'permission', 'knowledge.read'),
-  exact('GET', '/asset', 'permission', 'knowledge.read'),
-  exact('GET', '/import/config', 'permission', 'knowledge.read'),
+  /*
+   * 带 `?scope=` 的只读路由：`queryScoped` = 路由登记 + `scopeInQuery` 标记。
+   * 标记是 `/api` 闸门做 scope 越权校验的**唯一来源**（R-04，2026-12-11）——
+   * 此前那里的路径清单是第二份硬编码表，新增路由漏改就静默不受校验。
+   * ⚠️ 新增「按 query scope 取数」的只读接口时，必须用 `queryScoped` 登记。
+   */
+  queryScoped('GET', '/tags', 'knowledge.read'),
+  queryScoped('GET', '/doc/list', 'knowledge.read'),
+  queryScoped('GET', '/doc/get', 'knowledge.read'),
+  queryScoped('GET', '/doc/edit', 'knowledge.read'),
+  queryScoped('GET', '/asset', 'knowledge.read'),
+  queryScoped('GET', '/import/config', 'knowledge.read'),
   exact('GET', '/import/upload-status', 'permission', 'knowledge.read'),
   exact('GET', '/import/status', 'permission', 'knowledge.read'),
-  exact('GET', '/import/incomplete', 'permission', 'knowledge.read'),
-  exact('GET', '/vector/status', 'permission', 'knowledge.read'),
+  queryScoped('GET', '/import/incomplete', 'knowledge.read'),
+  queryScoped('GET', '/vector/status', 'knowledge.read'),
   // 图集（REQ-20261120-003）：一期只读两端点；写入口是 CLI（不经 HTTP）。
   // 未登记即 404 —— 漏这两行的表现是「页面一直空态 + 路由覆盖率单测转红」。
-  exact('GET', '/atlas/status', 'permission', 'knowledge.read'),
-  exact('GET', '/atlas/view', 'permission', 'knowledge.read'),
+  queryScoped('GET', '/atlas/status', 'knowledge.read'),
+  queryScoped('GET', '/atlas/view', 'knowledge.read'),
   exact('GET', '/embedding/summary', 'permission', 'knowledge.read'),
   exact('POST', '/vector/status/refresh', 'permission', 'knowledge.read'),
 
@@ -109,7 +138,7 @@ const RULES: Rule[] = [
   exact('POST', '/doc/block', 'permission', 'knowledge.write'),
   // 回写 Wiki（2026-12-07）：预检只读（不写盘），执行是覆盖写 → knowledge.write。
   // ⚠ 两条都要登记：未登记的路由默认 404，漏一条的表现是「按钮永远弹不出预检」。
-  exact('GET', '/doc/wiki-writeback', 'permission', 'knowledge.read'),
+  queryScoped('GET', '/doc/wiki-writeback', 'knowledge.read'),
   exact('POST', '/doc/wiki-writeback', 'permission', 'knowledge.write'),
   // AI 修复图表源码（2026-12-11）：不写库但会调用上游模型（外发该块源码），
   // 与写能力同级 + 标记 modelConsuming（只读 Token 一律拒绝）。
@@ -256,6 +285,7 @@ export function matchRoute(method: string, path: string): RouteMatch {
     return {
       kind: rule.kind,
       ...(rule.capability ? { capability: rule.capability } : {}),
+      ...(rule.scopeInQuery ? { scopeInQuery: true as const } : {}),
       ...(rule.modelConsuming ? { modelConsuming: true as const } : {}),
     };
   }

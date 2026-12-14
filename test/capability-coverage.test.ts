@@ -130,3 +130,40 @@ describe('capability coverage', () => {
     assert.equal(TOKEN_CAPABILITIES.has('datasource.delete'), true);
   });
 });
+
+/*
+ * R-04（2026-12-11）：`/api` 闸门的 query-scope 越权校验改为从路由表派生
+ * （`route.scopeInQuery`）。风险方向是 **fail-open** —— 新增带 `?scope=` 的只读接口
+ * 但忘了打标，该接口就静默不受 scope 校验。所以这里把「当前带 scope 的路由」
+ * 钉成快照：新增这类接口必须同时更新本清单，等于强制一次有意识的决定。
+ */
+describe('query scope 路由标记（R-04）', () => {
+  const SCOPE_IN_QUERY_ROUTES = [
+    '/tags',
+    '/doc/list',
+    '/doc/get',
+    '/doc/edit',
+    '/doc/wiki-writeback',
+    '/asset',
+    '/import/config',
+    '/import/incomplete',
+    '/vector/status',
+    '/atlas/status',
+    '/atlas/view',
+  ];
+
+  it('带 ?scope= 的只读路由都打在路由表上，且带能力', () => {
+    for (const p of SCOPE_IN_QUERY_ROUTES) {
+      const route = matchRoute('GET', p);
+      assert.equal(route.scopeInQuery, true, `${p} 未用 queryScoped 登记（新增带 scope 的路由请同步本清单）`);
+      assert.equal(route.kind, 'permission', `${p} 应为 permission 路由`);
+      assert.ok(route.capability, `${p} 缺 capability`);
+    }
+  });
+
+  it('不带 query scope 的只读路由不误标', () => {
+    for (const p of ['/health', '/search-config', '/import/upload-status', '/import/status', '/embedding/summary']) {
+      assert.equal(matchRoute('GET', p).scopeInQuery, undefined, `${p} 不应标 scopeInQuery`);
+    }
+  });
+});

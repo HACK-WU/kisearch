@@ -24,11 +24,10 @@ import type http from 'node:http';
 
 import { ASSET_MIME } from '../../asset-mime.js';
 import { resolveAssetPath } from '../../asset-path.js';
-import { isScopeAuthorized } from '../../mcp-token.js';
 import { validateScope } from '../../scope.js';
 import { recordScopeUsage } from '../../scope-usage.js';
-import { isViewName } from '../../scope-view.js';
 import { logDownload } from '../audit.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 import { sendOpenApiError } from '../respond.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
@@ -71,29 +70,18 @@ export async function handleOpenApiAsset(input: {
     return;
   }
 
-  // ② 视图名：MCP 侧视图可用，但取件必须落到真实库 —— 给区分性文案，否则用户以为文档丢了
-  if (isViewName(ctx.config, scope)) {
-    sendOpenApiError(
-      res,
-      400,
-      'OPEN_API_VIEW_UNSUPPORTED',
-      '视图不支持取件（附件按库存盘）：请改用成员库名，如 scope=<库名>',
-      { hint: '用 ki_scope_list 或 ping 的 scopes 取成员库名' },
-    );
-    return;
-  }
-
-  // ③ 越权：scope 名只进服务端日志，响应不回显（防跨租户枚举库名，与 ping 同口径）
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] asset 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权访问所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
-    );
-    return;
-  }
+  // ② 视图名 / ③ 越权：统一走 scope-guard（MCP 侧视图可用，但取件必须落到真实库）
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'asset',
+    view: {
+      message: '视图不支持取件（附件按库存盘）：请改用成员库名，如 scope=<库名>',
+      hint: '用 ki_scope_list 或 ping 的 scopes 取成员库名',
+    },
+  })) return;
 
   // ④ 双锚点路径解析（与 /api/asset 同口径，见 asset-path.ts）
   const resolved = resolveAssetPath(scope, group, ref);

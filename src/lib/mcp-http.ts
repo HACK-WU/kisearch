@@ -41,8 +41,8 @@ import { getSharedOperationCoordinator, kindForMcpToolNames, GLOBAL_SCOPE } from
 import { getDataSourceSchedulerState } from './datasource-scheduler.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { loadConfig, getConfigLoadIssue, resolveScope, runWithConfigSnapshot, getKiDir, type KiConfig } from './config.js';
-import { makeViewNameResolver, readViews } from './scope-view.js';
-import { isScopeAccessAllowed } from './scope-access.js';
+import { makeViewNameResolver } from './scope-view.js';
+import { isScopeAccessAllowed, loadViewsSnapshot } from './scope-access.js';
 import { mapWithConcurrency, queryVectorCacheKey, runWithPrecomputedQueryVectors, type PrecomputedQueryVector } from './query-vector-precompute.js';
 import { DEFAULT_QUERY_EMBED_TIMEOUT_MS, timeoutSecondsToMs } from './query-timeout.js';
 import { configFingerprint, daemonIdentityFingerprint, VECTOR_LAYOUT_VERSION, assertDaemonIdentityCurrent, isDaemonIdentityDrifted } from './scope-collection.js';
@@ -254,11 +254,15 @@ function rejectScopeViolationRequest(
   /*
    * 视图成员表**惰性加载**：只有「名字已通过授权」的段才会触发读盘。
    * 越权请求在第一段就被拒，不会碰磁盘；一次请求最多读一次 views.json。
+   *
+   * R-03（2026-12-11）：读取走 `scope-access::loadViewsSnapshot`，与 `/api` 共用同一份
+   * mtime+size 缓存（此前这里每请求 `readViews`，同一判定两条通道各读一次盘）。
+   * 损坏仍抛 `ViewError` → 下面的 catch 兜成 503，错误映射没有被缓存层吞掉。
    */
   let lookup: ((name: string) => string[] | null) | null = null;
   const viewMembers = (name: string): string[] | null => {
     if (!lookup) {
-      const views = readViews(loadConfig());
+      const views = loadViewsSnapshot(loadConfig());
       lookup = (n) => views[n]?.members ?? null;
     }
     return lookup(name);

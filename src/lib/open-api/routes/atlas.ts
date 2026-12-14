@@ -19,13 +19,13 @@
 
 import type http from 'node:http';
 
-import { isScopeAuthorized } from '../../mcp-token.js';
-import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
 import { isViewName } from '../../scope-view.js';
+import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
 import { validateScope } from '../../scope.js';
 import { scopeDirExists } from '../../store.js';
 import { withScopeWriteLock } from '../../scope-write-lock.js';
 import { readBody, type BodyTooLargeError } from '../../http-body.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 import { sendBinary, sendJson, sendOpenApiError } from '../respond.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
@@ -168,20 +168,17 @@ export async function handleOpenApiAtlasStatus(input: RouteInput): Promise<void>
   const scope = resolveTargetScope({ res, ctx, raw: url.searchParams.get('scope') ?? '', action: 'read' });
   if (scope === null) return;
 
-  // 越权：scope 名只进服务端日志，响应不回显（与 doc/ping 同口径，防跨租户枚举库名）
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] atlas status 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权访问所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
-      // 必须自带 hint：客户端在服务端没给 hint 时会回落成通用 403 文案，
-      // 而通用文案说的是「未授权」，与「库不存在/只读」的出路完全不同（真机 2026-11-25 踩到）
-      { hint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的 Token' },
-    );
-    return;
-  }
+  // 越权（scope 名只进服务端日志，响应不回显，与 doc/ping 同口径）—— 统一走 scope-guard
+  // 必须自带 hint：客户端在服务端没给 hint 时会回落成通用 403 文案，
+  // 而通用文案说的是「未授权」，与「库不存在/只读」的出路完全不同（真机 2026-11-25 踩到）
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'atlas status',
+    authHint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的 Token',
+  })) return;
 
   /**
    * 库是否存在：必须在**授权之后**判。
@@ -230,17 +227,15 @@ export async function handleOpenApiAtlasMd(input: RouteInput): Promise<void> {
   const scope = resolveTargetScope({ res, ctx, raw: url.searchParams.get('scope') ?? '', action: 'read' });
   if (scope === null) return;
 
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] atlas md 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权读取所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
-      { hint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的 Token' },
-    );
-    return;
-  }
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'atlas md',
+    verb: '读取',
+    authHint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的 Token',
+  })) return;
 
   if (!scopeDirExists(scope)) {
     sendOpenApiError(
@@ -341,18 +336,16 @@ export async function handleOpenApiAtlasPackage(input: RouteInput): Promise<void
   const scope = resolveTargetScope({ res, ctx, raw: url.searchParams.get('scope') ?? '', action: 'write' });
   if (scope === null) return;
 
-  // ③ 授权（脱敏：scope 名只进日志）
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] atlas 上传越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权写入所请求的 scope（用 ki mcp token list 核对授权范围）',
-      { hint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的读 Token' },
-    );
-    return;
-  }
+  // ③ 授权（脱敏：scope 名只进日志）—— 统一走 scope-guard
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'atlas 上传',
+    action: 'write',
+    authHint: '用 ki mcp token list 核对授权范围，或重新签发包含该库的读 Token',
+  })) return;
 
   // ④ 库必须已存在：否则 installPackage 会 mkdirSync 出 `<kb>/<拼错的库名>/.atlas/` 空壳
   //    判据与 CLI `requireWritableScope` 同源（scopeDirExists），两端不会给出不同答案

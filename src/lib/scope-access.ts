@@ -25,8 +25,24 @@ import { getViewsPath, readViews, type ViewConfig } from './scope-view.js';
 import { ALL_SCOPES } from './mcp-token.js';
 import { listAllScopes } from './scope.js';
 
-/** 视图名 → 成员；`null` 表示「这个名字不是视图」（含 views.json 不可读的 fail-closed 情形） */
+/**
+ * 视图成员查找：`null` 表示「这个名字不是视图」（含 views.json 不可读的 fail-closed 情形）
+ */
 export type ViewMembersLookup = (name: string) => string[] | null;
+
+/**
+ * 视图表快照（mtime + size 失效）—— 供**不经** `isScopeAccessAllowed` 的调用方复用同一份缓存。
+ *
+ * 目前唯一调用方是 `/mcp` 的 `tools/call` scope 闸门：它自己遍历视图成员做「全有或全无」，
+ * 此前每请求都 `readViews(loadConfig())`。走这里后与 `/api` 同一份缓存（改视图立即生效，
+ * 只多付一次 `statSync`），避免「同一份授权判定、两条通道各读一次盘」。
+ *
+ * ★ 损坏时**抛 `ViewError`**（与 `readViews` 一致）：错误映射留在调用方 ——
+ *   `/mcp` 仍按 503 fail-closed、`/api` 仍按 403 拒绝。本函数不把损坏降级成「没有视图」。
+ */
+export function loadViewsSnapshot(config: KiConfig): Record<string, ViewConfig> {
+  return loadViewsCached(config) ?? {};
+}
 
 export interface ScopeAccessOptions {
   /** 测试注入：绕开真实 views.json */

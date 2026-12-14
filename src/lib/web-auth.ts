@@ -15,6 +15,7 @@ import * as crypto from 'node:crypto';
 import * as net from 'node:net';
 import { isLoopbackAddr } from './net-addr.js';
 import { ALL_SCOPES, findTokenAuth, type TokenAuth } from './mcp-token.js';
+import { parseBearerToken } from './auth/bearer.js';
 import { loadConfig } from './config.js';
 import { makeViewNameResolver } from './scope-view.js';
 import { findUserById, isUserActive, type Role, type UserRecord } from './user-store.js';
@@ -172,10 +173,11 @@ export function resolveWebPrincipal(
     return { principal: { kind: 'local-admin', label: '本机', scopes: null, readOnly: false } };
   }
 
-  const auth = req.headers.authorization;
-  const bearer = typeof auth === 'string' && auth.startsWith('Bearer ')
-    ? auth.slice('Bearer '.length).trim()
-    : '';
+  /*
+   * Bearer 取值统一走 `auth/bearer.ts`（2026-12-11）：scheme 大小写不敏感、允许多空格，
+   * 与 `/open/v1` 同口径；这里有值才视为「携带了 Bearer」，无值仍落到 Cookie / 匿名分支。
+   */
+  const bearer = parseBearerToken(req.headers.authorization) ?? '';
   if (bearer) {
     if (ctx.token && tokenMatches(bearer, ctx.token)) {
       return {

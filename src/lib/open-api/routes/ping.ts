@@ -12,12 +12,12 @@
 import type http from 'node:http';
 
 import { getScopeImportConfig } from '../../config.js';
-import { isScopeAuthorized } from '../../mcp-token.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 // 只取一个常量，走最轻的 `zip-read.js`（仅依赖 node:zlib）而不是图集内核门面：
 // 后者会把 package.ts → scope.ts → config.ts 一并拖进来，而 ping 是关闭开关后唯一的诊断入口
 import { MAX_ZIP_BYTES } from '../../atlas/zip-read.js';
 import { CONTRACT_VERSION, OPEN_API_PREFIX, type OpenApiCapabilities } from '../constants.js';
-import { sendJson, sendOpenApiError } from '../respond.js';
+import { sendJson } from '../respond.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
 
@@ -33,17 +33,8 @@ export async function handleOpenApiPing(input: {
   const { res, url, ctx, principal } = input;
   const scope = url.searchParams.get('scope')?.trim() || DEFAULT_SCOPE;
 
-  // 越权：scope 名只进服务端日志，响应里不回显（防跨租户枚举库名）
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] ping 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权访问所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
-    );
-    return;
-  }
+  // 越权 / 视图名：统一走 scope-guard（scope 名只进服务端日志，响应里不回显，防跨租户枚举库名）
+  if (!requireScopeAuthorized({ res, config: ctx.config, principal, scope, via: 'ping' })) return;
 
   // 内核的默认上限放这里动态取：静态 import 会把整个导入内核拉进 HTTP 模块图，
   // 而 daemon 启动时并不需要它（/api/* 也是同样的延迟加载策略）。

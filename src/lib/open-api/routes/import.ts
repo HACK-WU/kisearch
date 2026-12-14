@@ -13,7 +13,7 @@ import type { KiConfig } from '../../config.js';
 import type { WikiImportWritebackResult } from '../../wiki-sync.js';
 import { isScopeAuthorized } from '../../mcp-token.js';
 import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
-import { readViews } from '../../scope-view.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 import { groupDisplayName, isUserAssignableGroup } from '../../import-path.js';
 import { DEFAULT_IMPORT_CONFLICT_MODE, type ImportConflictMode } from '../../import-conflict.js';
 import { readTaskLog } from '../../task-log.js';
@@ -47,28 +47,20 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
   const q = url.searchParams;
   const scope = (q.get('scope') ?? '').trim() || 'default';
 
-  // ── 1) scope 授权（脱敏：scope 名只进服务端日志）──
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] 上传越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '该 Token 未被授权写入所请求的 scope（用 ki mcp token list 核对授权范围）');
-    return;
-  }
+  // ── 1) 视图名 / scope 授权（脱敏：scope 名只进服务端日志）──
+  // 视图是「检索范围」，写入会落到不存在的目标上 → 400 VIEW_NOT_WRITABLE；
+  // 顺序与 doc/asset 一致（先判视图再判授权），判定统一在 scope-guard。
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: '上传',
+    action: 'write',
+    view: { message: `"${scope}" 是知识视图（多个库的检索视图），不能作为上传目标；请改为具体的库名` },
+  })) return;
 
-  // ── 2) 视图名不是可写落点：视图是「检索范围」，写入会落到不存在的目标上 ──
-  try {
-    const views = readViews(ctx.config);
-    if (Object.prototype.hasOwnProperty.call(views, scope)) {
-      sendOpenApiError(
-        res,
-        400,
-        'OPEN_API_VIEW_NOT_WRITABLE',
-        `"${scope}" 是知识视图（多个库的检索视图），不能作为上传目标；请改为具体的库名`,
-      );
-      return;
-    }
-  } catch { /* 视图表损坏不影响上传（与 CLI 侧一致：不阻塞授权） */ }
-
-  // ── 3) 只读 scope：上传阶段就拒，避免收完几 GB 才失败 ──
+  // ── 2) 只读 scope：上传阶段就拒，避免收完几 GB 才失败 ──
   try {
     assertHttpChannelWritable(scope, 'import');
   } catch (err) {
@@ -79,7 +71,7 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
     throw err;
   }
 
-  // ── 4) 参数校验（一律 fail-loud + 给出路）──
+  // ── 3) 参数校验（一律 fail-loud + 给出路）──
   const group = (q.get('group') ?? '').trim();
   if (group && !isUserAssignableGroup(group)) {
     sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', `非法 group「${group}」：不能是绝对路径、含 .. 或反斜杠，也不能是保留名 "__root__"（要写入根目录请不传 group）`);
@@ -186,7 +178,7 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
     };
   }
 
-  // ── 5) 按 Content-Type 分流收流 ──
+  // ── 4) 按 Content-Type 分流收流 ──
   const contentType = String(req.headers['content-type'] ?? '');
   const receiveOpts = { config: ctx.config, scope, uploadMaxBytes: ctx.uploadMaxBytes };
   let received: ReceivedUpload;
@@ -214,7 +206,7 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
     return;
   }
 
-  // ── 6) 一个合法文件都没有 → 不创建半成品任务 ──
+  // ── 5) 一个合法文件都没有 → 不创建半成品任务 ──
   if (received.saved === 0) {
     cleanupUpload(received.dir);
     // 附件不算可导入单元：只传了图没有 md，导入内核无内容可导 → 同样 400
@@ -227,7 +219,7 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
     return;
   }
 
-  // ── 7) 一步式：建 job → 落会话（含 jobId）→ 异步导入 ──
+  // ── 6) 一步式：建 job → 落会话（含 jobId）→ 异步导入 ──
   const operator: TaskOperator = {
     type: 'token',
     label: principal.tokenId ? `Token ${principal.tokenId}` : 'Token 临时',

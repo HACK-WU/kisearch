@@ -1221,11 +1221,15 @@ export async function handleApiRequest(
     }
   }
 
-  // query scope 越权校验：对带 scope 参数的只读接口（tags / doc/list / asset）生效；
+  // query scope 越权校验：对带 scope 参数的只读接口生效；
   // effective scope = query scope 或 'default'（与工具缺省值一致，防止缺省时绕过授权）
-  // 新增带 scope 参数的只读接口时必须同步加入本列表，否则该接口不受越权拦截
-  if (authScopes !== null && req.method === 'GET'
-    && (p === '/tags' || p === '/doc/list' || p === '/doc/get' || p === '/doc/edit' || p === '/doc/wiki-writeback' || p === '/asset' || p === '/import/config' || p === '/import/incomplete' || p === '/vector/status' || p === '/atlas/status' || p === '/atlas/view')) {
+  /*
+   * R-04（2026-12-11）：需要该校验的路径**从路由表派生**（`route.scopeInQuery`），
+   * 不再维护第二份硬编码清单 —— 此前新增带 scope 的只读接口若忘了同步这里，
+   * 该接口就静默不受越权拦截（fail-open）。现在只在 `auth/route-permissions.ts`
+   * 用 `queryScoped(...)` 登记即可；漏登记由 `capability-coverage.test.ts` 拦住。
+   */
+  if (authScopes !== null && route.scopeInQuery) {
     const queryScope = url.searchParams.get('scope');
     const effectiveScope = queryScope && queryScope.trim() ? queryScope.trim() : 'default';
     if (!scopeAllowed(authScopes, effectiveScope)) {

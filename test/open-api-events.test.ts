@@ -22,8 +22,10 @@ import http from 'node:http';
 
 import { registerTestScope, cleanupTestConfig, testConfigPath } from './test-config.js';
 import { handleOpenApiEvents } from '../src/lib/open-api/routes/events.js';
-import { resetConfigCache } from '../src/lib/config.js';
+import type { OpenApiContext } from '../src/lib/open-api/index.js';
+import { loadConfig, resetConfigCache } from '../src/lib/config.js';
 import { ensureScopeDir } from '../src/lib/store.js';
+import { createView } from '../src/lib/scope-view.js';
 import { allocateShortId, newEventId, writeEvent, writeTypesDoc } from '../src/lib/events/store.js';
 import type { EventRecord, EventTypeRecord } from '../src/lib/events/types.js';
 
@@ -55,6 +57,8 @@ async function query(
   await handleOpenApiEvents({
     res,
     url: new URL(`http://127.0.0.1/open/v1/events${search ? `?${search}` : ''}`),
+    // 直调 handler：只需 ctx.config（视图名判定用），其余字段本端点不读
+    ctx: { config: loadConfig() } as OpenApiContext,
     principal,
   });
   return { status: state.status, body: JSON.parse(state.body || '{}') };
@@ -218,5 +222,23 @@ describe('E. scope 越权', () => {
     assert.equal(r.status, 403);
     assert.equal(r.body.code, 'OPEN_API_SCOPE_FORBIDDEN');
     assert.doesNotMatch(JSON.stringify(r.body), /secret-kb/);
+  });
+});
+
+/*
+ * F. 视图名不是可寻址落点（2026-12-11 · R-05）。
+ *
+ * 修复前：视图名在 Token 授权里合法（`viewGrants` 已合并进 scopes），于是落到
+ * `readAllEvents(视图名)` → 目录不存在 → 返回 `[]`，调用方看到「这个库没有事件」。
+ * 修复后：与 doc / asset / atlas / prune 同口径，400 + 改用成员库名的出路。
+ */
+describe('F. 视图名', () => {
+  it('视图名 → 400 OPEN_API_VIEW_UNSUPPORTED，而不是空列表', async () => {
+    const viewName = `events-view-${Date.now()}`;
+    createView(loadConfig(), viewName, [scope]);
+    const r = await query({ scope: viewName }, { scopes: [viewName], readOnly: true });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.code, 'OPEN_API_VIEW_UNSUPPORTED');
+    assert.match(r.body.error, /成员库名/);
   });
 });

@@ -25,12 +25,13 @@
 
 import type http from 'node:http';
 
-import { isScopeAuthorized } from '../../mcp-token.js';
 import { findEventIn, isEventClosed, readAllEvents } from '../../events/store.js';
 import { getType } from '../../events/type-service.js';
 import { listEvents } from '../../events/event-service.js';
 import type { EventRecord, EventTypeRecord, Visibility } from '../../events/types.js';
+import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
+import { requireScopeAuthorized } from '../scope-guard.js';
 import { sendJson, sendOpenApiError } from '../respond.js';
 
 /** 与「不传 --scope 就用 default」一致 */
@@ -90,22 +91,31 @@ function availableEvents(events: readonly EventRecord[]): Array<{ id: string; sh
 export async function handleOpenApiEvents(input: {
   res: http.ServerResponse;
   url: URL;
+  ctx: OpenApiContext;
   principal: OpenApiPrincipal;
 }): Promise<void> {
-  const { res, url, principal } = input;
+  const { res, url, ctx, principal } = input;
   const scope = url.searchParams.get('scope')?.trim() || DEFAULT_SCOPE;
 
-  // 越权：scope 名只进服务端日志，响应不回显（与 ping 同一口径，防跨租户枚举库名）
-  if (!isScopeAuthorized(principal.scopes, scope)) {
-    process.stderr.write(`[open-api] events 越权：token ${principal.tokenId ?? '(临时)'} 请求 scope "${scope}"\n`);
-    sendOpenApiError(
-      res,
-      403,
-      'OPEN_API_SCOPE_FORBIDDEN',
-      '该 Token 未被授权访问所请求的 scope（可在 ki 所在机器执行 ki mcp token list 查看授权范围）',
-    );
-    return;
-  }
+  /*
+   * 视图名 / 越权：统一走 scope-guard（R-05，2026-12-11）。
+   *
+   * 此前这里只有 `isScopeAuthorized`（名字比对）—— 视图名在 Token 授权里合法
+   * （`viewGrants` 已合并进 scopes），于是落到 `readAllEvents(视图名)`：目录不存在 →
+   * 返回 `[]`，调用方看到「这个库没有事件」，而真相是「这个名字不是库」。
+   * 现在与 doc / asset / atlas / prune 同口径：400 + 改用成员库名的出路。
+   */
+  if (!requireScopeAuthorized({
+    res,
+    config: ctx.config,
+    principal,
+    scope,
+    via: 'events',
+    view: {
+      message: '视图不支持事件查询：请改用成员库名，如 scope=<库名>',
+      hint: '用 ki_scope_list 或 ping 的 scopes 取成员库名',
+    },
+  })) return;
 
   // ── 单个事件：上传前预检 ──────────────────────────────
   const eventRef = (url.searchParams.get('event') ?? '').trim();

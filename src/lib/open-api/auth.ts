@@ -13,6 +13,7 @@
 
 import type http from 'node:http';
 
+import { parseBearerToken } from '../auth/bearer.js';
 import type { TokenAuth } from '../mcp-token.js';
 import type { OpenApiErrorCode } from './constants.js';
 
@@ -34,7 +35,8 @@ const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * 解析 `/open/v1/*` 请求的 Token 身份。
  *
  * 判定顺序即语义，不可调整：
- *   ① 取 `Authorization`，非 `Bearer ` 前缀或值为空 → 401 REQUIRED
+ *   ① 取 `Authorization`（取值统一走 `auth/bearer.ts`：scheme 大小写不敏感、允许多空格；
+ *      无头 / 值为空）→ 401 REQUIRED
  *   ② 查 Token 存储，未命中 → 401 INVALID（**不区分**「不存在」与「owner 被禁用」，
  *      否则就成了可以枚举的判据）
  *   ③ 只读 Token + 写方法 → 403 READONLY
@@ -45,7 +47,7 @@ export function resolveOpenApiPrincipal(
 ): OpenApiAuthResult {
   const header = req.headers.authorization;
   const raw = Array.isArray(header) ? header[0] : header;
-  const token = bearerToken(raw);
+  const token = parseBearerToken(raw);
   if (!token) {
     return {
       ok: false,
@@ -83,12 +85,4 @@ export function resolveOpenApiPrincipal(
       readOnly: auth.readOnly,
     },
   };
-}
-
-/** 从 `Authorization` 头里取出 Bearer 值；前缀/格式不对或为空返回 undefined */
-function bearerToken(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const match = /^Bearer[ \t]+(.+)$/i.exec(raw.trim());
-  const value = match?.[1]?.trim();
-  return value ? value : undefined;
 }
