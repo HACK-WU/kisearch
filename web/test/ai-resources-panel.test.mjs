@@ -52,11 +52,11 @@ function render(props = {}) {
 }
 
 describe('AiResourcesPanel · 结构与状态', () => {
-  it('两张卡都在；资源与描述已接真实数据，仅同步/AI 标注为预览', () => {
+  it('两张卡都在；描述、AI 生成、git 同步都已接真实数据', () => {
     const html = render();
     assert.match(html, /① 代码目录（按 scope 映射）/);
     assert.match(html, /② 关联资源目录/);
-    assert.match(html, /描述 \/ AI 生成已接入/);
+    assert.match(html, /描述 \/ AI 生成 \/ git 同步均已接入/);
     assert.match(html, /KIAGENTS\.md/);
   });
 
@@ -100,9 +100,9 @@ describe('AiResourcesPanel · 结构与状态', () => {
     assert.match(panelSrc, /ar-preview__body ki-markdown/, '抽屉预览必须渲染 markdown，而不是原文');
   });
 
-  it('行内操作按类型禁用：普通目录的同步按钮不可用', () => {
+  it('行内操作按类型禁用：未加载状态 / 普通目录的同步按钮不可用', () => {
     const html = render({ rows: [{ scope: 'monitor', dir: '/root/monitor' }] });
-    // 普通目录：sync / plan 两个按钮 disabled，编辑与移除仍可用
+    // 未加载（SSR 不跑 effect）或普通目录：sync / plan 两个按钮 disabled，编辑与移除仍可用
     const disabledCount = (html.match(/disabled/g) ?? []).length;
     assert.ok(disabledCount >= 2, '普通目录的同步与计划应禁用');
   });

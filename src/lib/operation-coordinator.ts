@@ -149,6 +149,8 @@ export function kindForOperation(operation: string | undefined): TaskKind {
     || operation === 'vector-optimize'
     || operation === 'datasource-sync'
     || operation === 'datasource-add-remote'
+    // dir-sync：只动 git 工作树（不碰知识库元数据）⇒ 拉取期间读通道必须保持可用
+    || operation === 'dir-sync'
   ) return 'engine-only';
   if (operation && READ_OPERATIONS.has(operation)) return 'read';
   // chat 通道的 operation 形如 `chat-mcp-<tool>`（chat/mcp-tool-registry.ts）：

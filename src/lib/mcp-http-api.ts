@@ -27,6 +27,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { getKiDir, getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
 import { readDirAgents, writeDirAgents } from './dir-agents.js';
+import { describeDirSync, runDirSync } from './dir-sync-runner.js';
+import {
+  DirSyncError,
+  removeDirSyncEntry,
+  saveDirSyncEntry,
+} from './dir-sync-registry.js';
+import { refreshDirSyncScheduler } from './dir-sync-scheduler.js';
 import {
   DIR_AGENTS_INSTRUCTION_MAX_CHARS,
   dirAgentsGenHttpStatus,
@@ -1910,6 +1917,112 @@ export async function handleApiRequest(
         ...(requestConfig._configPath ? { configPath: requestConfig._configPath } : {}),
       });
       sendJson(res, result.ok ? 200 : dirAgentsGenHttpStatus(result.code), result);
+      return;
+    }
+    /*
+     * 「AI 资源」目录 git 同步（切片 5，2026-12-14）。
+     *
+     * 语义：**只把远端快进到本地**（fetch + merge --ff-only），不导入知识库、不覆盖本地改动。
+     * 状态读取不 fetch（面板每次渲染都会调），真实落后数由「立即同步」的结果回答。
+     */
+    if (p === '/ai-resources/sync' && req.method === 'GET') {
+      const scope = resolveScope(requestConfig, url.searchParams.get('scope') ?? '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-sync-read', requestConfig)) return;
+      const dir = url.searchParams.get('dir') ?? '';
+      if (!dir.trim()) {
+        sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少 dir 参数' });
+        return;
+      }
+      const status = describeDirSync(scope, dir);
+      sendJson(res, status.ok ? 200 : 400, status);
+      return;
+    }
+    if (p === '/ai-resources/sync' && req.method === 'POST') {
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-sync-run', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync')) return;
+      const dir = typeof body?.dir === 'string' ? body.dir : '';
+      if (!dir.trim()) {
+        sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
+        return;
+      }
+      await getSharedOperationCoordinator().submit(
+        { operation: 'dir-sync', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, async () => {
+          const result = await runDirSync({
+            config: requestConfig,
+            scope,
+            dir,
+            trigger: 'manual',
+            operatorLabel: 'AI 资源 · 立即同步',
+          });
+          const conflict = result.ok ? 200
+            : (result.code === 'DIVERGED' || result.code === 'DIRTY_BLOCKED' || result.code === 'BUSY' ? 409 : 400);
+          sendJson(res, conflict, result);
+        }),
+        [scope],
+      );
+      return;
+    }
+    if (p === '/ai-resources/sync/schedule' && req.method === 'POST') {
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-sync-schedule', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync/schedule')) return;
+      const dir = typeof body?.dir === 'string' ? body.dir : '';
+      if (!dir.trim()) {
+        sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
+        return;
+      }
+      try {
+        const entry = saveDirSyncEntry(requestConfig, {
+          scope,
+          dir,
+          schedule: body?.schedule,
+          ...(typeof body?.baseRevision === 'number' ? { baseRevision: body.baseRevision } : {}),
+        });
+        // 计划变了要让调度器重算 arm（否则新计划要等上一个 timer 到期才生效）
+        refreshDirSyncScheduler();
+        sendJson(res, 200, { ok: true, entry });
+      } catch (err) {
+        if (err instanceof DirSyncError) {
+          sendJson(res, err.code === 'SCHEDULE_CONFLICT' ? 409 : 400, { ok: false, code: err.code, error: err.message });
+          return;
+        }
+        sendJson(res, 400, { ok: false, code: 'SCHEDULE_SAVE_FAILED', error: (err as Error).message });
+      }
+      return;
+    }
+    if (p === '/ai-resources/sync/unschedule' && req.method === 'POST') {
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-sync-unschedule', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync/unschedule')) return;
+      const dir = typeof body?.dir === 'string' ? body.dir : '';
+      if (!dir.trim()) {
+        sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
+        return;
+      }
+      const removed = removeDirSyncEntry(scope, dir);
+      refreshDirSyncScheduler();
+      sendJson(res, 200, { ok: true, removed });
       return;
     }
     if (p === '/doc/move' && req.method === 'POST') {

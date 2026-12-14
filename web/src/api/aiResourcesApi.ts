@@ -101,3 +101,93 @@ export async function generateDirAgents(
     return { ok: false, code: 'DIR_AGENTS_BAD_RESPONSE', error: `HTTP ${res.status}` };
   }
 }
+
+/* ══════════ 目录 git 同步（切片 5） ══════════ */
+
+/** 后端 `DataSourceSchedule` 的前端形状（只读展示 + 回传保存） */
+export interface DirSyncSchedule {
+  enabled: boolean;
+  mode: 'interval' | 'at';
+  intervalValue: number | null;
+  intervalUnit: 'minute' | 'hour' | 'day' | null;
+  at: string | null;
+  repeat: 'once' | 'daily' | null;
+  revision: number;
+  enabledAt?: number | null;
+}
+
+export interface DirSyncLastResult {
+  at: number;
+  outcome: 'succeeded' | 'failed' | 'skipped';
+  before?: string | null;
+  after?: string | null;
+  advanced?: number;
+  code?: string;
+  error?: string;
+}
+
+export interface DirSyncStatus {
+  dir: string;
+  repoRoot: string;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+  syncing: boolean;
+  plan: { schedule: DirSyncSchedule; nextRunAt: number | null; due: boolean } | null;
+  lastSync: DirSyncLastResult | null;
+}
+
+export interface DirSyncStatusResponse {
+  ok: boolean;
+  value?: DirSyncStatus;
+  code?: string;
+  error?: string;
+}
+
+/** 目录同步状态（**不 fetch**，可随面板渲染频繁调用） */
+export function getDirSync(scope: string, dir: string): Promise<DirSyncStatusResponse> {
+  const qs = new URLSearchParams({ scope, dir });
+  return reqJson<DirSyncStatusResponse>(`/api/ai-resources/sync?${qs.toString()}`);
+}
+
+export interface DirSyncRunResponse {
+  ok: boolean;
+  changed?: boolean;
+  advanced?: number;
+  before?: string | null;
+  after?: string | null;
+  code?: string;
+  error?: string;
+  taskId?: string;
+}
+
+/** 立即同步（只 fetch + ff-only；失败时工作区不动） */
+export function runDirSync(scope: string, dir: string): Promise<DirSyncRunResponse> {
+  return reqJson<DirSyncRunResponse>('/api/ai-resources/sync', {
+    method: 'POST',
+    body: JSON.stringify({ scope, dir }),
+  });
+}
+
+/** 保存同步计划（`schedule` 直接是 `ScheduleFormState` 转换后的后端形状） */
+export function saveDirSyncSchedule(
+  scope: string,
+  dir: string,
+  schedule: unknown,
+  baseRevision?: number,
+): Promise<{ ok: boolean; entry?: unknown; code?: string; error?: string }> {
+  return reqJson('/api/ai-resources/sync/schedule', {
+    method: 'POST',
+    body: JSON.stringify({ scope, dir, schedule, ...(baseRevision !== undefined ? { baseRevision } : {}) }),
+  });
+}
+
+/** 删除同步计划（目录与知识库都不动） */
+export function removeDirSyncSchedule(scope: string, dir: string): Promise<{ ok: boolean; removed: boolean }> {
+  return reqJson('/api/ai-resources/sync/unschedule', {
+    method: 'POST',
+    body: JSON.stringify({ scope, dir }),
+  });
+}

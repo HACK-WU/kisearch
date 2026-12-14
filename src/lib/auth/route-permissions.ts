@@ -115,6 +115,8 @@ const RULES: Rule[] = [
   queryScoped('GET', '/doc/edit', 'knowledge.read'),
   // AI 资源 · 目录描述（KIAGENTS.md，2026-12-14）：按 query scope 取数，读与写入同文档口径
   queryScoped('GET', '/ai-resources/agents', 'knowledge.read'),
+  // 目录 git 同步状态（切片 5）：只读；不 fetch，纯本地状态
+  queryScoped('GET', '/ai-resources/sync', 'knowledge.read'),
   queryScoped('GET', '/asset', 'knowledge.read'),
   queryScoped('GET', '/import/config', 'knowledge.read'),
   exact('GET', '/import/upload-status', 'permission', 'knowledge.read'),
@@ -132,6 +134,10 @@ const RULES: Rule[] = [
   exact('POST', '/doc/edit', 'permission', 'knowledge.write'),
   // 写入目录描述 = 写知识库文档（executeSyncRelation，含向量），与编辑文档同级
   exact('POST', '/ai-resources/agents', 'permission', 'knowledge.write'),
+  // 立即同步 / 保存计划 / 删除计划：都改本地工作区或调度台账，写能力同级
+  exact('POST', '/ai-resources/sync', 'permission', 'knowledge.write'),
+  exact('POST', '/ai-resources/sync/schedule', 'permission', 'knowledge.write'),
+  exact('POST', '/ai-resources/sync/unschedule', 'permission', 'knowledge.write'),
   // 文档移动（REQ-20261112-002）：与写入同级。未登记的路由默认 404，漏登记既是"功能不可用"
   // 也会让路由覆盖率单测转红。
   exact('POST', '/doc/move', 'permission', 'knowledge.write'),

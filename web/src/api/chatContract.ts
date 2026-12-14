@@ -823,7 +823,9 @@ export type CodeRootSkipReason =
   | 'forbidden'
   /** 关联库专用（2026-12-02 · 事件 #121）：关联边的目标库没配 / 配了读不到 */
   | 'linked-unmapped'
-  | 'linked-unreadable';
+  | 'linked-unreadable'
+  /** 目录正在 git 快进（切片 5）：工作区半更新，本轮不读该根 */
+  | 'syncing';
 
 export interface CodeRootsDto {
   scope: string | null;

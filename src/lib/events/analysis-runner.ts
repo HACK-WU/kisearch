@@ -87,6 +87,7 @@ import { resolveRecallTargets } from '../recall/targets.js';
 import { readViews } from '../scope-view.js';
 // 关联知识库的唯一解析点（2026-12-02），与对话侧共用
 import { resolveAiResources } from '../ai-resources.js';
+import { isDirSyncing } from '../dir-sync-runner.js';
 import { listAllScopes } from '../scope.js';
 import { readStageLogs } from './stage-log.js';
 import { findEventIn, getEventsDir, readAllEvents } from './store.js';
@@ -1506,6 +1507,14 @@ export async function startEventAnalysis(
   // 目标目录解析 & 校验（目录是**共用配置**：`shared.targetDirs`，2026-12-14 从 analysis 迁出）
   const sharedTargetDirs = resolveSharedTargetDirs(promptCfg);
   const rawTargetDir = resolveAnalysisTargetDir(sharedTargetDirs, scope);
+  if (rawTargetDir && isDirSyncing(rawTargetDir)) {
+    // 与 datasource 的 SYNCING 同口径：读半更新的工作区会让结论不可复现
+    throw new GovernanceError(
+      'ANALYSIS_TARGET_SYNCING',
+      '目标代码目录正在同步（git 快进）中，请稍后再试',
+      { targetDir: rawTargetDir },
+    );
+  }
   if (!rawTargetDir) {
     throw new GovernanceError(
       'ANALYSIS_TARGET_NOT_CONFIGURED',

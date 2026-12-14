@@ -6,17 +6,22 @@
  *   · 代码目录 / 关联资源目录：**真实配置**，草稿与落盘都由 `PromptConfigLayer` 持有，
  *     本组件只通过 props 回传动作（`onAdd` / `onRemove` / `onAddResource` …）；
  *   · KIAGENTS 描述：**真实读写** `/api/ai-resources/agents`（读本地文件优先，写知识库副本）；
- *   · 目录类型 / 同步状态 / AI 生成：仍是**前端预览**（切片 4/5 接后端），界面已标注。
+ *   · 目录类型 / 同步状态 / 立即同步 / 同步计划：走 `/api/ai-resources/sync*`（切片 5），
+ *     只快进（fetch + ff-only），**不导入知识库**；非 git 目录不给同步入口。
  */
 
 import { useCallback, useEffect, useRef, useState, type JSX, type ReactElement } from 'react';
 
 import { Icon } from '@/components/icons';
+import { toast as globalToast } from '@/components/Toast';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
 import { ScheduleFormFields } from '@/components/ScheduleFormFields';
 import { validateScheduleForm, type ScheduleFormState } from '@/lib/datasourceSchedule';
 import type { ScopeInfo } from '@/api/mcpClient';
-import { generateDirAgents, getDirAgents, saveDirAgents } from '@/api/aiResourcesApi';
+import {
+  generateDirAgents, getDirAgents, getDirSync, runDirSync, saveDirAgents, saveDirSyncSchedule,
+  type DirSyncSchedule, type DirSyncStatus,
+} from '@/api/aiResourcesApi';
 import { MarkdownPreview } from '@/components/MarkdownPreview';
 import '@/styles/ai-resources.css';
 
@@ -55,32 +60,25 @@ export interface AiResourceRow {
   dir: string;
 }
 
+/** 行上的同步元信息：来自 `/api/ai-resources/sync`（不 fetch，可随渲染刷新） */
 interface DirMeta {
+  /** false = 还没拿到后端状态（不要先渲染成"普通目录"再跳成 git） */
+  loaded: boolean;
   type: 'git' | 'dir' | 'bad';
-  managed: boolean;
-  sync: string;
+  syncing: boolean;
+  plan: DirSyncStatus['plan'];
+  lastSync: DirSyncStatus['lastSync'];
+  /** 后端错误码（非 git / 不可读 / 不存在），用于 tooltip 与"为什么不给同步按钮" */
+  code?: string;
 }
+
+const EMPTY_META: DirMeta = { loaded: false, type: 'dir', syncing: false, plan: null, lastSync: null };
 
 type DescSource = 'local' | 'kb' | 'none' | 'err';
 
 interface DescEntry {
   source: DescSource;
   content: string;
-}
-
-interface SyncState {
-  busy?: boolean;
-  text?: string;
-}
-
-/** 目录类型 / 同步状态的 mock（后端接入后由 `/api/ai-resources` 返回真实值） */
-function mockMeta(dir: string): DirMeta {
-  if (!dir.trim()) return { type: 'dir', managed: false, sync: '' };
-  if (dir.includes('legacy')) return { type: 'bad', managed: false, sync: '' };
-  if (dir.includes('knowledge-indexer') || dir.includes('api-docs')) {
-    return { type: 'git', managed: true, sync: '每 30 分钟' };
-  }
-  return { type: 'dir', managed: false, sync: '' };
 }
 
 /** 同步计划表单的默认值（与数据源编辑同一套结构） */
@@ -93,45 +91,37 @@ const DEFAULT_SCHEDULE_FORM: ScheduleFormState = {
   repeat: 'daily',
 };
 
-/** 今天的 `HH:mm` → `YYYY-MM-DDTHH:mm`（DateTimePicker 的 value 格式） */
-function todayAt(hhmm: string): string {
-  const d = new Date();
-  const p2 = (n: number): string => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${hhmm}`;
-}
-
-/** 行上的同步摘要（mock）→ 表单初始值；认不出的按「每 30 分钟」 */
-function formFromSummary(summary: string): ScheduleFormState {
-  const text = summary.trim();
-  if (!text) return { ...DEFAULT_SCHEDULE_FORM, enabled: false };
-  const every = /^每\s*(\d+)\s*(分钟|小时|天)/.exec(text);
-  if (every) {
+/** 后端 schedule → 表单（弹窗初值） */
+function formFromSchedule(schedule: DirSyncSchedule): ScheduleFormState {
+  if (schedule.mode === 'interval') {
     return {
       ...DEFAULT_SCHEDULE_FORM,
-      intervalValue: every[1]!,
-      intervalUnit: every[2] === '小时' ? 'hour' : every[2] === '天' ? 'day' : 'minute',
+      enabled: schedule.enabled,
+      mode: 'interval',
+      intervalValue: String(schedule.intervalValue ?? 30),
+      intervalUnit: schedule.intervalUnit ?? 'minute',
+      at: '',
+      repeat: 'daily',
     };
   }
-  const daily = /^(每天|一次)\s*(\d{2}:\d{2})/.exec(text);
-  if (daily) {
-    return {
-      ...DEFAULT_SCHEDULE_FORM,
-      mode: 'at',
-      at: todayAt(daily[2]!),
-      repeat: daily[1] === '每天' ? 'daily' : 'once',
-    };
-  }
-  return DEFAULT_SCHEDULE_FORM;
+  return {
+    ...DEFAULT_SCHEDULE_FORM,
+    enabled: schedule.enabled,
+    mode: 'at',
+    at: schedule.at ?? '',
+    repeat: schedule.repeat ?? 'daily',
+  };
 }
 
-/** 表单 → 行上的同步摘要（mock；后端接入后由服务端回执代替） */
-function summaryFromForm(form: ScheduleFormState): string {
-  if (form.mode === 'interval') {
-    const unit = form.intervalUnit === 'hour' ? '小时' : form.intervalUnit === 'day' ? '天' : '分钟';
-    return `每 ${form.intervalValue || '?'} ${unit}`;
+/** 后端 schedule → 行上的摘要（与数据源列表同一套人话） */
+function summaryFromSchedule(schedule: DirSyncSchedule): string {
+  if (!schedule.enabled) return '';
+  if (schedule.mode === 'interval') {
+    const unit = schedule.intervalUnit === 'hour' ? '小时' : schedule.intervalUnit === 'day' ? '天' : '分钟';
+    return `每 ${schedule.intervalValue ?? '?'} ${unit}`;
   }
-  const time = form.at ? form.at.slice(11, 16) : '--:--';
-  return form.repeat === 'daily' ? `每天 ${time}` : `一次 ${time}`;
+  const time = schedule.at ? schedule.at.slice(11, 16) : '--:--';
+  return schedule.repeat === 'daily' ? `每天 ${time}` : `一次 ${time}`;
 }
 
 function LockIcon(): JSX.Element {
@@ -164,7 +154,8 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   /** 描述（KIAGENTS.md）：真实数据，key = `kind:scope[:resource]` */
   const [descs, setDescs] = useState<Record<string, DescEntry>>({});
   const [descLoading, setDescLoading] = useState(false);
-  const [syncStates, setSyncStates] = useState<Record<string, SyncState>>({});
+  /** 目录同步状态（key = `${kind}:${scope}[:name]`）；真实数据，失败也记下 code */
+  const [syncMeta, setSyncMeta] = useState<Record<string, DirMeta>>({});
 
   const [drawer, setDrawer] = useState<{ kind: 'dir' | 'res'; scope: string; dir: string; resource?: string } | null>(null);
   /** 只读预览（与编辑抽屉分开：预览不加载编辑器、没有任何写入口） */
@@ -179,24 +170,23 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseText, setReviseText] = useState('');
   const [saving, setSaving] = useState(false);
-  const [plan, setPlan] = useState<{ kind: 'dir' | 'res'; scope: string; resource?: string } | null>(null);
+  const [plan, setPlan] = useState<{ kind: 'dir' | 'res'; scope: string; dir: string; resource?: string } | null>(null);
   /** 同步计划表单：与数据源行内编辑**同一套** ScheduleFormState（复用公共件 ScheduleFormFields） */
   const [planForm, setPlanForm] = useState<ScheduleFormState>(DEFAULT_SCHEDULE_FORM);
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
-  const toastTimer = useRef<number | null>(null);
   const drawerRef = useRef<HTMLTextAreaElement>(null);
 
   const descKey = (kind: 'dir' | 'res', scope: string, resource?: string): string => (
     resource ? `${kind}:${scope}:${resource}` : `${kind}:${scope}`
   );
 
+  /**
+   * 统一提示：走全局 `Toast`（顶部居中、复用 notice 令牌）。
+   * 别在面板里自建 fixed 底部条 —— 它会落在卡片下方、看起来像页面元素而不是提示，
+   * 而且与其它页面的失败/成功提示样式不一致（用户实测反馈）。
+   */
   const showToast = useCallback((text: string, err = false): void => {
-    setToast({ text, err });
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3000);
+    globalToast.push({ tone: err ? 'danger' : 'success', text, autoDismiss: true });
   }, []);
-
-  useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current); }, []);
 
   const descOf = (kind: 'dir' | 'res', scope: string, resource?: string): DescEntry => (
     descs[descKey(kind, scope, resource)] ?? { source: 'none', content: '' }
@@ -345,21 +335,83 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
       });
   };
 
-  /* ── 同步（mock）── */
-  const syncNow = (kind: 'dir' | 'res', scope: string, name?: string): void => {
+  /* ── 同步（真实：只 fetch + ff-only，不导入知识库）── */
+
+  /** 读一行的同步状态（行目录 / 资源目录共用） */
+  const loadSyncStatus = useCallback(async (kind: 'dir' | 'res', scope: string, dir: string, name?: string): Promise<DirMeta> => {
     const key = descKey(kind, scope, name);
-    setSyncStates((prev) => ({ ...prev, [key]: { ...prev[key], busy: true } }));
-    window.setTimeout(() => {
-      setSyncStates((prev) => ({ ...prev, [key]: { busy: false, text: '已同步 · 刚刚' } }));
-      showToast('已拉取最新（mock：不会导入知识库）');
-    }, 1400);
+    if (!dir.trim()) {
+      setSyncMeta((prev) => ({ ...prev, [key]: EMPTY_META }));
+      return EMPTY_META;
+    }
+    try {
+      const r = await getDirSync(scope, dir);
+      const meta: DirMeta = r.ok && r.value
+        ? {
+            loaded: true,
+            type: 'git',
+            syncing: r.value.syncing,
+            plan: r.value.plan,
+            lastSync: r.value.lastSync,
+          }
+        : {
+            loaded: true,
+            type: r.code === 'NOT_GIT' ? 'dir' : 'bad',
+            syncing: false,
+            plan: null,
+            lastSync: null,
+            ...(r.code ? { code: r.code } : {}),
+          };
+      setSyncMeta((prev) => ({ ...prev, [key]: meta }));
+      return meta;
+    } catch (err) {
+      const meta: DirMeta = {
+        loaded: true, type: 'bad', syncing: false, plan: null, lastSync: null,
+        code: (err as { code?: string }).code ?? 'STATUS_FAILED',
+      };
+      setSyncMeta((prev) => ({ ...prev, [key]: meta }));
+      return meta;
+    }
+  }, []);
+
+  /** 行渲染用：从已加载的状态取，未加载时按"普通目录"（不给假同步入口） */
+  const metaOf = (kind: 'dir' | 'res', scope: string, name?: string): DirMeta => (
+    syncMeta[descKey(kind, scope, name)] ?? EMPTY_META
+  );
+
+  // 与描述状态同款防抖预取：面板打开 / 行集合变化时拉一轮（输入路径不触发请求风暴）
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      for (const row of rows) {
+        if (row.dir.trim()) void loadSyncStatus('dir', row.scope, row.dir);
+      }
+      for (const res of resources) void loadSyncStatus('res', res.scope, res.dir, res.name);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [rows, resources, loadSyncStatus]);
+
+  const syncNow = (kind: 'dir' | 'res', scope: string, dir: string, name?: string): void => {
+    if (readOnly) return;
+    const key = descKey(kind, scope, name);
+    setSyncMeta((prev) => ({ ...prev, [key]: { ...(prev[key] ?? EMPTY_META), syncing: true } }));
+    void runDirSync(scope, dir)
+      .then((r) => {
+        if (!r.ok) {
+          showToast(r.error ?? '同步失败', true);
+        } else if (r.changed) {
+          showToast(`已快进 ${r.advanced ?? 0} 个提交（未导入知识库）`);
+        } else {
+          showToast('已是最新（未导入知识库）');
+        }
+      })
+      .catch((err: Error) => showToast(err.message || '同步失败', true))
+      .finally(() => { void loadSyncStatus(kind, scope, dir, name); });
   };
 
   const openPlan = (kind: 'dir' | 'res', scope: string, dir: string, name?: string): void => {
-    const meta = mockMeta(dir);
-    setPlan({ kind, scope, ...(name ? { resource: name } : {}) });
-    // 已有计划摘要 → 表单初值；没有就按默认「每 30 分钟」且关闭
-    setPlanForm(formFromSummary(syncStates[descKey(kind, scope, name)]?.text ?? meta.sync));
+    setPlan({ kind, scope, dir, ...(name ? { resource: name } : {}) });
+    const schedule = metaOf(kind, scope, name).plan?.schedule;
+    setPlanForm(schedule ? formFromSchedule(schedule) : { ...DEFAULT_SCHEDULE_FORM, enabled: false });
   };
 
   const savePlan = (): void => {
@@ -369,17 +421,30 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
       showToast(check.message ?? '同步计划填写有误', true);
       return;
     }
-    const key = descKey(plan.kind, plan.scope, plan.resource);
-    if (!planForm.enabled) {
-      setSyncStates((prev) => ({ ...prev, [key]: { busy: false, text: '' } }));
-      showToast('已关闭定时同步（前端 mock）');
-      setPlan(null);
-      return;
-    }
-    const summary = summaryFromForm(planForm);
-    setSyncStates((prev) => ({ ...prev, [key]: { busy: false, text: summary } }));
-    showToast(`已保存同步计划：${summary}（前端 mock）`);
-    setPlan(null);
+    const t = plan;
+    const schedule = {
+      enabled: planForm.enabled,
+      mode: planForm.mode,
+      intervalValue: planForm.mode === 'interval' ? Number(planForm.intervalValue) : null,
+      intervalUnit: planForm.mode === 'interval' ? planForm.intervalUnit : null,
+      at: planForm.mode === 'at' ? planForm.at : null,
+      repeat: planForm.mode === 'at' ? planForm.repeat : null,
+    };
+    void saveDirSyncSchedule(t.scope, t.dir, schedule)
+      .then((r) => {
+        if (!r.ok) {
+          showToast(r.error ?? '保存计划失败', true);
+          return;
+        }
+        const summary = summaryFromSchedule({
+          ...schedule,
+          revision: 0,
+        } as DirSyncSchedule);
+        showToast(planForm.enabled ? `已保存同步计划：${summary}` : '已关闭定时同步');
+        setPlan(null);
+      })
+      .catch((err: Error) => showToast(err.message || '保存计划失败', true))
+      .finally(() => { void loadSyncStatus(t.kind, t.scope, t.dir, t.resource); });
   };
 
   /* ── 新增 / 移除 ── */
@@ -414,20 +479,36 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
 
   /* ── 渲染小件 ── */
   const typeBadge = (meta: DirMeta): JSX.Element => {
+    if (!meta.loaded) return <span className="ar-type ar-type--dir">检测中…</span>;
     if (meta.type === 'bad') return <span className="ar-type ar-type--bad">不可读</span>;
     if (meta.type === 'git') return <span className="ar-type ar-type--git">git</span>;
     return <span className="ar-type ar-type--dir">目录</span>;
   };
 
-  const syncCell = (key: string, meta: DirMeta): JSX.Element => {
-    const st = syncStates[key] ?? {};
+  const syncCell = (meta: DirMeta): JSX.Element => {
+    if (!meta.loaded) {
+      return <span className="ar-sync"><span className="ar-sync__dot ar-sync__dot--idle" /><span className="ar-sync__text">检测中…</span></span>;
+    }
     if (meta.type !== 'git') {
       return <span className="ar-sync"><span className="ar-sync__dot ar-sync__dot--idle" /><span className="ar-sync__text">普通目录</span></span>;
     }
-    const busy = st.busy === true;
-    const text = busy ? '同步中…' : (st.text ?? meta.sync ?? '未开启');
-    const dot = busy ? ' ar-sync__dot--busy' : (st.text || meta.sync ? '' : ' ar-sync__dot--idle');
-    return <span className="ar-sync"><span className={`ar-sync__dot${dot}`} /><span className="ar-sync__text">{text}</span></span>;
+    const schedule = meta.plan?.schedule;
+    const failed = meta.lastSync?.outcome === 'failed';
+    const text = meta.syncing
+      ? '同步中…'
+      : failed
+        ? '上次失败'
+        : (schedule ? summaryFromSchedule(schedule) : '未开启');
+    const dot = meta.syncing
+      ? ' ar-sync__dot--busy'
+      : (failed ? ' ar-sync__dot--warn' : (schedule?.enabled ? '' : ' ar-sync__dot--idle'));
+    const title = failed ? (meta.lastSync?.error ?? '上次同步失败') : undefined;
+    return (
+      <span className="ar-sync" title={title}>
+        <span className={`ar-sync__dot${dot}`} />
+        <span className="ar-sync__text">{text}</span>
+      </span>
+    );
   };
 
   /** 描述缩略：去掉 markdown 记号，压成一行前 28 字（点开看全文） */
@@ -502,10 +583,9 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
           )}
 
           {rows.map((row, idx) => {
-            const meta = mockMeta(row.dir);
+            const meta = metaOf('dir', row.scope);
             const err = meta.type === 'bad';
             const entry = descOf('dir', row.scope);
-            const key = `dir:${row.scope}`;
             const confirming = removing === row.scope;
             return (
               <div
@@ -518,7 +598,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                 </span>
                 <span className="ar-dir" role="cell" title={row.dir}>{row.dir || '（未填写）'}</span>
                 <span role="cell">{typeBadge(meta)}</span>
-                <span role="cell">{syncCell(key, meta)}</span>
+                <span role="cell">{syncCell(meta)}</span>
                 <span role="cell" className="ar-desc">
                   {err
                     ? <span className="ar-desc__tag ar-desc__tag--err">读取失败</span>
@@ -557,9 +637,9 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                         type="button"
                         className="ar-iconbtn"
                         aria-label="立即同步"
-                        title={meta.type !== 'git' ? '普通目录无同步' : (meta.managed ? '立即同步' : '非托管目录，不支持自动同步')}
-                        disabled={readOnly || meta.type !== 'git' || !meta.managed || syncStates[key]?.busy === true}
-                        onClick={() => syncNow('dir', row.scope)}
+                        title={meta.type !== 'git' ? '普通目录无同步' : '立即同步（只快进，不导入知识库）'}
+                        disabled={readOnly || meta.type !== 'git' || meta.syncing || !row.dir.trim()}
+                        onClick={() => syncNow('dir', row.scope, row.dir)}
                       >
                         <Icon name="refresh" />
                       </button>
@@ -568,7 +648,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                         className="ar-iconbtn"
                         aria-label="同步计划"
                         title="同步计划"
-                        disabled={readOnly || meta.type !== 'git' || !meta.managed}
+                        disabled={readOnly || meta.type !== 'git'}
                         onClick={() => openPlan('dir', row.scope, row.dir)}
                       >
                         <Icon name="clock" />
@@ -631,7 +711,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
           <span className="ar-card__title" id="arRes">② 关联资源目录</span>
           <span className="ar-card__badge">{resources.length} 个资源</span>
           <span className="ar-card__sp" />
-          <span className="ar-card__badge">描述 / AI 生成已接入 · 同步为预览</span>
+          <span className="ar-card__badge">描述 / AI 生成 / git 同步均已接入</span>
         </div>
         <p className="ar-card__hint">
           一个库可挂多个参考目录；描述落在知识库 <code>&lt;资源名&gt;/KIAGENTS.md</code>，AI 只在需要时读取。
@@ -655,9 +735,8 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
           )}
 
           {resources.map((res) => {
-            const meta = mockMeta(res.dir);
+            const meta = metaOf('res', res.scope, res.name);
             const rowKey = `${res.scope}:${res.name}`;
-            const key = descKey('res', res.scope, res.name);
             const entry = descOf('res', res.scope, res.name);
             const confirming = resRemoving === rowKey;
             return (
@@ -668,7 +747,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                 </span>
                 <span className="ar-dir" role="cell" title={res.dir}>{res.dir}</span>
                 <span role="cell">{typeBadge(meta)}</span>
-                <span role="cell">{syncCell(key, meta)}</span>
+                <span role="cell">{syncCell(meta)}</span>
                 <span role="cell" className="ar-desc">
                   {descCell(entry, () => openPreview('res', res.scope, res.dir, res.name))}
                 </span>
@@ -694,10 +773,10 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                       <button type="button" className="ar-iconbtn" aria-label={`编辑 ${res.name} 的描述`} title="编辑描述" disabled={readOnly} onClick={() => openDrawer('res', res.scope, res.dir, res.name)}>
                         <Icon name="edit" />
                       </button>
-                      <button type="button" className="ar-iconbtn" aria-label="立即同步" title={meta.managed ? '立即同步' : '非托管目录，不支持自动同步'} disabled={readOnly || meta.type !== 'git' || !meta.managed} onClick={() => syncNow('res', res.scope, res.name)}>
+                      <button type="button" className="ar-iconbtn" aria-label="立即同步" title={meta.type === 'git' ? '立即同步（只快进，不导入）' : '不是 git 目录'} disabled={readOnly || meta.type !== 'git' || meta.syncing} onClick={() => syncNow('res', res.scope, res.dir, res.name)}>
                         <Icon name="refresh" />
                       </button>
-                      <button type="button" className="ar-iconbtn" aria-label="同步计划" title="同步计划" disabled={readOnly || meta.type !== 'git' || !meta.managed} onClick={() => openPlan('res', res.scope, res.dir, res.name)}>
+                      <button type="button" className="ar-iconbtn" aria-label="同步计划" title="同步计划" disabled={readOnly || meta.type !== 'git'} onClick={() => openPlan('res', res.scope, res.dir, res.name)}>
                         <Icon name="clock" />
                       </button>
                       <button type="button" className="ar-iconbtn ar-iconbtn--danger" aria-label="移除资源" disabled={readOnly} onClick={() => setResRemoving(rowKey)}>
@@ -896,7 +975,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
               />
             </div>
             <div className="ar-modal__foot">
-              <button type="button" className="ar-btn" onClick={() => { const t = plan; setPlan(null); syncNow(t.kind, t.scope); }}>立即同步</button>
+              <button type="button" className="ar-btn" onClick={() => { const t = plan; setPlan(null); syncNow(t.kind, t.scope, t.dir, t.resource); }}>立即同步</button>
               <span className="ar-card__sp" />
               <button type="button" className="ar-btn ar-btn--ghost" onClick={() => setPlan(null)}>取消</button>
               <button type="button" className="ar-btn ar-btn--primary" onClick={savePlan}>保存</button>
@@ -905,7 +984,6 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
         </>
       )}
 
-      {toast && <div className={`ar-toast${toast.err ? ' ar-toast--err' : ''}`} role="status">{toast.text}</div>}
     </div>
   );
 }

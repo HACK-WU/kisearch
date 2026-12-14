@@ -34,6 +34,7 @@ import {
   type SharedResourceEntry,
 } from './chat/prompt-config.js';
 import { validateTargetRootDir } from './events/analysis-fs-tools.js';
+import { isDirSyncing } from './dir-sync-runner.js';
 import type { KiConfig } from './config.js';
 
 /** 单次可读根上限：与分析侧 `ANALYSIS_MAX_CODE_ROOTS` 同值（多根 grep 会打满 IO） */
@@ -56,6 +57,8 @@ export type CodeRootSkipCode =
   | 'view-error'
   /** 关联资源目录超过可读根上限（`MAX_CODE_ROOTS`）被跳过 */
   | 'resource-limit'
+  /** 该目录正在 git 同步（工作区半更新，不读） */
+  | 'syncing'
   /** 关联库没配代码目录（与成员库 `unmapped` 分开：下一步动作不同） */
   | 'linked-unmapped'
   /** 关联库配了目录但读不到 */
@@ -219,6 +222,7 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
     if (!dir) return EMPTY;
     const checked = validateTargetRootDir(dir);
     if (!checked.ok) return { ...EMPTY, skipped: [{ label: scope, reason: 'unreadable' }] };
+    if (isDirSyncing(checked.realRoot)) return { ...EMPTY, skipped: [{ label: scope, reason: 'syncing' }] };
     effectiveScopes.push(scope);
     addRoot(scope, checked.realRoot, 'scope', true);
   }
@@ -263,6 +267,10 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
         skipped.push({ label: lib, reason: 'linked-unreadable' });
         continue;
       }
+      if (isDirSyncing(checked.realRoot)) {
+        skipped.push({ label: lib, reason: 'syncing' });
+        continue;
+      }
       // 与既有根同目录：只在 aliases 里记名，不新增根（避免同名文件在两个根下串台）
       if (byRealRoot.has(checked.realRoot)) {
         addRoot(lib, checked.realRoot, 'linked', false);
@@ -294,6 +302,10 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
     const checked = validateTargetRootDir(entry.dir);
     if (!checked.ok) {
       skipped.push({ label: entry.name, reason: 'unreadable' });
+      continue;
+    }
+    if (isDirSyncing(checked.realRoot)) {
+      skipped.push({ label: entry.name, reason: 'syncing' });
       continue;
     }
     if (byRealRoot.has(checked.realRoot)) {

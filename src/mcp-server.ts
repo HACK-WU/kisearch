@@ -1483,6 +1483,7 @@ export async function startMcpServer(): Promise<void> {
   enableIdleClose(VECTOR_IDLE_CLOSE_MS);
 
   const { startDataSourceScheduler, stopDataSourceScheduler } = await import('./lib/datasource-scheduler.js');
+  const { startDirSyncScheduler, stopDirSyncScheduler } = await import('./lib/dir-sync-scheduler.js');
   const { buildKiMcpServer } = await factory();
   const { startHttpMcpServer } = await mcpHttp();
 
@@ -1505,12 +1506,14 @@ export async function startMcpServer(): Promise<void> {
     buildServer: buildKiMcpServer,
     onShutdown: () => {
       stopDataSourceScheduler();
+      stopDirSyncScheduler();
       stopVersionGuard();
       daemonRpc.close();
     },
   });
   // HTTP 服务已监听成功后才启动调度（重复实例会在 startHttpMcpServer 内直接 exit）
   startDataSourceScheduler();
+  startDirSyncScheduler();
 }
 
 // 入口

@@ -237,6 +237,8 @@ const CODE_ROOT_SKIP_TEXT: Record<CodeRootSkipReason, string> = {
   // 与成员库的 unmapped / unreadable 不是同一件事，文案必须分开。
   'linked-unmapped': '关联库未配置目录（不参与）',
   'linked-unreadable': '关联库目录不可读',
+  // 2026-12-14：目录正在 git 快进（工作区半更新），本轮不读它
+  syncing: '目录正在同步（稍后重试）',
 };
 
 /** 关联库专用跳过码（与成员库跳过分开，界面上归到「关联知识库」一组） */
@@ -255,7 +257,7 @@ function isLinkedSkip(reason: CodeRootSkipReason): boolean {
 function CodeRootsBlock({ codeRoots }: { codeRoots?: CodeRootsDto }): JSX.Element | null {
   if (!codeRoots) return null;
   const isMemberSkip = (reason: CodeRootSkipReason): boolean => (
-    reason === 'unmapped' || reason === 'unreadable' || reason === 'strict-skipped'
+    reason === 'unmapped' || reason === 'unreadable' || reason === 'strict-skipped' || reason === 'syncing'
   );
   const memberSkips = codeRoots.skipped.filter((item) => isMemberSkip(item.reason));
   // 关联库跳过（事件 #121）：来源是「关联知识库」边，不是视图成员，单独成组展示

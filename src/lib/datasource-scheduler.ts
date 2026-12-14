@@ -4,14 +4,12 @@
  * 按需存在：没有任何 enabled 计划时不建定时器；只 arm 最近到期的一个。
  * 运行在 daemon HTTP 进程内；stdio/CLI 不启动。进程级调度锁避免多 daemon 重复调度。
  */
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { loadConfig, type KiConfig } from './config.js';
 import { listRegisteredDataSourceRecords } from './datasource.js';
 import { computeNextRun, type NextRunResult } from './datasource-schedule.js';
 import { runScheduledSync, type ScheduledRunInput, type ScheduledRunResult } from './datasource-scheduled-run.js';
 import type { DataSourceRecord } from './datasource-types.js';
+import { acquireProcessLock, type SchedulerLock } from './scheduler-lock.js';
 
 const MAX_TIMER_MS = 2_147_000_000; // ~24.8 天，低于 Node setTimeout 上限
 const SKIP_RETRY_MS = 5 * 60 * 1000;
@@ -43,10 +41,6 @@ export interface DataSourceSchedulerDeps {
   acquireLock?(): SchedulerLock | null;
 }
 
-export interface SchedulerLock {
-  release(): void;
-}
-
 interface Candidate {
   scope: string;
   record: DataSourceRecord;
@@ -55,56 +49,6 @@ interface Candidate {
 
 function log(message: string): void {
   process.stderr.write(`[kisearch-scheduler] ${message}\n`);
-}
-
-function acquireSchedulerLock(dataDir: string): SchedulerLock | null {
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-  } catch {
-    return null;
-  }
-  const file = path.join(dataDir, LOCK_NAME);
-  const token = crypto.randomUUID();
-  const payload = JSON.stringify({ pid: process.pid, token, startedAt: Date.now() });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = fs.openSync(file, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, payload);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      return {
-        release: () => {
-          try {
-            const owner = JSON.parse(fs.readFileSync(file, 'utf8')) as { token?: string };
-            if (owner.token === token) fs.unlinkSync(file);
-          } catch { /* 其他进程不得删除当前持有者的锁 */ }
-        },
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return null;
-      try {
-        const stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink()) return null;
-        const owner = JSON.parse(fs.readFileSync(file, 'utf8')) as { pid?: number };
-        if (!Number.isInteger(owner.pid) || !owner.pid || owner.pid < 1) return null;
-        try {
-          process.kill(owner.pid, 0);
-          return null; // 活进程持有
-        } catch (killErr) {
-          if ((killErr as NodeJS.ErrnoException).code !== 'ESRCH') return null;
-        }
-        const latest = fs.lstatSync(file);
-        if (latest.ino !== stat.ino || latest.dev !== stat.dev) return null;
-        fs.unlinkSync(file);
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
 }
 
 export class DataSourceScheduler {
@@ -307,7 +251,7 @@ const productionDeps: DataSourceSchedulerDeps = {
   clearTimer: (timer) => clearTimeout(timer),
   random: () => Math.random(),
   disabled: () => process.env.KI_DISABLE_DATASOURCE_SCHEDULER === '1',
-  acquireLock: () => acquireSchedulerLock(loadConfig().dataDir),
+  acquireLock: () => acquireProcessLock(loadConfig().dataDir, LOCK_NAME),
 };
 
 let singleton: DataSourceScheduler | null = null;

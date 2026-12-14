@@ -377,17 +377,6 @@
 .ar-switch input:checked + .ar-switch__track::after { transform: translateX(16px); }
 .ar-switch input:focus-visible + .ar-switch__track { outline: 2px solid var(--ki-color-primary); outline-offset: 2px; }
 
-/* ══════════ Toast ══════════ */
-.ar-toast {
-  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
-  z-index: 60; max-width: min(520px, calc(100vw - 32px));
-  padding: 9px 14px; border-radius: var(--ki-radius-md);
-  background: #1f2b26; color: #f2f6f3; font-size: var(--ki-font-size-sm);
-  box-shadow: 0 10px 32px rgba(26, 58, 41, .12);
-  display: flex; gap: 8px; align-items: center;
-}
-.ar-toast--err { background: var(--ki-color-danger-ink); }
-
 /* ══════════ 响应式 ══════════ */
 @media (max-width: 1199px) {
   .ar-table__row { grid-template-columns: minmax(110px, 1fr) minmax(180px, 1.8fr) 80px 120px 140px; }

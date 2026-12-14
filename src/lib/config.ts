@@ -1104,7 +1104,8 @@ function normalizeScopeReadonly(input: unknown): string[] {
  */
 export function isScopeReadonly(config: KiConfig, scope: string): boolean {
   if (!scope) return false;
-  return config.scopeReadonly.includes(scope);
+  // 手工构造的 config（测试 / 最小调用方）可能没有该字段：缺省 = 无只读库
+  return (config.scopeReadonly ?? []).includes(scope);
 }
 
 /** 只读名单副本（供 `ki scope list` / 前端展示，避免调用方直接改内部数组） */
