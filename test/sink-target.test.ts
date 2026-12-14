@@ -112,12 +112,18 @@ describe('resolveSinkTarget · 分支②：自动建 sink 库', () => {
     const views = (await import('../src/lib/scope-view.js')).readViews(cfg());
     assert.deepEqual([...views['ev-wiki-view']!.members].sort(), ['ev', 'ev-wiki']);
 
-    // 关联链接：写进 prompt-config 的 analysis.scopeLinks
+    // 关联链接：写进 prompt-config 的 shared.scopeLinks（2026-12-14 起归「AI 资源」共用域；
+    // 磁盘上 analysis.scopeLinks 是服务端双写的**镜像**，供旧版本回滚读取）
     const prompt = (await import('../src/lib/chat/prompt-config.js')).readPromptConfig(cfg()).config;
-    const links = prompt.analysis?.scopeLinks ?? [];
+    const links = prompt.shared?.scopeLinks ?? [];
     const hit = links.find((l) => l.from === 'ev' && l.to === 'ev-wiki');
     assert.ok(hit, '必须写入 from=ev,to=ev-wiki 的关联边');
     assert.match(hit!.description, /AI 沉淀专用库/);
+    assert.deepEqual(
+      prompt.analysis?.scopeLinks,
+      links,
+      'analysis.scopeLinks 必须与 shared.scopeLinks 一致（双写镜像）',
+    );
 
     assert.equal(res.created.scope, true);
     assert.equal(res.created.view, true);

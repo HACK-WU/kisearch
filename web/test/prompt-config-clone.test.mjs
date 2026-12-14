@@ -116,6 +116,27 @@ describe('clonePromptConfig · 白名单字段搬运', () => {
     assert.equal(draft.analysis.reasoningEffort, 'medium');
   });
 
+  it('shared 共用域（代码目录 + 关联知识库）深拷且不污染基线', () => {
+    // 2026-12-14：这两项归「AI 资源」共用域；漏搬 = 改别的配置保存时把目录/关联清空。
+    const src = {
+      ...base(),
+      shared: {
+        targetDirs: { defaultDir: '/root/ws', byScope: { mem: '/root/knowledge-indexer' } },
+        scopeLinks: [{ from: 'a', to: 'b', description: 'd', at: 't' }],
+      },
+    };
+    const draft = clonePromptConfig(src);
+    draft.shared.targetDirs.byScope.mem = '/changed';
+    draft.shared.scopeLinks[0].description = 'changed';
+    assert.equal(src.shared.targetDirs.byScope.mem, '/root/knowledge-indexer', 'byScope 必须深拷');
+    assert.equal(src.shared.scopeLinks[0].description, 'd', '边表元素必须逐条拷贝');
+  });
+
+  it('shared 缺省时不凭空造出空域（旧 daemon 无该字段）', () => {
+    const draft = clonePromptConfig(base());
+    assert.ok(!('shared' in draft));
+  });
+
   /**
    * 2026-12-02（REQ-20261201-002）：知识库关联边表。
    *

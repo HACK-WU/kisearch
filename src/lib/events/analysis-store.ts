@@ -29,7 +29,7 @@ import {
   validateExternalImport,
   type ManualLocationInput,
 } from './analysis-edit.js';
-import { resolveAnalysisTargetDir, readPromptConfig, defaultPromptConfig } from '../chat/prompt-config.js';
+import { resolveAnalysisTargetDir, resolveSharedTargetDirs, readPromptConfig } from '../chat/prompt-config.js';
 import { loadConfig } from '../config.js';
 import { validateTargetRootDir, verifyCandidateLocation } from './analysis-fs-tools.js';
 import type {
@@ -317,12 +317,12 @@ function assertRunIdMatch(current: string | null, expected: string | null | unde
  */
 function resolveEditableTargetRoot(scope: string, cfg = loadConfig()): string {
   const promptCfg = readPromptConfig(cfg).config;
-  const analysisCfg = promptCfg.analysis ?? defaultPromptConfig().analysis!;
-  const configured = resolveAnalysisTargetDir(analysisCfg.targetDirs, scope);
+  // 代码目录是**共用配置**（`shared.targetDirs`）：与 startEventAnalysis 同一真源
+  const configured = resolveAnalysisTargetDir(resolveSharedTargetDirs(promptCfg), scope);
   if (!configured) {
     throw new GovernanceError(
       'ANALYSIS_TARGET_NOT_CONFIGURED',
-      `未配置 scope「${scope}」或默认的代码目录，请先到「AI 设置 → AI 分析 → 代码目录」配置`,
+      `未配置 scope「${scope}」或默认的代码目录，请先到「AI 设置 → AI 资源 → 代码目录」配置`,
       { scope },
     );
   }

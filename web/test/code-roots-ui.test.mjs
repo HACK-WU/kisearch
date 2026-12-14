@@ -32,10 +32,20 @@ describe('S-03 · 文案口径', () => {
     assert.doesNotMatch(layer, /属「AI 分析」专属，不在此提供/);
   });
 
-  it('目录卡片改名为「代码目录（分析 / 对话 / MCP 问答共用）」', () => {
-    // 2026-12-11：ki_ask 支持 read_source 后，卡片文案追加「MCP 问答」；断言随文案更新。
-    assert.match(layer, /代码目录（分析 \/ 对话 \/ MCP 问答共用）/);
+  it('目录卡片在「AI 资源」分组，文案声明对所有 AI 能力生效', () => {
+    // 2026-12-14：目录与关联库从「AI 分析」迁出，独立成「AI 资源」分组；
+    // 卡片文案不再按能力逐个列举（那样每加一条能力就要改一次）。
+    assert.match(layer, /代码目录（所有 AI 能力共用）/);
     assert.match(layer, /视图会话不适用默认目录/);
+    // 归属判定：两块只在共用分组渲染，AI 分析页不再出现
+    const sharedGate = layer.indexOf("capability === 'shared' && (");
+    const dirCard = layer.indexOf('代码目录（所有 AI 能力共用）');
+    const analysisOnly = layer.indexOf('以下为「AI 分析」专属');
+    const linksCard = layer.indexOf('关联知识库\n');
+    assert.ok(sharedGate > 0, '缺少 shared 分组的渲染入口');
+    assert.ok(dirCard > sharedGate, '代码目录卡片必须落在 shared 分组内');
+    assert.ok(analysisOnly > dirCard, '代码目录卡片必须在「AI 分析」专属区之前结束');
+    assert.ok(linksCard > dirCard && linksCard < analysisOnly, '关联知识库卡片也必须落在 shared 分组内');
   });
 });
 

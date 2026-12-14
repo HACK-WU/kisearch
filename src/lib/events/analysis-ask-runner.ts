@@ -36,8 +36,12 @@ import {
   ANALYSIS_WRITE_TOOL_NAMES,
   defaultPromptConfig,
   readPromptConfig,
+  resolveSharedTargetDirs,
   type AnalysisConfig,
+  type AnalysisTargetConfig,
+  type PromptConfig,
 } from '../chat/prompt-config.js';
+import { resolveAiResources } from '../ai-resources.js';
 import { resolveCodeRoots, type CodeRootsResolution } from '../code-roots.js';
 import { runToolRounds } from '../agent-turn.js';
 import { GovernanceError } from '../governance-errors.js';
@@ -392,7 +396,12 @@ function buildContext(args: {
 function buildAskToolEntries(
   scope: string,
   cfg: KiConfig,
+  /**
+   * 工具开关域（`analysis.tools`）与目录（`shared.targetDirs`）**分开传**：
+   * 2026-12-14 起目录是共用配置，工具开关仍属各能力自己的域，混在一个参数里必然读错域。
+   */
   analysisCfg: AnalysisConfig,
+  targetDirs: AnalysisTargetConfig | undefined,
   deps: AskEventAnalysisArgs['deps'],
   controller: AbortController,
   /** 授权范围；**有该键**才允许模型自选 scope（2026-11-25 批 3-C） */
@@ -404,7 +413,7 @@ function buildAskToolEntries(
   const codeRoots = resolveCodeRoots({
     config: cfg,
     scope,
-    ...(analysisCfg.targetDirs !== undefined ? { targetDirs: analysisCfg.targetDirs } : {}),
+    ...(targetDirs !== undefined ? { targetDirs } : {}),
     ...(scopeOpts?.authScopes !== undefined ? { authScopes: scopeOpts.authScopes } : {}),
   });
   let fsEntries: readonly AnalysisToolEntry[] = [];
@@ -548,17 +557,21 @@ export async function askEventAnalysis(
 
     // prompt-config 是可选文件（缺失即用默认值）；测试注入的最小 cfg 可能无 dataDir，
     // 此时路径解析会抛错 —— 按"从未配置过"回退默认值，与文件缺失同口径（fail-loud 只对非法内容）。
-    let analysisCfg: AnalysisConfig;
+    let promptCfg: PromptConfig;
     try {
-      analysisCfg = readPromptConfig(cfg).config.analysis ?? defaultPromptConfig().analysis!;
+      promptCfg = readPromptConfig(cfg).config;
     } catch {
-      analysisCfg = defaultPromptConfig().analysis!;
+      promptCfg = defaultPromptConfig();
     }
+    // 工具开关仍读 `analysis.tools`；目录是共用配置（下面单独解析）
+    const analysisCfg: AnalysisConfig = promptCfg.analysis ?? defaultPromptConfig().analysis!;
 
     const { entries, codeRoots } = buildAskToolEntries(
       scope,
       cfg,
       analysisCfg,
+      // 代码目录是**共用配置**（`shared.targetDirs`）：追问与主分析 / 对话 / 沉淀同源
+      resolveSharedTargetDirs(promptCfg),
       deps,
       controller,
       // 与 startEventAnalysis 同口径：显式传（含 null）才开启只读工具换库
@@ -589,6 +602,21 @@ export async function askEventAnalysis(
         ? `可读代码根：${codeRoots.roots[0]!.label}（单根，fs_* 可省略 root）`
         : `可读代码根（${codeRoots.roots.length} 个，fs_* 必填 root）：${codeRoots.roots.map((r) => r.label).join(' | ')}`;
 
+    /*
+     * 关联知识库块（2026-12-14）。
+     *
+     * 追问此前**不注入**关联提示：配置界面上写着"对所有 AI 能力生效"，实际追问读不到，
+     * 属口径与实现不一致。现与对话 / 主分析 / 沉淀 / MCP 共用 `resolveAiResources`。
+     * 失败方向：空串 → 不注入，绝不阻断追问。
+     */
+    const scopeLinksBlock = resolveAiResources({
+      config: cfg,
+      scope,
+      promptConfig: promptCfg,
+      authScopes: args.authScopes ?? null,
+      includeCodeRoots: false,
+    }).scopeLinksBlock;
+
     const systemContent = [
       '你是这次事件分析结果的答疑助手，可调用只读工具重新取证：',
       '先基于给定上下文判断；用户质疑结论或信息不足时，用工具查证（fs_* 读源码、ki_* 读知识库）。',
@@ -615,6 +643,12 @@ export async function askEventAnalysis(
        */
       ` 若结论变了，**必须同时给出新的数据链路**（dataFlow：多行文本树，用 \\n 表示换行，≤${DATA_FLOW_MAX_LINES} 行 / ≤${DATA_FLOW_MAX_CHARS} 字，缩进用空格）；`
         + '数据链路没有变化时**不要**写 dataFlow 字段（不写 = 保留原来的链路）。',
+      /*
+       * 关联知识库块放**最后**：它与结论补丁协议无关，夹在规则中间会把"补丁块"的说明割裂；
+       * 位置上与对话 / 主分析 / 沉淀一致（都在 system 尾部）。`join('')` 是既有拼法，
+       * 故这里自带 `\n\n` 分隔，避免与上一句粘成一行。
+       */
+      scopeLinksBlock ? `\n\n${scopeLinksBlock}` : '',
     ].join('');
 
     const messages: ChatTurn[] = [

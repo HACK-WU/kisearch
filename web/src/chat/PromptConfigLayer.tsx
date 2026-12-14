@@ -23,7 +23,7 @@ import {
   type ReactElement,
 } from 'react';
 
-import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill } from '@/api/chatContract';
+import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill, SharedConfig } from '@/api/chatContract';
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import {
@@ -151,12 +151,27 @@ const ANALYSIS_SKILL_REQUIRED_TOOLS: Readonly<Record<string, string>> = {
 };
 
 const EMPTY_ANALYSIS_CONFIG: AnalysisConfig = {
-  targetDirs: { byScope: {} },
   prompt: { content: '', at: '' },
   skills: [],
   tools: {},
   recall: { enabled: true, limit: 5 },
 };
+
+/**
+ * 「AI 资源」共用域的**唯一读取口径**（2026-12-14）。
+ *
+ * 回落顺序：`shared` → 旧 `analysis.targetDirs` / `analysis.scopeLinks` → 空映射。
+ * 为什么前端也要回落：设置页由 daemon 提供，回滚到旧版本后页面仍要能显示目录（fail-open）。
+ * 写入一律进 `shared`（服务端再镜像到 `analysis`，供旧版本回滚读取）。
+ */
+function sharedConfigOf(cfg: PromptConfig | null | undefined): SharedConfig {
+  if (cfg?.shared !== undefined) return cfg.shared;
+  const legacy = cfg?.analysis;
+  return {
+    targetDirs: legacy?.targetDirs ?? { byScope: {} },
+    ...(legacy?.scopeLinks !== undefined ? { scopeLinks: legacy.scopeLinks } : {}),
+  };
+}
 
 /** `find` 缺失时的兜底（旧后端不返回 find 域时，界面不能崩） */
 const EMPTY_FIND_CONFIG: FindConfig = {
@@ -193,7 +208,7 @@ function dirPathIssue(raw: string): string | null {
 }
 
 /** 设置页的能力分组（与 `/settings/ai` 左栏一一对应） */
-export type CapabilitySection = 'chat' | 'analysis' | 'find' | 'sink' | 'rules';
+export type CapabilitySection = 'chat' | 'analysis' | 'find' | 'sink' | 'rules' | 'shared';
 
 export interface PromptConfigLayerProps {
   onClose: () => void;
@@ -236,7 +251,7 @@ function isLinkedSkip(reason: CodeRootSkipReason): boolean {
 /**
  * 可读代码目录清单（REQ-20261127-001 · S-03；2026-12-02 · 事件 #121 补关联库）。
  *
- * 只读、不可编辑（映射在「AI 分析 → 代码目录」里编辑）。
+ * 只读、不可编辑（映射在「AI 资源 → 代码目录」里编辑）。
  * · 视图会话：成员库根 + 关联库根，跳过原因按组展示；
  * · 单库会话：只在"一个根都没有"时给一行提示；有根 / 有跳过原因时也展示，
  *   否则「关联库配了却没生效」在单库会话里同样看不到（事件 #121 的一半现象在单库侧）。
@@ -260,7 +275,7 @@ function CodeRootsBlock({ codeRoots }: { codeRoots?: CodeRootsDto }): JSX.Elemen
   if (!codeRoots.isView) {
     // 单库：没有可读根且没有任何关联库线索时，才给"去配置"的提示
     if (codeRoots.roots.length === 0 && linkedSkips.length === 0) {
-      return <p className="ki-chat-cfg__note">未配置代码目录：请在「AI 分析 → 代码目录」中为该 scope 指定路径。</p>;
+      return <p className="ki-chat-cfg__note">未配置代码目录：请在「AI 资源 → 代码目录」中为该 scope 指定路径。</p>;
     }
     return (
       <div>
@@ -593,8 +608,16 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
   // ── AI 分析配置与思考级别（REQ-20261113-003 · S-01）──
   const analysisCfg: AnalysisConfig = draft?.analysis ?? data?.defaults.analysis ?? EMPTY_ANALYSIS_CONFIG;
-  const analysisDirsConfigured = Boolean(analysisCfg.targetDirs.defaultDir)
-    || Object.keys(analysisCfg.targetDirs.byScope).length > 0;
+  /**
+   * 「AI 资源」共用配置（2026-12-14）：代码目录 + 关联知识库。
+   *
+   * 改这些字段一律写 `draft.shared`（`mutateShared`），**不再借道 `analysis`** ——
+   * 借道正是"界面上看着像分析专属"的根源。旧 daemon 的回落由 `sharedConfigOf` 统一兜。
+   */
+  const sharedCfg: SharedConfig = sharedConfigOf(draft);
+  const sharedTargetDirs = sharedCfg.targetDirs;
+  const analysisDirsConfigured = Boolean(sharedTargetDirs.defaultDir)
+    || Object.keys(sharedTargetDirs.byScope).length > 0;
   /**
    * 目录块是否有未保存改动。
    * 连「半截行」（scope 或路径为空、路径非法）也算脏 —— 否则用户正在打字时
@@ -604,8 +627,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    *   行序与 `byScope` 的键序会不同 —— 按下标比会把"顺序不同"误判成"有改动"。
    */
   const analysisDirsDirty = useMemo(() => {
-    if (analysisDefaultDirText.trim() !== (analysisCfg.targetDirs.defaultDir ?? '')) return true;
-    const saved = Object.entries(analysisCfg.targetDirs.byScope)
+    if (analysisDefaultDirText.trim() !== (sharedTargetDirs.defaultDir ?? '')) return true;
+    const saved = Object.entries(sharedTargetDirs.byScope)
       .map(([scope, dir]) => `${scope}\u0000${dir}`)
       .sort();
     const local = analysisByScopeRows
@@ -614,7 +637,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
       .sort();
     if (saved.length !== local.length) return true;
     return saved.some((v, i) => v !== local[i]);
-  }, [analysisByScopeRows, analysisDefaultDirText, analysisCfg.targetDirs]);
+  }, [analysisByScopeRows, analysisDefaultDirText, sharedTargetDirs]);
   /**
    * 把脏状态同步给 ref：数据回填 effect 只依赖 `[data]`，读不到最新的 `analysisDirsDirty`。
    * 本 effect 定义在回填 effect **之前**，同一渲染内先执行，后者读到的是新值。
@@ -659,6 +682,17 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
         analysisPrompt: nextAnalysis.prompt,
       };
     });
+  };
+
+  /**
+   * 写「AI 资源」共用域（代码目录 / 关联知识库）。
+   *
+   * 与 `mutateAnalysis` 分开：这两项对**所有** AI 能力生效，写进 `analysis` 会让界面与
+   * 服务端的归属再次错位（服务端 2026-12-14 起唯一权威是 `shared`）。
+   */
+  const mutateShared = (mutate: (s: SharedConfig) => SharedConfig, debounced = false): void => {
+    const fn = debounced ? commitDebounced : commit;
+    fn((d) => ({ ...d, shared: mutate(sharedConfigOf(d)) }));
   };
 
   // ── AI 查找工具（REQ-20261116-005 · S-01）──
@@ -921,8 +955,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
       return false;
     }
     setAnalysisDirErrors([]);
-    mutateAnalysis((a) => ({
-      ...a,
+    mutateShared((s) => ({
+      ...s,
       targetDirs: defaultDir ? { defaultDir, byScope } : { byScope },
     }));
     return true;
@@ -938,8 +972,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   // 即时保存能让"改了关联 → 下一轮对话立即生效"成立（关联块是每轮现算的）。
   // 描述编辑额外做防抖合并：`PUT` 是整份替换，边打边存会放大写入并打断其它行的编辑态。
 
-  /** 边表（草稿） */
-  const scopeLinks = draft?.analysis?.scopeLinks ?? [];
+  /** 边表（草稿）：归「AI 资源」共用域，旧 daemon 回落 `analysis.scopeLinks` */
+  const scopeLinks = sharedConfigOf(draft).scopeLinks ?? [];
   /** 关联区是否渲染：旧后端不返回 limits 字段 → 不渲染（否则配了也保存不了） */
   const linksSupported = data?.limits.scopeLinkDescMaxChars !== undefined;
 
@@ -956,8 +990,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const setScopeLinks = (
     mutate: (current: Array<{ from: string; to: string; description: string; at: string }>) => Array<{ from: string; to: string; description: string; at: string }>,
   ): void => {
-    mutateAnalysis((a) => {
-      const { scopeLinks: current, ...rest } = a;
+    mutateShared((s) => {
+      const { scopeLinks: current, ...rest } = s;
       const next = mutate(current ?? []);
       return next.length > 0 ? { ...rest, scopeLinks: next } : rest;
     });
@@ -974,7 +1008,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     if (desc.length > max) return `描述不超过 ${max} 字（当前 ${desc.length}）`;
     // 重复校验读 `draftRef`（最新草稿）而非 render 期快照：
     // 快照在"刚保存完、还没重渲染"的窗口里是旧值，会漏判重复。
-    const currentLinks = draftRef.current?.analysis?.scopeLinks ?? [];
+    const currentLinks = sharedConfigOf(draftRef.current).scopeLinks ?? [];
     if (currentLinks.some((x) => x.from === l.from.trim() && x.to === l.to.trim())) return '该关联已存在';
     return '';
   };
@@ -1040,7 +1074,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
   /** 目标库代码目录状态（仅提示，不阻断保存） */
   const linkTargetHasDir = (to: string): boolean => {
-    const byScope = draft?.analysis?.targetDirs.byScope ?? {};
+    const byScope = sharedConfigOf(draft).targetDirs.byScope ?? {};
     return Boolean(byScope[to]?.trim());
   };
 
@@ -1142,16 +1176,19 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     // （没有"不限制"档 ⇒ 缺字段时铺服务端默认值，而不是留空）
     setFindCallsText(String(next.find?.maxToolCalls ?? data.limits.findToolCallsDefault ?? ''));
     setFindCallsTouched(false);
-    // AI 分析独立配置域同步
-    const a = next.analysis ?? data.defaults.analysis ?? EMPTY_ANALYSIS_CONFIG;
+    // AI 分析独立配置域同步（目录块已归共用域，这里不再取 analysis.targetDirs）
     /*
      * 目录块是**显式保存**，其余字段仍是即时保存 —— 后者每次 PUT 成功都会回传新基线。
      * 无条件铺回输入框会把用户填了一半的目录冲掉，所以只在「磁盘上的 targetDirs 真的变了」
      * （= 自己点了保存，或别的端改了配置）时才覆盖草稿。
+     *
+     * 2026-12-14 起目录归「AI 资源」共用域（`shared.targetDirs`）：基线取共用域，
+     * 旧 daemon 只给 `analysis.targetDirs` 时由 `sharedConfigOf` 回落。
      */
+    const sharedBaseline = sharedConfigOf(next);
     const targetSig = JSON.stringify({
-      d: a.targetDirs.defaultDir ?? '',
-      b: Object.entries(a.targetDirs.byScope),
+      d: sharedBaseline.targetDirs.defaultDir ?? '',
+      b: Object.entries(sharedBaseline.targetDirs.byScope),
     });
     if (targetSig !== lastSavedTargetDirsRef.current) {
       lastSavedTargetDirsRef.current = targetSig;
@@ -1161,8 +1198,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
        * queuedRef 拦不住这种情况）。
        */
       if (!analysisDirtyRef.current) {
-        setAnalysisDefaultDirText(a.targetDirs.defaultDir ?? '');
-        setAnalysisByScopeRows(Object.entries(a.targetDirs.byScope).map(([scope, dir]) => ({ scope, dir })));
+        setAnalysisDefaultDirText(sharedBaseline.targetDirs.defaultDir ?? '');
+        setAnalysisByScopeRows(Object.entries(sharedBaseline.targetDirs.byScope).map(([scope, dir]) => ({ scope, dir })));
         setAnalysisDirErrors([]);
       }
     }
@@ -1849,26 +1886,31 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
           </>
         )}
 
-        {capability === 'analysis' && draft && data && (
+        {(capability === 'analysis' || capability === 'shared') && draft && data && (
           <>
             {/* 后端未重启的 fail-loud：判据用 `analysisPromptMaxChars`（与 analysis 域同批下发）。
                 2026-11-18 前这里判的是 `analysisMaxRoundsMax`，随预算取消失去了该字段。 */}
-            {data.limits.analysisPromptMaxChars === undefined && (
+            {capability === 'analysis' && data.limits.analysisPromptMaxChars === undefined && (
               <p className="ki-chat-cfg__warn">
                 服务端未返回 AI 分析扩展配置：通常是后端尚未重启，目录与工具配置保存可能不会生效。
               </p>
             )}
 
-            {/* 1. 分析目标目录（按 scope 映射 + 默认目录；块级草稿 + 显式保存） */}
+            {/* ── 「AI 资源」共用的两块（2026-12-14 从 AI 分析迁出）──
+                为什么不再挂在「AI 分析」页：这两项对**所有** AI 能力生效（对话 / 分析 / 追问 /
+                沉淀 / MCP `ki_ask` 的 read_source），放分析页会被读成"分析专属"。 */}
+            {capability === 'shared' && (
+              <>
+            {/* 1. 代码目录（按 scope 映射 + 默认目录；块级草稿 + 显式保存） */}
             <div className="ki-chat-cfg__field">
               <span className="ki-chat-cfg__label">
-                代码目录（分析 / 对话 / MCP 问答共用）
+                代码目录（所有 AI 能力共用）
                 <em className={`ki-chat-cfg__badge${analysisDirsBadge.cls}`}>
                   {analysisDirsBadge.text}
                 </em>
               </span>
               <p className="ki-chat-cfg__hint">
-                配置「AI 分析」「AI 对话」与 MCP 问答（ki_ask 的 read_source）允许只读访问的本地代码目录或 Git 仓库根目录（不限必须是 Git 仓库）；
+                配置「AI 对话」「AI 分析」、分析追问、「AI 沉淀」与 MCP 问答（ki_ask 的 read_source）允许只读访问的本地代码目录或 Git 仓库根目录（不限必须是 Git 仓库）；
                 按 scope 映射优先，未单独映射的 scope 使用默认目录。视图会话不适用默认目录，只按成员库各自的映射读取。
                 映射行改动<b>即时保存</b>（选 scope / 路径失焦 / 点「确认」），默认目录点「保存」生效。
               </p>
@@ -2024,7 +2066,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                   </em>
                 </span>
                 <p className="ki-chat-cfg__hint">
-                  AI 需要时才查，<b>不会自动并入</b>默认检索范围；「AI 对话」与「AI 分析」共用这份配置。
+                  AI 需要时才查，<b>不会自动并入</b>默认检索范围；所有 AI 能力（对话 / 分析 / 追问 / 沉淀 / MCP 问答）共用这份配置。
                   描述会原样交给 AI，请写清「什么场景该查它」——AI 靠它判断要不要跨库。
                 </p>
 
@@ -2151,7 +2193,12 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 ) : null}
               </div>
             )}
+              </>
+            )}
 
+            {/* ── 以下为「AI 分析」专属 ── */}
+            {capability === 'analysis' && (
+              <>
             {/* 2. 基础提示词 */}
             <PromptSection
               name="代码定位提示词"
@@ -2289,6 +2336,8 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 apply(next);
               }}
             />
+              </>
+            )}
           </>
         )}
 

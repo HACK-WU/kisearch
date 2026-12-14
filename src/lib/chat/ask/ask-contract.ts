@@ -176,6 +176,13 @@ export interface AskInput {
   codeRoots?: ChatCodeRootsResult;
   allowCodeTools?: boolean;
   /**
+   * 关联知识库提示块（2026-12-14）：「AI 资源」的关联库对所有 AI 能力生效，`ki_ask` 也不例外。
+   *
+   * 由工具层用 `resolveAiResources` 渲染后下传（工具层手握 `authScopes`，能在渲染阶段剔除无权库，
+   * 避免库名外泄）。缺省 / 空串 ⇒ 不注入，行为与改造前一致。
+   */
+  scopeLinksBlock?: string;
+  /**
    * **内层工具面的能力上界**（不是"调用方权限校验"）。
    *
    * S-02 固定传 `new Set(['knowledge.read'])` ⇒ 内层只能看到 6 个只读工具，

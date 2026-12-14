@@ -94,7 +94,8 @@ describe('S-05 · AiAnalyzeModal 辅助逻辑与前端守卫', () => {
 
   it('AiSettingsPage & PromptConfigLayer：对齐 ops.write 与 AI 分析 5 卡配置', () => {
     assert.match(aiSettingsSrc, /can\('ops\.write'\)/, '设置页写权限应与 route-permissions 的 ops.write 对齐');
-    assert.match(layerSrc, /代码目录（分析/, 'AI 分析设置栏需展示代码目录卡片（分析 / 对话共用）');
+    assert.match(layerSrc, /代码目录（所有 AI 能力共用/, '代码目录卡片已迁到「AI 资源」分组');
+    assert.match(aiSettingsSrc, /label: 'AI 资源'/, '设置页需有独立的「AI 资源」分组');
     assert.match(layerSrc, /analysisToolGroups/, 'AI 分析设置栏需渲染服务端下发只读工具分组');
     // 2026-11-18：分析预算 / 检索预算整体取消（用户拍板），设置页不得再出现输入框
     assert.doesNotMatch(layerSrc, /分析预算/, '分析预算卡片已取消');

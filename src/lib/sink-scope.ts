@@ -24,7 +24,7 @@ import { configLockKey, withConfigLock } from './config-lock.js';
 import { GovernanceError } from './governance-errors.js';
 import { listAllScopes, validateScope } from './scope.js';
 import { createView, readViews, updateView } from './scope-view.js';
-import { readPromptConfig, savePromptConfig, type ScopeLink } from './chat/prompt-config.js';
+import { readPromptConfig, resolveSharedScopeLinks, savePromptConfig, type ScopeLink } from './chat/prompt-config.js';
 import { readSinkRegistry, upsertSinkRecord, type SinkScopeRecord } from './sink-registry.js';
 import { resolveWikiRootDir } from './wiki-doc-path.js';
 import { ensureScopeDir } from './store.js';
@@ -343,11 +343,11 @@ function readViewsSafe(config: KiConfig): Record<string, unknown> {
 }
 
 /**
- * 幂等写入 `analysis.scopeLinks` 的一条边。
+ * 幂等写入 `shared.scopeLinks` 的一条边（2026-12-14 起归「AI 资源」共用域）。
  *
  * 与设置页保存**共用一把配置锁**：两边都是整份读写，不串行会互相覆盖
  * （表现为「刚保存的提示词被回滚」或「关联库凭空消失」）。
- * `analysis` 域缺失（老配置）时补一个空域 —— 与 `readPromptConfig` 的兜底口径一致。
+ * `shared` 域缺失（老配置 / 手工改坏）时补一个空域 —— 与 `readPromptConfig` 的兜底口径一致。
  */
 async function ensureScopeLink(args: {
   eventScope: string;
@@ -358,17 +358,9 @@ async function ensureScopeLink(args: {
   return withConfigLock(configLockKey(cfg._configPath), async () => {
     const currentCfg = loadConfig();
     const prompt = readPromptConfig(currentCfg).config;
-    const analysis = prompt.analysis;
-    if (!analysis) {
-      return {
-        from: args.eventScope,
-        to: args.sinkScope,
-        description: args.description,
-        created: false,
-        warning: '提示词配置缺少 analysis 域，已跳过关联链接写入',
-      };
-    }
-    const links: ScopeLink[] = analysis.scopeLinks ?? [];
+    // 旧 `analysis.scopeLinks` 由 `resolveSharedScopeLinks` 兜底（读取迁移），写回一律进 `shared`
+    const shared = prompt.shared ?? { targetDirs: { byScope: {} } };
+    const links: readonly ScopeLink[] = resolveSharedScopeLinks(prompt);
     const idx = links.findIndex((l) => l.from === args.eventScope && l.to === args.sinkScope);
     const entry: ScopeLink = {
       from: args.eventScope,
@@ -380,7 +372,7 @@ async function ensureScopeLink(args: {
       return { ...entry, created: false };
     }
     const next = idx >= 0 ? links.map((l, i) => (i === idx ? entry : l)) : [...links, entry];
-    savePromptConfig(currentCfg, { ...prompt, analysis: { ...analysis, scopeLinks: next } });
+    savePromptConfig(currentCfg, { ...prompt, shared: { ...shared, scopeLinks: next } });
     return { ...entry, created: idx < 0 };
   });
 }

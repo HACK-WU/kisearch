@@ -37,7 +37,8 @@ import { ASK_LOG_EVENTS, askLog } from '../chat/ask/ask-log.js';
 import { ASK_QUESTION_MAX_CHARS, type AskOrigin, type AskResult, type AskSourceCodeInfo } from '../chat/ask/ask-contract.js';
 import { normalizeAskBackground } from '../chat/ask/ask-prompt.js';
 import { resolveChatCodeRoots } from '../chat/code-tools.js';
-import { readPromptConfig } from '../chat/prompt-config.js';
+import { readPromptConfig, resolveSharedTargetDirs } from '../chat/prompt-config.js';
+import { resolveAiResources } from '../ai-resources.js';
 import type { ChatCodeRootsResult } from '../chat/code-tools-types.js';
 import type { Capability } from '../auth/capabilities.js';
 import { TOOL_TIMEOUT, ToolTimeoutError, withTimeout } from './util.js';
@@ -111,10 +112,10 @@ export function buildAskSourceCodeInfo(codeRoots: ChatCodeRootsResult): AskSourc
   const message = reason === 'unreadable'
     ? '该知识库配置的源码目录不可读；本次只基于知识库作答。请检查目录是否存在、进程是否有读权限。'
     : reason === 'view-error'
-      ? '该知识库的源码目录解析失败；本次只基于知识库作答。请在「AI 设置 → AI 分析 → 代码目录」检查配置。'
+      ? '该知识库的源码目录解析失败；本次只基于知识库作答。请在「AI 设置 → AI 资源 → 代码目录」检查配置。'
       : reason === 'strict-skipped'
         ? '该知识库的源码目录未通过当前授权 / 治理白名单；本次只基于知识库作答。'
-        : '该知识库未配置可读的源码目录；本次只基于知识库作答。可在「AI 设置 → AI 分析 → 代码目录」为该库配置源码目录后重试。';
+        : '该知识库未配置可读的源码目录；本次只基于知识库作答。可在「AI 设置 → AI 资源 → 代码目录」为该库配置源码目录后重试。';
   return { requested: true, available: false, reason, message };
 }
 
@@ -334,7 +335,8 @@ export function registerAskTool(
         if (args.read_source === true) {
           try {
             const promptConfig = readPromptConfig(config).config;
-            codeRoots = resolveChatCodeRoots(scope, config, promptConfig.analysis?.targetDirs, authScopes);
+            // 代码目录是**共用配置**（`shared.targetDirs`，2026-12-14 从 analysis 迁出）
+            codeRoots = resolveChatCodeRoots(scope, config, resolveSharedTargetDirs(promptConfig), authScopes);
             allowCodeTools = codeRoots.roots.length > 0;
             sourceCode = buildAskSourceCodeInfo(codeRoots);
           } catch (err) {
@@ -343,10 +345,18 @@ export function registerAskTool(
               requested: true,
               available: false,
               reason: 'view-error',
-              message: '该知识库的源码目录解析失败；本次只基于知识库作答。请在「AI 设置 → AI 分析 → 代码目录」检查配置。',
+              message: '该知识库的源码目录解析失败；本次只基于知识库作答。请在「AI 设置 → AI 资源 → 代码目录」检查配置。',
             };
           }
         }
+        // 关联知识库块（2026-12-14）：「AI 资源」共用配置对 ki_ask 同样生效。
+        // 在这里（而非 runAsk 内部）渲染，因为只有工具层握有 authScopes，无权库会被剔除而不外泄。
+        const scopeLinksBlock = resolveAiResources({
+          config,
+          scope,
+          authScopes,
+          includeCodeRoots: false,
+        }).scopeLinksBlock;
         const result = await withTimeout(
           runAsk({
             scope,
@@ -357,6 +367,8 @@ export function registerAskTool(
             // 源码只读：工具层解析好的根 / 整体开关（缺省 = 不装配）
             ...(codeRoots ? { codeRoots } : {}),
             ...(allowCodeTools ? { allowCodeTools: true } : {}),
+            // 关联知识库：共用配置（缺省 = 不注入）
+            ...(scopeLinksBlock ? { scopeLinksBlock } : {}),
             // 归属校验用：不同 Token 不能续接同一个 contextId（S-03 §4.3）
             principalKey,
             // 来源标识（REQ-20261116-003）：页面左栏按它分组，落盘留痕

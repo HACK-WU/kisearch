@@ -22,13 +22,14 @@ import {
   isSinkToolOn,
   readPromptConfig,
   resolveAnalysisTargetDir,
+  resolveSharedTargetDirs,
   type AnalysisConfig,
   type SinkConfig,
 } from '../chat/prompt-config.js';
 import { streamTurn, runToolRounds } from '../agent-turn.js';
 import { GovernanceError } from '../governance-errors.js';
 import { resolveWikiRootDir } from '../wiki-doc-path.js';
-import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
+import { resolveAiResources } from '../ai-resources.js';
 import { expandViewScopes } from '../scope-view.js';
 import {
   createFsToolEntries,
@@ -369,7 +370,8 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
   let fsCtx: FsSandboxContext | null = null;
   const allowFs = input.allowFs !== false;
   if (allowFs) {
-    const rawTargetDir = resolveAnalysisTargetDir(analysisCfg.targetDirs, input.scope);
+    // 代码目录是**共用配置**（`shared.targetDirs`，2026-12-14 从 analysis 迁出）
+    const rawTargetDir = resolveAnalysisTargetDir(resolveSharedTargetDirs(promptCfg), input.scope);
     if (rawTargetDir) {
       const check = validateTargetRootDir(rawTargetDir);
       if (check.ok) {
@@ -442,17 +444,14 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
   const entryMap = new Map(enabledEntries.map((e) => [e.name, e] as const));
   const toolDefs: ToolDef[] = enabledEntries.map((e) => e.def);
 
-  const scopeLinksBlock = (() => {
-    try {
-      return renderScopeLinksBlock(resolveScopeLinks({
-        config: cfg,
-        effectiveScopes: expandViewScopes(cfg, [input.scope]),
-        authScopes: null,
-      }));
-    } catch {
-      return '';
-    }
-  })();
+  // 关联知识库块：装配统一走 `resolveAiResources`（与对话 / 分析 / 追问 / MCP 同一份实现）
+  const scopeLinksBlock = resolveAiResources({
+    config: cfg,
+    scope: input.scope,
+    promptConfig: promptCfg,
+    authScopes: null,
+    includeCodeRoots: false,
+  }).scopeLinksBlock;
 
   const systemParts = [
     sinkCfg.prompt.content,

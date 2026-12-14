@@ -96,7 +96,7 @@ import {
 } from './chat-store.js';
 import { projectNextContextChars, runToolLoop } from './retrieval/tool-loop.js';
 import { summarizeForCompaction } from './compaction.js';
-import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
+import { resolveAiResources } from '../ai-resources.js';
 import { chatLog, CHAT_LOG_EVENTS } from './chat-log.js';
 import {
   ANALYSIS_TOOL_GROUPS,
@@ -125,6 +125,7 @@ import {
   findEnabledSkill,
   readPromptConfig,
   savePromptConfig,
+  resolveSharedTargetDirs,
   type PromptConfig,
 } from './prompt-config.js';
 import { listRegisteredDataSourceRecords } from '../datasource.js';
@@ -859,10 +860,11 @@ function buildCodeRootsDto(
 
   // 2026-12-02（事件 #121）：关联库也进可读根，故把授权集一并传下去
   // （关联解析内部会剔除无权库，且剔除结果不外泄 —— 见 `code-roots.ts` 类型注释）。
+  const targetDirs = resolveSharedTargetDirs(config);
   const resolved = resolveCodeRoots({
     config: cfg,
     scope,
-    ...(config.analysis?.targetDirs !== undefined ? { targetDirs: config.analysis.targetDirs } : {}),
+    ...(targetDirs !== undefined ? { targetDirs } : {}),
     authScopes,
   });
   return {
@@ -2318,21 +2320,14 @@ async function runGeneration(
      * `tool-loop.ts` 文件头有实测记录 —— 独立 system 块曾被上游误认为"最新的用户输入"。
      *
      * 失败方向：解析异常 → 空串 → 整段不注入，绝不阻断对话（关联是增强项）。
+     * 装配逻辑统一走 `resolveAiResources`（与 AI 分析 / 追问 / 沉淀 / MCP 共用一份实现）。
      */
-    let scopeLinksBlock = '';
-    try {
-      const linksConfig = spec.config ?? loadConfig();
-      scopeLinksBlock = renderScopeLinksBlock(
-        resolveScopeLinks({
-          config: linksConfig,
-          // 视图先展开成成员库：视图会话要把**全部成员**的出边并集注入
-          effectiveScopes: expandViewScopes(linksConfig, [scope]),
-          authScopes: spec.authScopes ?? null,
-        }),
-      );
-    } catch {
-      scopeLinksBlock = '';
-    }
+    const scopeLinksBlock = resolveAiResources({
+      config: spec.config ?? loadConfig(),
+      scope,
+      authScopes: spec.authScopes ?? null,
+      includeCodeRoots: false,
+    }).scopeLinksBlock;
     const convSystemPrompt = [chatRulesBlock, scopeLinksBlock, convAfterPrep.systemPrompt]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
       .join('\n\n');

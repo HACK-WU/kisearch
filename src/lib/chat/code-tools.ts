@@ -119,7 +119,7 @@ type RootPick =
 
 function pickRoot(roots: readonly ChatCodeRoot[], rawRoot: unknown): RootPick {
   if (roots.length === 0) {
-    return { ok: false, code: 'NO_ROOT', error: '当前会话未配置可读代码目录，请先在「AI 分析 → 代码目录」配置' };
+    return { ok: false, code: 'NO_ROOT', error: '当前会话未配置可读代码目录，请先在「AI 资源 → 代码目录」配置' };
   }
   const wanted = typeof rawRoot === 'string' ? rawRoot.trim() : '';
   if (wanted) {

@@ -26,6 +26,7 @@ import { listAllScopes } from './scope.js';
 import { readViews } from './scope-view.js';
 import {
   readPromptConfig,
+  resolveSharedScopeLinks,
   SCOPE_LINKS_DESC_MAX_CHARS,
   SCOPE_LINKS_LIMIT,
   type ScopeLink,
@@ -230,7 +231,8 @@ export function renderScopeLinksBlock(result: ScopeLinksResult): string {
 function readScopeLinks(config: KiConfig): readonly ScopeLink[] {
   try {
     const { config: promptCfg } = readPromptConfig(config);
-    return promptCfg.analysis?.scopeLinks ?? [];
+    // 2026-12-14：边表归「AI 资源」共用域（`shared.scopeLinks`），旧 `analysis.scopeLinks` 仅作回落
+    return resolveSharedScopeLinks(promptCfg);
   } catch {
     return [];
   }

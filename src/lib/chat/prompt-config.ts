@@ -497,6 +497,14 @@ export interface PromptConfig {
   find?: FindConfig;
   /** **AI 沉淀独立配置域**（REQ-20261208-001）；缺失时读取按 `defaultSinkConfig()` 补齐 */
   sink?: SinkConfig;
+  /**
+   * **「AI 资源」共用配置域**（2026-12-14）：代码目录 + 关联知识库。
+   *
+   * 缺失时的口径：读取路径从 `defaultPromptConfig()` 出发归一化，并在 `shared` 缺省且
+   * `analysis` 带旧字段时**抬升迁移**（见 `normalizePromptConfig`），因此 GET 恒有本字段。
+   * 所有消费方（对话 / 分析 / 追问 / 沉淀 / MCP）一律读这里，不读 `analysis.*`。
+   */
+  shared?: SharedConfig;
 }
 
 export interface AnalysisTargetConfig {
@@ -531,7 +539,13 @@ export interface AnalysisRecallConfig {
 export const ANALYSIS_RECALL_DEFAULT_LIMIT = 5;
 
 export interface AnalysisConfig {
-  targetDirs: AnalysisTargetConfig;
+  /**
+   * @deprecated 2026-12-14 起**唯一权威是 `SharedConfig.targetDirs`**。
+   *   本字段只作为**保存时的镜像**存在（见 `savePromptConfig` 的双写），用途只有一个：
+   *   回滚到旧版本时它仍能读到目录配置，不至于"降级即丢配置"。
+   *   读取方一律走 `resolveSharedTargetDirs()` / `resolveAiResources()`，不要再直接读本字段。
+   */
+  targetDirs?: AnalysisTargetConfig;
   prompt: CapabilityPrompt;
   skills: PromptSkill[];
   tools: Record<string, boolean>;
@@ -553,17 +567,38 @@ export interface AnalysisConfig {
    */
   reasoningEffort?: string;
   /**
-   * **知识库关联边表**（2026-12-02 · REQ-20261201-002）。
+   * 知识库关联边表（2026-12-02 · REQ-20261201-002）。
    *
-   * 放 `analysis` 域的原因：代码目录（`targetDirs`）本就在这里，且对话侧**早已**
-   * 复用 `promptConfig.analysis?.targetDirs`（`tool-loop.ts` / `chat-routes.ts`）——
-   * 关联边与目录同属"哪个库、在哪、和谁相关"，放同一域用户填一次就够。
+   * @deprecated 2026-12-14 起**唯一权威是 `SharedConfig.scopeLinks`**；本字段只是保存时的
+   *   **镜像**（双写），供旧版本回滚读取。读取方走 `resolveSharedScopeLinks()`。
    *
    * ⚠️ 读取走**软通道**：任一条非法只忽略该条并写 `softNotes`，**不触发整份回退默认**
    *    （否则一条手改坏的边会把提示词 / skill / 工具开关一起打回默认值）。
    * ⚠️ **读取兼容 ≠ 保存保留**：旧版本能读新文件不报错，但它保存时是整份重写且以自身
-   *    白名单为准，`scopeLinks` 会被丢弃。回滚前请先备份 `prompt-config.json`。
+   *    白名单为准，`shared` 会被丢弃 —— 这就是本镜像存在的理由。回滚前仍建议备份
+   *    `prompt-config.json`（镜像只能保住这两项，保不住新版本写入的其它新字段）。
    */
+  scopeLinks?: ScopeLink[];
+}
+
+/**
+ * **「AI 资源」共用配置域**（2026-12-14）。
+ *
+ * ═══ 为什么独立成域 ═══
+ * 这两项对**所有** AI 能力都生效（对话 / 分析 / 追问 / 沉淀 / MCP `ki_ask` 的 `read_source`），
+ * 不是某个能力的专属配置。历史上它们寄居在 `analysis` 域（`analysis.targetDirs` /
+ * `analysis.scopeLinks`）—— 那是"分析先做、其它能力后来复用"的产物，导致界面上被误读成
+ * 「AI 分析 → 代码目录」。搬家后：配置写入 `shared`，`analysis.*` 保留同名镜像。
+ *
+ * ═══ 回滚兼容（改动前必读）═══
+ * 旧版本**不认识** `shared` 键：读取时静默忽略（不报 issue、不整份回退），但保存时整份重写，
+ * 会把 `shared` 丢掉。因此 `savePromptConfig` **双写** `analysis.targetDirs` / `analysis.scopeLinks`
+ * 作为镜像，让旧版本回滚后仍能读到同一份值。镜像不是第二事实源 —— 它由 `shared` 单向派生。
+ */
+export interface SharedConfig {
+  /** 可读代码目录（全局默认 + 按 scope 映射）；语义与旧 `analysis.targetDirs` 完全一致 */
+  targetDirs: AnalysisTargetConfig;
+  /** 知识库关联边表；缺省 = 没有关联 */
   scopeLinks?: ScopeLink[];
 }
 
@@ -1066,7 +1101,31 @@ export function defaultPromptConfig(): PromptConfig {
     analysis: defaultAnalysisConfig(),
     find: defaultFindConfig(),
     sink: defaultSinkConfig(),
+    shared: defaultSharedConfig(),
   };
+}
+
+/** 「AI 资源」的默认值（`shared` 缺失时的补齐来源；读取路径用它，不报 issue） */
+export function defaultSharedConfig(): SharedConfig {
+  // `analysis` 侧默认同样带一份 targetDirs 镜像（见 `defaultAnalysisConfig`），
+  // 保证"默认配置 → 保存 → 双写"这条路径上两侧不会一开始就不一致。
+  return { targetDirs: { byScope: {} } };
+}
+
+/**
+ * 取**共用**的可读代码目录配置（唯一读取口径）。
+ *
+ * 回落顺序：`shared.targetDirs` → 旧 `analysis.targetDirs`（读取兼容：手工改过的文件、
+ * 或老版本写回、或单测里只构造了 `analysis` 的配置）→ undefined。
+ * 消费方一律用它，不要自己写 `promptConfig.shared?.targetDirs ?? promptConfig.analysis?.targetDirs`。
+ */
+export function resolveSharedTargetDirs(cfg: PromptConfig | undefined): AnalysisTargetConfig | undefined {
+  return cfg?.shared?.targetDirs ?? cfg?.analysis?.targetDirs;
+}
+
+/** 取**共用**的关联知识库边表（唯一读取口径；回落口径同 `resolveSharedTargetDirs`） */
+export function resolveSharedScopeLinks(cfg: PromptConfig | undefined): readonly ScopeLink[] {
+  return cfg?.shared?.scopeLinks ?? cfg?.analysis?.scopeLinks ?? [];
 }
 
 /** 按 scope 解析分析目标目录（scope 精确映射优先，其次全局 defaultDir） */
@@ -1287,6 +1346,8 @@ export function readPromptConfig(config: KiConfig): ReadPromptConfigResult {
     findSoft: true,
     // AI 沉淀域同样是「新增可选域」：读取时字段坏了只忽略该项，不连累对话/分析/查找
     sinkSoft: true,
+    // AI 资源共用域（2026-12-14）：字段坏了只忽略该项（软通道），不连累对话/分析/查找
+    sharedSoft: true,
   });
   if (issues.length > 0) {
     return { config: defaultPromptConfig(), issue: `配置字段非法（已回退默认）：${issues.map((i) => i.path).join('、')}` };
@@ -1377,6 +1438,8 @@ export interface NormalizePromptConfigOptions {
   sinkSoft?: boolean;
   /** 磁盘上既有的 `sink` 域（保存路径传入）：字段级增量基底，避免"只提交提示词"把工具组全部复位 */
   existingSink?: SinkConfig;
+  /** `true` = **读取路径**：`shared` 域内字段非法时只忽略该项并写 `softNotes`（同 `analysisSoft`） */
+  sharedSoft?: boolean;
 }
 
 const FORBIDDEN_TARGET_ROOTS = new Set(['/', '/proc', '/sys', '/dev']);
@@ -1779,6 +1842,190 @@ function normalizeFindSection(
   return out;
 }
 
+/** `shared` / `analysis` 两域共用的字段解析结果（缺键 = 该键不参与，区别于"显式空值"） */
+interface SharedFieldsParse {
+  targetDirs?: AnalysisTargetConfig;
+  scopeLinks?: ScopeLink[];
+}
+
+/**
+ * 解析「代码目录 + 关联知识库」这一组字段（`shared` 与旧 `analysis` 共用）。
+ *
+ * 抽出原因：这两项现在既是**共用配置**（`shared`），又要继续被旧 `analysis` 域解析（迁移 + 回滚）。
+ * 两处各写一套的话，加一条校验规则时必然漏一侧，而漏的那侧只会静默少校验。
+ *
+ * @param at 字段路径前缀（`analysis` / `shared`）—— 400 回应里的报错路径必须指回用户实际写的键
+ * @param failField 非法字段的上报（软通道 = 只忽略该项；严格 = 进 issues → 400）
+ * @param noteField 只提示、不丢弃（截断 / 去重覆盖）
+ */
+function parseSharedFields(
+  obj: Record<string, unknown>,
+  at: 'analysis' | 'shared',
+  failField: (fieldPath: string, message: string) => void,
+  noteField: (fieldPath: string, message: string) => void,
+): SharedFieldsParse {
+  const out: SharedFieldsParse = {};
+
+  // targetDirs
+  if (obj.targetDirs !== undefined) {
+    const td = obj.targetDirs;
+    if (td === null || typeof td !== 'object' || Array.isArray(td)) {
+      failField(`${at}.targetDirs`, '应为对象 { defaultDir?, byScope }');
+    } else {
+      const tdObj = td as Record<string, unknown>;
+      const nextTarget: AnalysisTargetConfig = { byScope: {} };
+      if (tdObj.defaultDir !== undefined) {
+        const checked = validateTargetDirString(tdObj.defaultDir);
+        if (!checked.ok) {
+          failField(`${at}.targetDirs.defaultDir`, checked.message);
+        } else if (checked.value) {
+          nextTarget.defaultDir = checked.value;
+        }
+      }
+      if (tdObj.byScope !== undefined) {
+        if (tdObj.byScope === null || typeof tdObj.byScope !== 'object' || Array.isArray(tdObj.byScope)) {
+          failField(`${at}.targetDirs.byScope`, '应为对象 { scope: 目录路径 }');
+        } else {
+          for (const [scopeKey, dirVal] of Object.entries(tdObj.byScope as Record<string, unknown>)) {
+            const key = scopeKey.trim();
+            if (!key || FORBIDDEN_RECORD_KEYS.has(key)) {
+              failField(`${at}.targetDirs.byScope.${scopeKey}`, 'scope 名称非法');
+              continue;
+            }
+            const checked = validateTargetDirString(dirVal);
+            if (!checked.ok) {
+              failField(`${at}.targetDirs.byScope.${key}`, checked.message);
+              continue;
+            }
+            if (checked.value) nextTarget.byScope[key] = checked.value;
+          }
+        }
+      }
+      out.targetDirs = nextTarget;
+    }
+  }
+
+  // scopeLinks（知识库关联边表，2026-12-02 · REQ-20261201-002）
+  //
+  // ★ 全部走 failField（soft 通道）：单条非法只跳过该条，**不触发整份回退默认**。
+  //   为什么这么严：一条手改坏的边不该把提示词 / skill / 工具开关一起打回默认值。
+  if (obj.scopeLinks !== undefined) {
+    const rawLinks = obj.scopeLinks;
+    if (!Array.isArray(rawLinks)) {
+      // 非数组（含手改成 {} 的）→ 忽略整段，视为"没有关联"
+      failField(`${at}.scopeLinks`, '应为数组 [{ from, to, description, at }]');
+    } else {
+      const outLinks: ScopeLink[] = [];
+      /** (from,to) → 在 outLinks 里的下标（重复时后者覆盖前者） */
+      const index = new Map<string, number>();
+
+      for (let i = 0; i < rawLinks.length; i += 1) {
+        const fieldPath = `${at}.scopeLinks[${i}]`;
+        const item = rawLinks[i];
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          failField(fieldPath, '应为对象 { from, to, description, at }');
+          continue;
+        }
+        const rec = item as Record<string, unknown>;
+
+        // from / to：非空字符串 + 字符集合法 + 命中保留键黑名单
+        const from = typeof rec.from === 'string' ? rec.from.trim() : '';
+        const to = typeof rec.to === 'string' ? rec.to.trim() : '';
+        if (!from || !to) {
+          failField(fieldPath, 'from 与 to 都必须是非空字符串');
+          continue;
+        }
+        if (FORBIDDEN_RECORD_KEYS.has(from) || FORBIDDEN_RECORD_KEYS.has(to)) {
+          failField(fieldPath, `from/to 不能是保留键（${from} → ${to}）`);
+          continue;
+        }
+        try {
+          validateScope(from);
+          validateScope(to);
+        } catch (err) {
+          failField(fieldPath, `from/to 不是合法库名：${(err as Error).message}`);
+          continue;
+        }
+        if (from === to) {
+          failField(fieldPath, '不能关联自己（from === to）');
+          continue;
+        }
+
+        // description：必填；超长**截断**而非丢弃（用户本意是保留这条关联）
+        const rawDesc = typeof rec.description === 'string' ? rec.description : '';
+        const desc = rawDesc.replace(/\s+/g, ' ').trim();
+        if (!desc) {
+          failField(fieldPath, '描述不能为空（AI 靠它判断是否跨库）');
+          continue;
+        }
+        let description = desc;
+        if (desc.length > SCOPE_LINKS_DESC_MAX_CHARS) {
+          description = `${desc.slice(0, SCOPE_LINKS_DESC_MAX_CHARS)}…`;
+          // 只提示不丢弃：这条关联仍然生效，只是描述被截短
+          noteField(`${fieldPath}.description`, `超过 ${SCOPE_LINKS_DESC_MAX_CHARS} 字，已截断（关联本身保留）`);
+        }
+
+        // at：非法则补当前时间（不阻断 —— 它只是展示用的元数据）
+        const rawAt = typeof rec.at === 'string' ? rec.at : '';
+        const atIso = Number.isFinite(Date.parse(rawAt)) ? new Date(rawAt).toISOString() : new Date().toISOString();
+
+        const link: ScopeLink = { from, to, description, at: atIso };
+        const key = `${from}\u0000${to}`;
+        const prev = index.get(key);
+        if (prev !== undefined) {
+          // 重复 (from,to)：**后者覆盖前者**（用户"删了再加"应看到新描述）
+          outLinks[prev] = link;
+          noteField(fieldPath, '与前面的关联重复，已用较新的一条覆盖（关联仍生效）');
+        } else if (outLinks.length >= SCOPE_LINKS_LIMIT) {
+          // 达到配置级硬上限后不再收（一次提示，不逐条刷屏）
+          failField(fieldPath, `关联总数超过上限 ${SCOPE_LINKS_LIMIT}，本条已忽略`);
+        } else {
+          index.set(key, outLinks.length);
+          outLinks.push(link);
+        }
+      }
+
+      out.scopeLinks = outLinks;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * 解析 `shared` 域（AI 资源共用配置）。
+ *
+ * 软通道口径与 `analysis` 一致（`sharedSoft`）：读取路径里任一项非法**只忽略该项并写 softNotes**，
+ * 绝不进 issues —— 否则一个笔误会把提示词 / skill / 工具开关一起打成默认值。
+ */
+function normalizeSharedSection(
+  raw: unknown,
+  issues: PromptConfigIssue[],
+  opts?: NormalizePromptConfigOptions,
+): SharedConfig {
+  const out = defaultSharedConfig();
+  const soft = opts?.sharedSoft === true;
+  const failField = (fieldPath: string, message: string): void => {
+    if (soft) {
+      opts?.softNotes?.push(`${fieldPath}：${message}（已忽略该项，其余配置照常读取）`);
+      return;
+    }
+    issues.push({ path: fieldPath, message });
+  };
+  const noteField = (fieldPath: string, message: string): void => {
+    if (soft) opts?.softNotes?.push(`${fieldPath}：${message}`);
+  };
+
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    failField('shared', '应为对象 { targetDirs, scopeLinks? }');
+    return out;
+  }
+  const parsed = parseSharedFields(raw as Record<string, unknown>, 'shared', failField, noteField);
+  if (parsed.targetDirs) out.targetDirs = parsed.targetDirs;
+  if (parsed.scopeLinks) out.scopeLinks = parsed.scopeLinks;
+  return out;
+}
+
 function normalizeAnalysisSection(
   raw: unknown,
   issues: PromptConfigIssue[],
@@ -1809,128 +2056,13 @@ function normalizeAnalysisSection(
   }
   const obj = raw as Record<string, unknown>;
 
-  // targetDirs
-  if (obj.targetDirs !== undefined) {
-    const td = obj.targetDirs;
-    if (td === null || typeof td !== 'object' || Array.isArray(td)) {
-      failField('analysis.targetDirs', '应为对象 { defaultDir?, byScope }');
-    } else {
-      const tdObj = td as Record<string, unknown>;
-      const nextTarget: AnalysisTargetConfig = { byScope: {} };
-      if (tdObj.defaultDir !== undefined) {
-        const checked = validateTargetDirString(tdObj.defaultDir);
-        if (!checked.ok) {
-          failField('analysis.targetDirs.defaultDir', checked.message);
-        } else if (checked.value) {
-          nextTarget.defaultDir = checked.value;
-        }
-      }
-      if (tdObj.byScope !== undefined) {
-        if (tdObj.byScope === null || typeof tdObj.byScope !== 'object' || Array.isArray(tdObj.byScope)) {
-          failField('analysis.targetDirs.byScope', '应为对象 { scope: 目录路径 }');
-        } else {
-          for (const [scopeKey, dirVal] of Object.entries(tdObj.byScope as Record<string, unknown>)) {
-            const key = scopeKey.trim();
-            if (!key || FORBIDDEN_RECORD_KEYS.has(key)) {
-              failField(`analysis.targetDirs.byScope.${scopeKey}`, 'scope 名称非法');
-              continue;
-            }
-            const checked = validateTargetDirString(dirVal);
-            if (!checked.ok) {
-              failField(`analysis.targetDirs.byScope.${key}`, checked.message);
-              continue;
-            }
-            if (checked.value) nextTarget.byScope[key] = checked.value;
-          }
-        }
-      }
-      out.targetDirs = nextTarget;
-    }
-  }
+  // targetDirs / scopeLinks：与 `shared` 域**共用同一份解析**（见 `parseSharedFields`）。
+  //   两处各写一套的话，加一条校验规则时必然漏一侧 —— 而漏的那侧只会静默少校验。
+  const sharedFields = parseSharedFields(obj, 'analysis', failField, noteField);
+  if (sharedFields.targetDirs) out.targetDirs = sharedFields.targetDirs;
+  if (sharedFields.scopeLinks) out.scopeLinks = sharedFields.scopeLinks;
 
-  // scopeLinks（知识库关联边表，2026-12-02 · REQ-20261201-002）
-  //
-  // ★ 全部走 failField（soft 通道）：单条非法只跳过该条，**不触发整份回退默认**。
-  //   为什么这么严：一条手改坏的边不该把提示词 / skill / 工具开关一起打回默认值。
-  if (obj.scopeLinks !== undefined) {
-    const rawLinks = obj.scopeLinks;
-    if (!Array.isArray(rawLinks)) {
-      // 非数组（含手改成 {} 的）→ 忽略整段，视为"没有关联"
-      failField('analysis.scopeLinks', '应为数组 [{ from, to, description, at }]');
-    } else {
-      const outLinks: ScopeLink[] = [];
-      /** (from,to) → 在 outLinks 里的下标（重复时后者覆盖前者） */
-      const index = new Map<string, number>();
 
-      for (let i = 0; i < rawLinks.length; i += 1) {
-        const at = `analysis.scopeLinks[${i}]`;
-        const item = rawLinks[i];
-        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
-          failField(at, '应为对象 { from, to, description, at }');
-          continue;
-        }
-        const rec = item as Record<string, unknown>;
-
-        // from / to：非空字符串 + 字符集合法 + 命中保留键黑名单
-        const from = typeof rec.from === 'string' ? rec.from.trim() : '';
-        const to = typeof rec.to === 'string' ? rec.to.trim() : '';
-        if (!from || !to) {
-          failField(at, 'from 与 to 都必须是非空字符串');
-          continue;
-        }
-        if (FORBIDDEN_RECORD_KEYS.has(from) || FORBIDDEN_RECORD_KEYS.has(to)) {
-          failField(at, `from/to 不能是保留键（${from} → ${to}）`);
-          continue;
-        }
-        try {
-          validateScope(from);
-          validateScope(to);
-        } catch (err) {
-          failField(at, `from/to 不是合法库名：${(err as Error).message}`);
-          continue;
-        }
-        if (from === to) {
-          failField(at, '不能关联自己（from === to）');
-          continue;
-        }
-
-        // description：必填；超长**截断**而非丢弃（用户本意是保留这条关联）
-        const rawDesc = typeof rec.description === 'string' ? rec.description : '';
-        const desc = rawDesc.replace(/\s+/g, ' ').trim();
-        if (!desc) {
-          failField(at, '描述不能为空（AI 靠它判断是否跨库）');
-          continue;
-        }
-        let description = desc;
-        if (desc.length > SCOPE_LINKS_DESC_MAX_CHARS) {
-          description = `${desc.slice(0, SCOPE_LINKS_DESC_MAX_CHARS)}…`;
-          // 只提示不丢弃：这条关联仍然生效，只是描述被截短
-          noteField(`${at}.description`, `超过 ${SCOPE_LINKS_DESC_MAX_CHARS} 字，已截断（关联本身保留）`);
-        }
-
-        // at：非法则补当前时间（不阻断 —— 它只是展示用的元数据）
-        const rawAt = typeof rec.at === 'string' ? rec.at : '';
-        const atIso = Number.isFinite(Date.parse(rawAt)) ? new Date(rawAt).toISOString() : new Date().toISOString();
-
-        const link: ScopeLink = { from, to, description, at: atIso };
-        const key = `${from}\u0000${to}`;
-        const prev = index.get(key);
-        if (prev !== undefined) {
-          // 重复 (from,to)：**后者覆盖前者**（用户"删了再加"应看到新描述）
-          outLinks[prev] = link;
-          noteField(at, '与前面的关联重复，已用较新的一条覆盖（关联仍生效）');
-        } else if (outLinks.length >= SCOPE_LINKS_LIMIT) {
-          // 达到配置级硬上限后不再收（一次提示，不逐条刷屏）
-          failField(at, `关联总数超过上限 ${SCOPE_LINKS_LIMIT}，本条已忽略`);
-        } else {
-          index.set(key, outLinks.length);
-          outLinks.push(link);
-        }
-      }
-
-      out.scopeLinks = outLinks;
-    }
-  }
 
   // prompt
   if (obj.prompt !== undefined) {
@@ -2451,6 +2583,37 @@ export function normalizePromptConfig(
     out.analysis = { ...defaultAnalysisConfig(), prompt: { ...out.analysisPrompt } };
   }
 
+  /**
+   * 「AI 资源」共用域（2026-12-14）：代码目录 + 关联知识库。
+   *
+   * 三种输入都要能读：
+   *   ① 磁盘已有 `shared`（新配置）→ 以它为准；
+   *   ② 磁盘只有 `analysis.targetDirs` / `analysis.scopeLinks`（老配置）→ **抬升迁移**到 `shared`；
+   *   ③ 两者都缺（全新安装）→ 用 `defaultSharedConfig()` 的默认值，不报 issue。
+   *
+   * ★ 迁移只发生在**读取**：`normalize` 不改盘（读操作不写文件）。
+   *   `savePromptConfig` 写盘时按 `shared` 单向派生 `analysis.*` 镜像，见那边的注释。
+   */
+  if (obj.shared !== undefined) {
+    out.shared = normalizeSharedSection(obj.shared, issues, opts);
+  } else {
+    // ② 抬升：只有 `analysis` 真的写了这两个键才算迁移源（否则会把默认值当用户配置）
+    const legacy = obj.analysis !== undefined && obj.analysis !== null && typeof obj.analysis === 'object'
+      && !Array.isArray(obj.analysis)
+      ? (obj.analysis as Record<string, unknown>)
+      : undefined;
+    const hasLegacyDirs = legacy?.targetDirs !== undefined;
+    const hasLegacyLinks = legacy?.scopeLinks !== undefined;
+    if (hasLegacyDirs || hasLegacyLinks) {
+      out.shared = {
+        targetDirs: out.analysis?.targetDirs ?? out.shared?.targetDirs ?? { byScope: {} },
+        ...(out.analysis?.scopeLinks !== undefined ? { scopeLinks: out.analysis.scopeLinks } : {}),
+      };
+      // ★ 迁移**不写 softNotes**：`issue` 非 null 会让设置页弹出"配置文件有问题，已回退默认"
+      //   的红字横幅 —— 而这里一切正常，只是老键换了位置。下次保存即统一写入 `shared`。
+    }
+  }
+
   // find 独立配置域（REQ-20261116-005）
   if (obj.find !== undefined) {
     out.find = normalizeFindSection(obj.find, issues, opts);
@@ -2529,6 +2692,30 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
       ...existing.find,
       ...(rawInput.findPrompt !== undefined && next.findPrompt ? { prompt: { ...next.findPrompt } } : {}),
     };
+  }
+  /**
+   * 「AI 资源」共用域（2026-12-14）的两条收尾：
+   * ① **旧前端兼容**：不认识 `shared` 的客户端整份 PUT 时不带该键 —— 若直接沿用归一化的默认值，
+   *    用户"改一下工具开关"就会把代码目录 / 关联库清零（与 analysisPrompt 同一类静默丢失）。
+   *    判据：本次既没提交 `shared`、也没在 `analysis` 里提交这两个旧键 ⇒ 视为"不涉及"，沿用磁盘现值。
+   * ② **双写镜像**：`analysis.*` 由 `shared` **单向派生**，供旧版本回滚读取。
+   *    镜像不是第二事实源 —— 任何读方都只认 `shared`（见 `resolveSharedTargetDirs`）。
+   */
+  const rawAnalysis = (rawInput.analysis !== null && typeof rawInput.analysis === 'object' && !Array.isArray(rawInput.analysis))
+    ? (rawInput.analysis as Record<string, unknown>)
+    : undefined;
+  const legacySubmitted = rawAnalysis !== undefined
+    && (rawAnalysis.targetDirs !== undefined || rawAnalysis.scopeLinks !== undefined);
+  if (rawInput.shared === undefined && !legacySubmitted && existing.shared) {
+    next.shared = existing.shared;
+  }
+  if (next.shared && next.analysis) {
+    // 镜像要**完整对齐**（含"用户清空了全部关联"这种情况）：只覆盖不删除会留下陈旧边，
+    // 回滚到旧版本时那些边会凭空复活。
+    const mirrored: AnalysisConfig = { ...next.analysis, targetDirs: next.shared.targetDirs };
+    if (next.shared.scopeLinks !== undefined) mirrored.scopeLinks = next.shared.scopeLinks;
+    else delete mirrored.scopeLinks;
+    next.analysis = mirrored;
   }
   const now = new Date().toISOString();
   // 时间戳由服务端打（客户端时间不可信）

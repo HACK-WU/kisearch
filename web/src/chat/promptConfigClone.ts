@@ -35,10 +35,15 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
   ...(c.analysis !== undefined
     ? {
         analysis: {
-          targetDirs: {
-            ...(c.analysis.targetDirs.defaultDir !== undefined ? { defaultDir: c.analysis.targetDirs.defaultDir } : {}),
-            byScope: { ...c.analysis.targetDirs.byScope },
-          },
+          // 2026-12-14：`targetDirs` 降级为镜像（唯一权威在 `shared`），旧 daemon 仍可能只给这里
+          ...(c.analysis.targetDirs !== undefined
+            ? {
+                targetDirs: {
+                  ...(c.analysis.targetDirs.defaultDir !== undefined ? { defaultDir: c.analysis.targetDirs.defaultDir } : {}),
+                  byScope: { ...c.analysis.targetDirs.byScope },
+                },
+              }
+            : {}),
           prompt: { ...c.analysis.prompt },
           skills: c.analysis.skills.map((s) => ({ ...s })),
           tools: { ...c.analysis.tools },
@@ -53,6 +58,26 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
            */
           ...(c.analysis.scopeLinks !== undefined
             ? { scopeLinks: c.analysis.scopeLinks.map((l) => ({ ...l })) }
+            : {}),
+        },
+      }
+    : {}),
+  /**
+   * **「AI 资源」共用域**（2026-12-14）：代码目录 + 关联知识库。
+   *
+   * ⚠️ 漏搬 = 「改别的配置一保存，代码目录 / 关联全被清空」—— 本文件头列的第 6 类同款坑。
+   * 目录要深拷 `byScope`（浅拷会让草稿与基线共享同一对象），边表要逐条展开。
+   * 旧 daemon 不下发 `shared` ⇒ 不搬（保持 `undefined`，读取回落 `analysis.*`）。
+   */
+  ...(c.shared !== undefined
+    ? {
+        shared: {
+          targetDirs: {
+            ...(c.shared.targetDirs.defaultDir !== undefined ? { defaultDir: c.shared.targetDirs.defaultDir } : {}),
+            byScope: { ...c.shared.targetDirs.byScope },
+          },
+          ...(c.shared.scopeLinks !== undefined
+            ? { scopeLinks: c.shared.scopeLinks.map((l) => ({ ...l })) }
             : {}),
         },
       }

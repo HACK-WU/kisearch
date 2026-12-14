@@ -36,6 +36,11 @@ const CAPABILITIES: ReadonlyArray<{ key: CapabilitySection; label: string; state
   { key: 'find', label: 'AI 查找（ki_recall）', state: '范围 · 提示词 · Skill · 工具', icon: 'search' },
   { key: 'sink', label: 'AI 沉淀', state: '提示词 · 工具分组 · 自动 / 确认', icon: 'spark' },
   { key: 'rules', label: 'AI 规则', state: '全局 · 按库 · 人工 / AI', icon: 'edit' },
+  // 2026-12-14：代码目录与关联知识库对**所有** AI 能力生效，不再寄居在「AI 分析」页。
+  // 放在最后：它不是某条能力的配置，而是跨能力的"库 ↔ 目录 ↔ 关联库"对应关系。
+  // 图标用 `layers` 而非 `folder`：这里不止一个目录（库 / 目录 / 关联三层映射），
+  // 文件夹会把它读成"点开是目录树"，与 `icons.tsx` 对 folder 的既有告警同一条理由。
+  { key: 'shared', label: 'AI 资源', state: '代码目录 · 关联知识库', icon: 'layers' },
 ];
 
 /**
@@ -85,6 +90,11 @@ export function AiSettingsPage(): JSX.Element {
             <b>全局规则</b>对所有知识库生效，只由人维护，Agent 不能写；<b>按库规则</b>只对该库生效，
             同文本时以全局为准；视图调用取成员并集（只读）。
             <b>人写</b>默认永久；<b>AI 写</b>默认临时，每库上限 20 条，超出后满 1 天才按最早优先淘汰。
+          </>
+        ) : section === 'shared' ? (
+          <>
+            <b>这两项对所有 AI 能力生效</b>：AI 对话 / AI 分析 / 分析追问 / AI 沉淀 / MCP 问答（ki_ask 的 read_source）。
+            它们描述的是「哪个库、在哪、和谁相关」，与具体能力无关，因此单独成组、全局一份配置。
           </>
         ) : (
           <>

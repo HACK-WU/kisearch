@@ -33,6 +33,7 @@ import {
   defaultPromptConfig,
   readPromptConfig,
   resolveAnalysisTargetDir,
+  resolveSharedTargetDirs,
   type AnalysisConfig,
   type PromptSkill,
 } from '../chat/prompt-config.js';
@@ -82,9 +83,9 @@ import { clearResume, readResume, writeResume, type ResumeState } from './analys
 import { readRefs } from './refs-store.js';
 import { executeRecall } from '../mcp-tools/recall.js';
 import { resolveRecallTargets } from '../recall/targets.js';
-import { readViews, expandViewScopes } from '../scope-view.js';
+import { readViews } from '../scope-view.js';
 // 关联知识库的唯一解析点（2026-12-02），与对话侧共用
-import { resolveScopeLinks, renderScopeLinksBlock } from '../scope-links.js';
+import { resolveAiResources } from '../ai-resources.js';
 import { listAllScopes } from '../scope.js';
 import { readStageLogs } from './stage-log.js';
 import { findEventIn, getEventsDir, readAllEvents } from './store.js';
@@ -1501,12 +1502,13 @@ export async function startEventAnalysis(
   const promptCfg = readPromptConfig(cfg).config;
   const analysisCfg: AnalysisConfig = promptCfg.analysis ?? defaultPromptConfig().analysis!;
 
-  // 目标目录解析 & 校验
-  const rawTargetDir = resolveAnalysisTargetDir(analysisCfg.targetDirs, scope);
+  // 目标目录解析 & 校验（目录是**共用配置**：`shared.targetDirs`，2026-12-14 从 analysis 迁出）
+  const sharedTargetDirs = resolveSharedTargetDirs(promptCfg);
+  const rawTargetDir = resolveAnalysisTargetDir(sharedTargetDirs, scope);
   if (!rawTargetDir) {
     throw new GovernanceError(
       'ANALYSIS_TARGET_NOT_CONFIGURED',
-      `未配置 scope「${scope}」或默认的代码目录，请先到「AI 设置 → AI 分析 → 代码目录」配置`,
+      `未配置 scope「${scope}」或默认的代码目录，请先到「AI 设置 → AI 资源 → 代码目录」配置`,
       { scope },
     );
   }
@@ -1571,7 +1573,7 @@ export async function startEventAnalysis(
   const rootResolution = resolveCodeRoots({
     config: cfg,
     scope,
-    ...(analysisCfg.targetDirs !== undefined ? { targetDirs: analysisCfg.targetDirs } : {}),
+    ...(sharedTargetDirs !== undefined ? { targetDirs: sharedTargetDirs } : {}),
     // 未传（undefined）= 不限权，与工具面「不传即锁定」的语义不冲突：
     // 这里只用于**剔除**无权关联库，放开的是剔除判定，不是检索能力。
     authScopes: opts?.authScopes ?? null,
@@ -1794,26 +1796,20 @@ async function executeAnalysisBackground(input: {
   /**
    * 关联知识库块（2026-12-02 · REQ-20261201-002）。
    *
-   * 与对话侧共用 `resolveScopeLinks` + `renderScopeLinksBlock`（唯一解析点）。
+   * 装配统一走 `resolveAiResources`（2026-12-14）：与对话 / 追问 / 沉淀 / MCP 共用一份实现，
+   * 这里不再自己读视图表 + 边表（否则"新增一条能力就漏接一次"会重演）。
    * `effectiveScopes` 传事件所属库：治理域已在 `governance-scope.ts::resolveGovernanceTargets`
    * 把视图名解析为物理库，故此处拿到的一定是物理库名。
    * `expandViewScopes` 是**防御性**调用（对非视图名幂等），防上游未来放宽。
    *
    * 失败方向：解析异常 → 空串 → 不注入，绝不阻断分析。
    */
-  const scopeLinksBlock = (() => {
-    try {
-      return renderScopeLinksBlock(
-        resolveScopeLinks({
-          config: cfg,
-          effectiveScopes: expandViewScopes(cfg, [scope]),
-          authScopes: input.authScopes ?? null,
-        }),
-      );
-    } catch {
-      return '';
-    }
-  })();
+  const scopeLinksBlock = resolveAiResources({
+    config: cfg,
+    scope,
+    authScopes: input.authScopes ?? null,
+    includeCodeRoots: false,
+  }).scopeLinksBlock;
 
   const callableSkills = analysisCfg.skills.filter((s) => s.enabled);
   /*

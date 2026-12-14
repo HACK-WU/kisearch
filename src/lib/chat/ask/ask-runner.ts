@@ -397,6 +397,8 @@ export async function runAsk(input: AskInput): Promise<AskResult> {
         input.rulesBlock?.trim(),
         MCP_ASK_ADAPT_BLOCK,
         input.allowCodeTools === true ? MCP_ASK_SOURCE_BLOCK : '',
+        // 关联知识库块（2026-12-14）：共用配置，`ki_ask` 同样注入
+        input.scopeLinksBlock?.trim(),
       ].filter(Boolean).join('\n\n'),
       ...(input.capabilities ? { capabilities: input.capabilities } : {}),
       // 始终传内部 controller：它已与 input.signal 联动（任一触发即中止）

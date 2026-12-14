@@ -505,6 +505,13 @@ export interface PromptConfig {
   /** **AI 分析独立配置域**（REQ-20261113-003 · S-01） */
   analysis?: AnalysisConfig;
   /**
+   * **「AI 资源」共用配置域**（2026-12-14）：代码目录 + 关联知识库。
+   *
+   * 对所有 AI 能力生效（对话 / 分析 / 追问 / 沉淀 / MCP `ki_ask`），不是某个能力的专属配置。
+   * 旧版 daemon 不下发该字段 → 前端回落 `analysis.targetDirs` / `analysis.scopeLinks`（读取兼容）。
+   */
+  shared?: SharedConfig;
+  /**
    * **AI 查找独立配置域**（REQ-20261116-005）。
    *
    * 2026-11-25（批 3）：`ranges`（检索范围白名单）已删除 —— 模型按问题自行换库，逐次鉴权。
@@ -537,7 +544,11 @@ export interface ScopeLink {
 }
 
 export interface AnalysisConfig {
-  targetDirs: AnalysisTargetConfig;
+  /**
+   * @deprecated 2026-12-14：唯一权威是 `SharedConfig.targetDirs`（服务端保存时仍写这份镜像，
+   * 供旧版本回滚读取）。前端一律读 `shared`，仅在旧 daemon 不下发 `shared` 时回落这里。
+   */
+  targetDirs?: AnalysisTargetConfig;
   prompt: CapabilityPrompt;
   skills: PromptSkill[];
   tools: Record<string, boolean>;
@@ -555,8 +566,21 @@ export interface AnalysisConfig {
   /**
    * 知识库关联边表（2026-12-02 · REQ-20261201-002）。
    *
-   * 旧后端不返回该字段 → **关联区不渲染**（与 `analysisPromptMaxChars` 同判据）。
+   * @deprecated 2026-12-14：唯一权威是 `SharedConfig.scopeLinks`（`analysis.scopeLinks` 仅为镜像）。
+   * 旧后端不返回 `shared` → 回落本字段；关联区渲染判据仍看 `limits.scopeLinkDescMaxChars`。
    */
+  scopeLinks?: ScopeLink[];
+}
+
+/**
+ * 「AI 资源」共用配置域（2026-12-14）。
+ *
+ * 代码目录与关联知识库对**所有** AI 能力生效，因此与各能力域并列、而不是挂在 `analysis` 下。
+ */
+export interface SharedConfig {
+  /** 可读代码目录（全局默认 + 按 scope 映射） */
+  targetDirs: AnalysisTargetConfig;
+  /** 知识库关联边表 */
   scopeLinks?: ScopeLink[];
 }
 
