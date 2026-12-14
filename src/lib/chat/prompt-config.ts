@@ -32,6 +32,7 @@ import { REASONING_EFFORT_MAX_CHARS, REASONING_EFFORT_RESERVED } from '../config
 // validateScope：库名字符集校验（`../lib/scope.ts`）。关联边的 from/to 必须是合法库名，
 // 否则会进 system 提示并被模型当作 scope 传下去 → 直接吃"不存在"错误。
 import { validateScope } from '../scope.js';
+import { resourceGroupName } from '../resource-name.js';
 import {
   DOC_EDITING_SKILL_DESCRIPTION,
   DOC_EDITING_SKILL_PROMPT,
@@ -507,8 +508,14 @@ export interface PromptConfig {
   shared?: SharedConfig;
 }
 
+/**
+ * 按 scope 的代码目录映射。
+ *
+ * ⚠️ 2026-12-14 起**没有"默认目录"兜底**（用户拍板）：未映射的 scope 就是没有可读根，
+ * 读取方拿到 null 后按各自口径报「未配置」——不再有"所有库都指向同一个仓库"的隐式行为。
+ * 旧配置里的 `defaultDir` 读取时静默忽略（不报 issue），保存时不再写出。
+ */
 export interface AnalysisTargetConfig {
-  defaultDir?: string;
   byScope: Record<string, string>;
 }
 
@@ -537,6 +544,23 @@ export interface AnalysisRecallConfig {
 }
 
 export const ANALYSIS_RECALL_DEFAULT_LIMIT = 5;
+
+/**
+ * 「目录描述」生成的默认提示词（2026-12-14 · R2）。
+ *
+ * 约束都来自实测教训：
+ * · 只让模型看**目录结构摘要**（不给全仓正文），否则它会开始"讲代码"而不是"讲目录"；
+ * · 明确禁止编造不存在的目录 / 文件（摘要里没有的一律不许写）；
+ * · 输出必须是无围栏的 markdown 正文 —— 保存进知识库的是正文本身，带 ``` 会污染渲染。
+ */
+export const DEFAULT_DIR_AGENTS_PROMPT = `你是一个代码仓库的"目录说明书"编写者。根据给定的目录结构摘要（以及可选的人工指令），写一份给 AI 助手看的 KIAGENTS.md。
+
+写作要求：
+- 用简体中文，纯 markdown 正文，**不要**用 \`\`\` 围栏包裹整篇；
+- 依次写：这个目录是什么、目录结构（只列摘要里真实出现的路径）、各部分职责、改动时先看哪里、明显的地雷或约定；
+- 只写摘要里**真实存在**的路径，绝不编造文件或目录；信息不足的地方写"未确认"，不要猜；
+- 不要复制大段源码，不要写安装步骤，不要写与本目录无关的通用建议；
+- 总长控制在 800 字以内（上限 1500 字），用短句与列表。`;
 
 export interface AnalysisConfig {
   /**
@@ -581,6 +605,17 @@ export interface AnalysisConfig {
   scopeLinks?: ScopeLink[];
 }
 
+/** 关联资源目录的单项配置 */
+export interface SharedResourceEntry {
+  /** 资源名：同时是知识库 group 名与 fs_* 的 root 标签 */
+  name: string;
+  /** 目录绝对路径 */
+  dir: string;
+}
+
+/** 单个库的关联资源数量上限（再多就该拆库或收敛映射） */
+export const SHARED_RESOURCES_PER_SCOPE_MAX = 10;
+
 /**
  * **「AI 资源」共用配置域**（2026-12-14）。
  *
@@ -596,8 +631,25 @@ export interface AnalysisConfig {
  * 作为镜像，让旧版本回滚后仍能读到同一份值。镜像不是第二事实源 —— 它由 `shared` 单向派生。
  */
 export interface SharedConfig {
-  /** 可读代码目录（全局默认 + 按 scope 映射）；语义与旧 `analysis.targetDirs` 完全一致 */
+  /** 可读代码目录（按 scope 映射）；语义与旧 `analysis.targetDirs` 完全一致 */
   targetDirs: AnalysisTargetConfig;
+  /**
+   * **关联资源目录**（2026-12-14 · R3）：一个库除主目录外可再挂多个「参考目录」，
+   * 每个带一个资源名（= 知识库 group 名，描述落 `<资源名>/KIAGENTS.md`）。
+   *
+   * 与 `targetDirs.byScope` 的关系：主目录仍是"这个库自己在哪"，资源是"这个库还要参考哪些目录"；
+   * 两者都进可读根，共享 `MAX_CODE_ROOTS` 额度。
+   */
+  resources?: Record<string, SharedResourceEntry[]>;
+  /**
+   * **目录描述生成提示词**（R2 的 AI 生成/修改，2026-12-14）。
+   *
+   * **缺省 = 不落盘**：生成时才回退 `DEFAULT_DIR_AGENTS_PROMPT`。
+   * 为什么默认不下发：本能力暂无编辑入口，默认值一旦随配置写盘，后续改进默认文案
+   * 就再也落不到老安装上（表现为"内置提示词永远停在上个版本"）。
+   * 与其它能力提示词同口径：上限 `CAPABILITY_PROMPT_MAX_CHARS`，只影响生成，不影响已保存的描述。
+   */
+  prompt?: CapabilityPrompt;
   /** 知识库关联边表；缺省 = 没有关联 */
   scopeLinks?: ScopeLink[];
 }
@@ -1109,6 +1161,12 @@ export function defaultPromptConfig(): PromptConfig {
 export function defaultSharedConfig(): SharedConfig {
   // `analysis` 侧默认同样带一份 targetDirs 镜像（见 `defaultAnalysisConfig`），
   // 保证"默认配置 → 保存 → 双写"这条路径上两侧不会一开始就不一致。
+  /*
+   * 刻意**不带** prompt：与其它能力不同，这条提示词目前没有编辑入口，
+   * 若默认值随 `shared` 一起下发，任何一次"改别的配置"都会把它当用户值落盘 ——
+   * 以后改进默认文案就再也落不到老安装上（表现是"默认提示词永远停在旧版"）。
+   * 生成时由 `buildDirAgentsMessages` 回退到 `DEFAULT_DIR_AGENTS_PROMPT`。
+   */
   return { targetDirs: { byScope: {} } };
 }
 
@@ -1128,23 +1186,32 @@ export function resolveSharedScopeLinks(cfg: PromptConfig | undefined): readonly
   return cfg?.shared?.scopeLinks ?? cfg?.analysis?.scopeLinks ?? [];
 }
 
-/** 按 scope 解析分析目标目录（scope 精确映射优先，其次全局 defaultDir） */
+/** 取**共用**的关联资源目录表（唯一读取口径；`resources` 是新域，无旧键可回落） */
+export function resolveSharedResources(
+  cfg: PromptConfig | undefined,
+): Record<string, readonly SharedResourceEntry[]> {
+  return cfg?.shared?.resources ?? {};
+}
+
+/**
+ * 按 scope 解析可读代码目录（**只认精确映射**）。
+ *
+ * 2026-12-14（用户拍板）：不再有全局默认目录兜底 —— 未映射的 scope 返回 null，
+ * 由各链路按自己的口径报「未配置」（分析是硬错，沉淀/对话是少挂 fs_* 工具）。
+ */
 export function resolveAnalysisTargetDir(targetDirs: AnalysisTargetConfig | undefined, scope: string): string | null {
   if (!targetDirs) return null;
   const scoped = Object.prototype.hasOwnProperty.call(targetDirs.byScope, scope)
     ? targetDirs.byScope[scope]?.trim()
     : '';
-  if (scoped) return scoped;
-  const def = targetDirs.defaultDir?.trim() ?? '';
-  return def || null;
+  return scoped || null;
 }
 
 /**
- * 只读 `byScope` 的**精确映射**（**不回落 `defaultDir`**）。
+ * 只读 `byScope` 的**精确映射**。
  *
- * 用于「必须精确指向某个库自己的仓库」的场景：
- * · 对话侧视图成员 —— 回落到默认目录会把所有成员映射到同一仓库，等于读错；
- * · 分析侧关联库 —— 同上，关联库没有自己的目录时**宁可不读**，也不该借主根的默认值。
+ * 用于「必须精确指向某个库自己的仓库」的场景（视图成员 / 关联库 / 关联资源），
+ * 它们**绝不能**借别的库的目录 —— 借了等于读错仓库。
  *
  * 2026-12-02 从 `chat/code-tools.ts` 下沉到此处：它与 `AnalysisTargetConfig` /
  * `resolveAnalysisTargetDir` 同属"目录映射解析"，放一起后 `events/` 侧（分析链路）
@@ -1846,6 +1913,16 @@ function normalizeFindSection(
 interface SharedFieldsParse {
   targetDirs?: AnalysisTargetConfig;
   scopeLinks?: ScopeLink[];
+  resources?: Record<string, SharedResourceEntry[]>;
+  /**
+   * **目录描述生成提示词**（R2 的 AI 生成/修改，2026-12-14）。
+   *
+   * **缺省 = 不落盘**：生成时才回退 `DEFAULT_DIR_AGENTS_PROMPT`。
+   * 为什么默认不下发：本能力暂无编辑入口，默认值一旦随配置写盘，后续改进默认文案
+   * 就再也落不到老安装上（表现为"内置提示词永远停在上个版本"）。
+   * 与其它能力提示词同口径：上限 `CAPABILITY_PROMPT_MAX_CHARS`，只影响生成，不影响已保存的描述。
+   */
+  prompt?: CapabilityPrompt;
 }
 
 /**
@@ -1870,18 +1947,12 @@ function parseSharedFields(
   if (obj.targetDirs !== undefined) {
     const td = obj.targetDirs;
     if (td === null || typeof td !== 'object' || Array.isArray(td)) {
-      failField(`${at}.targetDirs`, '应为对象 { defaultDir?, byScope }');
+      failField(`${at}.targetDirs`, '应为对象 { byScope }');
     } else {
       const tdObj = td as Record<string, unknown>;
       const nextTarget: AnalysisTargetConfig = { byScope: {} };
-      if (tdObj.defaultDir !== undefined) {
-        const checked = validateTargetDirString(tdObj.defaultDir);
-        if (!checked.ok) {
-          failField(`${at}.targetDirs.defaultDir`, checked.message);
-        } else if (checked.value) {
-          nextTarget.defaultDir = checked.value;
-        }
-      }
+      // 2026-12-14（用户拍板）：`defaultDir` 已废弃，读取时**静默忽略**、保存不写出。
+      // 不报 issue 是刻意的 —— 老配置升级后弹"字段非法"只会让人以为配置坏了。
       if (tdObj.byScope !== undefined) {
         if (tdObj.byScope === null || typeof tdObj.byScope !== 'object' || Array.isArray(tdObj.byScope)) {
           failField(`${at}.targetDirs.byScope`, '应为对象 { scope: 目录路径 }');
@@ -1989,6 +2060,104 @@ function parseSharedFields(
     }
   }
 
+  /*
+   * resources（R3，仅 `shared` 域有）：`{ scope: [{name, dir}] }`。
+   *
+   * 校验口径与主目录一致（绝对路径 / 禁系统路径 / scope 名合法），额外三条：
+   * · 资源名必须过 `resourceGroupName`（它是 group 名，带 `/` 会写出 KB 目录之外）；
+   * · 同一 scope 内名字唯一（描述落点就是 group，重名等于互相覆盖）；
+   * · 同一 scope 内目录唯一（同一仓库挂两次只会白白占根额度）。
+   */
+  if (at === 'shared' && obj.resources !== undefined) {
+    const raw = obj.resources;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      failField('shared.resources', '应为对象 { scope: [{ name, dir }] }');
+    } else {
+      const next: Record<string, SharedResourceEntry[]> = {};
+      for (const [scopeKey, listVal] of Object.entries(raw as Record<string, unknown>)) {
+        const scope = scopeKey.trim();
+        if (!scope || FORBIDDEN_RECORD_KEYS.has(scope)) {
+          failField(`shared.resources.${scopeKey}`, 'scope 名称非法');
+          continue;
+        }
+        if (!Array.isArray(listVal)) {
+          failField(`shared.resources.${scope}`, '应为数组 [{ name, dir }]');
+          continue;
+        }
+        if (listVal.length > SHARED_RESOURCES_PER_SCOPE_MAX) {
+          failField(
+            `shared.resources.${scope}`,
+            `关联资源最多 ${SHARED_RESOURCES_PER_SCOPE_MAX} 个，实际 ${listVal.length}`,
+          );
+          continue;
+        }
+        const entries: SharedResourceEntry[] = [];
+        const seenNames = new Set<string>();
+        const seenDirs = new Set<string>();
+        for (let i = 0; i < listVal.length; i += 1) {
+          const item = listVal[i];
+          const fieldPath = `shared.resources.${scope}[${i}]`;
+          if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+            failField(fieldPath, '应为对象 { name, dir }');
+            continue;
+          }
+          const rec = item as Record<string, unknown>;
+          const name = resourceGroupName(typeof rec.name === 'string' ? rec.name : '');
+          if (name === null) {
+            failField(`${fieldPath}.name`, '资源名非法（单段名称、不含路径分隔符与空白、不得用 __root__ / assets）');
+            continue;
+          }
+          if (seenNames.has(name)) {
+            failField(`${fieldPath}.name`, `资源名重复：${name}`);
+            continue;
+          }
+          const checked = validateTargetDirString(rec.dir);
+          if (!checked.ok) {
+            failField(`${fieldPath}.dir`, checked.message);
+            continue;
+          }
+          if (!checked.value) {
+            failField(`${fieldPath}.dir`, '目录不能为空');
+            continue;
+          }
+          if (seenDirs.has(checked.value)) {
+            failField(`${fieldPath}.dir`, '同一库下该目录已挂为资源');
+            continue;
+          }
+          seenNames.add(name);
+          seenDirs.add(checked.value);
+          entries.push({ name, dir: checked.value });
+        }
+        // 空数组不落盘（"没有资源"与"配了 0 个"是同一件事）
+        if (entries.length > 0) next[scope] = entries;
+      }
+      out.resources = next;
+    }
+  }
+
+  // prompt（仅 `shared` 域：目录描述生成的提示词）
+  if (at === 'shared' && obj.prompt !== undefined) {
+    const p = obj.prompt;
+    if (p === null || typeof p !== 'object' || Array.isArray(p)) {
+      failField('shared.prompt', '应为对象 { content }');
+    } else {
+      const content = (p as Record<string, unknown>).content;
+      if (typeof content !== 'string') {
+        failField('shared.prompt.content', '应为字符串');
+      } else if (content.length > CAPABILITY_PROMPT_MAX_CHARS) {
+        failField('shared.prompt.content', `不得超过 ${CAPABILITY_PROMPT_MAX_CHARS} 字，实际 ${content.length}`);
+      } else {
+        out.prompt = {
+          content,
+          at: typeof (p as Record<string, unknown>).at === 'string' ? String((p as Record<string, unknown>).at) : BUILTIN_AT,
+          ...(typeof (p as Record<string, unknown>).edited === 'boolean'
+            ? { edited: (p as Record<string, unknown>).edited as boolean }
+            : {}),
+        };
+      }
+    }
+  }
+
   return out;
 }
 
@@ -2023,6 +2192,8 @@ function normalizeSharedSection(
   const parsed = parseSharedFields(raw as Record<string, unknown>, 'shared', failField, noteField);
   if (parsed.targetDirs) out.targetDirs = parsed.targetDirs;
   if (parsed.scopeLinks) out.scopeLinks = parsed.scopeLinks;
+  if (parsed.resources) out.resources = parsed.resources;
+  if (parsed.prompt) out.prompt = parsed.prompt;
   return out;
 }
 

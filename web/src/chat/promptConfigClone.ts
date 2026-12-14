@@ -38,10 +38,7 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
           // 2026-12-14：`targetDirs` 降级为镜像（唯一权威在 `shared`），旧 daemon 仍可能只给这里
           ...(c.analysis.targetDirs !== undefined
             ? {
-                targetDirs: {
-                  ...(c.analysis.targetDirs.defaultDir !== undefined ? { defaultDir: c.analysis.targetDirs.defaultDir } : {}),
-                  byScope: { ...c.analysis.targetDirs.byScope },
-                },
+                targetDirs: { byScope: { ...c.analysis.targetDirs.byScope } },
               }
             : {}),
           prompt: { ...c.analysis.prompt },
@@ -72,10 +69,14 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
   ...(c.shared !== undefined
     ? {
         shared: {
-          targetDirs: {
-            ...(c.shared.targetDirs.defaultDir !== undefined ? { defaultDir: c.shared.targetDirs.defaultDir } : {}),
-            byScope: { ...c.shared.targetDirs.byScope },
-          },
+          targetDirs: { byScope: { ...c.shared.targetDirs.byScope } },
+          ...(c.shared.resources !== undefined
+            ? {
+                resources: Object.fromEntries(
+                  Object.entries(c.shared.resources).map(([scope, list]) => [scope, list.map((r) => ({ ...r }))]),
+                ),
+              }
+            : {}),
           ...(c.shared.scopeLinks !== undefined
             ? { scopeLinks: c.shared.scopeLinks.map((l) => ({ ...l })) }
             : {}),

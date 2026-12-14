@@ -183,6 +183,11 @@ export interface AskInput {
    */
   scopeLinksBlock?: string;
   /**
+   * 可读根的「目录说明」块（2026-12-14 · R2）：由工具层按 `read_source` 是否真装配了
+   * `fs_*` 决定下传；缺省 / 空串 ⇒ 不注入。
+   */
+  codeRootsBlock?: string;
+  /**
    * **内层工具面的能力上界**（不是"调用方权限校验"）。
    *
    * S-02 固定传 `new Set(['knowledge.read'])` ⇒ 内层只能看到 6 个只读工具，

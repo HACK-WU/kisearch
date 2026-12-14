@@ -2,7 +2,7 @@
  * test/code-roots.test.ts —— 统一可读代码根解析（2026-12-02 · 事件 #121）
  *
  * 覆盖"关联知识库进可读根"这条新口径，以及三条不许退化的边界：
- *   ① 关联库只取 `byScope`，**不回落 defaultDir**；
+ *   ① 关联库只取 `byScope`（2026-12-14 起连单库也无默认目录兜底）；
  *   ② 关联库与既有根同目录 → 只留一个根 + alias；
  *   ③ 超过 MAX_CODE_ROOTS → 截断并计数。
  *
@@ -21,7 +21,8 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-code-roots-'));
 const mainDir = path.join(tmpRoot, 'main-repo');
 const linkedDir = path.join(tmpRoot, 'linked-repo');
 const memberDir = path.join(tmpRoot, 'member-repo');
-for (const dir of [mainDir, linkedDir, memberDir]) {
+const resourceDir = path.join(tmpRoot, 'resource-repo');
+for (const dir of [mainDir, linkedDir, memberDir, resourceDir]) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'a.txt'), 'x\n', 'utf8');
 }
@@ -55,7 +56,7 @@ describe('事件 #121 · 关联库进可读根', () => {
     const r = resolveCodeRoots({
       config: makeConfig(),
       scope: 'demo',
-      targetDirs: { byScope: { demo: mainDir, linked: linkedDir }, defaultDir: undefined },
+      targetDirs: { byScope: { demo: mainDir, linked: linkedDir } },
       deps: links('linked'),
     });
     assert.equal(r.roots.length, 2);
@@ -71,8 +72,8 @@ describe('事件 #121 · 关联库进可读根', () => {
     const r = resolveCodeRoots({
       config: makeConfig(),
       scope: 'demo',
-      // linked 没在 byScope 里，只有 defaultDir → 不允许被关联库借用
-      targetDirs: { byScope: { demo: mainDir }, defaultDir: linkedDir },
+      // 老配置残留的 defaultDir（已废弃）→ 不允许被任何根借用
+      targetDirs: { byScope: { demo: mainDir }, defaultDir: linkedDir } as unknown as AnalysisTargetConfig,
       deps: links('linked'),
     });
     assert.equal(r.roots.length, 1);
@@ -83,7 +84,7 @@ describe('事件 #121 · 关联库进可读根', () => {
     const r = resolveCodeRoots({
       config: makeConfig(),
       scope: 'demo',
-      targetDirs: { byScope: { demo: mainDir, linked: mainDir }, defaultDir: undefined },
+      targetDirs: { byScope: { demo: mainDir, linked: mainDir } },
       deps: links('linked'),
     });
     assert.equal(r.roots.length, 1);
@@ -96,8 +97,9 @@ describe('事件 #121 · 关联库进可读根', () => {
       scope: 'demoView',
       targetDirs: {
         byScope: { demo: mainDir, member: memberDir, linked: linkedDir },
+        // 老配置残留键：视图成员不得借它
         defaultDir: path.join(tmpRoot, 'never-used'),
-      },
+      } as unknown as import('../src/lib/chat/prompt-config.js').AnalysisTargetConfig,
       deps: links('linked'),
     });
     assert.deepEqual(r.roots.map((x) => x.label).sort(), ['demo', 'linked', 'member']);
@@ -118,7 +120,7 @@ describe('事件 #121 · 关联库进可读根', () => {
     const r = resolveCodeRoots({
       config: makeConfig(),
       scope: 'demo',
-      targetDirs: { byScope: dirs, defaultDir: undefined },
+      targetDirs: { byScope: dirs },
       deps: {
         links: () => ({ links: targets.map((to) => ({ to })) }),
       },
@@ -133,7 +135,7 @@ describe('事件 #121 · 关联库进可读根', () => {
     const r = resolveCodeRoots({
       config: makeConfig(),
       scope: 'demo',
-      targetDirs: { byScope: { demo: mainDir, linked: linkedDir }, defaultDir: undefined },
+      targetDirs: { byScope: { demo: mainDir, linked: linkedDir } },
       deps: {
         links: () => {
           throw new Error('links.json 损坏');
@@ -149,7 +151,7 @@ describe('事件 #121 · 关联库进可读根', () => {
     const r = resolveCodeRoots({
       config: makeConfig(),
       scope: 'demoView',
-      targetDirs: { byScope: { demo: mainDir, member: memberDir, ghost: linkedDir }, defaultDir: undefined },
+      targetDirs: { byScope: { demo: mainDir, member: memberDir, ghost: linkedDir } },
       deps: {
         // 只有拿到「生效成员」才会被调用；这里断言收到的就是过白名单后的集合
         links: (effective) => {
@@ -159,5 +161,81 @@ describe('事件 #121 · 关联库进可读根', () => {
       },
     });
     assert.deepEqual(r.roots.map((x) => x.label).sort(), ['demo', 'member']);
+  });
+});
+
+describe('R3 · 关联资源目录进可读根（2026-12-14）', () => {
+  const resources = {
+    demo: [{ name: 'api-docs', dir: resourceDir }],
+  };
+
+  it('资源目录成为独立根：source=resource，带资源名与归属库', () => {
+    const r = resolveCodeRoots({
+      config: makeConfig(),
+      scope: 'demo',
+      targetDirs: { byScope: { demo: mainDir, linked: linkedDir } },
+      resourcesByScope: resources,
+      deps: links('linked'),
+    });
+    assert.deepEqual(r.roots.map((x) => x.label).sort(), ['api-docs', 'demo', 'linked']);
+    const res = r.roots.find((x) => x.source === 'resource')!;
+    assert.equal(res.resourceName, 'api-docs');
+    assert.equal(res.ownerScope, 'demo');
+    assert.equal(res.realRoot, fs.realpathSync(resourceDir));
+    assert.equal(res.primary, false);
+  });
+
+  it('资源目录与既有根同目录 → 不新增根，只记别名', () => {
+    const r = resolveCodeRoots({
+      config: makeConfig(),
+      scope: 'demo',
+      targetDirs: { byScope: { demo: mainDir } },
+      resourcesByScope: { demo: [{ name: 'self', dir: mainDir }] },
+      deps: links('linked'),
+    });
+    assert.equal(r.roots.filter((x) => x.realRoot === fs.realpathSync(mainDir)).length, 1);
+    const root = r.roots.find((x) => x.realRoot === fs.realpathSync(mainDir))!;
+    assert.ok(root.aliases.includes('self'), '同目录资源应作为别名保留（可被 fs_* 当 root 用）');
+  });
+
+  it('资源目录不可读 → skipped.unreadable；超上限 → skipped.resource-limit', () => {
+    const missing = resolveCodeRoots({
+      config: makeConfig(),
+      scope: 'demo',
+      targetDirs: { byScope: { demo: mainDir, linked: linkedDir } },
+      resourcesByScope: { demo: [{ name: 'gone', dir: path.join(tmpRoot, 'nope') }] },
+      deps: links('linked'),
+    });
+    assert.ok(missing.skipped.some((x) => x.label === 'gone' && x.reason === 'unreadable'));
+
+    // 主根 + 关联库已占 2，再塞 5 个资源 → 只剩 3 个额度
+    const many = Array.from({ length: 5 }, (_, i) => {
+      const dir = path.join(tmpRoot, `res-${i}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return { name: `res-${i}`, dir };
+    });
+    const capped = resolveCodeRoots({
+      config: makeConfig(),
+      scope: 'demo',
+      targetDirs: { byScope: { demo: mainDir, linked: linkedDir } },
+      resourcesByScope: { demo: many },
+      deps: links('linked'),
+    });
+    assert.equal(capped.roots.length, MAX_CODE_ROOTS);
+    assert.equal(capped.skipped.filter((x) => x.reason === 'resource-limit').length, 2);
+  });
+
+  it('视图会话：成员库各自的资源取并集', () => {
+    const r = resolveCodeRoots({
+      config: makeConfig(),
+      scope: 'demoView',
+      targetDirs: { byScope: { demo: mainDir, member: memberDir } },
+      resourcesByScope: {
+        demo: [{ name: 'demo-res', dir: resourceDir }],
+        member: [{ name: 'member-res', dir: linkedDir }],
+      },
+    });
+    const labels = r.roots.map((x) => x.label).sort();
+    assert.deepEqual(labels, ['demo', 'demo-res', 'member', 'member-res']);
   });
 });

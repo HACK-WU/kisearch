@@ -63,36 +63,37 @@ after(() => {
 
 describe('S-01 · 根解析', () => {
   it('单库 byScope 命中 → 1 个根，标签 = 库名', () => {
-    const r = resolveChatCodeRoots('demo', makeConfig(), { byScope: { demo: demoDir }, defaultDir: undefined });
+    const r = resolveChatCodeRoots('demo', makeConfig(), { byScope: { demo: demoDir } });
     assert.equal(r.roots.length, 1);
     assert.equal(r.roots[0]!.label, 'demo');
     assert.equal(r.roots[0]!.realRoot, fs.realpathSync(demoDir));
     assert.deepEqual(r.skipped, []);
   });
 
-  it('单库无映射但存在 defaultDir → 1 个根', () => {
-    const r = resolveChatCodeRoots('other', makeConfig(), { byScope: {}, defaultDir: demoDir });
-    assert.equal(r.roots.length, 1);
-    assert.equal(r.roots[0]!.label, 'other');
+  it('单库无映射 → 0 个根（2026-12-14 起无默认目录兜底；旧 defaultDir 键被忽略）', () => {
+    const legacy = { byScope: {}, defaultDir: demoDir } as unknown as { byScope: Record<string, string> };
+    const r = resolveChatCodeRoots('other', makeConfig(), legacy);
+    assert.deepEqual(r.roots, []);
   });
 
   it('单库都无 → 0 个根', () => {
-    const r = resolveChatCodeRoots('demo', makeConfig(), { byScope: {}, defaultDir: undefined });
+    const r = resolveChatCodeRoots('demo', makeConfig(), { byScope: {} });
     assert.deepEqual(r.roots, []);
   });
 
   it('目录不可读 → skipped.unreadable', () => {
     const r = resolveChatCodeRoots('demo', makeConfig(), {
       byScope: { demo: path.join(tmpRoot, 'not-exist') },
-      defaultDir: undefined,
     });
     assert.deepEqual(r.roots, []);
     assert.equal(r.skipped[0]!.reason, 'unreadable');
   });
 
-  it('resolveByScopeOnly 不回落 defaultDir', () => {
-    assert.equal(resolveByScopeOnly({ byScope: {}, defaultDir: demoDir }, 'demo'), null);
-    assert.equal(resolveByScopeOnly({ byScope: { demo: demoDir }, defaultDir: otherDir }, 'demo'), demoDir);
+  it('resolveByScopeOnly 只认精确映射（旧 defaultDir 键被忽略）', () => {
+    const legacy = { byScope: {}, defaultDir: demoDir } as unknown as { byScope: Record<string, string> };
+    assert.equal(resolveByScopeOnly(legacy, 'demo'), null);
+    const mixed = { byScope: { demo: demoDir }, defaultDir: otherDir } as unknown as { byScope: Record<string, string> };
+    assert.equal(resolveByScopeOnly(mixed, 'demo'), demoDir);
   });
 
   it('视图会话：成员各自 byScope → 多根；defaultDir 不参与', () => {
@@ -129,7 +130,7 @@ describe('S-01 · 根解析', () => {
 
   it('空视图 → skipped.view-empty', () => {
     writeViews({ emptyView: { members: [] } });
-    const r = resolveChatCodeRoots('emptyView', makeConfig(), { byScope: { demo: demoDir }, defaultDir: undefined });
+    const r = resolveChatCodeRoots('emptyView', makeConfig(), { byScope: { demo: demoDir } });
     assert.deepEqual(r.roots, []);
     assert.equal(r.skipped[0]!.reason, 'view-empty');
   });
@@ -147,7 +148,7 @@ describe('S-01 · 根解析', () => {
     fs.mkdirSync(brokenDir, { recursive: true });
     fs.writeFileSync(path.join(brokenDir, 'views.json'), '{not json', 'utf8');
     const cfg = { ...makeConfig(), _configPath: path.join(brokenDir, 'config.yaml') } as unknown as KiConfig;
-    const r = resolveChatCodeRoots('demoView', cfg, { byScope: { demo: demoDir }, defaultDir: undefined });
+    const r = resolveChatCodeRoots('demoView', cfg, { byScope: { demo: demoDir } });
     assert.deepEqual(r.roots, []);
     assert.equal(r.skipped[0]!.reason, 'view-error');
   });
@@ -169,7 +170,7 @@ describe('S-01 · 根解析', () => {
 
   it('describeChatCodeRoots 与工具面解析同源', () => {
     writeViews({ demoView: { members: ['demo'] } });
-    const dirs = { byScope: { demo: demoDir }, defaultDir: undefined };
+    const dirs = { byScope: { demo: demoDir } };
     assert.deepEqual(describeChatCodeRoots('demoView', makeConfig(), dirs), resolveChatCodeRoots('demoView', makeConfig(), dirs));
   });
 });
@@ -271,7 +272,6 @@ describe('S-01 · 工具条目', () => {
     writeViews({ demoView: { members: ['demo', 'other'] } });
     const roots = resolveChatCodeRoots('demoView', makeConfig(), {
       byScope: { demo: demoDir, other: otherDir },
-      defaultDir: undefined,
     });
     const entry = entries.find((e) => e.name === 'fs_read')!;
     const args = entry.parse(JSON.stringify({ root: 'other', path: 'c.txt' }));

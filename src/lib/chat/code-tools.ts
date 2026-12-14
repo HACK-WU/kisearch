@@ -21,7 +21,7 @@ import {
   type FsSandboxContext,
   type FsToolResult,
 } from '../events/analysis-fs-tools.js';
-import { resolveByScopeOnly, type AnalysisTargetConfig } from './prompt-config.js';
+import { resolveByScopeOnly, type AnalysisTargetConfig, type SharedResourceEntry } from './prompt-config.js';
 import { resolveCodeRoots } from '../code-roots.js';
 import type { KiConfig } from '../config.js';
 import type { ChatMcpToolEntry, ChatToolArgs, ChatToolDescribe } from './mcp-tool-registry.js';
@@ -54,8 +54,8 @@ export { isSensitiveRelPath };
 // ─── 根解析（S-02：单库 + 视图多根）────────────────────────────────────
 
 /**
- * 只读 `byScope` 的精确映射（**不回落 `defaultDir`**）。
- * 视图成员必须用它：回落到默认目录会把所有成员映射到同一仓库，等于读错。
+ * 只读 `byScope` 的精确映射。
+ * 视图成员必须用它：借别的库的目录会把所有成员映射到同一仓库，等于读错。
  *
  * 2026-12-02：实现下沉到 `prompt-config.ts`（与 `AnalysisTargetConfig` 同处），
  * 此处 re-export 保持既有调用方（本模块与测试）不变，同时让分析链路可直接从
@@ -69,11 +69,11 @@ export { resolveByScopeOnly };
  * 2026-12-02（事件 #121）：实现收敛到 `lib/code-roots.ts`（全仓唯一解析点），
  * 本函数只做**类型适配**（`ResolvedCodeRoot` → `ChatCodeRoot`）+ 视图/跳过码映射。
  * 语义变化（本函数此前缺的那一条）：**关联知识库也会进可读根**，
- * 按 `authScopes` 剔除无权项，仅取 `byScope` 精确映射（不回落 `defaultDir`）。
+ * 按 `authScopes` 剔除无权项，仅取 `byScope` 精确映射。
  *
  * 口径不变的部分（回归测试守着）：
- * · 单库 `byScope[scope]` → `defaultDir`；
- * · 视图只取成员库 `byScope`，`defaultDir` 不参与；
+ * · 单库只认 `byScope[scope]`（2026-12-14 起无默认目录兜底，未映射即无根）；
+ * · 视图只取成员库 `byScope`；
  * · 同一 realRoot 去重并合并 aliases。
  */
 export function resolveChatCodeRoots(
@@ -81,12 +81,14 @@ export function resolveChatCodeRoots(
   cfg: KiConfig,
   targetDirs?: AnalysisTargetConfig,
   authScopes?: readonly string[] | null,
+  resourcesByScope?: Record<string, readonly SharedResourceEntry[]>,
 ): ChatCodeRootsResult {
   const resolved = resolveCodeRoots({
     config: cfg,
     scope,
     ...(targetDirs !== undefined ? { targetDirs } : {}),
     ...(authScopes !== undefined ? { authScopes } : {}),
+    ...(resourcesByScope !== undefined ? { resourcesByScope } : {}),
   });
   return {
     roots: resolved.roots.map((root) => ({
@@ -107,8 +109,9 @@ export function describeChatCodeRoots(
   cfg: KiConfig,
   targetDirs?: AnalysisTargetConfig,
   authScopes?: readonly string[] | null,
+  resourcesByScope?: Record<string, readonly SharedResourceEntry[]>,
 ): ChatCodeRootsResult {
-  return resolveChatCodeRoots(scope, cfg, targetDirs, authScopes);
+  return resolveChatCodeRoots(scope, cfg, targetDirs, authScopes, resourcesByScope);
 }
 
 // ─── 选根 ────────────────────────────────────────────────────────────

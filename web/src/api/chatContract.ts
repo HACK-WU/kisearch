@@ -521,8 +521,8 @@ export interface PromptConfig {
   sink?: SinkConfig;
 }
 
+/** 按 scope 的代码目录映射（2026-12-14 起**没有默认目录兜底**；旧 `defaultDir` 读取时忽略） */
 export interface AnalysisTargetConfig {
-  defaultDir?: string;
   byScope: Record<string, string>;
 }
 
@@ -578,10 +578,21 @@ export interface AnalysisConfig {
  * 代码目录与关联知识库对**所有** AI 能力生效，因此与各能力域并列、而不是挂在 `analysis` 下。
  */
 export interface SharedConfig {
-  /** 可读代码目录（全局默认 + 按 scope 映射） */
+  /** 可读代码目录（按 scope 映射；2026-12-14 起无默认目录兜底） */
   targetDirs: AnalysisTargetConfig;
+  /**
+   * 关联资源目录（R3）：一个库可挂多个参考目录；
+   * `name` 同时是知识库 group 名（描述落 `<name>/KIAGENTS.md`）与 fs_* 的 root 标签。
+   */
+  resources?: Record<string, SharedResource[]>;
   /** 知识库关联边表 */
   scopeLinks?: ScopeLink[];
+}
+
+/** 关联资源目录单项（与后端 `SharedResourceEntry` 同形） */
+export interface SharedResource {
+  name: string;
+  dir: string;
 }
 
 /** AI 分析工具分组（只读默认开；`danger` 组默认关、开启需二次确认） */

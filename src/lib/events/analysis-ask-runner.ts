@@ -36,10 +36,12 @@ import {
   ANALYSIS_WRITE_TOOL_NAMES,
   defaultPromptConfig,
   readPromptConfig,
+  resolveSharedResources,
   resolveSharedTargetDirs,
   type AnalysisConfig,
   type AnalysisTargetConfig,
   type PromptConfig,
+  type SharedResourceEntry,
 } from '../chat/prompt-config.js';
 import { resolveAiResources } from '../ai-resources.js';
 import { resolveCodeRoots, type CodeRootsResolution } from '../code-roots.js';
@@ -402,6 +404,7 @@ function buildAskToolEntries(
    */
   analysisCfg: AnalysisConfig,
   targetDirs: AnalysisTargetConfig | undefined,
+  resourcesByScope: Record<string, readonly SharedResourceEntry[]> | undefined,
   deps: AskEventAnalysisArgs['deps'],
   controller: AbortController,
   /** 授权范围；**有该键**才允许模型自选 scope（2026-11-25 批 3-C） */
@@ -414,6 +417,7 @@ function buildAskToolEntries(
     config: cfg,
     scope,
     ...(targetDirs !== undefined ? { targetDirs } : {}),
+    ...(resourcesByScope !== undefined ? { resourcesByScope } : {}),
     ...(scopeOpts?.authScopes !== undefined ? { authScopes: scopeOpts.authScopes } : {}),
   });
   let fsEntries: readonly AnalysisToolEntry[] = [];
@@ -570,8 +574,9 @@ export async function askEventAnalysis(
       scope,
       cfg,
       analysisCfg,
-      // 代码目录是**共用配置**（`shared.targetDirs`）：追问与主分析 / 对话 / 沉淀同源
+      // 代码目录与关联资源都是**共用配置**：追问与主分析 / 对话 / 沉淀同源
       resolveSharedTargetDirs(promptCfg),
+      resolveSharedResources(promptCfg),
       deps,
       controller,
       // 与 startEventAnalysis 同口径：显式传（含 null）才开启只读工具换库
@@ -609,13 +614,17 @@ export async function askEventAnalysis(
      * 属口径与实现不一致。现与对话 / 主分析 / 沉淀 / MCP 共用 `resolveAiResources`。
      * 失败方向：空串 → 不注入，绝不阻断追问。
      */
-    const scopeLinksBlock = resolveAiResources({
+    // 代码根说明（R2/R4）：与主分析同口径，只有真装配了 fs_* 才注入
+    const fsExposed = entries.some((e) => e.name.startsWith('fs_'));
+    const aiResources = await resolveAiResources({
       config: cfg,
       scope,
       promptConfig: promptCfg,
       authScopes: args.authScopes ?? null,
-      includeCodeRoots: false,
-    }).scopeLinksBlock;
+      includeCodeRoots: fsExposed,
+    });
+    const scopeLinksBlock = aiResources.scopeLinksBlock;
+    const codeRootsBlock = fsExposed ? aiResources.codeRootsBlock : '';
 
     const systemContent = [
       '你是这次事件分析结果的答疑助手，可调用只读工具重新取证：',
@@ -649,6 +658,7 @@ export async function askEventAnalysis(
        * 故这里自带 `\n\n` 分隔，避免与上一句粘成一行。
        */
       scopeLinksBlock ? `\n\n${scopeLinksBlock}` : '',
+      codeRootsBlock ? `\n\n${codeRootsBlock}` : '',
     ].join('');
 
     const messages: ChatTurn[] = [

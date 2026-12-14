@@ -30,6 +30,8 @@ after(async () => { await vite.close(); });
 const eventsSrc = fs.readFileSync(path.join(webRoot, 'src/pages/EventsPage.tsx'), 'utf8');
 const aiSettingsSrc = fs.readFileSync(path.join(webRoot, 'src/pages/AiSettingsPage.tsx'), 'utf8');
 const layerSrc = fs.readFileSync(path.join(webRoot, 'src/chat/PromptConfigLayer.tsx'), 'utf8');
+/** 2026-12-14：目录 / 资源 / 描述 UI 抽到面板组件 */
+const panelSrc = fs.readFileSync(path.join(webRoot, 'src/chat/AiResourcesPanel.tsx'), 'utf8');
 const modalSrc = fs.readFileSync(path.join(webRoot, 'src/components/governance/AiAnalyzePanel.tsx'), 'utf8');
 /** 2026-12-08：过程步骤渲染抽成共享组件（分析 / 沉淀共用） */
 const stepsListSrc = fs.readFileSync(
@@ -94,7 +96,7 @@ describe('S-05 · AiAnalyzeModal 辅助逻辑与前端守卫', () => {
 
   it('AiSettingsPage & PromptConfigLayer：对齐 ops.write 与 AI 分析 5 卡配置', () => {
     assert.match(aiSettingsSrc, /can\('ops\.write'\)/, '设置页写权限应与 route-permissions 的 ops.write 对齐');
-    assert.match(layerSrc, /代码目录（所有 AI 能力共用/, '代码目录卡片已迁到「AI 资源」分组');
+    assert.match(panelSrc, /代码目录（按 scope 映射）/, '代码目录卡片已迁到「AI 资源」分组');
     assert.match(aiSettingsSrc, /label: 'AI 资源'/, '设置页需有独立的「AI 资源」分组');
     assert.match(layerSrc, /analysisToolGroups/, 'AI 分析设置栏需渲染服务端下发只读工具分组');
     // 2026-11-18：分析预算 / 检索预算整体取消（用户拍板），设置页不得再出现输入框
@@ -134,16 +136,20 @@ describe('S-01 · 分析目标目录：块级草稿 + 显式保存（2026-11-16�
     assert.match(layerSrc, /sp-tag--ro/, '只读徽标保留（与"能不能读到代码"有关）');
   });
 
-  it('映射行自动保存：选完 scope / 路径失焦 / 删行即落盘，新增行点「确认」', () => {
-    assert.match(layerSrc, /onBlur=\{\(\) => saveAnalysisDirs\(\)\}/, '路径失焦应自动保存');
-    assert.match(layerSrc, /saveAnalysisDirs\(nextRows\)/, '选 scope 后应带新行直接落盘（state 尚未更新）');
+  it('映射行只读展示；新增走「＋ 添加映射」、删行立即落盘', () => {
+    // 2026-12-15：目录行改为与 demo 一致的**只读展示**（改目录 = 删后重加），
+    // 行内不再有输入框/选择器 —— 避免"看起来能改但没落盘"的错觉。
+    assert.doesNotMatch(panelSrc, /onDirChange|onDirBlur/, '行内编辑入口应已移除');
+    assert.match(panelSrc, /ar-scope/, 'scope 以只读徽标呈现');
+    assert.match(layerSrc, /saveAnalysisDirs\(nextRows\)/, '新增/删除后应带新行直接落盘（state 尚未更新）');
     assert.match(
       layerSrc,
       /const nextRows = analysisByScopeRows\.filter\(\(_, i\) => i !== idx\);[\s\S]{0,200}saveAnalysisDirs\(nextRows\)/,
       '删行也应立即落盘（否则点完 × 磁盘里还在）',
     );
-    assert.match(layerSrc, /确认并加入映射（立即生效）/);
-    assert.match(layerSrc, />\s*确认\s*</, '新增行按钮文案应为「确认」');
+    // 2026-12-14：新增行改为「＋ 添加映射」，收集 scope/目录后回传 onAdd
+    assert.match(panelSrc, /＋ 添加映射/, '新增行按钮文案应为「＋ 添加映射」');
+    assert.match(layerSrc, /onAdd=\{\(scope, dir\) => addAnalysisRow\(scope, dir\)\}/, '新增行必须回传外层落盘');
   });
 
   it('行高与徽标：输入框 32px 与按钮一致，徽标固定行高不撑行', () => {

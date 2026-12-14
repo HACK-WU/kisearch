@@ -113,6 +113,8 @@ const RULES: Rule[] = [
   queryScoped('GET', '/doc/list', 'knowledge.read'),
   queryScoped('GET', '/doc/get', 'knowledge.read'),
   queryScoped('GET', '/doc/edit', 'knowledge.read'),
+  // AI 资源 · 目录描述（KIAGENTS.md，2026-12-14）：按 query scope 取数，读与写入同文档口径
+  queryScoped('GET', '/ai-resources/agents', 'knowledge.read'),
   queryScoped('GET', '/asset', 'knowledge.read'),
   queryScoped('GET', '/import/config', 'knowledge.read'),
   exact('GET', '/import/upload-status', 'permission', 'knowledge.read'),
@@ -128,6 +130,8 @@ const RULES: Rule[] = [
 
   // ── 知识写 ──
   exact('POST', '/doc/edit', 'permission', 'knowledge.write'),
+  // 写入目录描述 = 写知识库文档（executeSyncRelation，含向量），与编辑文档同级
+  exact('POST', '/ai-resources/agents', 'permission', 'knowledge.write'),
   // 文档移动（REQ-20261112-002）：与写入同级。未登记的路由默认 404，漏登记既是"功能不可用"
   // 也会让路由覆盖率单测转红。
   exact('POST', '/doc/move', 'permission', 'knowledge.write'),
@@ -143,6 +147,8 @@ const RULES: Rule[] = [
   // AI 修复图表源码（2026-12-11）：不写库但会调用上游模型（外发该块源码），
   // 与写能力同级 + 标记 modelConsuming（只读 Token 一律拒绝）。
   modelRoute('POST', /^\/doc\/fix-diagram$/, 'knowledge.write'),
+  // AI 生成/修改目录描述（R2，2026-12-14）：会烧模型额度，与图表修复同级；只产草稿不写库
+  modelRoute('POST', /^\/ai-resources\/agents\/generate$/, 'knowledge.write'),
   // 图集（REQ-20261120-003 S-06）：分片上传与卸载都属写入；scope 判定在 handler 内按 body/query 做
   exact('POST', '/atlas/package', 'permission', 'knowledge.write'),
   exact('DELETE', '/atlas/package', 'permission', 'knowledge.write'),

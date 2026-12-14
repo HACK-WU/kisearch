@@ -445,13 +445,17 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
   const toolDefs: ToolDef[] = enabledEntries.map((e) => e.def);
 
   // 关联知识库块：装配统一走 `resolveAiResources`（与对话 / 分析 / 追问 / MCP 同一份实现）
-  const scopeLinksBlock = resolveAiResources({
+  // 代码根说明（R2/R4）：沉淀的 fs 工具是**可选**的，只有真挂了 fsCtx 才注入
+  const fsExposed = fsCtx !== null && enabledEntries.some((e) => e.name.startsWith('fs_'));
+  const aiResources = await resolveAiResources({
     config: cfg,
     scope: input.scope,
     promptConfig: promptCfg,
     authScopes: null,
-    includeCodeRoots: false,
-  }).scopeLinksBlock;
+    includeCodeRoots: fsExposed,
+  });
+  const scopeLinksBlock = aiResources.scopeLinksBlock;
+  const codeRootsBlock = fsExposed ? aiResources.codeRootsBlock : '';
 
   const systemParts = [
     sinkCfg.prompt.content,
@@ -462,8 +466,10 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       toolNames: enabledEntries.map((e) => e.name),
       scopeLinksBlock,
     }),
+    // 目录说明（R2）：只有真挂了 fsCtx 才有内容
+    codeRootsBlock,
     SINK_OUTPUT_TAIL,
-  ];
+  ].filter(Boolean);
 
   const userBlocks = [
     buildLightEventContext({ event, type: eventType, members, refs, logs }),

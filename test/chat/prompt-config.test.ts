@@ -718,21 +718,24 @@ describe('AI 分析独立配置域（REQ-20261113-003 · S-01）', () => {
     assert.ok(content.includes('不要复制整篇源码'), '写入内容口径：结论 + 证据，不搬源码');
   });
 
-  it('targetDirs 支持 defaultDir + byScope 映射，拒绝相对路径与系统敏感路径', () => {
+  it('targetDirs 只认 byScope（旧 defaultDir 静默忽略），拒绝相对路径与系统敏感路径', () => {
+    const legacyDirs = { defaultDir: '/tmp/default-repo', byScope: { mem: '/root/knowledge-indexer' } };
     const saved = savePromptConfig(cfg, {
       analysis: {
-        targetDirs: { defaultDir: '/tmp/default-repo', byScope: { mem: '/root/knowledge-indexer' } },
+        // 2026-12-14：默认目录已废弃 —— 提交它不报错，但不会被保存
+        targetDirs: legacyDirs,
         prompt: { content: '自定义分析提示' },
         skills: [{ id: 'builtin-code-locate', name: 'code-locate', description: 'd', content: 'c', enabled: true }],
         tools: { fs_read: true, fs_grep: true },
       },
     });
-    assert.equal(saved.analysis!.targetDirs.defaultDir, '/tmp/default-repo');
-    assert.equal(saved.analysis!.targetDirs.byScope.mem, '/root/knowledge-indexer');
+    assert.equal(saved.analysis!.targetDirs!.byScope.mem, '/root/knowledge-indexer');
+    assert.equal('defaultDir' in saved.analysis!.targetDirs!, false, '旧 defaultDir 不得写回');
+    assert.equal('defaultDir' in (saved.shared!.targetDirs as Record<string, unknown>), false);
 
     assert.throws(
-      () => savePromptConfig(cfg, { analysis: { targetDirs: { defaultDir: 'relative/path', byScope: {} } } }),
-      (err: unknown) => err instanceof PromptConfigError && err.issues.some((i) => i.path === 'analysis.targetDirs.defaultDir'),
+      () => savePromptConfig(cfg, { analysis: { targetDirs: { byScope: { mem: 'relative/path' } } } }),
+      (err: unknown) => err instanceof PromptConfigError && err.issues.some((i) => i.path === 'analysis.targetDirs.byScope.mem'),
     );
     assert.throws(
       () => savePromptConfig(cfg, { analysis: { targetDirs: { byScope: { mem: '/proc/1' } } } }),
@@ -768,11 +771,21 @@ describe('AI 分析独立配置域（REQ-20261113-003 · S-01）', () => {
 
     fs.writeFileSync(promptConfigPath(cfg), JSON.stringify({
       prompt: { content: '我的对话提示词' },
-      analysis: { targetDirs: { defaultDir: 'bad-rel', byScope: {} }, maxRounds: 999 },
+      // 用真正非法的字段（byScope 类型错）验证"analysis 非法不连累对话"；
+      // 旧 defaultDir 已废弃，写坏它不再算非法（另见下一条断言）。
+      analysis: { targetDirs: { byScope: 'bad' }, maxRounds: 999 },
     }), 'utf-8');
     const r2 = readPromptConfig(cfg);
     assert.equal(r2.config.prompt.content, '我的对话提示词', 'analysis 非法不得连累对话配置');
-    assert.ok(r2.issue && r2.issue.includes('analysis.targetDirs.defaultDir'));
+    assert.ok(r2.issue && r2.issue.includes('analysis.targetDirs.byScope'));
+
+    // 旧 defaultDir 写坏也不再报 issue（读取时静默忽略）
+    fs.writeFileSync(promptConfigPath(cfg), JSON.stringify({
+      prompt: { content: '我的对话提示词' },
+      analysis: { targetDirs: { defaultDir: 'bad-rel', byScope: {} } },
+    }), 'utf-8');
+    const r3 = readPromptConfig(cfg);
+    assert.equal(r3.issue, null, '废弃字段不得让整份配置看起来坏了');
   });
 
   it('关闭 fs_read 同时启用 builtin-code-locate → 保存 400 / 读取软停用', () => {

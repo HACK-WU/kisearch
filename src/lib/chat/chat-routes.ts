@@ -97,6 +97,7 @@ import {
 import { projectNextContextChars, runToolLoop } from './retrieval/tool-loop.js';
 import { summarizeForCompaction } from './compaction.js';
 import { resolveAiResources } from '../ai-resources.js';
+import { canUseTool } from '../auth/tool-permissions.js';
 import { chatLog, CHAT_LOG_EVENTS } from './chat-log.js';
 import {
   ANALYSIS_TOOL_GROUPS,
@@ -125,6 +126,7 @@ import {
   findEnabledSkill,
   readPromptConfig,
   savePromptConfig,
+  resolveSharedResources,
   resolveSharedTargetDirs,
   type PromptConfig,
 } from './prompt-config.js';
@@ -829,7 +831,7 @@ function buildCodeRootsDto(
 ): {
   scope: string | null;
   isView: boolean;
-  roots: Array<{ label: string; dir: string; aliases: string[]; source: 'scope' | 'view-member' | 'linked' }>;
+  roots: Array<{ label: string; dir: string; aliases: string[]; source: 'scope' | 'view-member' | 'linked' | 'resource' }>;
   skipped: Array<{ label: string; reason: string }>;
 } {
   const scope = rawScope?.trim() ?? '';
@@ -865,6 +867,7 @@ function buildCodeRootsDto(
     config: cfg,
     scope,
     ...(targetDirs !== undefined ? { targetDirs } : {}),
+    resourcesByScope: resolveSharedResources(config),
     authScopes,
   });
   return {
@@ -2322,13 +2325,28 @@ async function runGeneration(
      * 失败方向：解析异常 → 空串 → 整段不注入，绝不阻断对话（关联是增强项）。
      * 装配逻辑统一走 `resolveAiResources`（与 AI 分析 / 追问 / 沉淀 / MCP 共用一份实现）。
      */
-    const scopeLinksBlock = resolveAiResources({
+    /*
+     * 代码根说明（2026-12-14 · R2/R4）：**只有本轮真的会装配 fs_***（配置开关 + 能力允许）
+     * 才注入 —— 否则等于告诉模型"这些目录可读"，它却调不到工具。
+     */
+    const chatFsExposed = (() => {
+      try {
+        const pc = readPromptConfig(spec.config ?? loadConfig()).config;
+        if (pc.tools.fs_read === false) return false;
+      } catch {
+        // 配置读不到时按默认（fs_read 默认开）走，与工具面口径一致
+      }
+      return spec.capabilities === undefined || canUseTool(spec.capabilities, 'fs_read');
+    })();
+    const aiResources = await resolveAiResources({
       config: spec.config ?? loadConfig(),
       scope,
       authScopes: spec.authScopes ?? null,
-      includeCodeRoots: false,
-    }).scopeLinksBlock;
-    const convSystemPrompt = [chatRulesBlock, scopeLinksBlock, convAfterPrep.systemPrompt]
+      includeCodeRoots: chatFsExposed,
+    });
+    const scopeLinksBlock = aiResources.scopeLinksBlock;
+    const codeRootsBlock = chatFsExposed ? aiResources.codeRootsBlock : '';
+    const convSystemPrompt = [chatRulesBlock, scopeLinksBlock, codeRootsBlock, convAfterPrep.systemPrompt]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
       .join('\n\n');
 

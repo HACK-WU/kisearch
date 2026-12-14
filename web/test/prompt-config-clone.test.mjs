@@ -132,6 +132,21 @@ describe('clonePromptConfig · 白名单字段搬运', () => {
     assert.equal(src.shared.scopeLinks[0].description, 'd', '边表元素必须逐条拷贝');
   });
 
+  it('shared.resources（关联资源）逐条深拷，改草稿不污染基线', () => {
+    const src = {
+      ...base(),
+      shared: {
+        targetDirs: { byScope: { mem: '/root/a' } },
+        resources: { mem: [{ name: 'api-docs', dir: '/root/api' }] },
+      },
+    };
+    const draft = clonePromptConfig(src);
+    draft.shared.resources.mem[0].dir = '/changed';
+    draft.shared.resources.mem.push({ name: 'sdk', dir: '/root/sdk' });
+    assert.equal(src.shared.resources.mem[0].dir, '/root/api');
+    assert.equal(src.shared.resources.mem.length, 1);
+  });
+
   it('shared 缺省时不凭空造出空域（旧 daemon 无该字段）', () => {
     const draft = clonePromptConfig(base());
     assert.ok(!('shared' in draft));

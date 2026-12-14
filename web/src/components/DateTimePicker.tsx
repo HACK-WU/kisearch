@@ -38,6 +38,8 @@ export interface DateTimePickerProps {
   value: string;
   onChange: (next: string) => void;
   ariaLabel?: string;
+  /** 只读/禁用：输入框与热区都不可交互（面板自然打不开） */
+  disabled?: boolean;
 }
 
 function CalendarIcon(): JSX.Element {
@@ -49,7 +51,7 @@ function CalendarIcon(): JSX.Element {
   );
 }
 
-export function DateTimePicker({ value, onChange, ariaLabel = '执行时间' }: DateTimePickerProps): JSX.Element {
+export function DateTimePicker({ value, onChange, ariaLabel = '执行时间', disabled = false }: DateTimePickerProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; width: number } | null>(null);
   // 初始值只解析一次：四处各自 parse + defaultFromNow 会各取一次 Date.now()，
@@ -85,6 +87,7 @@ export function DateTimePicker({ value, onChange, ariaLabel = '执行时间' }: 
   }, []);
 
   const openPanel = (): void => {
+    if (disabled) return;
     const base = parseLocalDateTime(value) ?? defaultFromNow();
     setDraft(base);
     setHourText(String(base.hour).padStart(2, '0'));
@@ -178,6 +181,7 @@ export function DateTimePicker({ value, onChange, ariaLabel = '执行时间' }: 
         ref={inputRef}
         type="datetime-local"
         className="ki-form-input ki-dtp-input"
+        disabled={disabled}
         value={value}
         aria-label={ariaLabel}
         onChange={(event) => onChange(event.target.value)}
@@ -191,6 +195,7 @@ export function DateTimePicker({ value, onChange, ariaLabel = '执行时间' }: 
       <button
         type="button"
         className="ki-dtp-hit"
+        disabled={disabled}
         tabIndex={-1}
         aria-hidden="true"
         onClick={() => (open ? closePanel(false) : openPanel())}

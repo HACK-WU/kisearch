@@ -69,7 +69,7 @@ import { loadConfig, type KiConfig } from '../../config.js';
 import { isRootGroup } from '../../import-path.js';
 import { newMessageId } from '../chat-store.js';
 import { buildSystemMessages } from './retrieval-skill.js';
-import { findEnabledSkill, promptSnapshotBlocks, readPromptConfig, resolveSharedTargetDirs, type PromptConfig } from '../prompt-config.js';
+import { findEnabledSkill, promptSnapshotBlocks, readPromptConfig, resolveSharedResources, resolveSharedTargetDirs, type PromptConfig } from '../prompt-config.js';
 import { applyBudgetDefault, applyReadWindowDefault, enabledChatToolEntries, type ChatMcpToolEntry, type ChatToolArgs } from '../mcp-tool-registry.js';
 import { applyFsReadWindow, CODE_TOOL_NAMES, isCodeTool, renderCodeReadBlock, resolveChatCodeRoots } from '../code-tools.js';
 import type { ChatCodeRootsResult, ChatScopeResolver } from '../code-tools-types.js';
@@ -577,6 +577,8 @@ function codeRootsFor(input: ToolLoopInput, runtime: LoopRuntime): ChatCodeRoots
     resolveSharedTargetDirs(runtime.promptConfig),
     // 未传（undefined）= 与改造前同口径（不参与关联库授权判定）
     input.authScopes,
+    // 关联资源目录（R3）同样来自共用域
+    resolveSharedResources(runtime.promptConfig),
   );
   runtime.codeRootsCache.set(cacheKey, resolved);
   return resolved;

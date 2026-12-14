@@ -26,6 +26,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getKiDir, getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
+import { readDirAgents, writeDirAgents } from './dir-agents.js';
+import {
+  DIR_AGENTS_INSTRUCTION_MAX_CHARS,
+  dirAgentsGenHttpStatus,
+  generateDirAgents,
+} from './dir-agents-generate.js';
+import { readPromptConfig, resolveSharedResources, resolveSharedTargetDirs } from './chat/prompt-config.js';
 import {
   ALL_SCOPES,
   LOCAL_ADMIN_OWNER_ID,
@@ -1763,6 +1770,146 @@ export async function handleApiRequest(
         })),
         [scope],
       );
+      return;
+    }
+    /*
+     * AI 资源 · 目录描述（KIAGENTS.md）—— 2026-12-14 · R2
+     *
+     * GET  ?scope=&resource= ：读描述。优先级 = 目录本地 KIAGENTS.md（只读）› 知识库副本 › 无。
+     * POST {scope, resource?, content} ：写知识库副本（executeSyncRelation，默认写向量 + FTS）。
+     *
+     * `resource` 目前恒 400：关联资源目录属切片 3，先明确拒绝而不是静默当主目录处理。
+     */
+    if (p === '/ai-resources/agents' && req.method === 'GET') {
+      const scope = resolveScope(requestConfig, url.searchParams.get('scope') ?? '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-agents-read', requestConfig)) return;
+      const resourceName = (url.searchParams.get('resource') ?? '').trim();
+      await getSharedOperationCoordinator().submit(
+        { operation: 'doc-get-api', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, async () => {
+          const promptCfg = readPromptConfig(requestConfig).config;
+          const resourceDir = resourceName
+            ? (resolveSharedResources(promptCfg)[scope] ?? []).find((r) => r.name === resourceName)?.dir ?? ''
+            : '';
+          const dir = resourceName
+            ? resourceDir
+            : resolveSharedTargetDirs(promptCfg)?.byScope?.[scope]?.trim() ?? '';
+          if (resourceName && !dir) {
+            sendJson(res, 404, {
+              ok: false, code: 'AI_RESOURCE_NOT_FOUND',
+              error: `该库没有名为「${resourceName}」的关联资源目录`,
+            });
+            return;
+          }
+          if (!dir) {
+            // 未映射 = 没有可读目录（2026-12-14 起无默认目录兜底），不是错误
+            sendJson(res, 200, {
+              ok: true, source: 'none', content: '', truncated: false,
+              group: '', relation: 'KIAGENTS', configured: false,
+              note: '该库未配置代码目录：先在「AI 资源」里映射一个目录',
+            });
+            return;
+          }
+          try {
+            const result = await readDirAgents({
+              scope,
+              dir,
+              target: resourceName ? { kind: 'resource', resource: resourceName } : { kind: 'primary' },
+            });
+            sendJson(res, 200, { ok: true, ...result, configured: true });
+          } catch (err) {
+            sendJson(res, 500, { ok: false, code: 'AI_RESOURCES_READ_FAILED', error: (err as Error).message });
+          }
+        }),
+        [scope],
+        'read',
+      );
+      return;
+    }
+    if (p === '/ai-resources/agents' && req.method === 'POST') {
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-agents-write', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/agents')) return;
+      if (typeof body?.content !== 'string') {
+        sendJson(res, 400, { ok: false, code: 'DIR_AGENTS_INVALID', error: '缺少 content' });
+        return;
+      }
+      const resourceName = typeof body?.resource === 'string' ? body.resource.trim() : '';
+      await getSharedOperationCoordinator().submit(
+        { operation: 'doc-edit-write', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, async () => {
+          /*
+           * 资源必须先在配置里登记：否则一次手写请求就能在知识库任意 group 里造出
+           * `<随便什么>/KIAGENTS` —— 既是越权写落点，也让"资源 = 配置项"的对应关系失真。
+           */
+          if (resourceName) {
+            const promptCfg = readPromptConfig(requestConfig).config;
+            const exists = (resolveSharedResources(promptCfg)[scope] ?? []).some((r) => r.name === resourceName);
+            if (!exists) {
+              sendJson(res, 404, {
+                ok: false, code: 'AI_RESOURCE_NOT_FOUND',
+                error: `该库没有名为「${resourceName}」的关联资源目录`,
+              });
+              return;
+            }
+          }
+          // executeSyncRelation 自带 scope 写锁，这里不再套一层（避免同异步链重复加锁）
+          const result = await writeDirAgents({
+            scope,
+            target: resourceName ? { kind: 'resource', resource: resourceName } : { kind: 'primary' },
+            content: body.content as string,
+          });
+          // 写的是知识库文档：列表 / 树缓存必须失效，否则设置页保存后左树还看不到
+          docListCache.delete(scope);
+          sendJson(res, result.ok ? 200 : 400, result);
+        }),
+        [scope],
+      );
+      return;
+    }
+    /*
+     * AI 生成 / 修改目录描述（R2，2026-12-14）：**纯转换** —— 读目录结构 + 现有正文，
+     * 返回草稿，不写 KB、不写索引。应用由前端点「保存」走 `/ai-resources/agents`，
+     * 因此这里不取 scope 写锁（一次模型调用十几秒，不能把整库写操作串行住）。
+     */
+    if (p === '/ai-resources/agents/generate' && req.method === 'POST') {
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-generate', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/agents/generate')) return;
+      const resource = typeof body?.resource === 'string' ? body.resource.trim() : '';
+      const instruction = typeof body?.instruction === 'string' ? body.instruction.trim() : '';
+      const current = typeof body?.current === 'string' ? body.current : '';
+      if (instruction.length > DIR_AGENTS_INSTRUCTION_MAX_CHARS) {
+        sendJson(res, 400, {
+          ok: false, code: 'DIR_AGENTS_INSTRUCTION_TOO_LONG',
+          error: `修改指令过长（${instruction.length} 字，上限 ${DIR_AGENTS_INSTRUCTION_MAX_CHARS}）`,
+        });
+        return;
+      }
+      const result = await generateDirAgents({
+        config: requestConfig,
+        scope,
+        ...(resource ? { resource } : {}),
+        ...(instruction ? { instruction } : {}),
+        ...(current ? { current } : {}),
+      }, {
+        ...(requestConfig._configPath ? { configPath: requestConfig._configPath } : {}),
+      });
+      sendJson(res, result.ok ? 200 : dirAgentsGenHttpStatus(result.code), result);
       return;
     }
     if (p === '/doc/move' && req.method === 'POST') {

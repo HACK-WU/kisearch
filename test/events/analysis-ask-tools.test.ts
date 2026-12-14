@@ -34,7 +34,7 @@ before(() => {
   fs.writeFileSync(`${chatDir}/prompt-config.json`, JSON.stringify({
     version: 1,
     analysis: {
-      targetDirs: { byScope: { [scope]: repoDir }, defaultDir: '' },
+      targetDirs: { byScope: { [scope]: repoDir } },
       tools: { fs_read: true, fs_grep: true, fs_find: true, fs_ls: true },
     },
   }), 'utf8');

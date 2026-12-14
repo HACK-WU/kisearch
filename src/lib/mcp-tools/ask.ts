@@ -37,7 +37,7 @@ import { ASK_LOG_EVENTS, askLog } from '../chat/ask/ask-log.js';
 import { ASK_QUESTION_MAX_CHARS, type AskOrigin, type AskResult, type AskSourceCodeInfo } from '../chat/ask/ask-contract.js';
 import { normalizeAskBackground } from '../chat/ask/ask-prompt.js';
 import { resolveChatCodeRoots } from '../chat/code-tools.js';
-import { readPromptConfig, resolveSharedTargetDirs } from '../chat/prompt-config.js';
+import { readPromptConfig, resolveSharedResources, resolveSharedTargetDirs } from '../chat/prompt-config.js';
 import { resolveAiResources } from '../ai-resources.js';
 import type { ChatCodeRootsResult } from '../chat/code-tools-types.js';
 import type { Capability } from '../auth/capabilities.js';
@@ -336,7 +336,13 @@ export function registerAskTool(
           try {
             const promptConfig = readPromptConfig(config).config;
             // 代码目录是**共用配置**（`shared.targetDirs`，2026-12-14 从 analysis 迁出）
-            codeRoots = resolveChatCodeRoots(scope, config, resolveSharedTargetDirs(promptConfig), authScopes);
+            codeRoots = resolveChatCodeRoots(
+              scope,
+              config,
+              resolveSharedTargetDirs(promptConfig),
+              authScopes,
+              resolveSharedResources(promptConfig),
+            );
             allowCodeTools = codeRoots.roots.length > 0;
             sourceCode = buildAskSourceCodeInfo(codeRoots);
           } catch (err) {
@@ -351,12 +357,16 @@ export function registerAskTool(
         }
         // 关联知识库块（2026-12-14）：「AI 资源」共用配置对 ki_ask 同样生效。
         // 在这里（而非 runAsk 内部）渲染，因为只有工具层握有 authScopes，无权库会被剔除而不外泄。
-        const scopeLinksBlock = resolveAiResources({
+        // 代码根说明（R2/R4）：ki_ask 只在 read_source=true 且真解析到根时注入
+        const fsExposed = args.read_source === true && (codeRoots?.roots.length ?? 0) > 0;
+        const aiResources = await resolveAiResources({
           config,
           scope,
           authScopes,
-          includeCodeRoots: false,
-        }).scopeLinksBlock;
+          includeCodeRoots: fsExposed,
+        });
+        const scopeLinksBlock = aiResources.scopeLinksBlock;
+        const codeRootsBlock = fsExposed ? aiResources.codeRootsBlock : '';
         const result = await withTimeout(
           runAsk({
             scope,
@@ -369,6 +379,7 @@ export function registerAskTool(
             ...(allowCodeTools ? { allowCodeTools: true } : {}),
             // 关联知识库：共用配置（缺省 = 不注入）
             ...(scopeLinksBlock ? { scopeLinksBlock } : {}),
+            ...(codeRootsBlock ? { codeRootsBlock } : {}),
             // 归属校验用：不同 Token 不能续接同一个 contextId（S-03 §4.3）
             principalKey,
             // 来源标识（REQ-20261116-003）：页面左栏按它分组，落盘留痕

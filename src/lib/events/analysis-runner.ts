@@ -33,6 +33,7 @@ import {
   defaultPromptConfig,
   readPromptConfig,
   resolveAnalysisTargetDir,
+  resolveSharedResources,
   resolveSharedTargetDirs,
   type AnalysisConfig,
   type PromptSkill,
@@ -1574,6 +1575,7 @@ export async function startEventAnalysis(
     config: cfg,
     scope,
     ...(sharedTargetDirs !== undefined ? { targetDirs: sharedTargetDirs } : {}),
+    resourcesByScope: resolveSharedResources(promptCfg),
     // 未传（undefined）= 不限权，与工具面「不传即锁定」的语义不冲突：
     // 这里只用于**剔除**无权关联库，放开的是剔除判定，不是检索能力。
     authScopes: opts?.authScopes ?? null,
@@ -1804,12 +1806,19 @@ async function executeAnalysisBackground(input: {
    *
    * 失败方向：解析异常 → 空串 → 不注入，绝不阻断分析。
    */
-  const scopeLinksBlock = resolveAiResources({
+  /*
+   * 代码根说明（R2/R4）：只有真正装配了 fs_* 才注入（工具全关时告诉模型"可读"毫无意义）。
+   * `enabledEntries` 是本轮实际暴露的工具清单，按它判断而不是重读配置。
+   */
+  const fsExposed = enabledEntries.some((e) => e.name.startsWith('fs_'));
+  const aiResources = await resolveAiResources({
     config: cfg,
     scope,
     authScopes: input.authScopes ?? null,
-    includeCodeRoots: false,
-  }).scopeLinksBlock;
+    includeCodeRoots: fsExposed,
+  });
+  const scopeLinksBlock = aiResources.scopeLinksBlock;
+  const codeRootsBlock = fsExposed ? aiResources.codeRootsBlock : '';
 
   const callableSkills = analysisCfg.skills.filter((s) => s.enabled);
   /*
@@ -1848,6 +1857,8 @@ async function executeAnalysisBackground(input: {
       ...(scopeLinksBlock ? [scopeLinksBlock] : []),
       [kbScopeEnv],
     ),
+    // 目录说明（R2）：只有 fs_* 真的装配时才有内容（见上面 fsExposed）
+    codeRootsBlock,
     buildOutputTail(inferAnalysisView(event.typeId)),
   ].filter(Boolean);
   if (resume) {

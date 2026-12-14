@@ -23,8 +23,9 @@ import {
   type ReactElement,
 } from 'react';
 
-import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill, SharedConfig } from '@/api/chatContract';
+import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill, SharedConfig, SharedResource } from '@/api/chatContract';
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
+import { AiResourcesPanel } from '@/chat/AiResourcesPanel';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import {
   BehaviorSection,
@@ -179,11 +180,6 @@ const EMPTY_FIND_CONFIG: FindConfig = {
   skills: [],
   tools: {},
 };
-
-function isAbsPathInvalid(value: string): boolean {
-  const v = value.trim();
-  return v !== '' && !v.startsWith('/');
-}
 
 /** 系统路径黑名单（与后端 `prompt-config.ts` 的 `FORBIDDEN_TARGET_ROOTS` 同口径） */
 const FORBIDDEN_DIR_ROOTS = ['/proc', '/sys', '/dev'];
@@ -531,10 +527,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const [findTimeoutText, setFindTimeoutText] = useState('');
   const [findTimeoutTouched, setFindTimeoutTouched] = useState(false);
   // ── AI 分析独立配置（REQ-20261113-003 · S-01）──
-  const [analysisDefaultDirText, setAnalysisDefaultDirText] = useState('');
   const [analysisByScopeRows, setAnalysisByScopeRows] = useState<Array<{ scope: string; dir: string }>>([]);
-  const [newScopePick, setNewScopePick] = useState('');
-  const [newScopeDir, setNewScopeDir] = useState('');
   /** 「保存目录配置」被拦下的原因（逐行文案，空 = 无错） */
   const [analysisDirErrors, setAnalysisDirErrors] = useState<string[]>([]);
   // ── 知识库关联边表（2026-12-02 · REQ-20261201-002）──
@@ -616,8 +609,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    */
   const sharedCfg: SharedConfig = sharedConfigOf(draft);
   const sharedTargetDirs = sharedCfg.targetDirs;
-  const analysisDirsConfigured = Boolean(sharedTargetDirs.defaultDir)
-    || Object.keys(sharedTargetDirs.byScope).length > 0;
+  const analysisDirsConfigured = Object.keys(sharedTargetDirs.byScope).length > 0;
   /**
    * 目录块是否有未保存改动。
    * 连「半截行」（scope 或路径为空、路径非法）也算脏 —— 否则用户正在打字时
@@ -627,7 +619,6 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    *   行序与 `byScope` 的键序会不同 —— 按下标比会把"顺序不同"误判成"有改动"。
    */
   const analysisDirsDirty = useMemo(() => {
-    if (analysisDefaultDirText.trim() !== (sharedTargetDirs.defaultDir ?? '')) return true;
     const saved = Object.entries(sharedTargetDirs.byScope)
       .map(([scope, dir]) => `${scope}\u0000${dir}`)
       .sort();
@@ -637,7 +628,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
       .sort();
     if (saved.length !== local.length) return true;
     return saved.some((v, i) => v !== local[i]);
-  }, [analysisByScopeRows, analysisDefaultDirText, sharedTargetDirs]);
+  }, [analysisByScopeRows, sharedTargetDirs]);
   /**
    * 把脏状态同步给 ref：数据回填 effect 只依赖 `[data]`，读不到最新的 `analysisDirsDirty`。
    * 本 effect 定义在回填 effect **之前**，同一渲染内先执行，后者读到的是新值。
@@ -693,6 +684,52 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const mutateShared = (mutate: (s: SharedConfig) => SharedConfig, debounced = false): void => {
     const fn = debounced ? commitDebounced : commit;
     fn((d) => ({ ...d, shared: mutate(sharedConfigOf(d)) }));
+  };
+
+  /**
+   * 关联资源目录（R3）：配置在 `shared.resources`，与目录映射同源落盘。
+   *
+   * 为什么写入立即落盘（不走显式保存）：资源行是"加/删/改一个"的离散动作，
+   * 与目录映射同口径；整份草稿仍由 `commit` 队列串行 PUT。
+   */
+  const sharedResources = sharedConfigOf(draft).resources ?? {};
+  const resourceRows = Object.entries(sharedResources).flatMap(([scope, list]) => (
+    list.map((r) => ({ scope, name: r.name, dir: r.dir }))
+  ));
+  const saveResources = (next: Record<string, SharedResource[]>): void => {
+    mutateShared((s) => ({ ...s, resources: next }));
+  };
+  /** @returns 错误文案（null = 已写入草稿并触发保存） */
+  const addResource = (scope: string, name: string, dir: string): string | null => {
+    const sc = scope.trim();
+    const nm = name.trim();
+    const d = dir.trim();
+    if (!sc || !nm || !d) return '请选择所属库并填写资源名与目录';
+    /*
+     * 先在本地按后端同一套规则拦一次（`src/lib/resource-name.ts`）：
+     * 放过去的话，非法值已经写进草稿 → PUT 400 后草稿仍是脏的，
+     * 用户看到"保存失败"却不知道该改哪一行。
+     */
+    if (nm.length > 48 || /[\u0000-\u001f\s/\\]/.test(nm) || nm.startsWith('.') || nm.endsWith('.')
+      || nm === '__root__' || nm === 'assets') {
+      return '资源名非法：单段名称，不含路径分隔符 / 空白，不得用 __root__ 或 assets，≤48 字';
+    }
+    if (!d.startsWith('/')) return '目录必须是绝对路径';
+    const base = sharedConfigOf(draftRef.current).resources ?? {};
+    const list = base[sc] ?? [];
+    if (list.length >= 10) return '一个库最多挂 10 个关联资源';
+    if (list.some((r) => r.name === nm)) return `资源名「${nm}」已存在`;
+    if (list.some((r) => r.dir === d)) return '该目录已挂为关联资源';
+    saveResources({ ...base, [sc]: [...list, { name: nm, dir: d }] });
+    return null;
+  };
+  const removeResource = (scope: string, name: string): void => {
+    const base = sharedConfigOf(draftRef.current).resources ?? {};
+    const next = { ...base };
+    const list = (next[scope] ?? []).filter((r) => r.name !== name);
+    if (list.length > 0) next[scope] = list;
+    else delete next[scope];
+    saveResources(next);
   };
 
   // ── AI 查找工具（REQ-20261116-005 · S-01）──
@@ -883,10 +920,6 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   //      2. 编辑中途把某行清空会被"整份重建 byScope"当成删除，静默丢映射；
   //      3. 目录是否需要可读，只有触发分析时才知道 —— 保存动作给用户一个明确的确认点。
   //    未保存的草稿**不会被别的字段的保存回传基线冲掉**：见下方 lastSavedTargetDirsRef。
-  const setAnalysisRow = (idx: number, patch: Partial<{ scope: string; dir: string }>): void => {
-    setAnalysisByScopeRows((rows) => rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
-    setAnalysisDirErrors([]);
-  };
   const removeAnalysisRow = (idx: number): void => {
     const nextRows = analysisByScopeRows.filter((_, i) => i !== idx);
     setAnalysisByScopeRows(nextRows);
@@ -894,19 +927,18 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     // 删除同样是明确动作：立即落盘（否则用户点完 × 还以为删掉了）
     saveAnalysisDirs(nextRows);
   };
-  const clearAnalysisDefaultDir = (): void => {
-    setAnalysisDefaultDirText('');
-    setAnalysisDirErrors([]);
-  };
-  /** 「确认」= 加入映射并**立即落盘**（新增行不留在草稿里等全局保存） */
-  const addAnalysisRow = (): void => {
-    const sc = newScopePick.trim();
-    const dir = newScopeDir.trim();
-    if (!sc || !dir) return;
-    const nextRows = [...analysisByScopeRows.filter((r) => r.scope !== sc), { scope: sc, dir }];
+  /**
+   * 「确认」= 加入映射并**立即落盘**（新增行不留在草稿里等全局保存）。
+   *
+   * 2026-12-14：新增行的 scope / 目录由 `AiResourcesPanel` 收集后传入（面板内做格式校验），
+   * 这里只负责并入草稿 + 落盘 —— 校验口径仍以 `saveAnalysisDirs` 为准。
+   */
+  const addAnalysisRow = (scope: string, dir: string): void => {
+    const sc = scope.trim();
+    const d = dir.trim();
+    if (!sc || !d) return;
+    const nextRows = [...analysisByScopeRows.filter((r) => r.scope !== sc), { scope: sc, dir: d }];
     setAnalysisByScopeRows(nextRows);
-    setNewScopePick('');
-    setNewScopeDir('');
     setAnalysisDirErrors([]);
     saveAnalysisDirs(nextRows);
   };
@@ -923,11 +955,6 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     if (readOnly) return false;
     const rows = overrideRows ?? analysisByScopeRows;
     const errors: string[] = [];
-    const defaultDir = analysisDefaultDirText.trim();
-    if (defaultDir) {
-      const issue = dirPathIssue(defaultDir);
-      if (issue) errors.push(`默认目录：${issue}`);
-    }
     const byScope: Record<string, string> = {};
     const seen = new Set<string>();
     rows.forEach((row, i) => {
@@ -955,10 +982,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
       return false;
     }
     setAnalysisDirErrors([]);
-    mutateShared((s) => ({
-      ...s,
-      targetDirs: defaultDir ? { defaultDir, byScope } : { byScope },
-    }));
+    mutateShared((s) => ({ ...s, targetDirs: { byScope } }));
     return true;
   };
   // 注入给 `handleClose`（它声明在更上方，依赖数组不能直接引用这个后声明的 const）
@@ -1186,10 +1210,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
      * 旧 daemon 只给 `analysis.targetDirs` 时由 `sharedConfigOf` 回落。
      */
     const sharedBaseline = sharedConfigOf(next);
-    const targetSig = JSON.stringify({
-      d: sharedBaseline.targetDirs.defaultDir ?? '',
-      b: Object.entries(sharedBaseline.targetDirs.byScope),
-    });
+    const targetSig = JSON.stringify(Object.entries(sharedBaseline.targetDirs.byScope));
     if (targetSig !== lastSavedTargetDirsRef.current) {
       lastSavedTargetDirsRef.current = targetSig;
       /*
@@ -1198,7 +1219,6 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
        * queuedRef 拦不住这种情况）。
        */
       if (!analysisDirtyRef.current) {
-        setAnalysisDefaultDirText(sharedBaseline.targetDirs.defaultDir ?? '');
         setAnalysisByScopeRows(Object.entries(sharedBaseline.targetDirs.byScope).map(([scope, dir]) => ({ scope, dir })));
         setAnalysisDirErrors([]);
       }
@@ -1901,171 +1921,38 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 沉淀 / MCP `ki_ask` 的 read_source），放分析页会被读成"分析专属"。 */}
             {capability === 'shared' && (
               <>
-            {/* 1. 代码目录（按 scope 映射 + 默认目录；块级草稿 + 显式保存） */}
-            <div className="ki-chat-cfg__field">
-              <span className="ki-chat-cfg__label">
-                代码目录（所有 AI 能力共用）
-                <em className={`ki-chat-cfg__badge${analysisDirsBadge.cls}`}>
-                  {analysisDirsBadge.text}
-                </em>
-              </span>
-              <p className="ki-chat-cfg__hint">
-                配置「AI 对话」「AI 分析」、分析追问、「AI 沉淀」与 MCP 问答（ki_ask 的 read_source）允许只读访问的本地代码目录或 Git 仓库根目录（不限必须是 Git 仓库）；
-                按 scope 映射优先，未单独映射的 scope 使用默认目录。视图会话不适用默认目录，只按成员库各自的映射读取。
-                映射行改动<b>即时保存</b>（选 scope / 路径失焦 / 点「确认」），默认目录点「保存」生效。
-              </p>
-
-              <span className="ki-chat-cfg__sublabel">默认目录（兜底）</span>
-              <div className="ki-chat-cfg__dirrow">
-                <input
-                  type="text"
-                  className="ki-chat-cfg__dirinput"
-                  aria-label="默认代码目录"
-                  placeholder="例如 /root/workspace（绝对路径，可留空）"
-                  disabled={readOnly}
-                  aria-invalid={isAbsPathInvalid(analysisDefaultDirText) || undefined}
-                  value={analysisDefaultDirText}
-                  onChange={(e) => {
-                    setAnalysisDefaultDirText(e.target.value);
-                    setAnalysisDirErrors([]);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') saveAnalysisDirs();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="ki-chat-btn"
-                  disabled={readOnly || !analysisDirsDirty}
-                  title={analysisDirsDirty ? '保存默认目录与全部 scope 映射' : '没有未保存的改动'}
-                  onClick={() => saveAnalysisDirs()}
-                >
-                  保存
-                </button>
-                <button
-                  type="button"
-                  className="ki-chat-btn ki-chat-btn--ghost"
-                  disabled={readOnly || !analysisDefaultDirText.trim()}
-                  title="清空默认目录（仍需点「保存」才生效）"
-                  onClick={clearAnalysisDefaultDir}
-                >
-                  清除
-                </button>
-              </div>
-
-              <span className="ki-chat-cfg__sublabel">按 scope 映射</span>
-              {analysisByScopeRows.map((row, idx) => {
-                const rowInvalid = !row.scope.trim() || isAbsPathInvalid(row.dir) || !row.dir.trim();
-                const label = row.scope || `第 ${idx + 1} 行`;
-                return (
-                  <div className="ki-chat-cfg__dirrow ki-chat-cfg__dirrow--picker" key={`${row.scope}-${idx}`}>
-                    <ScopeMultiPicker
-                      single
-                      scopes={scopeListData?.scopes ?? []}
-                      value={row.scope ? [row.scope] : []}
-                      // 选 scope 是明确动作：整行合法就**立即落盘**，不必再点一次「保存」
-                      onChange={(next) => {
-                        const nextRows = analysisByScopeRows.map((r, i) => (
-                          i === idx ? { ...r, scope: next[0] ?? '' } : r
-                        ));
-                        setAnalysisDirErrors([]);
-                        setAnalysisByScopeRows(nextRows);
-                        const target = nextRows[idx];
-                        if (target && target.scope.trim() && target.dir.trim()) {
-                          saveAnalysisDirs(nextRows);
-                        }
-                      }}
-                      maxWidth={280}
-                      placeholder="搜索并选择 scope…"
-                      emptyHint="未选择 scope"
-                      optionMeta={analysisScopeMeta}
-                      optionTitle={analysisScopeOptionTitle}
-                    />
-                    <input
-                      type="text"
-                      className="ki-chat-cfg__dirinput"
-                      aria-label={`${label} 目标目录`}
-                      placeholder="例如 /root/knowledge-indexer（绝对路径）"
-                      disabled={readOnly}
-                      aria-invalid={rowInvalid || undefined}
-                      value={row.dir}
-                      onChange={(e) => setAnalysisRow(idx, { dir: e.target.value })}
-                      // 路径是"打字"类输入：失焦才落盘，免得把半截路径写成配置
-                      onBlur={() => saveAnalysisDirs()}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') saveAnalysisDirs();
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="ki-chat-btn ki-chat-btn--ghost"
-                      disabled={readOnly}
-                      aria-label={`移除 ${label} 映射`}
-                      onClick={() => removeAnalysisRow(idx)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                );
-              })}
-
-              {/* 新增映射行：填完点「确认」= 加入并立即落盘 */}
-              <div className="ki-chat-cfg__dirrow ki-chat-cfg__dirrow--picker">
-                <ScopeMultiPicker
-                  single
-                  scopes={(scopeListData?.scopes ?? []).filter((s) => !analysisByScopeRows.some((r) => r.scope === s.scope))}
-                  value={newScopePick ? [newScopePick] : []}
-                  onChange={(next) => setNewScopePick(next[0] ?? '')}
-                  maxWidth={280}
-                  placeholder="搜索并选择 scope…"
-                  emptyHint="未选择 scope"
-                  optionMeta={analysisScopeMeta}
-                  optionTitle={analysisScopeOptionTitle}
-                />
-                <input
-                  type="text"
-                  className="ki-chat-cfg__dirinput"
-                  aria-label="新增映射目标目录"
-                  placeholder="例如 /root/knowledge-indexer（绝对路径）"
-                  disabled={readOnly}
-                  aria-invalid={isAbsPathInvalid(newScopeDir) || undefined}
-                  value={newScopeDir}
-                  onChange={(e) => setNewScopeDir(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') addAnalysisRow();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="ki-chat-btn ki-chat-btn--ghost"
-                  disabled={readOnly || !newScopePick.trim() || !newScopeDir.trim()}
-                  title="确认并加入映射（立即生效）"
-                  onClick={addAnalysisRow}
-                >
-                  确认
-                </button>
-              </div>
-              {analysisDirErrors.length > 0 ? (
-                <ul className="ki-chat-cfg__warnlist">
-                  {/* key 用序号：两行可能报同一句（如都是「目录路径不能为空」），用文案做 key 会重复 */}
-                  {analysisDirErrors.map((msg, i) => <li key={`${i}-${msg}`}>{msg}</li>)}
-                </ul>
-              ) : null}
-            </div>
+            {/* 1. 代码目录 + 关联资源目录（2026-12-14 新版 UI）
+                视觉真源 demo/ai-resources/index.html：表格化映射 + 描述（KIAGENTS.md）抽屉
+                + 关联资源目录。目录行的增删改仍走本层的草稿与落盘队列；
+                资源目录 / 描述 / 同步状态后端未接入，面板内用前端 mock 并明确标注。 */}
+            <AiResourcesPanel
+              readOnly={readOnly}
+              rows={analysisByScopeRows}
+              scopes={scopeListData?.scopes ?? []}
+              badge={analysisDirsBadge}
+              onRemove={(idx) => removeAnalysisRow(idx)}
+              onAdd={(scope, dir) => addAnalysisRow(scope, dir)}
+              scopeMeta={analysisScopeMeta}
+              scopeOptionTitle={analysisScopeOptionTitle}
+              errors={analysisDirErrors}
+              resources={resourceRows}
+              onAddResource={addResource}
+              onRemoveResource={removeResource}
+            />
 
             {/* 1.5 关联知识库（2026-12-02 · REQ-20261201-002）
                 · 位置：紧跟「代码目录」（两者同属"库与目录的对应关系"）
                 · 语义：**候选提示**，不改变默认检索范围 —— hint 里必须说清，
                   否则用户会以为"配了就一定会查"，与实测行为（AI 自主判断）不符 */}
             {linksSupported && (
-              <div className="ki-chat-cfg__field">
-                <span className="ki-chat-cfg__label">
-                  关联知识库
-                  <em className="ki-chat-cfg__badge">
+              <section className="ar-card" aria-labelledby="arLinksTitle">
+                <div className="ar-card__head">
+                  <span className="ar-card__title" id="arLinksTitle">③ 关联知识库（跨库提示）</span>
+                  <span className="ar-card__badge">
                     {scopeLinks.length} 条{scopeLinks.some((l) => linkTargetState(l.to) !== 'ok') ? ' · 有失效' : ''}
-                  </em>
-                </span>
-                <p className="ki-chat-cfg__hint">
+                  </span>
+                </div>
+                <p className="ar-card__hint">
                   AI 需要时才查，<b>不会自动并入</b>默认检索范围；所有 AI 能力（对话 / 分析 / 追问 / 沉淀 / MCP 问答）共用这份配置。
                   描述会原样交给 AI，请写清「什么场景该查它」——AI 靠它判断要不要跨库。
                 </p>
@@ -2177,7 +2064,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
                 <button
                   type="button"
-                  className="ki-chat-cfg__add"
+                  className="ar-btn ar-btn--ghost"
                   disabled={readOnly || scopeLinks.length >= (data.limits.scopeLinksMax ?? 50)}
                   onClick={() => {
                     setLinkErrors([]);
@@ -2191,7 +2078,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                     {linkErrors.map((msg, i) => <li key={`${i}-${msg}`}>{msg}</li>)}
                   </ul>
                 ) : null}
-              </div>
+              </section>
             )}
               </>
             )}

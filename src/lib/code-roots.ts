@@ -11,8 +11,9 @@
  * 口径差异不再靠人记，而是被**同一个函数**强制。
  *
  * ═══ 三条口径（改动前先读）═══
- * 1. **单库回落 `defaultDir`，视图成员 / 关联库绝不回落**
- *    视图成员回落会让所有成员指向同一仓库；关联库回落同理（`resolveByScopeOnly` 的注释）。
+ * 1. **只认精确映射**（2026-12-14 起连单库也不回落任何"默认目录"）
+ *    视图成员回落会让所有成员指向同一仓库；关联库 / 关联资源同理（`resolveByScopeOnly` 的注释）。
+ *    未映射的库 = 没有可读根，由上层决定是硬错（分析）还是少挂工具（对话）。
  * 2. **关联库取自动态边，不取视图成员**
  *    关联是运维期可变配置，每轮现算（与 `chat-routes` 注入关联块同口径）。
  * 3. **`forbidden` 一律丢弃，绝不外泄**
@@ -30,6 +31,7 @@ import {
   resolveAnalysisTargetDir,
   resolveByScopeOnly,
   type AnalysisTargetConfig,
+  type SharedResourceEntry,
 } from './chat/prompt-config.js';
 import { validateTargetRootDir } from './events/analysis-fs-tools.js';
 import type { KiConfig } from './config.js';
@@ -52,6 +54,8 @@ export type CodeRootSkipCode =
   | 'strict-skipped'
   | 'view-empty'
   | 'view-error'
+  /** 关联资源目录超过可读根上限（`MAX_CODE_ROOTS`）被跳过 */
+  | 'resource-limit'
   /** 关联库没配代码目录（与成员库 `unmapped` 分开：下一步动作不同） */
   | 'linked-unmapped'
   /** 关联库配了目录但读不到 */
@@ -67,8 +71,15 @@ export interface ResolvedCodeRoot {
   readonly aliases: readonly string[];
   /** true = 当前 scope 自身（分析侧据此判主根）；关联库 / 视图成员均为 false */
   readonly primary: boolean;
-  /** 该根的来源：主 scope / 视图成员 / 关联库（展示与排错用） */
-  readonly source: 'scope' | 'view-member' | 'linked';
+  /** 该根的来源：主 scope / 视图成员 / 关联库 / 关联资源目录（展示与排错用） */
+  readonly source: 'scope' | 'view-member' | 'linked' | 'resource';
+  /**
+   * 关联资源来源（`source='resource'` 时才有）：资源名 + 归属库。
+   * 描述（KIAGENTS.md）按 `{ownerScope, resourceName}` 定位，不能按 `label` 猜 ——
+   * 同名资源可能挂在两个不同的库下。
+   */
+  readonly resourceName?: string;
+  readonly ownerScope?: string;
 }
 
 export interface CodeRootsResolution {
@@ -85,6 +96,11 @@ export interface ResolveCodeRootsArgs {
   /** 当前会话 / 事件的 scope（可以是视图名） */
   scope: string;
   targetDirs?: AnalysisTargetConfig;
+  /**
+   * 按 scope 的关联资源目录（R3）。视图会话取成员并集；与主根 / 关联库共享
+   * `MAX_CODE_ROOTS` 额度 —— 多根 grep 会打满 IO，额度不能只对新类型放水。
+   */
+  resourcesByScope?: Record<string, readonly SharedResourceEntry[]>;
   /**
    * 授权集：`null` = 本机不限权，`undefined` = 未知（**按不限权处理**）。
    * 关联库会按它剔除无权项（剔除结果不外泄）。
@@ -117,8 +133,8 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
       return { ...EMPTY, skipped: [{ label: scope, reason: 'view-empty' }], views: [scope] };
     }
     process.stderr.write(`[code-roots] 解析 scope「${scope}」失败：${(err as Error).message}\n`);
-    // 视图文件坏了不代表单库没配置：单库仍按精确映射工作，但**绝不回落 defaultDir**
-    // （这个 scope 可能就是视图，回落会读错仓库）。
+    // 视图文件坏了不代表单库没配置：单库仍按精确映射工作（这个 scope 可能就是视图，
+    // 借别的库的目录会读错仓库）。
     const dir = resolveByScopeOnly(targetDirs, scope);
     if (!dir) return { ...EMPTY, skipped: [{ label: scope, reason: 'view-error' }] };
     const checked = validateTargetRootDir(dir);
@@ -136,6 +152,14 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
   const skipped: Array<{ label: string; reason: CodeRootSkipCode }> = [];
   /** 参与关联解析的物理库（主 scope 或视图成员） */
   const effectiveScopes: string[] = [];
+
+  /** 直接构造（资源根要带 resourceName / ownerScope，走不了 addRoot 的合并路径） */
+  const makeRoot = (
+    label: string,
+    realRoot: string,
+    source: ResolvedCodeRoot['source'],
+    primary: boolean,
+  ): ResolvedCodeRoot => ({ label, realRoot, aliases: [], primary, source });
 
   /** 去重写入：同一 realRoot 只留一个根，其余库名进 aliases */
   const addRoot = (
@@ -155,6 +179,20 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
       return;
     }
     byRealRoot.set(realRoot, { label, realRoot, aliases: [], primary, source });
+  };
+
+  /**
+   * 资源根的标签：优先用资源名（AI 好记、也是描述里的名字）。
+   * 与既有根标签撞名时加后缀 —— fs_* 的 `root` 参数按标签定位，重名会让两个根不可区分。
+   */
+  const rootLabelFor = (name: string): string => {
+    const taken = new Set([...byRealRoot.values()].map((r) => r.label));
+    if (!taken.has(name)) return name;
+    for (let i = 2; i < 100; i += 1) {
+      const candidate = `${name}#${i}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return `${name}#x`;
   };
 
   // ② 主根 / 成员根
@@ -185,7 +223,7 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
     addRoot(scope, checked.realRoot, 'scope', true);
   }
 
-  // ③ 关联库（仅 byScope 精确映射，**不回落 defaultDir**）
+  // ③ 关联库（仅 byScope 精确映射）
   let truncated = 0;
   if (effectiveScopes.length > 0) {
     let linked: readonly string[] = [];
@@ -236,6 +274,39 @@ export function resolveCodeRoots(args: ResolveCodeRootsArgs): CodeRootsResolutio
       }
       addRoot(lib, checked.realRoot, 'linked', false);
     }
+  }
+
+  /*
+   * ④ 关联资源目录（R3，2026-12-14）。
+   *
+   * 与关联库的区别：关联库是「另一个库」的目录（描述落对方库的根），
+   * 关联资源是「当前库还要参考的目录」——描述落在**当前库**的 `<资源名>/KIAGENTS.md`。
+   * 视图会话取成员并集：每个资源仍归属它被配置时的那个成员库。
+   */
+  const resourceEntries: Array<{ ownerScope: string; name: string; dir: string }> = [];
+  const byScopeResources = args.resourcesByScope ?? {};
+  for (const owner of effectiveScopes) {
+    for (const entry of byScopeResources[owner] ?? []) {
+      resourceEntries.push({ ownerScope: owner, name: entry.name, dir: entry.dir });
+    }
+  }
+  for (const entry of resourceEntries) {
+    const checked = validateTargetRootDir(entry.dir);
+    if (!checked.ok) {
+      skipped.push({ label: entry.name, reason: 'unreadable' });
+      continue;
+    }
+    if (byRealRoot.has(checked.realRoot)) {
+      // 与既有根同目录：只记别名（描述仍按资源身份读，alias 仅用于展示）
+      addRoot(rootLabelFor(entry.name), checked.realRoot, 'resource', false);
+      continue;
+    }
+    if (byRealRoot.size >= MAX_CODE_ROOTS) {
+      skipped.push({ label: entry.name, reason: 'resource-limit' });
+      continue;
+    }
+    const root = makeRoot(rootLabelFor(entry.name), checked.realRoot, 'resource', false);
+    byRealRoot.set(checked.realRoot, { ...root, resourceName: entry.name, ownerScope: entry.ownerScope });
   }
 
   return {

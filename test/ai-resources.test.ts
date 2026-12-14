@@ -59,20 +59,20 @@ describe('resolveAiResources', () => {
     scopeLinks: [{ from: 'mem', to: 'other', description: '查接口职责时看', at: '2026-12-14T00:00:00.000Z' }],
   };
 
-  it('关联块来自 shared.scopeLinks（块里只列目标库 + 描述，源库是隐含的）', () => {
-    const res = resolveAiResources({ config: cfg, scope: 'mem', includeCodeRoots: false, deps });
+  it('关联块来自 shared.scopeLinks（块里只列目标库 + 描述，源库是隐含的）', async () => {
+    const res = await resolveAiResources({ config: cfg, scope: 'mem', includeCodeRoots: false, deps });
     assert.match(res.scopeLinksBlock, /other/);
     assert.match(res.scopeLinksBlock, /查接口职责时看/);
     assert.match(res.scopeLinksBlock, /不必逐条扫/, '渲染层的固定收尾句必须在（它是"别盲扫"的唯一约束）');
   });
 
-  it('includeCodeRoots:false → codeRoots 为 null（未请求，不是"没有根"）', () => {
-    const res = resolveAiResources({ config: cfg, scope: 'mem', includeCodeRoots: false, deps });
+  it('includeCodeRoots:false → codeRoots 为 null（未请求，不是"没有根"）', async () => {
+    const res = await resolveAiResources({ config: cfg, scope: 'mem', includeCodeRoots: false, deps });
     assert.equal(res.codeRoots, null);
   });
 
-  it('includeCodeRoots 缺省 = 解析根，目录取自 shared.targetDirs', () => {
-    const res = resolveAiResources({ config: cfg, scope: 'mem', deps });
+  it('includeCodeRoots 缺省 = 解析根，目录取自 shared.targetDirs', async () => {
+    const res = await resolveAiResources({ config: cfg, scope: 'mem', deps });
     assert.ok(res.codeRoots);
     assert.equal(res.codeRoots.roots.length, 1);
     assert.equal(res.codeRoots.roots[0]?.realRoot, repoDir);
@@ -87,9 +87,29 @@ describe('resolveAiResources', () => {
     assert.equal(empty, '', '没有边就必须是空串，而不是只带标题的空段');
   });
 
-  it('配置读不出来时不抛：降级为空块 + 空根', () => {
+  it('根的目录说明（R2）：本地 KIAGENTS.md 优先，并进 codeRootsBlock', async () => {
+    fs.writeFileSync(path.join(repoDir, 'KIAGENTS.md'), '# 仓库结构\n- src/lib 核心逻辑', 'utf-8');
+    try {
+      const res = await resolveAiResources({ config: cfg, scope: 'mem', deps });
+      assert.equal(res.rootDescriptions.length, 1);
+      assert.equal(res.rootDescriptions[0]?.source, 'local');
+      assert.match(res.codeRootsBlock, /src\/lib 核心逻辑/);
+      assert.match(res.codeRootsBlock, /- mem/, '块里用根标签，不给绝对路径');
+      assert.doesNotMatch(res.codeRootsBlock, new RegExp(repoDir), '绝不能把绝对路径发给模型');
+    } finally {
+      fs.rmSync(path.join(repoDir, 'KIAGENTS.md'), { force: true });
+    }
+  });
+
+  it('没有任何说明 → codeRootsBlock 为空串（不注入空标题）', async () => {
+    const res = await resolveAiResources({ config: cfg, scope: 'mem', deps });
+    assert.equal(res.rootDescriptions[0]?.source, 'none');
+    assert.equal(res.codeRootsBlock, '');
+  });
+
+  it('配置读不出来时不抛：降级为空块 + 空根', async () => {
     const broken = { dataDir: path.join(root, 'nope'), chatDir: '' } as unknown as KiConfig;
-    const res = resolveAiResources({ config: broken, scope: 'mem', deps });
+    const res = await resolveAiResources({ config: broken, scope: 'mem', deps });
     assert.equal(typeof res.scopeLinksBlock, 'string');
     assert.ok(Array.isArray(res.codeRoots?.roots));
   });

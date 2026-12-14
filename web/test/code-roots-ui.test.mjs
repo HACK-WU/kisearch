@@ -15,6 +15,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 const layer = read('src/chat/PromptConfigLayer.tsx');
+/** 2026-12-14：目录 / 资源 / 描述 UI 抽到面板组件（视觉真源 demo/ai-resources） */
+const panel = read('src/chat/AiResourcesPanel.tsx');
 const chat = read('src/chat/ChatPanel.tsx');
 const api = read('src/api/chatApi.ts');
 const contract = read('src/api/chatContract.ts');
@@ -35,17 +37,20 @@ describe('S-03 · 文案口径', () => {
   it('目录卡片在「AI 资源」分组，文案声明对所有 AI 能力生效', () => {
     // 2026-12-14：目录与关联库从「AI 分析」迁出，独立成「AI 资源」分组；
     // 卡片文案不再按能力逐个列举（那样每加一条能力就要改一次）。
-    assert.match(layer, /代码目录（所有 AI 能力共用）/);
-    assert.match(layer, /视图会话不适用默认目录/);
-    // 归属判定：两块只在共用分组渲染，AI 分析页不再出现
+    // 同日起目录 / 资源 / 描述 UI 抽到 AiResourcesPanel（视觉真源 demo/ai-resources）。
+    assert.match(panel, /代码目录（按 scope 映射）/);
+    // 默认目录兜底已删除，文案必须说清"未映射 = 没有可读目录"
+    assert.match(panel, /只按 scope 映射生效/);
+    assert.match(panel, /未映射的库不会兜底读取/);
+    // 归属判定：面板只在共用分组渲染，AI 分析页不再出现
     const sharedGate = layer.indexOf("capability === 'shared' && (");
-    const dirCard = layer.indexOf('代码目录（所有 AI 能力共用）');
+    const panelMount = layer.indexOf('<AiResourcesPanel');
     const analysisOnly = layer.indexOf('以下为「AI 分析」专属');
-    const linksCard = layer.indexOf('关联知识库\n');
+    const linksCard = layer.indexOf('关联知识库（跨库提示）');
     assert.ok(sharedGate > 0, '缺少 shared 分组的渲染入口');
-    assert.ok(dirCard > sharedGate, '代码目录卡片必须落在 shared 分组内');
-    assert.ok(analysisOnly > dirCard, '代码目录卡片必须在「AI 分析」专属区之前结束');
-    assert.ok(linksCard > dirCard && linksCard < analysisOnly, '关联知识库卡片也必须落在 shared 分组内');
+    assert.ok(panelMount > sharedGate, '目录/资源面板必须挂在 shared 分组内');
+    assert.ok(analysisOnly > panelMount, '目录面板必须在「AI 分析」专属区之前结束');
+    assert.ok(linksCard > panelMount && linksCard < analysisOnly, '关联知识库卡片也必须落在 shared 分组内');
   });
 });
 

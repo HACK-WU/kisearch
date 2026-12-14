@@ -94,7 +94,7 @@ before(() => {
   fs.mkdirSync(chatDir, { recursive: true });
   fs.writeFileSync(`${chatDir}/prompt-config.json`, JSON.stringify({
     version: 1,
-    analysis: { targetDirs: { byScope: { [scope]: repoDir }, defaultDir: '' } },
+    analysis: { targetDirs: { byScope: { [scope]: repoDir } } },
   }), 'utf8');
   cfg = { dataDir: `${tmpDir}/data`, chatDir } as never;
 });
