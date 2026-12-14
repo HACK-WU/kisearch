@@ -31,6 +31,13 @@ export interface ScopeInfo {
   /** Wiki 回写可用性（2026-10-27 新增；旧版 daemon 不返回该字段） */
   wikiSync?: ScopeWikiStatusInfo;
   /**
+   * 未收口事件数（总览表「未收口」列；2026-12-11）。
+   *
+   * `null` = 读不到（服务端返回 null，表格渲染 `—`）；**缺省** = 旧版 daemon
+   * 或本次未请求该字段（同样按 `—`，不能当 0 —— 0 会被读成「确认没有未收口事件」）。
+   */
+  openEvents?: number | null;
+  /**
    * AI 沉淀专用库标记（REQ-20261208-001 · D16；旧版 daemon 不返回该字段）。
    * 仅 registry 里登记过的 `{原库}-wiki` 带值 —— 前端据此显示「AI 沉淀」徽标。
    */
@@ -347,8 +354,10 @@ export async function kiScopeList(): Promise<ScopeListResponse> {
    *   · `verbose: true` —— 默认不下发 `usage` 三档，而冷热表切窗口完全依赖它（不发即全变 `—`）。
    *   · `views: 'full'` —— 默认视图块只有摘要（无 `memberMeta`），而视图成员的只读态 / 文档数
    *                       只有这里拿得到（`useMemberReadonly`、`ScopeSelect` 的只读徽标）。
+   *   · `events: true`  —— 默认不算未收口事件数（要逐 scope 读事件目录），而总览表新增的
+   *                       「未收口」列依赖它；只对本次返回的行计算，不扩大 AI 侧开销。
    */
-  return callTool<ScopeListResponse>('ki_scope_list', { limit: 0, verbose: true, views: 'full' });
+  return callTool<ScopeListResponse>('ki_scope_list', { limit: 0, verbose: true, views: 'full', events: true });
 }
 
 export async function kiSearch(

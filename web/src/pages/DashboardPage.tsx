@@ -3,7 +3,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { summarizeHealth, useHealth, useScopeList, useDocList, useVectorDimensionStatus, useDataSourceList, useIsViewName, type HealthSummary, type ScopeEntry } from '@/lib/hooks';
 import { scopeOverviewCounts } from '@/lib/scopeCounts';
@@ -32,7 +32,7 @@ import {
 } from '@/lib/registeredScopes';
 import { getLastRttMs } from '@/api/httpApi';
 import { getTasks } from '@/api/tasksApi';
-import { useScopeValue } from '@/lib/scopeContext';
+import { useScope } from '@/lib/scopeContext';
 import { normalizeDocData } from '@/lib/viewBuckets';
 import { HealthBanner } from '@/components/HealthBanner';
 import { Icon } from '@/components/icons';
@@ -121,23 +121,62 @@ function CountCell({ value, coveredDays, windowDays }: { value: number | null; c
 }
 
 /**
+ * 「未收口」列：该 scope 下 `closedAt` 为空的事件数。
+ *
+ * ★ `null` 是**读不到**（旧版 daemon 缺字段 / 事件目录不可读），必须渲染 `—`：
+ *   0 的含义是「确认没有未收口事件」，两者不能压合（与冷热列同一纪律）。
+ * ★ 0 用弱化色、不可点；>0 才给链接 —— 点击先切全局 scope 再进事件页，
+ *   事件页按 `?status=open` 初始化筛选。
+ */
+function OpenEventsCell({ scopeName, count, onOpen }: {
+  scopeName: string;
+  count: number | null;
+  onOpen: (scope: string) => void;
+}) {
+  if (count === null) {
+    return <span className="ki-cell-sub" title="未收口事件数不可用（服务端未返回该字段，或事件目录读取失败）">—</span>;
+  }
+  if (count === 0) {
+    return <span className="ki-num ki-num--zero" title="没有未收口事件">0</span>;
+  }
+  /*
+   * 用 button 而不是 Link：跳转前要先切全局 scope，而 `<a>` 的中键 / 新标签
+   * 不会触发 onClick —— 新标签会带着「上一次选的库」进事件页，静默看错库。
+   * 按钮放弃了「在新标签打开」，但不会给出错误的导航承诺。
+   */
+  return (
+    <button
+      type="button"
+      className="ki-num ki-scope-events"
+      onClick={() => onOpen(scopeName)}
+      title={`${count} 个未收口事件 · 点击切换到该库并处理`}
+      aria-label={`打开 ${scopeName} 的未收口事件（${count} 个）`}
+    >
+      {formatCount(count)}
+    </button>
+  );
+}
+
+/**
  * 可排序表头：同列切换升降序，换列重置为降序。
  *
  * ★ 不写内联 `textAlign` / `paddingLeft`：列的对齐与内缩一律交给 CSS
- *   （`.ki-scope-table` 的 nth-child 规则 —— 查询 / 写入 / 文档数三列左对齐，内缩 32px，
- *   是常规列 16px 的两倍）。
+ *   （`.ki-scope-table` 的 nth-child 规则 —— 查询 / 写入 / 文档数三列左对齐，内缩 32px；
+ *   第 7 列「未收口」因表头更长，内缩 16px）。
  *   内联样式优先级高于样式表，这里写死 left 会让那条规则永远失效。
  */
-function SortTh({ label, sortKey, sort, onToggle }: {
+function SortTh({ label, sortKey, sort, onToggle, title }: {
   label: string;
   sortKey: SortKey;
   sort: { key: SortKey; dir: SortDir };
   onToggle: (key: SortKey) => void;
+  title?: string;
 }) {
   const active = sort.key === sortKey;
   return (
     <th
       aria-sort={active ? (sort.dir === 'desc' ? 'descending' : 'ascending') : 'none'}
+      title={title}
     >
       <button
         type="button"
@@ -375,7 +414,16 @@ export function DashboardPage(): JSX.Element {
   const { data: dsList, error: dsError } = useDataSourceList(can('datasource.read'));
   const { data: health, error: healthError, isPending: healthPending } = useHealth();
   const healthSummary = summarizeHealth(health, healthError, healthPending);
-  const scope = useScopeValue();
+  const { scope, setScope } = useScope();
+  const navigate = useNavigate();
+  /*
+   * 「未收口」列的落点：先切全局 scope 再进事件页（`?status=open` 由事件页初始化筛选）。
+   * 顺序不能反：事件页按全局 scope 拉数据，先导航会先拉一次旧库再拉新库。
+   */
+  const openEventsPage = (target: string) => {
+    setScope(target);
+    navigate('/governance/events?status=open');
+  };
   // 「服务健康明细」面板的「查看完整自检」以 `?selfcheck=1` 跳来（REQ-20261016-003 R1）
   const [searchParams] = useSearchParams();
   // 最近一次成功请求耗时（MCP HTTP 服务健康项）；任务接口未就绪时该行显示不可用
@@ -438,7 +486,14 @@ export function DashboardPage(): JSX.Element {
    * 注册 scope 通常只有几行，不缓存。
    */
   const registeredRows = buildScopeRows(registeredScopes, {
-    keyword: '', windowDays, sortKey: sort.key, sortDir: sort.dir,
+    keyword: '',
+    windowDays,
+    /*
+     * 注册表不渲染「未收口」列；按一个看不见的键排序会让人以为顺序坏了，
+     * 故退到可见的「文档数」（方向固定降序，避免主表按事件升序时它跟着倒过来）。
+     */
+    sortKey: sort.key === 'events' ? 'docs' : sort.key,
+    sortDir: sort.key === 'events' ? 'desc' : sort.dir,
   });
   const toggleSort = (key: SortKey) => setSort((prev) => nextSort(prev, key));
 
@@ -841,6 +896,13 @@ export function DashboardPage(): JSX.Element {
                     <SortTh label="查询" sortKey="query" sort={sort} onToggle={toggleSort} />
                     <SortTh label="写入" sortKey="write" sort={sort} onToggle={toggleSort} />
                     <SortTh label="文档数" sortKey="docs" sort={sort} onToggle={toggleSort} />
+                    <SortTh
+                      label="未收口"
+                      sortKey="events"
+                      sort={sort}
+                      onToggle={toggleSort}
+                      title="当前未收口事件数（不受近 7/30/90 天窗口影响）· 点击数字切换库并进入事件页处理"
+                    />
                   </tr>
                 </thead>
                 <tbody>
@@ -889,11 +951,18 @@ export function DashboardPage(): JSX.Element {
                       <td>
                         <span className="ki-num">{formatCount(row.wikiCount)}</span>
                       </td>
+                      <td>
+                        <OpenEventsCell
+                          scopeName={row.scope}
+                          count={row.openEvents}
+                          onOpen={openEventsPage}
+                        />
+                      </td>
                     </tr>
                   ))}
                   {scopeRows.length === 0 && (
                     <tr>
-                      <td colSpan={6}>
+                      <td colSpan={7}>
                         <span className="ki-cell-sub">没有匹配的 scope</span>
                       </td>
                     </tr>

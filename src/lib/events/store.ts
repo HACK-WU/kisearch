@@ -94,6 +94,60 @@ export function isEventClosed(event: EventRecord): boolean {
 }
 
 /**
+ * 统计 scope 下未收口事件数（`isEventClosed` 为 false 的条数）。
+ *
+ * ★ 与 `readAllEvents` 的关键差别：**不接受静默降级**。
+ *   - `.events` 目录不存在 ⇒ `0`（这个库确实还没有事件）；
+ *   - 目录存在但读不了 / 是普通文件 / 任一事件文件解析失败 ⇒ `null`（未知）。
+ *   调用方必须把 `null` 渲染成「—」，不能当 0 —— 否则「目录读失败」会被读成
+ *   「这个库没有未收口事件」，与治理视图静默偏小是同一类错误。
+ */
+export function countOpenEvents(scope: string): number | null {
+  let dir: string;
+  try {
+    dir = getEventsDir(scope);
+  } catch {
+    // 非法 scope 名 / 配置不可读：这是「读不到」，不是「0 个事件」
+    return null;
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(dir);
+  } catch (err) {
+    // ENOENT = 还没建过事件目录，等价于 0；其余（EACCES / ELOOP…）= 读不了
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : null;
+  }
+  if (!stat.isDirectory()) return null;
+
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+
+  let open = 0;
+  for (const name of names) {
+    if (!name.endsWith('.json') || name.startsWith('_')) continue;
+    /*
+     * 事件文件是 `{id}.json`；分析 / 参考 / 沉淀产物是 `{id}.analysis.json` 之类。
+     * 后者不进计数，且可能很大（AI 分析正文）—— 先按后缀跳过，避免为了一次计数
+     * 把整库分析文档都 parse 一遍；它们损坏也不该让计数变成「未知」。
+     */
+    if (name.endsWith('.analysis.json') || name.endsWith('.refs.json') || name.endsWith('.sink.json')) continue;
+    try {
+      const rec = readJson<EventRecord>(path.join(dir, name));
+      // 与 readAllEvents 同一判据：缺 id / stageKey 的不是事件文件
+      if (!rec || typeof rec.id !== 'string' || typeof rec.stageKey !== 'string') continue;
+      if (!isEventClosed(rec)) open += 1;
+    } catch {
+      return null;
+    }
+  }
+  return open;
+}
+
+/**
  * 事件是否已置顶（2026-11-19）：`pinnedAt` 有值即为已置顶。
  *
  * 与 `isEventClosed` 一样只认字段本身，不做任何推导 —— 取消置顶是**删字段**，

@@ -8,7 +8,7 @@
 import type { ScopeHeat, ScopeInfo, ScopeUsageWindowInfo, ScopeWikiStatusInfo } from '@/api/mcpClient';
 
 export type WindowDays = 7 | 30 | 90;
-export type SortKey = 'heat' | 'query' | 'write' | 'docs';
+export type SortKey = 'heat' | 'query' | 'write' | 'docs' | 'events';
 export type SortDir = 'asc' | 'desc';
 
 /** 冷热档位的排序权重（降序时热在前） */
@@ -36,6 +36,13 @@ export interface ScopeRow {
   readonly: boolean;
   ftsOnlyDocCount: number;
   wikiCount: number;
+  /**
+   * 未收口事件数。
+   *
+   * `null` = 读不到（旧版 daemon 缺字段 / 事件目录读失败）⇒ 渲染 `—`；
+   * 0 是有效值（确认没有未收口事件），两者不能压合。
+   */
+  openEvents: number | null;
   /** null = 无统计（usage 缺失或该窗口无数据） */
   usage: ScopeUsageWindowInfo | null;
   /** null = 无统计；`'unused'` 是有效值（窗口内 0 次调用） */
@@ -73,6 +80,7 @@ function toRow(item: ScopeInfo, days: WindowDays): ScopeRow {
     readonly: item.readonly === true,
     ftsOnlyDocCount: item.ftsOnlyDocCount ?? 0,
     wikiCount: item.wikiCount ?? 0,
+    openEvents: item.openEvents ?? null,
     usage: win ?? null,
     heat: win ? win.heat : null,
     coveredDays: win ? win.coveredDays : null,
@@ -86,6 +94,7 @@ function primaryValue(row: ScopeRow, key: SortKey): number | null {
   if (key === 'heat') return row.heat ? HEAT_RANK[row.heat] : null;
   if (key === 'query') return row.usage ? row.usage.read : null;
   if (key === 'write') return row.usage ? row.usage.write : null;
+  if (key === 'events') return row.openEvents;
   return row.wikiCount; // 文档数恒有值，不会是 null
 }
 

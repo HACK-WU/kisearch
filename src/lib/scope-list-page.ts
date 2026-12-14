@@ -63,6 +63,13 @@ export interface ScopePageEntry extends Omit<ScopeEntry, 'usage'> {
   lastUsedAt: number | null;
   /** 窗口实际覆盖天数（统计未满窗口时小于窗口天数）；`null` = 统计不可用 */
   coveredDays: number | null;
+  /**
+   * 该 scope 未收口事件数（总览表「未收口」列）。
+   *
+   * 只在调用方显式请求 `events:true` 时由工具层补上：
+   *   `number` = 已确认的数量；`null` = 读不到（渲染 `—`，不得当 0）；缺省 = 本次未请求。
+   */
+  openEvents?: number | null;
 }
 
 /** 内部行：排序与 `statsUnavailable` 判定都需要 `usage`，与对外类型分开 */

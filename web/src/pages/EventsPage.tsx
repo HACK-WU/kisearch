@@ -131,12 +131,16 @@ export function EventsPage(): JSX.Element {
   // 跟顶部 scope 选择器走：治理数据本身按 scope 隔离，写死 'default' 会让页头徽标撒谎、
   // 也让「添加参考文档」去错库里搜（同一台机器上事件与文档可能不在同一 scope）
   const scope = useScopeValue();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<Tab>('list');
   /**
    * 状态筛选默认「全部」（2026-11-19 用户拍板）：默认只看未收口时，
    * 页头计数写着「已收口 N」却一条都看不到，容易让人以为事件丢了。
+   *
+   * 例外：总览「未收口」列的深链带 `?status=open`，进页即只看未收口。
+   * 只在初始化时读一次 —— 页内切换筛选仍走本地 state，不回写 URL。
    */
-  const [status, setStatus] = useState<Status>('all');
+  const [status, setStatus] = useState<Status>(() => (searchParams.get('status') === 'open' ? 'open' : 'all'));
   /** 列表排序（默认「最近更新」降序 = 后端返回顺序；仅重排已取回的当前页，不改请求） */
   const [sort, setSort] = useState<SortKey>('updated-desc');
   const [keyword, setKeyword] = useState('');
@@ -156,8 +160,9 @@ export function EventsPage(): JSX.Element {
    * 事件深链 + 选中态回写：`/governance/events?event=<evt_id 或 #shortId>`。
    * 文档分类页 / 生命周期页的「事件」列用它在新标签里直跳；
    * 左栏点选也会**写回同一个参数**（2026-11-19），刷新 / 分享链接后仍停在同一事件。
+   *
+   * `searchParams` 已在页面顶部声明（状态筛选要读 `?status=open`，必须先于 status 初始化）。
    */
-  const [searchParams, setSearchParams] = useSearchParams();
   /**
    * 进入页面时的 `?event=` 只认一次：之后点选写回的参数不参与下面「找不到就提示可能已删除」的兜底，
    * 否则每点一次事件、每切一次筛选都会重跑一遍深链判定。

@@ -5,7 +5,7 @@
  *  1. 两张表都带 `ki-scope-table` 类 —— 少了这个类，窄屏会套用全局 `.ki-table` 规则，
  *     把「冷热/查询」两列误隐藏。
  *  2. `ki.css` 的全局 `.ki-table` 隐藏规则必须带 `:not(.ki-scope-table)`：
- *     否则 scope 表变 6 列后，第 3/4 列（冷热/查询）会在窄屏被吞掉。
+ *     否则 scope 表变 7 列后，第 3/4 列（冷热/查询）会在窄屏被吞掉。
  *  3. 零调用档文案必须是「无调用」：`unused` 的真实含义是「本窗口内 0 次」，
  *     写成「未使用」会被读成「从来没被用过」，而 162 行里 100+ 行会命中该档。
  *  4. 无统计渲染 `—`，不渲染 0（0 会被读成「确实没人用」）。
@@ -44,11 +44,30 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     );
   });
 
-  it('scope 表有自己的窄屏规则（隐藏第 4/5/6 列）', () => {
+  it('scope 表有自己的窄屏规则（隐藏第 4~7 列）', () => {
     assert.ok(
       css.includes('.ki-scope-table td:nth-child(6)'),
       '缺 scope 表专属窄屏规则：查询/写入/文档数应可隐藏',
     );
+    assert.ok(
+      css.includes('.ki-scope-table td:nth-child(7)'),
+      '第 7 列「未收口」也必须随窄屏隐藏，否则 390px 下会把表格挤出可视区',
+    );
+  });
+
+  it('「未收口」列的取数与三态（0 / 未知 / 可点）', () => {
+    // Web 的 ki_scope_list 必须显式要事件数：默认 false，漏传会静默全成「—」
+    assert.ok(client.includes('events: true'), 'kiScopeList 必须传 events: true，否则该列永远读不到数');
+    assert.ok(client.includes('openEvents?: number | null'), 'ScopeInfo 必须声明 openEvents（null = 读不到）');
+    // 行模型：缺字段不能当 0（旧 daemon / 未请求），必须落到 null
+    assert.ok(table.includes('openEvents: item.openEvents ?? null'), '缺字段必须归一为 null，不能压成 0');
+    assert.ok(table.includes("key === 'events'"), '排序主键必须包含 events');
+    // 渲染：null → —、0 → 弱化且不可点、>0 → 链接（带未收口筛选）
+    assert.ok(page.includes('function OpenEventsCell'), '缺少未收口单元格组件');
+    assert.ok(page.includes('未收口事件数不可用'), 'null 必须渲染「—」并说明原因，不得显示 0');
+    assert.ok(page.includes('ki-num--zero'), '0 必须用弱化样式，不能与有事件的值抢视觉');
+    assert.ok(page.includes("navigate('/governance/events?status=open')"), '>0 的数字必须跳到事件页并带上未收口筛选');
+    assert.ok(page.includes('type="button"'), '数字入口必须是 button：<a> 的中键会绕过切 scope 的副作用');
   });
 
   it('零调用档文案是「无调用」，渲染文案不出现「未使用」', () => {
@@ -169,7 +188,7 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     );
     // 1100px 下表宽只剩 870px ⇒ 9% 扣掉 32px 内缩仅 30px，「1,234」会被截成「1…」
     assert.ok(
-      /@media \(min-width: 641px\) and \(max-width: 1100px\)[\s\S]{0,900}\.ki-scope-table--main th:nth-child\(4\) \{ width: 12%/.test(css),
+      /@media \(min-width: 641px\) and \(max-width: 1100px\)[\s\S]{0,900}\.ki-scope-table--main th:nth-child\(4\) \{ width: 10%/.test(css),
       '641~1100px 必须把宽度还给数字列并降回 16px 内缩',
     );
     assert.ok(
@@ -186,7 +205,7 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     const mainCols = [...new Set(
       [...css.matchAll(/\.ki-scope-table--main th:nth-child\((\d)\)\s*\{\s*width:/g)].map((m) => m[1]),
     )].sort();
-    assert.deepEqual(mainCols, ['1', '2', '3', '4', '5', '6'], `主表 6 列都应有显式宽度，实际 ${mainCols}`);
+    assert.deepEqual(mainCols, ['1', '2', '3', '4', '5', '6', '7'], `主表 7 列都应有显式宽度，实际 ${mainCols}`);
     const regCols = [...new Set(
       [...css.matchAll(/\.ki-scope-table--reg th:nth-child\((\d)\)\s*\{\s*width:/g)].map((m) => m[1]),
     )].sort();

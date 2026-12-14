@@ -1060,6 +1060,11 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         parameters: {
           type: 'object',
           properties: {
+            /*
+             * 不暴露 `events`（每库未收口事件数）：该参数是 Web 总览表的取数开关，
+             * 对话侧 `pageScopes` 不消费它，暴露给模型只会拿到「要了但没有」的空字段。
+             * 其余参数与 `mcp-tools/scope-list.ts` 保持同语义。
+             */
             window: { type: 'integer', enum: [7, 30, 90], description: '热度统计窗口（天），默认 7' },
             limit: { type: 'integer', minimum: 0, maximum: 100, description: '每页条数：默认 10，0 = 全量' },
             offset: { type: 'integer', minimum: 0, description: '偏移量，默认 0' },

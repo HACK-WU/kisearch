@@ -1015,24 +1015,26 @@ a:hover { text-decoration: underline; }
 
 /* 列宽 = 该列内容的实际宽度 + 大致相等的余量（不是按"重要性"排序分配）。
    在全部左对齐的前提下，这样每列的空白都落在右侧且宽度接近，间隔才会均匀。 */
-/* 主表 6 列。
-   ★ 数字三列（查询 / 写入 / 文档数）必须**贴着内容宽**，别再给它们留大余量：
+/* 主表 7 列（2026-12-11 增「未收口」列）。
+   ★ 数字列（查询 / 写入 / 文档数 / 未收口）必须**贴着内容宽**，别再给它们留大余量：
      内容是 1~5 个字符（3~40px），原来给 14%/14%/15%（169/169/181px）时右侧空出
      130px+，数字像"贴在最左边的孤零零一个数" —— 这才是「数字偏左」的真正来源。
      只靠加大 padding 往里挪是没用的：在 137px 的空白里挪 16px，肉眼看不出来
      （用户 2026-11-12 反馈"看不出变化"，实测 24px→32px 前后几乎无差别）。
-     现收到 9%/9%/13%（109/109/157px），空白缩到 60px 上下，列宽与内容量相称。
-   ★ 省出的 12% 给前两列：Scope 23%→29%、层状态 21%→27%。
-     层状态在 `KB RAG FTS 300 只读` 四枚徽标时实测占 187px（327px 可用，余 140px）；
-     长 scope 名（bulk-verify-* 这类）也多一点展示余量。
-   ★ 冷热列保持 13%（157px）：内容只有「● 热」约 45px，是全表最松的一列，
+   ★ 第 7 列从第 1/2/3/6 列各让 1~2%：Scope 25%、层状态 22%（仍够放
+     `KB RAG FTS 300 只读` 四枚徽标）、冷热 11%（内容只有「● 热」约 45px）、
+     文档数 12%、未收口 12%（表头「未收口」+ 图标约 57px，内缩取 16px 才放得下）。
+   ★ 冷热列保持 11%（157px→~130px）：内容只有「● 热」约 45px，是全表最松的一列，
      再给数字列让位就会把「无调用」挤到换行。 */
-.ki-scope-table--main th:nth-child(1) { width: 29%; }
-.ki-scope-table--main th:nth-child(2) { width: 27%; }
-.ki-scope-table--main th:nth-child(3) { width: 13%; }
+.ki-scope-table--main th:nth-child(1) { width: 25%; }
+.ki-scope-table--main th:nth-child(2) { width: 22%; }
+.ki-scope-table--main th:nth-child(3) { width: 11%; }
 .ki-scope-table--main th:nth-child(4) { width: 9%; }
 .ki-scope-table--main th:nth-child(5) { width: 9%; }
-.ki-scope-table--main th:nth-child(6) { width: 13%; }
+.ki-scope-table--main th:nth-child(6) { width: 12%; }
+/* 第 7 列「未收口」：表头文字带排序图标，内缩取 16px（其余数字列 32px）才放得下，
+   且它是最后一列 → 右侧另有 24px 呼吸位。 */
+.ki-scope-table--main th:nth-child(7) { width: 12%; }
 
 /* 第二张表 7 列：内容约 120/75/40/28/28/42/60px，余量各约 60px；
    Wiki 回写留 30%（路径最长，且它是唯一可能顶满的列） */
@@ -1062,6 +1064,12 @@ a:hover { text-decoration: underline; }
   text-align: left;
   padding-left: 32px;
 }
+/* 第 7 列（未收口）：左对齐，但内缩只取 16px —— 表头文字「未收口」+ 18px 排序图标
+   在 12% 列宽里，32px 内缩会把字挤成两行。数字仍与其它计数列同样左对齐。 */
+.ki-scope-table th:nth-child(7), .ki-scope-table td:nth-child(7) {
+  text-align: left;
+  padding-left: 16px;
+}
 /* ★ 收窄列宽后必须自己收住：9% 列宽 − 32px 内缩 − 16px 右 padding ≈ 61px 可用，
    而 `.ki-table td` 是 nowrap 且 `table-layout: fixed` 不会把列撑开 —— 一旦数字超过
    7 位（如 90 天累计 123,456 次），超出部分会直接压到右侧列上。
@@ -1070,25 +1078,39 @@ a:hover { text-decoration: underline; }
   display: inline-block; max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;
 }
+/* 「没有未收口事件」不是需要被看见的信息：弱化色，避免 100+ 行的 0 抢注意力。
+   与「—」（读不到）仍可区分：0 是确认值，— 是未知。 */
+.ki-scope-table .ki-num--zero { color: var(--ki-color-text-subtle); }
+/* 有未收口事件的库：数字是入口，用链接色 + hover 下划线（不整行加按钮，避免误点）。
+   元素是 button（要带「切 scope」副作用，`<a>` 的中键会绕过），故先清掉按钮默认外观。 */
+.ki-scope-table .ki-scope-events {
+  background: none; border: 0; padding: 0; margin: 0;
+  font: inherit; cursor: pointer;
+  color: var(--ki-color-primary); text-decoration: none;
+}
+.ki-scope-table .ki-scope-events:hover { text-decoration: underline; }
+.ki-scope-table .ki-scope-events:focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 2px; }
 
 /* ★ 641~1100px 必须把宽度还给数字列、并把内缩降回 16px。
    1440px 下 9% = 109px（内容区 61px）够用，但 1100px 时表宽只剩 870px ⇒ 9% = 78px、
    扣掉 32px 内缩只剩 30px —— 「1,234」这类四位数会被截成「1…」（实测 800px 时
    文档数列的 `1,882` 已开始截断）。窄屏的优先级是"内容完整"，不是"留白好看"。
-   6 列重新分配：26+24+11+12+12+15 = 100；960px 时查询列仍有 56px 内容区。
-   ⚠️ 下界必须是 641：≤640 时第 4/5/6 列已被隐藏，此时改前 3 列宽度只会让表格右侧空更多。 */
+   7 列重新分配：22+21+10+10+10+13+14 = 100；960px 时查询列仍有 56px 内容区。
+   ⚠️ 下界必须是 641：≤640 时第 4~7 列已被隐藏，此时改前 3 列宽度只会让表格右侧空更多。 */
 @media (min-width: 641px) and (max-width: 1100px) {
-  .ki-scope-table--main th:nth-child(1) { width: 24%; }
-  .ki-scope-table--main th:nth-child(2) { width: 22%; }
-  .ki-scope-table--main th:nth-child(3) { width: 15%; }
-  .ki-scope-table--main th:nth-child(4) { width: 12%; }
-  .ki-scope-table--main th:nth-child(5) { width: 12%; }
-  .ki-scope-table--main th:nth-child(6) { width: 15%; }
+  .ki-scope-table--main th:nth-child(1) { width: 22%; }
+  .ki-scope-table--main th:nth-child(2) { width: 21%; }
+  .ki-scope-table--main th:nth-child(3) { width: 10%; }
+  .ki-scope-table--main th:nth-child(4) { width: 10%; }
+  .ki-scope-table--main th:nth-child(5) { width: 10%; }
+  .ki-scope-table--main th:nth-child(6) { width: 13%; }
+  .ki-scope-table--main th:nth-child(7) { width: 14%; }
   .ki-scope-table th:nth-child(4), .ki-scope-table td:nth-child(4),
   .ki-scope-table th:nth-child(5), .ki-scope-table td:nth-child(5),
-  .ki-scope-table th:nth-child(6), .ki-scope-table td:nth-child(6) { padding-left: 16px; }
+  .ki-scope-table th:nth-child(6), .ki-scope-table td:nth-child(6),
+  .ki-scope-table th:nth-child(7), .ki-scope-table td:nth-child(7) { padding-left: 16px; }
 }
-/* ≤640：第 4/5/6 列已被隐藏，但前 3 列仍沿用宽屏的 29/27/13 —— 390px 视口下
+/* ≤640：第 4~7 列已被隐藏，但前 3 列仍沿用宽屏的 25/22/11 —— 390px 视口下
    冷热列只剩 22px 内容区（热度条需 45px），实测 172 行**全部**溢出到列外。
    这里按「只剩 3 列」重新分配，并把这列的 32px 内缩降回 16px。
    （注册表在 ≤960 已有同类重排，不受影响。） */
@@ -1202,12 +1224,13 @@ a:hover { text-decoration: underline; }
 .ki-scope-seg__btn + .ki-scope-seg__btn { border-left: 1px solid var(--ki-color-border); }
 .ki-scope-seg__btn.is-active { background: var(--ki-color-bg-muted); color: var(--ki-color-text); font-weight: 650; }
 
-/* 窄屏：只隐藏 scope 表自己的查询/写入/文档数（第 4/5/6 列）。
+/* 窄屏：只隐藏 scope 表自己的查询/写入/文档数/未收口（第 4~7 列）。
    其他 `.ki-table` 的隐藏行为由下方媒体查询里的 `:not(.ki-scope-table)` 规则维持原样。 */
 @media (max-width: 640px) {
   .ki-scope-table th:nth-child(4), .ki-scope-table td:nth-child(4),
   .ki-scope-table th:nth-child(5), .ki-scope-table td:nth-child(5),
-  .ki-scope-table th:nth-child(6), .ki-scope-table td:nth-child(6) { display: none; }
+  .ki-scope-table th:nth-child(6), .ki-scope-table td:nth-child(6),
+  .ki-scope-table th:nth-child(7), .ki-scope-table td:nth-child(7) { display: none; }
 }
 
 .ki-row-actions { display: flex; gap: 4px; opacity: 0; transition: opacity var(--ki-motion-fast); }

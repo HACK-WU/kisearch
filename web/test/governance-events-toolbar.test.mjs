@@ -122,7 +122,8 @@ describe('⑤ 下拉浮层：左侧按钮上的菜单向右展开', () => {
 
 describe('⑥ 默认「全部」+ 选中态写回 URL（2026-11-19）', () => {
   it('状态筛选默认「全部」：页头写着「已收口 N」却一条看不到会被当成事件丢了', () => {
-    assert.match(page, /useState<Status>\('all'\)/);
+    // 仍以「全部」为默认；唯一例外是总览「未收口」列带来的 `?status=open` 深链
+    assert.match(page, /useState<Status>\(\(\) => \(searchParams\.get\('status'\) === 'open' \? 'open' : 'all'\)\)/);
   });
 
   it('左栏点选走统一的 selectEvent，把 id 写回 ?event=', () => {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { executeScopeList, type ScopeListResult, type ViewInfo } from '../../scope.js';
+import { countOpenEvents } from '../events/store.js';
 import { isScopeAuthorized } from '../mcp-token.js';
 import { filterAuthorizedViews } from './view-auth.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
@@ -145,6 +146,7 @@ export function registerScopeListTool(server: McpServer, authScopes: string[] | 
     + 'null = 未统计）与该窗口的 read / write / lastUsedAt；翻页用 offset（响应带 total / hasMore / nextOffset），'
     + 'limit=0 取全量，window 可切 7/30/90 天。views 默认只回摘要（视图名 + 成员），要成员只读态 / 文档数时'
     + '传 views="full"；要原始三档统计（d7/d30/d90）时传 verbose=true。'
+    + '要每库未收口事件数时传 events=true（Web 总览页用；默认不算，避免每次枚举都读事件目录）。'
     + '精确查询像翻书：本工具 → ki_group_list → ki_get_module_info 逐层定位到整篇原文，结果确定无遗漏；'
     + '只有模糊描述、不知落在哪一篇时改用 ki_search（语义检索）。',
     {
@@ -172,6 +174,10 @@ export function registerScopeListTool(server: McpServer, authScopes: string[] | 
         .optional()
         .default('summary')
         .describe('视图块详细度：summary=视图名 + 成员（默认，省 memberMeta）；full=含成员只读态/文档数等；none=不返回'),
+      events: z.boolean()
+        .optional()
+        .default(false)
+        .describe('是否随每条返回未收口事件数 openEvents（默认 false；null=读不到，调用方须渲染为「—」而不是 0）'),
     },
     async (args) => {
       try {
@@ -180,7 +186,19 @@ export function registerScopeListTool(server: McpServer, authScopes: string[] | 
           TOOL_TIMEOUT.READ,
           'ki_scope_list'
         );
-        const payload = buildScopeListResponse(result, { authScopes, ...args });
+        const { events, ...pageArgs } = args;
+        const payload = buildScopeListResponse(result, { authScopes, ...pageArgs });
+        /*
+         * 未收口事件数只对**本次真正返回**的行计算：RBAC 过滤与分页已经做完，
+         * 不会为未授权 / 未翻到的 scope 读事件目录。`events` 默认 false，
+         * MCP 侧上下文与磁盘开销都不受影响。
+         */
+        if (events === true) {
+          payload.scopes = payload.scopes.map((row) => ({
+            ...row,
+            openEvents: countOpenEvents(row.scope),
+          }));
+        }
         return {
           content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
         };

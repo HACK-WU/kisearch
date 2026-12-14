@@ -3047,7 +3047,7 @@ export async function handleGovernanceRoutes(
             const row = {
               scope: member,
               docs: docStats.docs,
-              eventsOpen: events.filter((e) => e.closedAt === null).length,
+              eventsOpen: events.filter((e) => !isEventClosed(e)).length,
               eventsClosed: events.filter((e) => e.closedAt !== null).length,
               /**
                * 最近一次事件改动的时间戳（2026-11-25）：侧栏「事件」红点的判据。
@@ -3094,7 +3094,7 @@ export async function handleGovernanceRoutes(
         ok: true,
         scope: targets.requested,
         docs: docStats.docs,
-        eventsOpen: events.filter((e) => e.closedAt === null).length,
+        eventsOpen: events.filter((e) => !isEventClosed(e)).length,
         eventsClosed: events.filter((e) => e.closedAt !== null).length,
         // 与视图分支同口径（见上方注释）：侧栏红点判据，业务上「最近改动」
         eventsMaxUpdatedAt: maxUpdatedAt(events),
