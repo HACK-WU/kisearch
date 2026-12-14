@@ -277,6 +277,16 @@ export interface GetModuleInfoReadOptions {
    * 屏蔽的产品语义就是「对 Agent 不可见」，管理员可读是为了决定是否解除。
    */
   includeHidden?: boolean;
+  /**
+   * 允许读取**「不可检索」但未被屏蔽**的文档（页面阅读用，2026-12-14）。
+   *
+   * 「不可检索」只约束检索与 MCP 工具（Agent 拿不到），**不影响人在页面上查看正文**：
+   * 浏览页与事件「关联文档」抽屉都走 `/api/doc/get`，这条通道必须能读到阶段
+   * （或文档级指定）为 hidden 的内容。人工屏蔽（`blockedAt`）不在此列 —— 它是对
+   * Agent 与检索都不可见的黑名单，页面普通读取仍拒绝，只有分类页管理员入口
+   * （`includeHidden`）可读，用于核对与解除。
+   */
+  allowUnsearchable?: boolean;
 }
 
 export async function executeGetModuleInfoLocal(

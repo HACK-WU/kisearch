@@ -28,6 +28,7 @@ import { SERVICE_NAME, DEFAULT_MCP_HTTP_PORT, DEFAULT_MCP_HTTP_HOST } from './li
 import { jitiCliPath } from './lib/jiti-cli.mjs';
 import { detectUnknownFlags, parseIntArg, failJson } from './lib/cli-args.js';
 import { isLoopbackHost } from './lib/net-addr.js';
+import { describeInvalidHost, resolveHostIdentity } from './lib/host-identity.js';
 import { fetchHealthz, probeHost, getHttpLockPath, printHttpStatus } from './lib/mcp-http-client.js';
 import { listLiveStdioLocks } from './lib/mcp-stdio-lock.js';
 import { initScopeUsage } from './lib/scope-usage.js';
@@ -220,6 +221,15 @@ function parseMcpArgs(args: string[]): McpCliOptions {
   const host = getFlagValue(args, '--host') ?? httpCfg.host ?? DEFAULT_MCP_HTTP_HOST;
 
   const port = resolveHttpPort(args, httpCfg);
+
+  /*
+   * `--host` 形状校验（REQ-20261214-001）：带协议 / 带端口 / 非法字符会让 Host 校验永远
+   * 匹配不上（表现为「服务起得来、但谁都访问不了」），必须在启动前 fail-loud。
+   * 语义分流（绑定 / 对外身份 / 自连）在 `startHttpMcpServer` 里统一做，这里只拦非法值。
+   */
+  if (resolveHostIdentity(host, port).kind === 'invalid') {
+    failJson(describeInvalidHost(host), 'MCP_HTTP_HOST_INVALID');
+  }
 
   const tokenFromFlag = getFlagValue(args, '--token');
   if (tokenFromFlag !== undefined) {
@@ -828,6 +838,8 @@ function readHttpLock(): {
   startedAt?: string;
   web?: boolean;
   uploadApi?: boolean;
+  /** 对外身份（REQ-20261214-001）。旧版 lock 无该字段 ⇒ undefined，按 host 推导（与旧行为一致） */
+  publicHost?: string;
 } | null {
   try {
     const raw = JSON.parse(fs.readFileSync(getHttpLockPath(), 'utf-8')) as {
@@ -838,10 +850,12 @@ function readHttpLock(): {
       web?: boolean;
       /** 旧版 lock 无该字段：undefined 交由 resolveUploadApi 回落配置/默认 */
       uploadApi?: unknown;
+      publicHost?: unknown;
     };
     return {
       ...raw,
       uploadApi: typeof raw.uploadApi === 'boolean' ? raw.uploadApi : undefined,
+      publicHost: typeof raw.publicHost === 'string' && raw.publicHost ? raw.publicHost : undefined,
     };
   } catch {
     return null;
@@ -968,9 +982,13 @@ async function runRestartCommand(args: string[]): Promise<void> {
   // 体例一致（未知参数时 stderr 打父级帮助），stderr 内容不参与 JSON 契约。
   detectUnknownFlags(args, MCP_KNOWN_FLAGS, [...MCP_VALUE_FLAGS], MCP_HELP);
 
-  // host：CLI > lock > 配置 > 默认
+  // host：CLI > lock.publicHost > lock.host > 配置 > 默认
+  //
+  // 为什么 publicHost 排在 lock.host 前面（REQ-20261214-001）：域名场景下 lock.host 存的是
+  // **绑定地址** 0.0.0.0，只认它就会把域名身份退成通配 —— 重启后 Host 白名单消失、
+  // 写工具链接也不再生成（「功能时好时坏」的经典成因）。
   const cliHost = getFlagValue(args, '--host');
-  const host = cliHost ?? lock?.host ?? httpCfg.host ?? DEFAULT_MCP_HTTP_HOST;
+  const host = cliHost ?? lock?.publicHost ?? lock?.host ?? httpCfg.host ?? DEFAULT_MCP_HTTP_HOST;
 
   // port：CLI > lock > 配置 > 默认
   const cliPortRaw = getFlagValue(args, '--port');
@@ -987,6 +1005,13 @@ async function runRestartCommand(args: string[]): Promise<void> {
   } else {
     port = resolveHttpPort(args, httpCfg);
   }
+
+  /**
+   * 本机探测目标（REQ-20261214-001）：域名一律走 127.0.0.1。
+   * 域名可能只在外网 DNS 里存在（本机解析不到），拿它探活会把「实例活着」判成「没在运行」，
+   * 进而停不掉旧实例、或误报 MCP_RESTART_TARGET_UNREACHABLE。
+   */
+  const probeTarget = resolveHostIdentity(host, port).connectHost;
 
   // 仅拦截升级前遗留的直连 stdio 实例；新版本 stdio 是 daemon 桥接，不会持有 zvec 锁。
   // 若在此静默 kill 旧实例会让用户某 IDE 的连接无提示中断，因此 fail-loud。
@@ -1036,7 +1061,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
   // 确定能停掉它时，直接拒绝。判据用「本机不可见」而不是「unreachable 列表」——
   // 后者要等 stop 跑完才有，而这时本地实例可能已经被杀掉了（原来就踩了这个顺序坑：
   // 用户落得「本地服务没了、远端还在跑」，报错却说「未启动新实例」，掩盖了已发生的停止）。
-  const liveBeforeStop = await fetchHealthz(probeHost(host), port);
+  const liveBeforeStop = await fetchHealthz(probeTarget, port);
   const prePid =
     liveBeforeStop?.ok === true && liveBeforeStop.name === SERVICE_NAME ? liveBeforeStop.pid : null;
   if (prePid !== null && !isPidAlive(prePid)) {
@@ -1049,7 +1074,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
   }
 
   // 关闭现有实例（复用 stop 的身份校验 + SIGTERM 优雅退出 + SIGKILL 兜底 + lock 清理）
-  const report = await (await import('./lib/mcp-stop.js')).stopMcpInstances({ host: probeHost(host), port });
+  const report = await (await import('./lib/mcp-stop.js')).stopMcpInstances({ host: probeTarget, port });
 
   // 后置校验：pre 判定之后仍有漏网情况——pid 被复用（stop 报 skipped）、SIGKILL 后 1s
   // 未确认退出（D 状态），以及 pre 探活与 stop 之间的竞态。判据用「停完后端口还能探到
@@ -1058,7 +1083,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
   // 「重启成功但什么都没换」的假成功（与本文件 token 缺失那段同一类陷阱）。
   // 只认「停之前那个 pid 仍在」：pid 变了说明旧实例确实走了、是别的进程顶上来的
   // （command 型接入的 IDE 会立刻拉起新的），不能据此判定本次重启失败。
-  const liveAfterStop = await fetchHealthz(probeHost(host), port);
+  const liveAfterStop = await fetchHealthz(probeTarget, port);
   const stillTheSameInstance =
     liveAfterStop?.ok === true &&
     liveAfterStop.name === SERVICE_NAME &&
@@ -1075,7 +1100,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
           ? `目标 pid（${skipped.map((s) => s.pid).join(', ')}）疑似被其他进程复用，未发送信号。`
           : `旧实例未在超时内退出（可能处于不可中断的 IO 等待）。`;
     failJson(
-      `旧实例（pid ${liveAfterStop!.pid}）在 ${probeHost(host)}:${port} 仍可访问，未启动新实例。${detail}`,
+      `旧实例（pid ${liveAfterStop!.pid}）在 ${probeTarget}:${port} 仍可访问，未启动新实例。${detail}`,
       'MCP_RESTART_STOP_FAILED',
     );
   }
@@ -1106,7 +1131,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
   // 就绪等待（bug 修复）：此前 spawn 后立即 ok:true，新实例尚在 jiti 冷启动/预检阶段，
   // lock 未写、healthz 未服务——紧随的 status 读不到 lock 回退默认端口（探错地址）报
   // running:false。现等待 healthz 就绪再返回；子进程早期退出则 fail-loud 暴露真实失败。
-  const ready = await waitForRestartReady(child, probeHost(host), port);
+  const ready = await waitForRestartReady(child, probeTarget, port);
 
   const nothing = report.stopped.length === 0 && report.cleanedLocks.length === 0;
   console.log(
@@ -1115,7 +1140,7 @@ async function runRestartCommand(args: string[]): Promise<void> {
         ok: true,
         restarted: true,
         ready,
-        target: { host: probeHost(host), port },
+        target: { host: probeTarget, port },
         uploadApi: uploadResolution.uploadApi,
         uploadApiSource: uploadResolution.source,
         stopped: report.stopped,

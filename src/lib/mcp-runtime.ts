@@ -28,6 +28,15 @@ export interface WebRuntime {
   webEnabled: boolean;
   /** `mcp.http.publicUrl` 归一后（去尾斜杠）；未配置 / 非法为 null */
   publicUrl: string | null;
+  /**
+   * 由启动 `--host` 推导出的链接基址（`http://<host>:<port>`，**无路径**），
+   * 仅当该 host 能定出唯一对外身份（域名 / 具体 IP / 127.0.0.1）时才有值（REQ-20261214-001）。
+   *
+   * 与 `publicUrl` 的分工：`publicUrl` 是**用户显式配置**（可含子路径，最高优先）；
+   * 本字段是**启动身份**的推导结果，端口也在里面（工具层拿不到端口，故不能只存 host）。
+   * 可选：为 `null` 时整个字段不出现，保持既有快照形状不变。
+   */
+  publicBase?: string | null;
 }
 
 /** 无 Web 能力时的默认值（stdio 进程、未开 --web、产物缺失） */
@@ -37,7 +46,10 @@ let current: WebRuntime = OFF;
 
 /** 启动时写一次；之后只读 */
 export function setWebRuntime(next: WebRuntime): void {
-  current = { webEnabled: next.webEnabled === true, publicUrl: next.publicUrl ?? null };
+  const publicUrl = next.publicUrl ?? null;
+  const publicBase = typeof next.publicBase === 'string' && next.publicBase.trim() ? next.publicBase.trim() : null;
+  // publicBase 为空时**不写这个键**：保持既有调用方（含单测 deepEqual）看到的两字段形状不变
+  current = { webEnabled: next.webEnabled === true, publicUrl, ...(publicBase ? { publicBase } : {}) };
 }
 
 export function getWebRuntime(): WebRuntime {

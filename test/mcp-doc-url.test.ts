@@ -27,7 +27,8 @@ import { executeGetModuleInfoLocal } from '../src/get-module-info.js';
 const scope = `mcp-doc-url-${Date.now()}`;
 const GROUP = '专题记忆/文档链接测试';
 
-const WEB: WebRuntime = { webEnabled: true, publicUrl: null };
+// REQ-20261214-001：取址改用启动身份基址（不再按请求 Host 推导），故快照里带上 publicBase
+const WEB: WebRuntime = { webEnabled: true, publicUrl: null, publicBase: 'http://127.0.0.1:7433' };
 const OFF: WebRuntime = { webEnabled: false, publicUrl: null };
 
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean };

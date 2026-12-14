@@ -56,6 +56,14 @@ import { resumePendingOnStartup, pendingCount } from './visibility-queue.js';
 // 运行时快照（REQ-20261123-003）：工具层据此判断「能不能给出文档链接」。
 // 独立模块零依赖，工具层引入它不会反向依赖传输层（避免 import 环）。
 import { normalizePublicUrl, setWebRuntime } from './mcp-runtime.js';
+// 启动 host 的三义分流与 Host 校验（REQ-20261214-001）：纯函数，零 IO。
+import {
+  checkHostHeader,
+  describeInvalidHost,
+  resolveHostIdentity,
+  sdkAllowedHosts,
+  type HostIdentity,
+} from './host-identity.js';
 
 // S0-4：事件循环延迟采样（导入后高负载归因证据：busy 与 idle 一目了然）。
 // 进程生命周期均值——长期运行后近期尖峰会被稀释，归因时建议配合两次采样看增量。
@@ -113,6 +121,10 @@ export {
 } from './mcp-http-client.js';
 
 export interface HttpServerOptions {
+  /**
+   * 启动时声明的 host（`--host` / `mcp.http.host`）。语义见 `host-identity.ts`：
+   * IP 照原值绑定；**域名**绑 `0.0.0.0` 并把域名当对外身份（Host 白名单 + 文档链接）。
+   */
   host: string;
   port: number;
   /** 非回环绑定时必须提供；回环绑定时忽略 */
@@ -161,7 +173,7 @@ import { isLoopbackHost } from './net-addr.js';
 export { isLoopbackHost };
 
 // 本文件内部仍要调用探活辅助函数（re-export 不产生本地绑定），单独 import 一份。
-import { fetchHealthz, probeHealthz, probeHost, getHttpLockPath } from './mcp-http-client.js';
+import { fetchHealthz, probeHealthz, getHttpLockPath } from './mcp-http-client.js';
 
 /** 判断请求体是否为 initialize（新会话触发） */
 function isInitializeBody(body: unknown): boolean {
@@ -567,6 +579,11 @@ export interface HttpAppOptions {
   token?: string;
   /** DNS rebinding 保护允许的 Host 头（可选） */
   allowedHosts?: string[];
+  /**
+   * 启动 host 的语义快照（REQ-20261214-001）。缺省时不启用任何 Host 校验，
+   * 保持嵌入式调用与既有单测的行为不变。
+   */
+  hostIdentity?: HostIdentity;
   /** 本机回环免登录自动管理员（缺省 true；false = 本机也必须登录） */
   localAdmin?: boolean;
   /** 每个 MCP 会话新建一个 McpServer 的工厂（接收该会话的完整授权，见 HttpServerOptions） */
@@ -609,8 +626,33 @@ export interface McpHttpApp {
  * 构建 MCP HTTP 服务（仅建 server，不 listen、不注册信号、不 process.exit）。
  * 便于单元测试用临时端口驱动并干净关闭；生产生命周期由 startHttpMcpServer 包装。
  */
+/**
+ * 构造请求 URL。
+ *
+ * 为什么不让 `new URL` 直接抛：`Host` 头由客户端控制，畸形值（`[`、`a b`、超长串）会让
+ * 构造抛错，进而被外层 catch 成 **500 Internal error**。而在域名实例里，这种请求本应命中
+ * 后面的 Host 守卫返回 **403 HOST_NOT_ALLOWED**（带处置文案）。故这里对畸形 Host 退回
+ * localhost —— 路由判定只用 pathname，不会因此走到别的分支。
+ */
+function requestUrl(req: http.IncomingMessage): URL {
+  try {
+    return new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  } catch {
+    return new URL(req.url ?? '/', 'http://localhost');
+  }
+}
+
 export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
   const { authEnabled, token, allowedHosts, buildServer, advertiseAddr } = opts;
+  const hostIdentity = opts.hostIdentity;
+  /**
+   * 传给 MCP SDK 的 Host 白名单。
+   *
+   * ⚠️ SDK 用的是 `allowedHosts.includes(hostHeader)` 这种**含端口的精确匹配**，
+   * 与我们对 hostname 的比较口径不同（`domain:7433` 会被判 403）。所以域名身份下这里
+   * 返回 undefined，改由 `checkHostHeader` 独占判定；其余情况原样透传（语义不变）。
+   */
+  const transportAllowedHosts = hostIdentity ? sdkAllowedHosts(hostIdentity, allowedHosts) : allowedHosts;
   const localAdmin = opts.localAdmin !== false;
   // 第三方通道的三个生效值：两个开关决定 `/open/v1/import/*`、`/open/v1/asset|doc` 是否 404，
   // 上限供 ping 回显与后续路由限流（REQ-20261124-002 起读出口也有独立开关）
@@ -704,8 +746,46 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const url = requestUrl(req);
     let requestConfig: KiConfig | undefined;
+
+    /*
+     * 对外身份守卫（REQ-20261214-001）：`/healthz`、`/open/v1/*`、`/api/*`、`/mcp`、静态页
+     * 全部经本函数分流，因此**只需这一处**即可覆盖所有入口面。
+     *
+     * 位置是故意的（必须在最前）：
+     *   - 静态页若先进 SPA fallback，非法 Host 会拿到 index.html 白屏，真因被掩盖；
+     *   - `/healthz` 虽免鉴权，但同样不该向「不是本域名」的请求确认实例存在。
+     * 本机回环来源始终放行（探活 / status / restart / 排障都靠它），判据见 `checkHostHeader`。
+     */
+    if (hostIdentity) {
+      const hostReject = checkHostHeader(
+        req.headers.host,
+        hostIdentity,
+        resolveClientAddr(req),
+        allowedHosts ?? [],
+      );
+      if (hostReject) {
+        // /mcp 的错误体必须是 JSON-RPC 信封，否则 MCP 客户端只显示通用连接错误
+        sendJson(res, hostReject.status, url.pathname === '/mcp'
+          ? {
+              jsonrpc: '2.0',
+              error: {
+                code: -32003,
+                message: hostReject.message,
+                data: { code: hostReject.code, hint: hostReject.hint },
+              },
+              id: null,
+            }
+          : {
+              ok: false,
+              code: hostReject.code,
+              error: hostReject.message,
+              hint: hostReject.hint,
+            });
+        return;
+      }
+    }
 
     // /healthz：免鉴权，供单例探活与运维排查
     if (req.method === 'GET' && url.pathname === '/healthz') {
@@ -1054,8 +1134,8 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
       }
       const newTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => crypto.randomUUID(),
-        ...(allowedHosts && allowedHosts.length > 0
-          ? { enableDnsRebindingProtection: true, allowedHosts }
+        ...(transportAllowedHosts && transportAllowedHosts.length > 0
+          ? { enableDnsRebindingProtection: true, allowedHosts: transportAllowedHosts }
           : {}),
         onsessioninitialized: (id: string) => {
           transports.set(id, newTransport);
@@ -1260,19 +1340,34 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
   const uploadApi = opts.uploadApi !== false;
   const downloadApi = opts.downloadApi !== false;
   const uploadMaxBytes = opts.uploadMaxBytes ?? DEFAULT_UPLOAD_MAX_BYTES;
+  /**
+   * 启动 host 的三义分流（REQ-20261214-001）：绑定 / 对外身份 / 自连。
+   *
+   * `invalid` 在这里**不 fail-loud**：CLI 路径已由 `parseMcpArgs` 拦住，走到这里还非法的
+   * 只可能是库调用方，降级成「按原文绑定 + 不校验 + 不给链接」比直接抛错更不容易把
+   * 一个已经能跑的服务变没。但必须告警，否则「域名写成了 http://...」会静默失效。
+   */
+  const identity = resolveHostIdentity(host, port);
+  if (identity.kind === 'invalid') {
+    process.stderr.write(`警告：${describeInvalidHost(host)}（本次按原值绑定，不做 Host 校验，也不生成文档链接）\n`);
+  }
   // 固定本实例的 lock 路径；即使运行期间配置文件发生身份漂移，退出时也必须
   // 清理启动时的 lock，而不能按新配置计算出另一条路径。
   const lockPath = getHttpLockPath(loadConfig());
 
   // ─── 幂等单例：先探活，命中健康实例则复用退出 ───
-  if (await probeHealthz(host, port)) {
+  // 探活目标用 connectHost 而不是 host：域名在本机可能解析不到，用域名探会误判「没在跑」
+  // ⇒ 放行到 listen 后撞 EADDRINUSE，把「已经有实例」报成「端口被占」。
+  if (await probeHealthz(identity.connectHost, port)) {
     process.stderr.write(
-      `已有健康的 kisearch 实例在 ${probeHost(host)}:${port}，复用该实例，本次不再启动。\n`,
+      `已有健康的 kisearch 实例在 ${identity.connectHost}:${port}，复用该实例，本次不再启动。\n`,
     );
     // 开关类参数在复用路径下不会生效：本进程直接退出，运行中的实例仍按它启动时的值工作。
     // （CLI 正常路径已由 `mcp-server` 的启动守卫先拦下并提示；此处是库调用方的兜底。）
     const reuseHint = describeUploadApiReuseMismatch(readLockUploadApi(lockPath), uploadApi);
     if (reuseHint) process.stderr.write(reuseHint);
+    const identityHint = describeIdentityReuseMismatch(readLockIdentity(lockPath), identity);
+    if (identityHint) process.stderr.write(identityHint);
     onShutdown?.();
     process.exit(0);
   }
@@ -1306,16 +1401,20 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
     downloadApi,
     uploadMaxBytes,
     buildServer,
-    advertiseAddr: { host, port },
+    // /healthz 与 `ki mcp status` 回显的「对外身份」：域名场景显示域名（不是 0.0.0.0），
+    // 否则运维看到的绑定地址无法用来拼访问地址。
+    advertiseAddr: { host: identity.publicHost ?? identity.bindHost, port },
+    hostIdentity: identity,
     webDir,
   });
 
   // ─── 监听 + 单例 lock 文件 ───
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', (err: NodeJS.ErrnoException) => {
-      reject(new Error(describeListenError(err, host, port)));
+      reject(new Error(describeListenError(err, identity.bindHost, port)));
     });
-    httpServer.listen(port, host, () => resolve());
+    // 域名不是本机地址，必须绑全接口；IP / 回环照原值（identity.bindHost 已分流）
+    httpServer.listen(port, identity.bindHost, () => resolve());
   });
 
   /*
@@ -1367,10 +1466,15 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
   if (opts.publicUrl && !normalizedPublicUrl) {
     process.stderr.write(
       `警告：mcp.http.publicUrl「${String(opts.publicUrl)}」不是合法的 http/https 地址，已忽略；` +
-        'MCP 写工具返回的文档链接将改按请求 Host 推导。\n',
+        `MCP 写工具返回的文档链接将${identity.publicBase ? '改按启动 host 推导' : '不再生成'}。\n`,
     );
   }
-  setWebRuntime({ webEnabled: webIndexReady, publicUrl: normalizedPublicUrl });
+  // publicBase：启动身份推导出的链接基址（域名 / 具体 IP / 127.0.0.1 才有；通配与 localhost 为 null）
+  setWebRuntime({
+    webEnabled: webIndexReady,
+    publicUrl: normalizedPublicUrl,
+    publicBase: identity.publicBase,
+  });
 
   /**
    * 服务重启收尾（2026-11-02）：把上一个进程遗留的 non-terminal 任务改判为 failed 并注明中断原因。
@@ -1387,14 +1491,34 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
     );
   }
 
-  writeLockFile(lockPath, host, port, opts.web === true, uploadApi);
+  // 锁里存**绑定地址**（供本机探活/桥接直接用）+**对外身份**（供 restart 保住域名）。
+  // 为什么不把域名写进 host：`probeHost` 只归一通配/localhost，域名会让整条本机运维链路走 DNS。
+  writeLockFile(lockPath, identity.bindHost, port, opts.web === true, uploadApi, identity.publicHost);
 
+  const accessBase = identity.publicHost ?? identity.bindHost;
   process.stderr.write(
-    `kisearch MCP HTTP 服务已启动：http://${host}:${port}/mcp` +
+    `kisearch MCP HTTP 服务已启动：http://${accessBase}:${port}/mcp` +
       `（鉴权：${authEnabled ? '开启，Bearer Token 或 Web 登录' : '关闭，回环绑定'}）` +
-      (webDir ? `；前端页面：http://${host}:${port}/` : '') +
+      (webDir ? `；前端页面：http://${accessBase}:${port}/` : '') +
       '\n',
   );
+  /*
+   * 启动时把三个值一次打全（REQ-20261214-001）：现场 90% 的「域名访问 403 / 链接没出来」
+   * 都能靠这三行自证——绑定地址与对外身份不一致时，先怀疑 DNS / 反代有没有保留 Host。
+   */
+  process.stderr.write(
+    `对外身份：${identity.publicHost ?? '未声明（该 host 定不出唯一地址，不生成文档链接）'}` +
+      `；绑定地址：${identity.bindHost}:${port}` +
+      `；本机自连：${identity.connectHost}:${port}\n`,
+  );
+  if (identity.enforceHostname) {
+    const extra = (allowedHosts ?? []).filter(Boolean);
+    process.stderr.write(
+      `Host 校验已开启：仅接受 ${identity.enforceHostname}（回环来源始终放行）` +
+        (extra.length > 0 ? `，额外允许：${extra.join(', ')}` : '') +
+        '；其他 Host 返回 403 HOST_NOT_ALLOWED\n',
+    );
+  }
   // 上限必须打在启动日志里：反向代理（client_max_body_size 默认 1MB）会在应用层看不到请求，
   // 现场排查第一句永远是「服务端到底放多大」。
   process.stderr.write(
@@ -1407,7 +1531,9 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
       '本机免登录已关闭（--no-local-admin / mcp.http.localAdmin=false）：本机访问也需要登录。\n',
     );
   }
-  if (allowedHosts && allowedHosts.length > 0) {
+  // 域名身份下不向 SDK 传 allowedHosts（判据不同，见 transportAllowedHosts），
+  // 其「额外允许」已在上面那行 Host 校验日志里回显，这里不重复打印。
+  if (allowedHosts && allowedHosts.length > 0 && !identity.enforceHostname) {
     process.stderr.write(
       `DNS rebinding 保护已开启，仅允许 Host 头：${allowedHosts.join(', ')}` +
         `（若客户端连接报 403，请核对该白名单）\n`,
@@ -1448,7 +1574,15 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
   process.on('SIGTERM', () => void shutdown(0));
 }
 
-function writeLockFile(lockPath: string, host: string, port: number, web: boolean, uploadApi: boolean): void {
+/** 读 lock 里的 host/port/对外身份（写入口见 `writeLockFile`） */
+function writeLockFile(
+  lockPath: string,
+  host: string,
+  port: number,
+  web: boolean,
+  uploadApi: boolean,
+  publicHost?: string | null,
+): void {
   try {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
     fs.writeFileSync(
@@ -1463,6 +1597,9 @@ function writeLockFile(lockPath: string, host: string, port: number, web: boolea
           // 开关状态必须落 lock：否则 `ki mcp restart` 无从知道上次是否关闭，
           // 只能回到默认开启 —— 那正是「关掉后重启又开了」的安全回退。
           uploadApi,
+          // 对外身份（REQ-20261214-001）：`host` 存的是**绑定地址**（域名场景是 0.0.0.0），
+          // 重启要沿用域名就必须单独记它。可选字段：旧版本 lock 没有它，读取侧回落按 host 推导。
+          ...(publicHost ? { publicHost } : {}),
           identityFingerprint: path.basename(lockPath).slice('mcp-http-'.length, -'.lock'.length),
         },
         null,
@@ -1482,6 +1619,39 @@ function readLockUploadApi(lockPath: string): boolean | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 读取 lock 里记录的对外身份线索（无 lock / 旧版 lock / 解析失败 → null） */
+function readLockIdentity(lockPath: string): { host?: string; publicHost?: string } | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(lockPath, 'utf-8')) as { host?: unknown; publicHost?: unknown };
+    const host = typeof raw.host === 'string' && raw.host ? raw.host : undefined;
+    const publicHost = typeof raw.publicHost === 'string' && raw.publicHost ? raw.publicHost : undefined;
+    return host || publicHost ? { host, publicHost } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 复用路径下的「对外身份不一致」提示。
+ *
+ * 为什么要提示：`ki mcp --http --host www.example.com` 命中已运行实例时本进程直接退出，
+ * 运行中那个实例仍按**它启动时**的身份工作。不提示的话用户会以为域名已生效，实际访问
+ * 还是 403 / 链接还是旧地址 —— 属「看起来成功、其实没变」的假成功（与 uploadApi 同一体例）。
+ */
+function describeIdentityReuseMismatch(
+  lock: { host?: string; publicHost?: string } | null,
+  identity: HostIdentity,
+): string | null {
+  if (!lock) return null;
+  const running = lock.publicHost ?? lock.host;
+  const wanted = identity.publicHost ?? identity.bindHost;
+  if (!running || running === wanted) return null;
+  return (
+    `提示：复用的实例对外身份是 ${running}，本次指定的 ${wanted} 不生效；` +
+    `如需切换请执行 ki mcp restart（或先 ki mcp stop）。\n`
+  );
 }
 
 /** 字节数转人类可读（只用于日志/回显，不参与任何判定） */

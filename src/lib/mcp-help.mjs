@@ -40,7 +40,7 @@ export const MCP_HELP = `ki mcp - 启动 kisearch MCP Server
 
 HTTP 模式参数：
   以下参数对 ki mcp --http 与 ki mcp restart 均有效（restart 的完整清单见 ki mcp restart -h）：
-  --host <addr>                 绑定地址（默认 127.0.0.1；非回环绑定需鉴权 Token）
+  --host <addr>                 绑定/对外地址（默认 127.0.0.1；写域名则绑 0.0.0.0 且只接受该域名的 Host；非回环需鉴权 Token）
   --port <port>                 端口（默认 7423）
   --token <value>               全权临时 Token（进程级，优先级高于多 Token 存储；也可用环境变量 KI_MCP_TOKEN）
   --allowed-hosts <a,b>         允许的 Host 头白名单（逗号分隔）
@@ -95,7 +95,7 @@ export const RESTART_HELP = `ki mcp restart - 重启 HTTP 单例（仅 HTTP 模�
   无运行实例时等价于直接启动（幂等）。
 
 参数：
-  --host <addr>          绑定地址（解析顺序：命令行 > lock 上次运行值 > 配置文件 > 默认）
+  --host <addr>          绑定/对外地址（命令行 > lock 记录值 > 配置 > 默认；域名会记进 lock 供下次沿用）
   --port <port>          端口（同上解析顺序）
   --token <value>        全权临时 Token（进程级，优先级高于多 Token 存储；也可用环境变量 KI_MCP_TOKEN）
   --allowed-hosts <a,b>  允许的 Host 头白名单（逗号分隔）
