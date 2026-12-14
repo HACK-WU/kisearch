@@ -81,13 +81,28 @@ ki mcp --http --host 0.0.0.0 --port 7423   # 鉴权基于多 Token 存储，无�
 **Host 校验只在 `--host` 是域名时开启**，且覆盖全部入口面（`/mcp`、`/api/*`、`/open/v1/*`、`/healthz`、前端页面）：
 
 - `Host: www.example.com` 或 `www.example.com:<port>` → 放行（大小写、尾部点不敏感，端口可省略）；
-- 其他 Host（含用 IP 直连）→ `403`，`code: HOST_NOT_ALLOWED`（`/mcp` 为 JSON-RPC 信封，`data.hint` 给出处置办法）；
-- **本机回环来源始终放行**：`ki mcp status`、探活、本机排障不受影响；
+- 其他 Host（含用 IP 直连）→ **403 + `{"ok":false,"error":"Forbidden"}`**（`/mcp` 为通用 JSON-RPC 错误 `-32003 Forbidden`）。**响应体不回显正确域名、别名配置或处置办法** —— 那等于把答案告诉扫描者（Host 校验只防误用与 rebinding，不是认证）；
+- **本机回环来源始终放行**：`ki mcp status`、探活、本机排障不受影响。注意这也是**同机反向代理**的来源（`remoteAddress` 都是 `127.0.0.1`，服务端分辨不出两者）——所以同机反代不保留 Host 时，域名校验会被透明放行；真正的边界仍是鉴权。
 - 域名之外还要接受别名（如裸域、`www2`）时，用 `--allowed-hosts` 追加（与域名取并集，按 hostname 比较、忽略端口）。
+
+拒绝形态由 `mcp.http.hostReject` 决定（缺省 `forbid`）：
+
+| 取值 | 对外表现 | 适用 |
+|------|----------|------|
+| `forbid`（默认） | 403 + 通用 `Forbidden` | 一般部署；正常用户打错地址至少知道「被拒」 |
+| `drop` | 直接断连，客户端看到连接被重置 | 连「这里有服务」都不想暴露的部署；MCP 客户端会表现为传输错误 |
+
+**真实原因只写本机 stderr**（限流 5s 一行，含来源 IP、实际 Host、期望身份），排障看日志，不靠响应体：
+
+```text
+[kisearch] Host 拒绝（第 3 次）：对外身份=www.example.com；当前 Host 为 21.6.116.133；原始 Host 头=21.6.116.133:7423；来源=21.6.116.133
+```
 
 `--host 0.0.0.0` / `localhost` / 具体 IP **不启用** Host 校验（通配没有唯一身份；具体 IP 的现有用户可能用 `http://ki.lan:7433` 这类别名访问，一拦就全断）。启动日志会一次打全「对外身份 / 绑定地址 / 本机自连」，排障先看这三行。
 
-> 经反向代理访问时，请让代理保留原始 Host（nginx: `proxy_set_header Host $host`；Apache: `ProxyPreserveHost On`），否则代理会把自己的后端地址当 Host 传进来，被判定为不匹配。
+> **反向代理的两种情形要分开看**：
+> - **同机代理**（nginx 与 daemon 同机，来源回环）：请求走回环白名单，**不会被 Host 校验拦**；此时链接地址请配 `mcp.http.publicUrl`（否则按启动 host 生成）。建议仍然保留原始 Host（nginx: `proxy_set_header Host $host`；Apache: `ProxyPreserveHost On`），以便日志与后续策略能看清真实入口。
+> - **远端代理**（来源不是回环）：必须保留原始 Host，否则会被判为不匹配 → 403 / 断连；若代理有独立域名，用 `--allowed-hosts` 追加。
 
 子命令 `ki mcp stop`：一键关闭本机所有 ki mcp 实例（stdio + HTTP）并清理残留 lock，见下文「一键关闭」。
 

@@ -174,9 +174,15 @@ export interface McpHttpConfig {
    * 对外可访问的站点根（REQ-20261123-003）：如 `https://ki.example.com/ki`。
    *
    * 配了就**整段以它为准**（含子路径）——用于反代 / 容器端口映射 / 子路径部署，
-   * 这些场景下请求 Host 头要么是后端地址、要么缺前缀。不配则按请求 Host 推导。
+   * 这些场景下请求 Host 头要么是后端地址、要么缺前缀。不配则按启动 host 推导。
    */
   publicUrl?: string;
+  /**
+   * `--host` 为域名时，Host 不匹配的拒绝形态（REQ-20261214-001，缺省 `forbid`）：
+   * - `forbid`：403 + `{ok:false,error:"Forbidden"}`，不解释原因（细节只进 stderr）；
+   * - `drop`：直接断连，对外表现为「无响应」，连服务存在都不暴露。
+   */
+  hostReject?: 'forbid' | 'drop';
 }
 
 export interface McpConfig {
@@ -826,6 +832,8 @@ function parseAndExpand(configFile: string): KiConfig {
           // ⚠️ schema 加了字段必须在这里同步赋值，否则「配置写了、校验过了、消费端永远 undefined」
           //（`localAdmin` 曾长期静默失效就是这个成因，见 config-schema.ts 同处注释）
           publicUrl: h.publicUrl ? String(h.publicUrl) : undefined,
+          // 非法值按「未配置」处理（回落 forbid）：与 publicUrl 的「配置写错不拖垮服务」同风格
+          hostReject: h.hostReject === 'drop' ? 'drop' : h.hostReject === 'forbid' ? 'forbid' : undefined,
         },
       };
     }

@@ -62,6 +62,8 @@ async function startTestServer(
     buildServer?: (auth: TokenAuth | null) => McpServer;
     /** 启动 host 的语义快照（REQ-20261214-001）；不传 = 不启用 Host 校验 */
     hostIdentity?: HostIdentity;
+    /** Host 拒绝形态（缺省 forbid）：drop = 直接断连 */
+    hostReject?: 'forbid' | 'drop';
   } = { authEnabled: false },
 ): Promise<TestHandle> {
   const { httpServer, closeAllSessions } = createMcpHttpServer({
@@ -70,6 +72,7 @@ async function startTestServer(
     maxSessions: opts.maxSessions,
     advertiseAddr: opts.advertiseAddr,
     hostIdentity: opts.hostIdentity,
+    hostReject: opts.hostReject,
     // 测试注入客户端地址：缺省为本地回环（127.0.0.1）；传入 clientAddr 模拟远程来源以验证远程鉴权
     resolveClientAddr: () => opts.clientAddr ?? '127.0.0.1',
     resolveTokenAuth: opts.resolveTokenAuth,
@@ -767,11 +770,14 @@ describe('对外身份守卫：域名实例只认该域名（REQ-20261214-001）
     assert.match(res.body, /"ok":true/);
   });
 
-  it('/healthz：Host = 127.0.0.1（非回环来源）→ 403 + HOST_NOT_ALLOWED', async () => {
+  it('/healthz：Host = 127.0.0.1（非回环来源）→ 403，且响应体不泄露配置', async () => {
     const res = await rawRequest(srv.port, '/healthz', { host: `127.0.0.1:${srv.port}` });
     assert.equal(res.status, 403);
-    assert.match(res.body, /HOST_NOT_ALLOWED/);
-    assert.match(res.body, /www\.example\.com/);
+    assert.match(res.body, /Forbidden/);
+    // 静默拒绝：正确域名 / 别名配置 / 回环旁路一律不出网
+    assert.ok(!res.body.includes(HOST), '响应体不得回显正确域名');
+    assert.ok(!res.body.includes('--allowed-hosts'));
+    assert.ok(!res.body.includes('proxy_set_header'));
   });
 
   it('/healthz：伪造 Host → 403', async () => {
@@ -782,7 +788,7 @@ describe('对外身份守卫：域名实例只认该域名（REQ-20261214-001）
   it('/api/*：Host 不匹配 → 403（不是 401/404，说明在鉴权与路由之前拦下）', async () => {
     const res = await rawRequest(srv.port, '/api/doc/list', { host: 'evil.example.org' });
     assert.equal(res.status, 403);
-    assert.match(res.body, /HOST_NOT_ALLOWED/);
+    assert.match(res.body, /Forbidden/);
   });
 
   it('/open/v1/ping：Host 不匹配 → 403', async () => {
@@ -808,10 +814,13 @@ describe('对外身份守卫：域名实例只认该域名（REQ-20261214-001）
       }),
     });
     assert.equal(res.status, 403);
-    const payload = JSON.parse(res.body) as { jsonrpc?: string; error?: { code?: number; data?: { code?: string } } };
+    const payload = JSON.parse(res.body) as { jsonrpc?: string; error?: { code?: number; message?: string; data?: unknown } };
     assert.equal(payload.jsonrpc, '2.0');
     assert.equal(payload.error?.code, -32003);
-    assert.equal(payload.error?.data?.code, 'HOST_NOT_ALLOWED');
+    assert.equal(payload.error?.message, 'Forbidden');
+    // 信封里也不放 data：detail 只进本机 stderr
+    assert.equal(payload.error?.data, undefined);
+    assert.ok(!res.body.includes(HOST));
   });
 });
 
@@ -828,6 +837,31 @@ describe('对外身份守卫：回环来源与通配绑定（不收紧既有部�
     try {
       const res = await rawRequest(srv.port, '/healthz', { host: `127.0.0.1:${srv.port}` });
       assert.equal(res.status, 200);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  /*
+   * 回环白名单是「按来源」放行，不区分「本机运维」与「同机反向代理」——两者在服务端
+   * 完全同形（remoteAddress 都是 127.0.0.1），无法分辨。
+   *
+   * 这条用例把该行为**明确钉住**，防止后人「顺手收紧」：
+   *   - 收紧成「Host 也必须是回环」并不能解决反代场景（反代常把 Host 写成 127.0.0.1:port，
+   *     仍在白名单内），却会把 `ki mcp status` 这类本机调用一起拦掉；
+   *   - 真正的边界是鉴权：同机反代透传的请求仍要过 Bearer / 登录。
+   * 代价也必须说清：**同机反代不保留 Host 时，域名校验被透明绕过**（文档已写明）。
+   */
+  it('回环来源 + 任意 Host 一律放行（同机反代与本机运维在服务端同形，无法分辨）', async () => {
+    const srv = await startTestServer({
+      authEnabled: true,
+      token: 't',
+      clientAddr: '127.0.0.1',
+      hostIdentity: resolveHostIdentity(HOST, 7433),
+    });
+    try {
+      const res = await rawRequest(srv.port, '/healthz', { host: 'backend.internal:7433' });
+      assert.equal(res.status, 200, '回环来源不得被 Host 校验拦截（否则本机运维与同机反代全断）');
     } finally {
       await srv.close();
     }
@@ -850,7 +884,7 @@ describe('对外身份守卫：回环来源与通配绑定（不收紧既有部�
 });
 
 describe('对外身份守卫：畸形 Host 不得变成 500（REQ-20261214-001）', () => {
-  it('Host 无法构造 URL 时 → 403 HOST_NOT_ALLOWED，而不是 500 Internal error', async () => {
+  it('Host 无法构造 URL 时 → 403 Forbidden，而不是 500 Internal error', async () => {
     const srv = await startTestServer({
       authEnabled: true,
       token: 't',
@@ -860,7 +894,30 @@ describe('对外身份守卫：畸形 Host 不得变成 500（REQ-20261214-001�
     try {
       const res = await rawRequest(srv.port, '/healthz', { host: 'weird host[' });
       assert.equal(res.status, 403);
-      assert.match(res.body, /HOST_NOT_ALLOWED/);
+      assert.match(res.body, /Forbidden/);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe('对外身份守卫：drop 模式（对外无响应）', () => {
+  it('Host 不匹配 → 连接被销毁，客户端收不到任何响应字节', async () => {
+    const srv = await startTestServer({
+      authEnabled: true,
+      token: 't',
+      clientAddr: '10.1.2.3',
+      hostIdentity: resolveHostIdentity('www.example.com', 7433),
+      hostReject: 'drop',
+    });
+    try {
+      await assert.rejects(
+        () => rawRequest(srv.port, '/healthz', { host: 'evil.example.org' }),
+        /socket hang up|ECONNRESET|aborted/i,
+      );
+      // 正名 Host 仍正常：drop 只作用于不匹配的请求
+      const ok = await rawRequest(srv.port, '/healthz', { host: `www.example.com:${srv.port}` });
+      assert.equal(ok.status, 200);
     } finally {
       await srv.close();
     }

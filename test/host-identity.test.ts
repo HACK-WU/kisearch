@@ -140,19 +140,26 @@ describe('checkHostHeader', () => {
     }
   });
 
-  it('域名实例：不命中 → 403 HOST_NOT_ALLOWED，且文案给出两条出路', () => {
+  it('域名实例：不命中 → 403 但对外只有 Forbidden（不回显域名与处置办法）', () => {
     const reject = checkHostHeader('127.0.0.1:7433', domain, '10.0.0.9');
     assert.ok(reject);
     assert.equal(reject.status, 403);
-    assert.equal(reject.code, 'HOST_NOT_ALLOWED');
-    assert.match(reject.message, /www\.example\.com/);
-    assert.match(reject.hint, /proxy_set_header Host \$host/);
-    assert.match(reject.hint, /--allowed-hosts/);
+    assert.deepEqual(reject.body, { ok: false, error: 'Forbidden' });
+    assert.equal(reject.rpcMessage, 'Forbidden');
+    // 关键：响应体不得出现正确域名、别名配置、回环旁路 —— 那等于把答案告诉扫描者
+    const publicText = JSON.stringify(reject.body) + reject.rpcMessage;
+    assert.ok(!publicText.includes('www.example.com'), '响应体不得回显正确域名');
+    assert.ok(!publicText.includes('--allowed-hosts'));
+    assert.ok(!publicText.includes('127.0.0.1'));
+    // 细节只允许进本机日志
+    assert.match(reject.detail, /www\.example\.com/);
+    assert.match(reject.detail, /10\.0\.0\.9/);
   });
 
-  it('域名实例：缺少 Host 头 → 403（HTTP/1.0 也算不匹配）', () => {
+  it('域名实例：缺少 Host 头 → 403 Forbidden（细节进 detail）', () => {
     const reject = checkHostHeader(undefined, domain, '10.0.0.9');
-    assert.equal(reject?.code, 'HOST_NOT_ALLOWED');
+    assert.equal(reject?.body.error, 'Forbidden');
+    assert.match(reject!.detail, /缺少可识别的 Host 头/);
   });
 
   it('回环来源始终放行（探活 / status / 本机排障）', () => {
@@ -164,7 +171,7 @@ describe('checkHostHeader', () => {
   it('--allowed-hosts 是并集（按 hostname 比较，忽略端口差异）', () => {
     assert.equal(checkHostHeader('ki.example.com:7433', domain, '10.0.0.9', ['ki.example.com']), null);
     assert.equal(checkHostHeader('ki.example.com', domain, '10.0.0.9', ['ki.example.com:7433']), null);
-    assert.equal(checkHostHeader('other.example.com', domain, '10.0.0.9', ['ki.example.com'])?.code, 'HOST_NOT_ALLOWED');
+    assert.equal(checkHostHeader('other.example.com', domain, '10.0.0.9', ['ki.example.com'])?.body.error, 'Forbidden');
   });
 });
 

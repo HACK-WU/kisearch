@@ -419,6 +419,16 @@ const CONFIG_SCHEMA: ConfigNode = {
              * 里同步赋值**，只加 schema 不赋值 = 配置永远读不到（`localAdmin` 的旧坑）。
              */
             publicUrl: { type: 'string' },
+            /**
+             * Host 不匹配的拒绝形态（REQ-20261214-001，缺省 forbid）。
+             *
+             * forbid：403 + 通用 Forbidden（不解释原因，细节进 stderr）；
+             * drop：直接断连，对外无响应。仅在 `mcp.http.host` 为域名时生效。
+             *
+             * ⚠️ 与 `uploadApi` 同一条纪律：本字段**必须在 `config.ts` 的 mcp.http 解析块
+             * 里同步赋值**，只加 schema 不赋值 = 配置永远读不到（`localAdmin` 的旧坑）。
+             */
+            hostReject: { type: 'literal', values: ['forbid', 'drop'] },
           },
         },
       },

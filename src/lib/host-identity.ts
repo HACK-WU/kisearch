@@ -59,11 +59,23 @@ export interface HostIdentity {
   enforceHostname: string | null;
 }
 
+/**
+ * 拒绝结果。
+ *
+ * ═══ 为什么对外只有一个 `Forbidden`（REQ-20261214-001 修订）═══
+ * 初版把「本实例的对外身份是 <域名>」和「用 --allowed-hosts 追加 / 以 127.0.0.1 访问」
+ * 写进了 403 文案 —— 那等于把正确答案连同旁路一起告诉扫描者：知道域名就能伪造 Host
+ * 通过这一道（Host 校验不是认证），知道回环豁免就会去试代理头。
+ * 现约定：**对外不解释**，配置细节只进本机 stderr（见 `detail`）。
+ */
 export interface HostReject {
   status: 403;
-  code: 'HOST_NOT_ALLOWED';
-  message: string;
-  hint: string;
+  /** 对外响应体：只有「被拒」这一个事实，不含域名 / 别名 / 处置办法 */
+  body: { ok: false; error: 'Forbidden' };
+  /** `/mcp` 用的 JSON-RPC 错误（同样通用，不带 data 细节） */
+  rpcMessage: 'Forbidden';
+  /** 仅写本机 stderr 的排障细节，**绝不下发** */
+  detail: string;
 }
 
 /** 通配监听地址（Node 里 `::` 与 `0.0.0.0` 等价于「所有网卡」） */
@@ -193,6 +205,9 @@ export function parseHostHeader(raw: string | string[] | undefined): { hostname:
  *   ② 来源是回环（本机探活、`status/restart`、本机排障）—— 永远放行；
  *   ③ Host 归一后命中对外身份，或命中 `--allowed-hosts` 里的额外别名。
  *
+ * 拒绝时**只给对外一个 `Forbidden`**：具体期望域名、实际 Host、来源都放进 `detail`，
+ * 由调用方写本机日志（见 `HostReject` 的注释）。
+ *
  * @param extraAllowed `--allowed-hosts` 的条目（含端口也可，按 hostname 比较）
  */
 export function checkHostHeader(
@@ -206,7 +221,7 @@ export function checkHostHeader(
 
   const parsed = parseHostHeader(rawHostHeader);
   if (!parsed || !parsed.hostname) {
-    return reject(identity, rawHostHeader, '请求缺少可识别的 Host 头');
+    return reject(identity, rawHostHeader, clientAddr, '请求缺少可识别的 Host 头');
   }
   const actual = normalizeHostname(parsed.hostname);
   if (actual === identity.enforceHostname) return null;
@@ -215,25 +230,24 @@ export function checkHostHeader(
     .filter(Boolean);
   if (extra.includes(actual)) return null;
 
-  return reject(identity, rawHostHeader, `当前 Host 为 ${actual}`);
+  return reject(identity, rawHostHeader, clientAddr, `当前 Host 为 ${actual}`);
 }
 
 function reject(
   identity: HostIdentity,
   rawHostHeader: string | string[] | undefined,
-  detail: string,
+  clientAddr: string | undefined,
+  reason: string,
 ): HostReject {
   const shown = (Array.isArray(rawHostHeader) ? rawHostHeader[0] : rawHostHeader)?.trim() || '（空）';
   return {
     status: 403,
-    code: 'HOST_NOT_ALLOWED',
-    message:
-      `本实例的对外身份是 ${identity.enforceHostname}，只接受以该域名访问（${detail}；` +
-      `原始 Host 头：${shown}）。`,
-    hint:
-      '若经反向代理访问，请让代理保留原始 Host（nginx: proxy_set_header Host $host；' +
-      'Apache: ProxyPreserveHost On），否则本机地址会被当成访问地址。' +
-      '需要额外别名时用 --allowed-hosts 追加，或以本机 127.0.0.1 访问。',
+    body: { ok: false, error: 'Forbidden' },
+    rpcMessage: 'Forbidden',
+    // ⚠️ 这一行只允许进 stderr：它包含对外身份（等价于「正确答案」）
+    detail:
+      `对外身份=${identity.enforceHostname}；${reason}；原始 Host 头=${shown}` +
+      `；来源=${clientAddr ?? '未知'}`,
   };
 }
 

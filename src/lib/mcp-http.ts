@@ -131,6 +131,12 @@ export interface HttpServerOptions {
   token?: string;
   /** DNS rebinding 保护允许的 Host 头（可选） */
   allowedHosts?: string[];
+  /**
+   * Host 不匹配时的拒绝形态（`mcp.http.hostReject`，缺省 `forbid`）：
+   * - `forbid`：403 + `{ok:false,error:"Forbidden"}`，不解释原因；
+   * - `drop`：直接销毁连接，对外表现为「无响应」，连服务存在都不暴露。
+   */
+  hostReject?: 'forbid' | 'drop';
   /** 本机回环免登录自动管理员（缺省 true；false = 本机也必须登录） */
   localAdmin?: boolean;
   /**
@@ -584,6 +590,8 @@ export interface HttpAppOptions {
    * 保持嵌入式调用与既有单测的行为不变。
    */
   hostIdentity?: HostIdentity;
+  /** Host 拒绝形态（缺省 forbid）：forbid = 403 空拒绝；drop = 直接断连 */
+  hostReject?: 'forbid' | 'drop';
   /** 本机回环免登录自动管理员（缺省 true；false = 本机也必须登录） */
   localAdmin?: boolean;
   /** 每个 MCP 会话新建一个 McpServer 的工厂（接收该会话的完整授权，见 HttpServerOptions） */
@@ -631,7 +639,7 @@ export interface McpHttpApp {
  *
  * 为什么不让 `new URL` 直接抛：`Host` 头由客户端控制，畸形值（`[`、`a b`、超长串）会让
  * 构造抛错，进而被外层 catch 成 **500 Internal error**。而在域名实例里，这种请求本应命中
- * 后面的 Host 守卫返回 **403 HOST_NOT_ALLOWED**（带处置文案）。故这里对畸形 Host 退回
+ * 后面的 Host 守卫返回 **403 Forbidden**（静默拒绝，不解释）。故这里对畸形 Host 退回
  * localhost —— 路由判定只用 pathname，不会因此走到别的分支。
  */
 function requestUrl(req: http.IncomingMessage): URL {
@@ -662,6 +670,8 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
   const maxSessions = opts.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const sessionIdleMs = opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
   const webDir = opts.webDir ?? null;
+  /** Host 拒绝形态：forbid（默认，403 空拒绝）/ drop（直接断连，不暴露服务存在） */
+  const hostRejectMode: 'forbid' | 'drop' = opts.hostReject === 'drop' ? 'drop' : 'forbid';
   // 解析请求客户端地址：默认取 socket.remoteAddress，测试可注入覆盖（验证远程来源需鉴权）
   const resolveClientAddr = opts.resolveClientAddr ?? ((req: http.IncomingMessage) => req.socket.remoteAddress);
   /*
@@ -700,6 +710,23 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
   };
   const touch = (id?: string): void => {
     if (id) lastActive.set(id, Date.now());
+  };
+  /*
+   * Host 拒绝可观测（REQ-20261214-001 修订）。
+   *
+   * 拒绝响应**刻意不解释**（不回显期望域名 / 处置办法），所以 stderr 是唯一的排障入口：
+   * 这里必须留下「谁、用什么 Host、期望什么」的完整证据，否则运维只能看到一堆 403。
+   * 同样限流：扫描器打满时不能把日志刷爆（计数仍累加，首行带总次数）。
+   */
+  let hostRejects = 0;
+  let lastHostRejectLogAt = 0;
+  const HOST_REJECT_LOG_INTERVAL_MS = 5000;
+  const logHostReject = (req: http.IncomingMessage, detail: string): void => {
+    hostRejects++;
+    const now = Date.now();
+    if (now - lastHostRejectLogAt < HOST_REJECT_LOG_INTERVAL_MS) return;
+    lastHostRejectLogAt = now;
+    process.stderr.write(`[kisearch] Host 拒绝（第 ${hostRejects} 次）：${detail}\n`);
   };
   const dropSession = (id: string): void => {
     transports.delete(id);
@@ -757,6 +784,12 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
      *   - 静态页若先进 SPA fallback，非法 Host 会拿到 index.html 白屏，真因被掩盖；
      *   - `/healthz` 虽免鉴权，但同样不该向「不是本域名」的请求确认实例存在。
      * 本机回环来源始终放行（探活 / status / restart / 排障都靠它），判据见 `checkHostHeader`。
+     *
+     * 拒绝形态（`mcp.http.hostReject`，默认 forbid）：
+     *   - forbid：403 + `{ok:false,error:"Forbidden"}`（/mcp 为通用 JSON-RPC 错误），
+     *     不回显期望域名 / 原始 Host / 处置办法 —— 那等于把正确答案送给扫描者；
+     *   - drop：直接销毁连接（对外「无响应」），适合连服务存在都不想暴露的部署。
+     * 无论哪种，真实原因都只进本机 stderr（限流 5s 一行）——排障靠日志，不靠响应体。
      */
     if (hostIdentity) {
       const hostReject = checkHostHeader(
@@ -766,23 +799,21 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
         allowedHosts ?? [],
       );
       if (hostReject) {
-        // /mcp 的错误体必须是 JSON-RPC 信封，否则 MCP 客户端只显示通用连接错误
+        logHostReject(req, hostReject.detail);
+        if (hostRejectMode === 'drop') {
+          // 不写任何字节：客户端看到的是连接被重置（与 nginx 444 同观感）
+          req.socket.destroy();
+          return;
+        }
+        // /mcp 的错误体必须是 JSON-RPC 信封，否则 MCP 客户端只显示通用连接错误；
+        // 信封里也不放 data —— 细节一律不出网
         sendJson(res, hostReject.status, url.pathname === '/mcp'
           ? {
               jsonrpc: '2.0',
-              error: {
-                code: -32003,
-                message: hostReject.message,
-                data: { code: hostReject.code, hint: hostReject.hint },
-              },
+              error: { code: -32003, message: hostReject.rpcMessage },
               id: null,
             }
-          : {
-              ok: false,
-              code: hostReject.code,
-              error: hostReject.message,
-              hint: hostReject.hint,
-            });
+          : hostReject.body);
         return;
       }
     }
@@ -1405,6 +1436,7 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
     // 否则运维看到的绑定地址无法用来拼访问地址。
     advertiseAddr: { host: identity.publicHost ?? identity.bindHost, port },
     hostIdentity: identity,
+    hostReject: opts.hostReject === 'drop' ? 'drop' : 'forbid',
     webDir,
   });
 
@@ -1513,10 +1545,13 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
   );
   if (identity.enforceHostname) {
     const extra = (allowedHosts ?? []).filter(Boolean);
+    const rejectMode = opts.hostReject === 'drop' ? 'drop' : 'forbid';
     process.stderr.write(
       `Host 校验已开启：仅接受 ${identity.enforceHostname}（回环来源始终放行）` +
         (extra.length > 0 ? `，额外允许：${extra.join(', ')}` : '') +
-        '；其他 Host 返回 403 HOST_NOT_ALLOWED\n',
+        (rejectMode === 'drop'
+          ? '；其他 Host 直接断连（对外无响应）\n'
+          : '；其他 Host 返回 403 Forbidden（不解释原因，细节见本日志）\n'),
     );
   }
   // 上限必须打在启动日志里：反向代理（client_max_body_size 默认 1MB）会在应用层看不到请求，

@@ -1499,6 +1499,9 @@ export async function startMcpServer(): Promise<void> {
     // 文档链接的对外地址（REQ-20261123-003）：仅配置文件提供，无 CLI 参数——
     // 它与 `--web` 走 lock 延续的方式不同，配在 config 里 `ki mcp restart` 自然带上。
     publicUrl: loadConfig().mcp?.http?.publicUrl ?? null,
+    // Host 不匹配的拒绝形态（REQ-20261214-001）：默认 forbid（403 空拒绝）；
+    // drop 直接断连，适合连服务存在都不想暴露的部署
+    hostReject: loadConfig().mcp?.http?.hostReject,
     buildServer: buildKiMcpServer,
     onShutdown: () => {
       stopDataSourceScheduler();
