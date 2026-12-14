@@ -504,7 +504,7 @@ export function findToolLabel(name: string): string {
 /** 自动加入失败原因 → 汇总里给人看的一句话 */
 const AUTO_ADD_REASON_TEXT: Record<string, string> = {
   REF_ALREADY_ASSOCIATED: '已关联',
-  REF_DOC_NOT_SEARCHABLE: '不可检索',
+  REF_DOC_NOT_SEARCHABLE: '已屏蔽',
   FIND_TARGET_NOT_AUTHORIZED: '无权限',
   REF_DOC_NOT_FOUND: '不存在',
   REF_LIMIT_EXCEEDED: '超出上限',
@@ -515,7 +515,7 @@ const AUTO_ADD_REASON_TEXT: Record<string, string> = {
 interface AutoAddOutcome {
   /** 成功加入篇数 */
   added: number;
-  /** 成功加入中当前不可检索的篇数（hidden：需等所属事件流转后 AI 才读得到） */
+  /** 成功加入中当前为「不可检索」的篇数（检索搜不到，但按名仍可读 —— 只提示，不影响可用性） */
   hiddenAdded: number;
   /** 实际尝试篇数（候选截断后） */
   attempted: number;
@@ -623,7 +623,7 @@ function composeAutoSummary(
     ? `自动查找完成：加入 ${outcome.added} 篇；${notAdded} 篇未加入${reasons ? `（${reasons}）` : ''}`
     : `自动查找完成：加入 ${outcome.added} 篇`;
   const hiddenNote = outcome.hiddenAdded > 0
-    ? `；其中 ${outcome.hiddenAdded} 篇当前不可检索，需等所属事件流转后 AI 才读得到`
+    ? `；其中 ${outcome.hiddenAdded} 篇当前不可检索（检索搜不到，按名仍可读）`
     : '';
   return modelSummary ? `${head}${hiddenNote}；${modelSummary}` : `${head}${hiddenNote}`;
 }

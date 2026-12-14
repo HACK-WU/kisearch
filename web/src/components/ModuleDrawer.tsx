@@ -397,6 +397,8 @@ interface ModuleDrawerProps {
     error?: string;
     hint?: string;
     wiki?: { configured: boolean; file?: string };
+    /** 当前检索档位（后端 doc/get 下发）：`hidden` = 不可检索，正文上方给常驻提示 */
+    visibility?: 'full' | 'fts-only' | 'hidden';
   }>;
   /**
    * 正文重载信号（浏览页「刷新」按钮递增）。值变化时重新拉取一次正文，用于刷新目录时同步刷新当前文档。
@@ -613,6 +615,14 @@ export function ModuleDrawer({
 }: ModuleDrawerProps): JSX.Element {
   const [content, setContent] = useState<string | null>(initialContent ?? null);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * 该文档当前检索档位（2026-12-14）：`hidden` = 「不可检索」。
+   *
+   * 「不可检索」只影响发现（`ki_search` / `ki_group_list`），正文照常可读 —— 打开后必须
+   * 明确告知，否则用户会把它当成"文档坏了"（真机反馈：打开关联文档只看到加载失败）。
+   * `null` = 旧 daemon 不返回 ⇒ 不提示（宁缺提示，不说错话）。
+   */
+  const [docVisibility, setDocVisibility] = useState<'full' | 'fts-only' | 'hidden' | null>(null);
   /**
    * 404 且命中央回收站时的落点（2026-11-25）。
    *
@@ -995,6 +1005,8 @@ export function ModuleDrawer({
         if (res.scope && res.scope !== scope) setResolvedScope(res.scope);
         // 回写判定随正文一起回来（后端按真实库算）；字段缺失 = 旧 daemon ⇒ 保持 null
         setWikiHint(res.wiki ?? null);
+        // 档位也随正文回来：只在拿到正文时记录（失败态不提示档位，避免盖住真正的错误）
+        if (res.content) setDocVisibility(res.visibility ?? null);
         if (res.content) setContent(res.content);
         else {
           const details = [res.error, res.hint]
@@ -1018,6 +1030,7 @@ export function ModuleDrawer({
     setContent(null);
     setError(null);
     setErrorTrash(null);
+    setDocVisibility(null);
     setLoadAttempt((attempt) => attempt + 1);
   }, []);
 
@@ -2302,6 +2315,21 @@ export function ModuleDrawer({
                 onClick={() => onUnblock()}
               >解除屏蔽</button>
             ) : null}
+          </div>
+        ) : null}
+
+        {/*
+          「不可检索」提示条（2026-12-14）：只影响发现，不影响阅读 ——
+          ki_search 搜不到、ki_group_list 列不出，但知道 Group + 名称仍能打开正文。
+          必须常驻（不随滚动/时间消失）：用户要一直知道自己看到的是"搜不到但可读"的内容。
+          与「已屏蔽」条共用结构、语气降一档（不是黑名单，别用警告色吓人）。
+        */}
+        {!blocked && docVisibility === 'hidden' ? (
+          <div className="ki-drawer__blocked-bar ki-drawer__blocked-bar--unsearchable" role="status">
+            <span className="ki-drawer__blocked-icon" aria-hidden="true">ℹ</span>
+            <span className="ki-drawer__blocked-text">
+              本篇为「不可检索」：<code>ki_search</code> / <code>ki_group_list</code> 取不到它；知道 Group 与名称仍可直接读取（页面查看不受影响）。
+            </span>
           </div>
         ) : null}
 

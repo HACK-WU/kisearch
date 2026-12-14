@@ -341,7 +341,8 @@ function buildDocsPayload(
   lifecycleFilter?: 'wiki' | 'temp' | 'event',
   /**
    * 只看「已屏蔽」（REQ-20261210-002）：传 `blocked` 时**只返回显式屏蔽**的文档
-   * （`blockedAt` 存在），供分类页管理入口；缺省时排除**所有** hidden（屏蔽 + 事件阶段）。
+   * （`blockedAt` 存在），供分类页管理入口；缺省时只排除人工屏蔽 ——
+   * 「不可检索」文档照常出现在常规分类 tab（2026-12-14 用户口径）。
    * 屏蔽与生命周期正交，故不复用 `lifecycleFilter`（避免把 blocked 灌进 LifecycleKind）。
    */
   visibilityFilter?: 'blocked',
@@ -403,12 +404,13 @@ function buildDocsPayload(
       const lifecycle = resolveLifecycle(rel);
       const visibility = resolveVisibilityOfRelation(scope, rel).mode;
       /*
-       * 计数口径（REQ-20261210-002）：与「列表可见集合」一致 —— hidden 文档（屏蔽 /
-       * 事件阶段不可检索）不计入 all/wiki/temp/event，否则 tab 显示 418、点进去只有 416。
-       * 屏蔽单独计入 `blocked`，供「已屏蔽」tab。
+       * 计数口径（2026-12-14 用户口径）：与「列表可见集合」一致 ——
+       *   · 人工屏蔽（blockedAt）不进 all/wiki/temp/event，只计 `blocked`（「已屏蔽」tab）；
+       *   · 「不可检索」（阶段或档位 hidden）只压检索 / 知识树，页面列表照常可见，
+       *     故照常计入分类计数与列表（此前把两者都排除，导致列表与计数都看不到它们）。
        */
       if (rel.blockedAt !== undefined) lifecycleCounts.blocked += 1;
-      if (visibility !== 'hidden') {
+      else {
         lifecycleCounts.all += 1;
         lifecycleCounts[lifecycle.kind as 'wiki' | 'temp' | 'event'] += 1;
       }
@@ -470,14 +472,15 @@ function buildDocsPayload(
       if (lifecycleFilter && lifecycle.kind !== lifecycleFilter) continue;
 
       /*
-       * 可见性过滤（REQ-20261210-002）：
+       * 可见性过滤（2026-12-14 用户口径）：
        *   · `visibilityFilter='blocked'` → 只留**显式屏蔽**（管理入口）；
-       *   · 缺省 → 排除所有 hidden（屏蔽 + 事件阶段不可检索），分类页常规 tab 一律看不见。
+       *   · 缺省 → 只排除人工屏蔽；「不可检索」文档照常出现在分类页列表
+       *     （它们仍按浏览可见、按名可读，打开后阅读器提示档位）。
        * 放在 counts 累加之后：`lifecycleCounts` 是整库口径，不能因当前视图收窄。
        */
       if (visibilityFilter === 'blocked') {
-        if (rel.blockedAt === undefined || visibility !== 'hidden') continue;
-      } else if (visibility === 'hidden') {
+        if (rel.blockedAt === undefined) continue;
+      } else if (rel.blockedAt !== undefined) {
         continue;
       }
 

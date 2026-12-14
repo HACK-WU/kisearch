@@ -146,11 +146,12 @@ import { handleChatRoutes } from './chat/chat-routes.js';
 import { vectorCollectionDimension, vectorCountScope, optimizeVectorIndex } from './vector-client.js';
 import { DEFAULT_QUERY_EMBED_TIMEOUT_MS } from './query-timeout.js';
 import { isFtsOnlyIndexedRelation } from './scoring.js';
-import { getRelationsCacheIdentity, readAllGroupCaches, onScopeRelationsInvalidated } from './group-cache.js';
+import { getRelationsCacheIdentity, readAllGroupCaches, loadGroupCache, onScopeRelationsInvalidated } from './group-cache.js';
 // 路径检索：检索词归一 + 逻辑路径（group 与 sourcePath 重叠合并）见 doc-path.ts
 import { logicalDocPath, matchDocQuery } from './doc-path.js';
 // 文档搜索命中附带的治理元数据（可见性 / 所属事件）：事件弹窗与浏览页共用同一份口径
-import { resolveVisibilityBatch } from './visibility-index.js';
+import { resolveVisibilityBatch, resolveVisibilityOfRelation } from './visibility-index.js';
+import type { Visibility } from './events/types.js';
 import { filterVisibleDocList } from './visibility-filter.js';
 import { isEventClosed, readAllEvents } from './events/store.js';
 // 筛选（REQ-20261120-001）：解析 + 匹配纯函数（只读 URL ⇒ 视图逐成员生效）
@@ -2722,6 +2723,25 @@ function wikiWritebackHint(scope: string, group: string, relation: string): {
   }
 }
 
+/**
+ * 正文附带当前检索档位（2026-12-14）：阅读器据此提示「不可检索」。
+ *
+ * 「不可检索」只影响发现（`ki_search` / `ki_group_list`），知道 Group + 名称仍能读正文；
+ * 页面必须在打开后明确告知用户这一点，否则会被读成"文档坏了"。
+ * 解析失败降级为不下发（读正文是读路径，不能因为算不出档位就不给内容）。
+ */
+function docVisibilityField(scope: string, group: string, relation: string): { visibility?: Visibility } {
+  try {
+    // 只读目标组的分片（不扫全库）：正文读取是高频路径，别为一篇文档把整个库的组缓存翻一遍。
+    // group 归一化与 executeGetModuleInfoLocal 同口径（首尾斜杠不影响落点）。
+    const g = group.trim().replace(/^\/+|\/+$/g, '');
+    const rel = loadGroupCache(scope, g)?.hot_relations.find((r) => r.text === relation.trim());
+    return rel ? { visibility: resolveVisibilityOfRelation(scope, rel).mode } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
   const scopeRaw = url.searchParams.get('scope') ?? '';
   const group = url.searchParams.get('group') ?? '';
@@ -2790,6 +2810,7 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
         member: only.scope,
         // 回写判定必须落在**真实库**上（only.scope），视图名不算
         wiki: wikiWritebackHint(only.scope, group, relation),
+        ...docVisibilityField(only.scope, group, relation),
       });
       return;
     }
@@ -2843,7 +2864,11 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
   const result = await executeGetModuleInfoLocal({ scope, group, relation }, { noVectorFallback: true });
   if (result.ok) {
     // 单库模式：`scope` 自己就是真实库
-    sendJson(res, 200, { ...result, wiki: wikiWritebackHint(scope, group, relation) });
+    sendJson(res, 200, {
+      ...result,
+      wiki: wikiWritebackHint(scope, group, relation),
+      ...docVisibilityField(scope, group, relation),
+    });
     return;
   }
   /*
@@ -2884,9 +2909,10 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
   const offset = Math.max(parseInt(offsetRaw ?? '0', 10) || 0, 0);
 
   /*
-   * 可见性过滤（REQ-20261210-002）：
-   *   · 缺省 `visible` = 排除全部 hidden（屏蔽文档 + 事件阶段不可检索）；
-   *   · `blocked` = 只返回显式屏蔽（分类页「已屏蔽」管理入口，也是唯一的可见途径）；
+   * 可见性过滤（REQ-20261210-002，2026-12-14 收紧口径）：
+   *   · 缺省 `visible` = 只排除人工屏蔽（`blockedAt`）—— 「不可检索」文档照常出现在
+   *     页面列表（按浏览可见、人工可读），打开后由阅读器提示档位；
+   *   · `blocked` = 只返回显式屏蔽（分类页「已屏蔽」管理入口）；
    *   · `all` = 不过滤（内部兼容，不作为常规视图暴露）。
    * 入口过滤一次，后续 groups / tags / 检索 / 分页全部基于过滤后的集合，
    * 避免计数与列表各算一套（历史「tab 说 3 条、列表 0 条」就是双口径造成的）。

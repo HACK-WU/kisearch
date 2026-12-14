@@ -523,6 +523,14 @@ export interface DocContentResponse {
     /** 目标文件绝对路径；`configured=false` 时不出现 */
     file?: string;
   };
+  /**
+   * 该文档当前检索档位（2026-12-14）。
+   *
+   * `hidden` = 「不可检索」：`ki_search` / `ki_group_list` 取不到，但页面仍能打开正文
+   * （知道 Group + 名称即可）。阅读器据此在正文上方给常驻提示，避免被读成"文档坏了"。
+   * 旧 daemon 不返回该字段 ⇒ 不提示（宁缺提示，不说错话）。
+   */
+  visibility?: 'full' | 'fts-only' | 'hidden';
 }
 
 /**

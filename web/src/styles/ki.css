@@ -2267,6 +2267,19 @@ a:hover { text-decoration: underline; }
 .ki-drawer__blocked-icon { flex: 0 0 auto; font-size: 14px; }
 .ki-drawer__blocked-text { flex: 1 1 auto; min-width: 0; }
 .ki-drawer__blocked-reason { color: var(--ki-color-text-secondary, #64748b); }
+/* 「不可检索」提示条（2026-12-14）：与「已屏蔽」共用结构，语气降一档 ——
+   它只影响发现（检索 / 列表取不到），正文照常可读，不该用警告色吓人。 */
+.ki-drawer__blocked-bar--unsearchable {
+  background: var(--ki-color-surface-muted, #f8fafc);
+  color: var(--ki-color-text-secondary, #64748b);
+}
+.ki-drawer__blocked-bar--unsearchable code {
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--ki-color-surface, #fff);
+  border: 1px solid var(--ki-color-border);
+}
 .ki-drawer__blocked-unblock {
   flex: 0 0 auto; padding: 3px 10px; border-radius: 6px;
   border: 1px solid var(--ki-color-border); background: var(--ki-color-surface, #fff);

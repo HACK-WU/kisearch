@@ -202,6 +202,31 @@ describe('lifecycle 过滤：事件 tab 的「计数 7 / 列表 0」根因回归
   });
 });
 
+describe('可见性口径（2026-12-14）：不可检索可见，人工屏蔽只在「已屏蔽」', () => {
+  it('「不可检索」进常规列表与计数；屏蔽文档只出现在 visibility=blocked', async () => {
+    const scope = `${SCOPE}-visibility`;
+    const now = Date.now();
+    writeGroupCacheBatch(scope, new Map([
+      ['GroupV', {
+        hot_relations: [
+          { text: '普通.md', weight: 1, lifecycle: 'wiki', createdAt: now, updatedAt: now },
+          { text: '不可检索.md', weight: 1, lifecycle: 'wiki', visibilityOverride: 'hidden', createdAt: now, updatedAt: now },
+          { text: '屏蔽.md', weight: 1, lifecycle: 'wiki', visibilityOverride: 'hidden', blockedAt: now, blockedReason: '内容已过时', createdAt: now, updatedAt: now },
+        ],
+        keywords: [],
+      }],
+    ]));
+
+    const normal = await getDocs(scope, 'limit=200');
+    assert.deepEqual(normal.items.map((d: { name: string }) => d.name).sort(), ['不可检索.md', '普通.md'].sort());
+    assert.equal(normal.lifecycleCounts.all, 2, '「不可检索」计入分类计数；屏蔽只计 blocked');
+    assert.equal(normal.lifecycleCounts.blocked, 1);
+
+    const blocked = await getDocs(scope, 'limit=200&visibility=blocked');
+    assert.deepEqual(blocked.items.map((d: { name: string }) => d.name), ['屏蔽.md']);
+  });
+});
+
 describe('错误码登记', () => {
   it('INVALID_LIFECYCLE 落在分类号段 1000-1099 且未与既有码冲突', () => {
     const code = GOVERNANCE_CODE_NUMBERS.INVALID_LIFECYCLE;

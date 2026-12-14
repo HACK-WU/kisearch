@@ -24,7 +24,7 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { createMcpHttpServer, serveStatic } from '../src/lib/mcp-http.js';
-import { getKbDir, getRelationsCachePath } from '../src/lib/scope.js';
+import { getKbDir, getLocalKbDir, getRelationsCachePath } from '../src/lib/scope.js';
 import { backupScopeSnapshot } from '../src/lib/backup.js';
 import { getSharedOperationCoordinator } from '../src/lib/operation-coordinator.js';
 import { loadConfig, getScopeDataDir, resetConfigCache } from '../src/lib/config.js';
@@ -1049,6 +1049,37 @@ describe('/api/doc/list', () => {
     const pathFiltered = await (await fetch(`${handle!.base}/api/doc/list?scope=doc-test&q=docs%2F%E5%91%8A%E8%AD%A6%E9%80%9A%E7%9F%A5`)).json();
     assert.equal(pathFiltered.total, 1);
     assert.equal(pathFiltered.docs[0].name, '告警通知');
+  });
+
+  /**
+   * 「不可检索」语义（2026-12-14 用户口径）：只压发现（ki_search / ki_group_list），
+   * 页面列表照常可见、按 Group+名称仍能读正文；人工屏蔽才是真正的黑名单。
+   */
+  it('「不可检索」文档：页面列表可见、blocked 筛不到；/api/doc/get 回传 visibility 且正文可读', async () => {
+    const scope2 = 'doc-visibility-test';
+    seedRelationsCache(scope2, {
+      告警收敛: [{ text: '不可检索文档', visibilityOverride: 'hidden' }, '普通文档'],
+    });
+    const kbPath = getLocalKbDir(scope2, '告警收敛');
+    fs.mkdirSync(path.dirname(kbPath), { recursive: true });
+    fs.writeFileSync(kbPath, JSON.stringify({ 不可检索文档: '# 不可检索文档\n正文' }));
+
+    const list = await (await fetch(`${handle!.base}/api/doc/list?scope=${scope2}`)).json() as {
+      docs: { name: string }[];
+    };
+    assert.deepEqual(list.docs.map((d) => d.name).sort(), ['不可检索文档', '普通文档']);
+
+    const blocked = await (await fetch(`${handle!.base}/api/doc/list?scope=${scope2}&visibility=blocked`)).json() as {
+      docs: unknown[];
+    };
+    assert.equal(blocked.docs.length, 0, '未被人工屏蔽的「不可检索」文档不得进「已屏蔽」列表');
+
+    const got = await (await fetch(
+      `${handle!.base}/api/doc/get?scope=${scope2}&group=${encodeURIComponent('告警收敛')}&relation=${encodeURIComponent('不可检索文档')}`,
+    )).json() as { ok?: boolean; content?: string; visibility?: string };
+    assert.equal(got.ok, true);
+    assert.equal(got.visibility, 'hidden', '阅读器要据此提示「不可检索」');
+    assert.ok(String(got.content).includes('正文'));
   });
 
   /**

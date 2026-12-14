@@ -33,7 +33,8 @@ describe('① B1：已加入候选的标记与勾选剔除', () => {
 
   it('面板：autoAdded 命中行标「已加入」且勾选禁用', () => {
     assert.match(panel, /autoAddedSet/, '须有键集合（避免每次渲染重建 Set）');
-    assert.match(panel, /disabled=\{locked \|\| autoAdded\}/, '已加入行不得再勾选');
+    // 2026-12-14：「不可检索」不再禁用勾选（按名仍可读），只有已自动加入的行才禁用
+    assert.match(panel, /disabled=\{autoAdded\}/, '已加入行不得再勾选');
     assert.match(panel, /checked=\{checked \|\| autoAdded\}/, '已加入行显示为已完成态');
     assert.match(panel, /已加入 · /, '行上有「已加入」标记');
   });

@@ -590,11 +590,10 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
             {candidates.map((c) => {
               const key = keyOf(c);
               const checked = picked.has(key);
-              const locked = c.visibility === 'hidden' && c.visibilityReason?.kind === 'event-closed';
               const autoAdded = autoAddedSet.has(key);
               return (
                 <label key={key} className="gov-cand gov-cand--ai">
-                  <input type="checkbox" checked={checked || autoAdded} disabled={locked || autoAdded} onChange={() => toggle(c)} />
+                  <input type="checkbox" checked={checked || autoAdded} disabled={autoAdded} onChange={() => toggle(c)} />
                   <span>
                     <span className="gov-cand__name">{c.name}</span>
                     <span className="gov-cand__meta">
@@ -611,14 +610,15 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
                       {candidates.length === 1 ? ' · 唯一命中' : ''}
                     </span>
                     <p className="gov-cand__why">{c.why}</p>
-                    {locked ? (
+                    {/*
+                      「不可检索」只压检索 / 知识树列表，按 Group + 名称仍可读（2026-12-14）：
+                      因此不再禁用勾选 —— 只能提示"搜不到但可读"，不能说"加入后 AI 也读不到"。
+                    */}
+                    {c.visibilityReason ? (
                       <p className="gov-cand__why">
-                        被已收口事件{c.visibilityReason ? ` #${c.visibilityReason.shortId}` : ''}锁定，加入后 AI 也读不到
-                      </p>
-                    ) : null}
-                    {!locked && c.visibilityReason ? (
-                      <p className="gov-cand__why">
-                        当前不可检索（事件 #{c.visibilityReason.shortId} 进行中），该事件流转到可检索阶段后即可用
+                        当前不可检索（事件 #{c.visibilityReason.shortId}
+                        {c.visibilityReason.kind === 'event-closed' ? ' 已收口' : ' 进行中'}）：
+                        检索搜不到，按名仍可读
                       </p>
                     ) : null}
                   </span>

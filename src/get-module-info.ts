@@ -22,8 +22,6 @@ import type { PartitionConfig } from './lib/constants.js';
 import { DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { hasShardedLayout, listGroupPaths, loadGroupCache, loadPartitionConfig, writeGroupCache, buildGroupMatchContext } from './lib/group-cache.js';
-// 文档屏蔽（REQ-20261210-002）：屏蔽文档对"精确读"同样不可见
-import { resolveVisibilityOfRelation, collectHiddenRelations } from './lib/visibility-index.js';
 // S-04 I2 补口（2026-10-10）：本文件是**读详情**路径，但会回写评分（元数据）→ 必须入提交窗口
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
 import { matchRelation } from './lib/path-match.js';
@@ -277,16 +275,6 @@ export interface GetModuleInfoReadOptions {
    * 屏蔽的产品语义就是「对 Agent 不可见」，管理员可读是为了决定是否解除。
    */
   includeHidden?: boolean;
-  /**
-   * 允许读取**「不可检索」但未被屏蔽**的文档（页面阅读用，2026-12-14）。
-   *
-   * 「不可检索」只约束检索与 MCP 工具（Agent 拿不到），**不影响人在页面上查看正文**：
-   * 浏览页与事件「关联文档」抽屉都走 `/api/doc/get`，这条通道必须能读到阶段
-   * （或文档级指定）为 hidden 的内容。人工屏蔽（`blockedAt`）不在此列 —— 它是对
-   * Agent 与检索都不可见的黑名单，页面普通读取仍拒绝，只有分类页管理员入口
-   * （`includeHidden`）可读，用于核对与解除。
-   */
-  allowUnsearchable?: boolean;
 }
 
 export async function executeGetModuleInfoLocal(
@@ -380,10 +368,14 @@ export async function executeGetModuleInfoLocal(
     }
 
     /*
-     * 屏蔽文档拒绝精确读取（REQ-20261210-002）：「完全隐藏」必须覆盖按名直读，
+     * 人工屏蔽拒绝精确读取（REQ-20261210-002）：「完全隐藏」必须覆盖按名直读，
      * 否则 Agent 拿到用户随口提到的名字后仍会读到过时内容。解除只能在 Web「分类」页。
+     *
+     * ★ 判据只认 `blockedAt`（2026-12-14 用户口径）：「不可检索」只意味着 ki_search /
+     *   ki_group_list 取不到；精确知道 Group 与名称时（`get_module_info`、页面阅读、
+     *   事件 AI 分析）必须仍能读到正文 —— 否则事件关联文档等于挂了个打不开的链接。
      */
-    if (!opts.includeHidden && resolveVisibilityOfRelation(scope, rel).mode === 'hidden') {
+    if (!opts.includeHidden && rel.blockedAt !== undefined) {
       return {
         ok: false,
         error: `文档「${resolvedGroup}/${rel.text}」已被屏蔽，拒绝读取`,
@@ -706,11 +698,6 @@ async function executeGetModuleInfoBatchLocal(
     const now = Date.now();
     const config = batchPartitionConfig;
     const results: BatchRelationResult[] = [];
-    /**
-     * 屏蔽判定只算一次（REQ-20261210-002）：逐条 `resolveVisibilityOfRelation` 会为每条
-     * 重读全库事件与类型（10 条 = 10 次全量扫盘），批量读面不能这样放大。
-     */
-    const hiddenInScope = collectHiddenRelations(scope);
     let scoreUpdated = false;
     /**
      * 整批窗口均分给每条：批量本来就是为了「一次多拿」，让总量守住预算才算真的省。
@@ -741,8 +728,8 @@ async function executeGetModuleInfoBatchLocal(
       }
 
       const { rel, fuzzyHint } = found;
-      // 屏蔽文档在批量读取里同样拒绝（REQ-20261210-002）
-      if (!opts.includeHidden && hiddenInScope.has(`${resolvedGroup}\u0000${rel.text}`)) {
+      // 人工屏蔽在批量读取里同样拒绝；「不可检索」不影响精确读取（2026-12-14 口径）
+      if (!opts.includeHidden && rel.blockedAt !== undefined) {
         results.push({
           relation,
           ok: false,

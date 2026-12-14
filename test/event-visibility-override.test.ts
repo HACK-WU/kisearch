@@ -396,6 +396,24 @@ describe('⑥ 删除：dryRun 与逐篇判定', () => {
 });
 
 describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
+  it('「不可检索」文档可加为参考文档（按名仍可读）；人工屏蔽拒绝', async () => {
+    /*
+     * 2026-12-14 口径：「不可检索」只压检索 / 知识树列表，按 Group + 名称仍能读到正文，
+     * 因此加为参考文档后 AI 读得到；只有人工屏蔽（blockedAt）才真的"加了也读不到"。
+     */
+    const hiddenDoc = seedDoc('不可检索参考', { visibilityOverride: 'hidden', lifecycle: 'event', eventId: 'ev_missing' });
+    const created = await createEvent(scope, { title: '不可检索参考', typeId: 'et_1' });
+    const added = addRefs(scope, created.id, { docs: [{ group: GROUP, name: hiddenDoc.text }], addedBy: 'manual' });
+    assert.equal(added.added, 1);
+
+    const blockedDoc = seedDoc('屏蔽参考', { visibilityOverride: 'hidden', blockedAt: Date.now(), blockedReason: '内容已过时' });
+    assert.throws(
+      () => addRefs(scope, created.id, { docs: [{ group: GROUP, name: blockedDoc.text }], addedBy: 'manual' }),
+      (err: { code?: string }) => err.code === 'REF_DOC_NOT_SEARCHABLE',
+      '人工屏蔽文档按名读被拒，加进来只会得到坏链接',
+    );
+  });
+
   it('addRefs 不传 createdByEvent → 引用条目不带该标记（已有文档）', async () => {
     const doc = seedDoc('已有参考文档');
     const created = await createEvent(scope, { title: '已有参考', typeId: 'et_1' });

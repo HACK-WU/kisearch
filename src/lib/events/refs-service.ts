@@ -711,18 +711,18 @@ export function addRefs(scope: string, eventRef: string, input: AddRefsInput): {
       );
     }
 
-    // ④ 可检索性：被**已收口**事件锁在不可检索阶段 → 加进来也永远读不到；
-    //    被**未收口**事件临时锁住 → 放行（事件流转到可检索阶段后即可用），前端负责强提示
-    const resolved = resolveVisibilityOfRelation(src, rel);
-    if (resolved.mode === 'hidden' && rel.eventId) {
-      const owner = findEventIn(eventsOf(src), rel.eventId);
-      if (!owner || isEventClosed(owner)) {
-        throw new GovernanceError(
-          'REF_DOC_NOT_SEARCHABLE',
-          `「${doc.name}」被已收口事件${owner ? ` #${owner.shortId}` : ''}锁在不可检索阶段，加入后 AI 也读不到`,
-          { sourceScope: src, eventId: owner?.id ?? null },
-        );
-      }
+    /*
+     * ④ 可读性：只有**人工屏蔽**会让"加进来也读不到"成立 —— 屏蔽文档按名读同样被拒；
+     *    「不可检索」（阶段或档位）只压检索 / 知识树列表，按 Group + 名称仍能读到正文
+     *    （2026-12-14 用户口径），因此照常放行，由前端标出档位。
+     *    错误码 `REF_DOC_NOT_SEARCHABLE` 沿用（码值登记在册，不为文案改名而改契约）。
+     */
+    if (rel.blockedAt !== undefined) {
+      throw new GovernanceError(
+        'REF_DOC_NOT_SEARCHABLE',
+        `「${doc.name}」已被屏蔽（内容错误/过时），加入后 AI 也读不到`,
+        { sourceScope: src, eventId: rel.eventId ?? null },
+      );
     }
 
     accepted.push({

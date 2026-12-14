@@ -1,16 +1,22 @@
 /**
- * visibility-filter.ts —— 读面隐藏的共享判据（REQ-20261210-002 · S-02）
+ * visibility-filter.ts —— 读面可见性的共享判据（REQ-20261210-002 · S-02）
  *
- * 「屏蔽 = 不可见」在读取侧有三个消费面：`ki_group_list`（query-group）、
- * `/api/doc/list`（浏览/搜索/选择器）与分类页（治理列表）。三处若各写一套判定，
- * 必然出现「检索搜不到、列表还看得见」的裂缝（历史上 hidden 摘除就吃过这个亏）。
+ * 三种不可见语义在读取侧**不是同一档**（2026-12-14 用户口径）：
+ *   · 人工屏蔽（`blockedAt`）：黑名单，检索 / 列表 / 按名读一律不可见（管理员入口除外）；
+ *   · 「不可检索」（阶段或文档级 hidden）：只压发现 —— `ki_search` 搜不到、
+ *     `ki_group_list` 列不出；页面列表照常可见、知道 Group + 名称仍能读正文；
+ *   · `all`：内部排查用，不过滤。
  *
- * 本模块只做**纯过滤**，判据仍走 `visibility-index.collectHiddenRelations`
+ * 三处消费面（query-group / `/api/doc/list` / 分类页）若各写一套判定，必然出现
+ * 「检索搜不到、列表还看得见」或反过来的裂缝 —— 判据收敛在本模块。
+ *
+ * 本模块只做**纯过滤**，hidden 判据仍走 `visibility-index.collectHiddenRelations`
  * （`visibilityOverride` > 事件阶段 > lifecycle 的唯一出口），不另行判断字段。
  *
  * ⚠️ 性能闸门：`collectHiddenRelations` 会读全部组缓存 + 事件/类型。绝大多数库没有
  *   事件文档、也没有 override，`mayHaveHiddenRelations` 先行短路，避免高频读面
- *   每次都付一遍全量判定成本。
+ *   每次都付一遍全量判定成本。故页面列表缺省只算 `blockedAt`（不扫事件），
+ *   只有 `blocked` 管理视图才需要 hidden 判定。
  */
 
 import type { Relation } from './scoring.js';
@@ -108,9 +114,13 @@ export function explicitBlockedKeysFromCaches(
 /**
  * `/api/doc/list` 的出口过滤。
  *
- *   · `visible`（缺省）：排除所有 hidden —— 屏蔽与事件阶段不可检索一律不出现；
+ *   · `visible`（缺省）：只排除**人工屏蔽**（`blockedAt`）—— 「不可检索」文档照常
+ *     出现在页面列表里（按浏览可见、人工可读），打开后由阅读器提示档位；
  *   · `blocked`：只返回**显式屏蔽**（`blockedAt`），供分类页「已屏蔽」管理入口；
  *   · `all`：不过滤（内部兼容 / 排查用，不对外暴露为常规视图）。
+ *
+ * ★ 2026-12-14 用户口径：「不可检索」只压发现（`ki_search` / `ki_group_list`），
+ *   不影响页面浏览与按名读取。此前缺省把阶段 hidden 一并排除，属于过度收口。
  */
 export function filterVisibleDocList<T extends { group: string; name: string }>(
   scope: string,
@@ -119,13 +129,14 @@ export function filterVisibleDocList<T extends { group: string; name: string }>(
 ): T[] {
   if (visibility === 'all' || docs.length === 0) return docs;
   const caches = readAllGroupCaches(scope);
-  const hidden = hiddenKeysFromCaches(scope, caches);
   if (visibility === 'blocked') {
+    const hidden = hiddenKeysFromCaches(scope, caches);
     const blocked = explicitBlockedKeysFromCaches(caches);
     return docs.filter((d) => {
       const key = `${d.group}\u0000${d.name}`;
       return blocked.has(key) && hidden.has(key);
     });
   }
-  return docs.filter((d) => !hidden.has(`${d.group}\u0000${d.name}`));
+  const blocked = explicitBlockedKeysFromCaches(caches);
+  return docs.filter((d) => !blocked.has(`${d.group}\u0000${d.name}`));
 }
