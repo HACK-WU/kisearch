@@ -25,6 +25,7 @@ import {
 
 import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill, SharedConfig, SharedResource } from '@/api/chatContract';
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
+import { Icon } from '@/components/icons';
 import { AiResourcesPanel } from '@/chat/AiResourcesPanel';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import {
@@ -539,6 +540,11 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const [linkErrors, setLinkErrors] = useState<string[]>([]);
   /** 正在编辑的描述（`${from}\0${to}` → 文本），用于失焦保存、防抖合并 */
   const [linkDescEditing, setLinkDescEditing] = useState<Record<string, string>>({});
+  /**
+   * 刚被 Esc 取消的编辑行（`${from}\0${to}`）。
+   * Esc 会卸载输入框，浏览器随即补一个 `blur` —— 若不拦，取消会变成"保存刚放弃的文本"。
+   */
+  const linkDescEscapedRef = useRef<string | null>(null);
   /**
    * 上一次基线里的 `targetDirs` 签名。
    * 目录块是显式保存，而本层**其他字段**仍是即时保存 —— 它们每次 PUT 成功都会回传新基线，
@@ -1070,6 +1076,18 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     const key = `${from}\u0000${to}`;
     const desc = next.trim();
     const max = data?.limits.scopeLinkDescMaxChars ?? 120;
+    // 点开编辑但没改就失焦：不算一次修改（不刷新 `at`、不置脏），只退出编辑态。
+    // 描述从「常驻输入框」改成「点击才编辑」后，这条路径会变得很常见（点一下又点走）。
+    const cur = (sharedConfigOf(draftRef.current).scopeLinks ?? []).find(
+      (l) => l.from === from && l.to === to,
+    );
+    if (cur && cur.description.trim() === desc) {
+      setLinkDescEditing((m) => {
+        const { [key]: _drop, ...rest } = m;
+        return rest;
+      });
+      return;
+    }
     if (!desc || desc.length > max) {
       setLinkErrors([!desc ? '描述不能为空' : `描述不超过 ${max} 字`]);
       // 还原到磁盘值
@@ -1964,47 +1982,99 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                     const key = `${link.from}\u0000${link.to}`;
                     const state = linkTargetState(link.to);
                     const editing = linkDescEditing[key];
+                    // 空白串按"未填写"处理：否则 `link.description` 为真但整块看着是空的，
+                    // 占位热点与空态样式都不会生效
+                    const hasDesc = link.description.trim().length > 0;
                     return (
-                      <div key={key} className="ki-chat-cfg__dirrow">
-                        <span className="ki-chat-cfg__note">{link.from}</span>
-                        <span className="ki-chat-cfg__note">→</span>
-                        <span className="ki-chat-cfg__note">
-                          {link.to}
-                          {state === 'missing' && <>（已不存在）</>}
-                          {state === 'is-view' && <>（视图不可关联）</>}
+                      // 已保存行 = 只读文本（点击才进编辑）：2026-12-14 用户反馈
+                      // 「描述用常驻输入框显示太难看」——旧实现复用聊天面板的
+                      // `.ki-chat-cfg__dirinput`（flex 1 1 220px），宽页面会拉到 800px+。
+                      <div key={key} className="ar-link">
+                        <span className="ar-scope" title={link.from}>{link.from}</span>
+                        <span className="ar-link__arrow" aria-hidden="true">→</span>
+                        <span className="ar-link__to">
+                          <span className="ar-scope" title={link.to}>{link.to}</span>
+                          {state === 'missing' && <span className="ar-link__state ar-link__state--bad">已不存在</span>}
+                          {state === 'is-view' && <span className="ar-link__state ar-link__state--bad">视图不可关联</span>}
+                          {!linkTargetHasDir(link.to) && state === 'ok' && (
+                            <span className="ar-link__state" title="该库未配代码目录：只参与知识库检索，不参与代码检索">
+                              ⚠未配目录
+                            </span>
+                          )}
                         </span>
-                        <input
-                          type="text"
-                          className="ki-chat-cfg__dirinput"
-                          aria-label={`${link.from} → ${link.to} 的描述`}
-                          aria-invalid={state !== 'ok' || undefined}
-                          disabled={readOnly}
-                          value={editing ?? link.description}
-                          placeholder="例如：模块专家契约层，查接口职责时看"
-                          onChange={(e) => setLinkDescEditing((m) => ({ ...m, [key]: e.target.value }))}
-                          // 失焦保存：打字过程中不打扰；空/超长时不写回并提示
-                          onBlur={(e) => {
-                            if (editing === undefined) return;
-                            commitLinkDesc(link.from, link.to, e.target.value);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') commitLinkDesc(link.from, link.to, (e.target as HTMLInputElement).value);
-                          }}
-                        />
-                        {!linkTargetHasDir(link.to) && state === 'ok' && (
-                          <span className="ki-chat-cfg__note" title="该库未配代码目录：只参与知识库检索，不参与代码检索">
-                            ⚠未配目录
+                        {editing !== undefined ? (
+                          <input
+                            type="text"
+                            className="ar-input ar-link__input"
+                            aria-label={`${link.from} → ${link.to} 的描述`}
+                            aria-invalid={state !== 'ok' || undefined}
+                            autoFocus
+                            value={editing}
+                            placeholder="例如：模块专家契约层，查接口职责时看"
+                            onChange={(e) => setLinkDescEditing((m) => ({ ...m, [key]: e.target.value }))}
+                            // 失焦保存：打字过程中不打扰；空/超长时不写回并提示
+                            onBlur={(e) => {
+                              // Esc 已取消 → 卸载输入框补发的 blur 不算保存
+                              if (linkDescEscapedRef.current === key) {
+                                linkDescEscapedRef.current = null;
+                                return;
+                              }
+                              commitLinkDesc(link.from, link.to, e.target.value);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                commitLinkDesc(link.from, link.to, (e.target as HTMLInputElement).value);
+                              } else if (e.key === 'Escape') {
+                                /*
+                                 * 就地取消，且**不冒泡**：本层有文档级 Esc（面板模式下会关掉整个
+                                 * 配置层，丢弃草稿）。不拦住的话「取消一处编辑」会连面板一起关。
+                                 */
+                                e.stopPropagation();
+                                // 放弃本次修改，回到只读文本（并拦掉随后的 blur）
+                                linkDescEscapedRef.current = key;
+                                setLinkDescEditing((m) => {
+                                  const { [key]: _drop, ...rest } = m;
+                                  return rest;
+                                });
+                              }
+                            }}
+                          />
+                        ) : readOnly ? (
+                          <span
+                            className={`ar-link__desc ar-link__desc--ro${hasDesc ? '' : ' ar-link__desc--empty'}`}
+                            title={hasDesc ? link.description : undefined}
+                          >
+                            <span className="ar-link__desc-text">{hasDesc ? link.description : '未填写描述'}</span>
                           </span>
+                        ) : (
+                          // 空描述也要有可点热点，否则这一行只能删了重建
+                          <button
+                            type="button"
+                            className={`ar-link__desc${hasDesc ? '' : ' ar-link__desc--empty'}`}
+                            title={hasDesc ? link.description : '点击填写描述'}
+                            aria-label={`编辑 ${link.from} → ${link.to} 的关联描述：${hasDesc ? link.description : '未填写'}`}
+                            onClick={() => {
+                              // 上一轮 Esc 的守卫若因浏览器没补 blur 而残留，会误吞本次失焦保存
+                              linkDescEscapedRef.current = null;
+                              setLinkDescEditing((m) => ({ ...m, [key]: link.description }));
+                            }}
+                          >
+                            <span className="ar-link__desc-text">{hasDesc ? link.description : '＋ 填写描述'}</span>
+                            <Icon name="edit" className="ar-link__desc-pen" />
+                          </button>
                         )}
-                        <button
-                          type="button"
-                          className="ki-chat-btn ki-chat-btn--ghost"
-                          disabled={readOnly}
-                          aria-label={`删除 ${link.from} → ${link.to} 的关联`}
-                          onClick={() => removeScopeLink(link.from, link.to)}
-                        >
-                          ×
-                        </button>
+                        <div className="ar-ops">
+                          <button
+                            type="button"
+                            className="ar-iconbtn ar-iconbtn--danger"
+                            disabled={readOnly}
+                            aria-label={`删除 ${link.from} → ${link.to} 的关联`}
+                            title="删除关联"
+                            onClick={() => removeScopeLink(link.from, link.to)}
+                          >
+                            <Icon name="trash" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

@@ -226,20 +226,69 @@
 }
 .ar-empty p { margin: 0; color: var(--ki-color-text-muted); font-size: var(--ki-font-size-sm); }
 
-/* 关联知识库行（③ 由 PromptConfigLayer 渲染，样式在此统一） */
+/* 关联知识库行（③ 由 PromptConfigLayer 渲染，样式在此统一）
+ *
+ * 已保存行 = **只读文本，点击才进编辑**；列宽由栅格定死。
+ * 旧实现复用聊天面板的 `.ki-chat-cfg__dirinput`（`flex: 1 1 220px`），
+ * 在宽页面被拉到 800px+，整行像一张空表单（2026-12-14 用户反馈「不美观」）。
+ */
 .ar-link {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 16px minmax(120px, 1fr) minmax(160px, 1.6fr) 40px;
+  /*
+   * 库名两列按内容定宽（上限 220px）：`a → b` 必须读成一个整体，
+   * 用过宽的 1fr 列会把 chip 顶到列左、箭头悬在中间，中间空出 100px+。
+   * 代价是描述列的起点随库名长短浮动 —— 宁可描述不齐，也不要行内出现空白断层。
+   */
+  grid-template-columns: minmax(96px, max-content) 16px minmax(96px, max-content) minmax(160px, 1fr) 40px;
   gap: 8px; align-items: center; padding: 8px 12px;
   border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-md);
   background: var(--ki-color-surface);
 }
+.ar-link .ar-scope { max-width: 220px; }
 .ar-link + .ar-link { margin-top: 8px; }
 .ar-link__arrow { color: var(--ki-color-text-subtle); text-align: center; }
-.ar-link__desc {
-  font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.ar-link__to { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ar-link__to .ar-scope { flex: 0 1 auto; min-width: 0; }
+.ar-link__state {
+  flex: 0 0 auto; font-size: var(--ki-font-size-xs);
+  color: var(--ki-color-text-subtle); white-space: nowrap;
 }
+.ar-link__state--bad { color: var(--ki-color-danger-ink); }
+
+/* 描述（只读态）：整格可点，悬停才出虚线与铅笔，避免常驻输入框的视觉重量 */
+.ar-link__desc {
+  display: inline-flex; align-items: center; gap: 6px;
+  width: 100%; min-width: 0; margin: 0; padding: 4px 6px;
+  border: 1px dashed transparent; border-radius: var(--ki-radius-sm);
+  background: none; color: var(--ki-color-text); font: inherit;
+  text-align: left; cursor: text;
+}
+.ar-link__desc:hover {
+  border-color: var(--ki-color-border-strong);
+  background: var(--ki-color-bg-secondary);
+}
+.ar-link__desc:focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 1px; }
+.ar-link__desc-text {
+  flex: 0 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--ki-font-size-sm);
+}
+.ar-link__desc--empty .ar-link__desc-text { color: var(--ki-color-text-subtle); }
+.ar-link__desc-pen {
+  width: 12px; height: 12px; flex: 0 0 auto;
+  color: var(--ki-color-text-subtle); opacity: 0; transition: opacity 120ms;
+}
+.ar-link__desc:hover .ar-link__desc-pen,
+.ar-link__desc:focus-visible .ar-link__desc-pen { opacity: 1; }
+/* 只读账号：保持文本外观、不可点 */
+.ar-link__desc--ro, .ar-link__desc--ro:hover {
+  border-color: transparent; background: none; cursor: default;
+}
+.ar-link__desc--ro .ar-link__desc-pen { display: none; }
+/* 编辑态：走卡片输入框口径（正文字体），不再用聊天面板的等宽 32px 输入框 */
+.ar-link__input { width: 100%; height: 30px; font-family: inherit; }
+.ar-link__input[aria-invalid="true"] { border-color: var(--ki-color-danger); }
+.ar-link > .ar-ops { justify-self: end; }
 
 /* ══════════ 抽屉 ══════════ */
 .ar-scrim { position: fixed; inset: 0; background: var(--ki-scrim, rgba(18, 24, 21, .28)); z-index: 40; }
@@ -390,9 +439,51 @@
   .ar-drawer { width: 100vw; }
   .ar-link { grid-template-columns: 1fr; gap: 6px; }
   .ar-link__arrow { display: none; }
+  .ar-link > .ar-ops { justify-self: start; }
 }
 @media (max-width: 640px) {
   .ar-card { padding: 14px; }
   .ar-input--name { width: 100%; }
   .ar-add .ar-btn { width: 100%; justify-content: center; }
 }
+
+/* ══════════ 同步操作的提示 / 确认 / 仓库信息（REQ-20261214-001）══════════ */
+
+/* 图标浮层锚点：包住 28px 按钮但不改行内尺寸；事件落在包装层，禁用按钮也能 hover */
+.ki-tip-trigger { display: inline-flex; align-items: center; }
+
+/* 小号按钮（行内确认 / 复制）：22px 高、6px 圆角 —— 错误库「窄容器确认条」口径 */
+.ar-btn--mini { min-height: 22px; padding: 0 8px; font-size: var(--ki-font-size-xs); border-radius: 6px; }
+
+/* 行内二次确认：占用同一操作列；窄列可换行、不撑破父行（flex:none + nowrap + min-width:0） */
+.ar-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  gap: 4px; min-width: 0;
+}
+.ar-confirm__text { font-size: var(--ki-font-size-xs); color: var(--ki-color-text-muted); white-space: nowrap; }
+.ar-confirm .ar-btn { flex: none; white-space: nowrap; }
+
+/* 计划弹窗页脚的确认条：整行宽、文案可收缩 */
+.ar-confirm-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 18px; border-top: 1px solid var(--ki-color-border);
+  background: var(--ki-color-bg-secondary); min-width: 0;
+}
+.ar-confirm-strip__text {
+  flex: 1 1 200px; min-width: 0;
+  font-size: var(--ki-font-size-xs); color: var(--ki-color-text-muted);
+}
+.ar-confirm-strip .ar-btn { flex: none; white-space: nowrap; }
+
+/* 计划弹窗：Git 地址 / 分支 / 当前态 */
+.ar-plan-repo { display: grid; gap: 8px; min-width: 0; }
+.ar-plan-repo__row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ar-plan-repo__label { flex: none; width: 56px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
+.ar-plan-repo__url {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--ki-font-mono); font-size: var(--ki-font-size-xs); color: var(--ki-color-text);
+}
+.ar-plan-repo__input { flex: 1 1 auto; min-width: 0; }
+.ar-plan-repo__hint { margin: -2px 0 0 64px; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); }
+.ar-plan-repo__hint--warn { color: var(--ki-color-danger-ink); }
