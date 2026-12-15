@@ -21,10 +21,14 @@ import { ScheduleFormFields } from '@/components/ScheduleFormFields';
 import { validateScheduleForm, type ScheduleFormState } from '@/lib/datasourceSchedule';
 import type { ScopeInfo } from '@/api/mcpClient';
 import {
-  generateDirAgents, getDirAgents, getDirSync, runDirSync, saveDirAgents, saveDirSyncSchedule,
+  getDirAgents, getDirSync, runDirSync, saveDirAgents, saveDirSyncSchedule,
   switchDirSyncBranch,
   type DirSyncSchedule, type DirSyncStatus,
 } from '@/api/aiResourcesApi';
+import {
+  clearDirAgentsDraft, clearDirAgentsTask, dirAgentsKey, pruneDirAgentsTasks,
+  readDirAgentsTask, startDirAgentsGenerate, useDirAgentsTasks, type DirAgentsTask,
+} from '@/lib/dirAgentsTasks';
 import { MarkdownPreview } from '@/components/MarkdownPreview';
 import '@/styles/ai-resources.css';
 
@@ -106,6 +110,11 @@ const DEFAULT_SCHEDULE_FORM: ScheduleFormState = {
   repeat: 'daily',
 };
 
+/** 目标 key：复用任务 store 的编码规则（scope / resource 含冒号时也不撞车） */
+function descKey(kind: 'dir' | 'res', scope: string, resource?: string): string {
+  return dirAgentsKey(kind, scope, resource);
+}
+
 /** 后端 schedule → 表单（弹窗初值） */
 function formFromSchedule(schedule: DirSyncSchedule): ScheduleFormState {
   if (schedule.mode === 'interval') {
@@ -181,7 +190,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const [drawerPreviewing, setDrawerPreviewing] = useState(false);
   const [draft, setDraft] = useState('');
   const [drawerSource, setDrawerSource] = useState<DescSource>('none');
-  const [generating, setGenerating] = useState(false);
+  const dirAgentsTasks = useDirAgentsTasks();
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseText, setReviseText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -207,12 +216,18 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const [planSyncConfirm, setPlanSyncConfirm] = useState(false);
   const [planSaving, setPlanSaving] = useState(false);
   const drawerRef = useRef<HTMLTextAreaElement>(null);
+  /** 每次打开抽屉递增：旧 openDrawer 的 loadDesc 晚到时不得回写当前抽屉 */
+  const openSeqRef = useRef(0);
   /** 确认态默认焦点落「取消」：Enter 不会把同步发出去（与数据源确认弹窗同口径） */
   const syncCancelRef = useRef<HTMLButtonElement>(null);
   const planSyncCancelRef = useRef<HTMLButtonElement>(null);
 
-  const descKey = (kind: 'dir' | 'res', scope: string, resource?: string): string => (
-    resource ? `${kind}:${scope}:${resource}` : `${kind}:${scope}`
+  const drawerTargetKey = drawer ? descKey(drawer.kind, drawer.scope, drawer.resource) : '';
+  const drawerTask = drawerTargetKey ? dirAgentsTasks[drawerTargetKey] : undefined;
+  const generating = drawerTask?.runToken != null;
+  const drawerDraftRev = drawerTask?.draftRev ?? -1;
+  const targetTask = (kind: 'dir' | 'res', scope: string, resource?: string): DirAgentsTask | undefined => (
+    dirAgentsTasks[descKey(kind, scope, resource)]
   );
 
   /**
@@ -261,24 +276,45 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
 
   /* ── 抽屉 ── */
   const openDrawer = (kind: 'dir' | 'res', scope: string, dir: string, resource?: string): void => {
+    const key = descKey(kind, scope, resource);
     const entry = descOf(kind, scope, resource);
+    // 待保存草稿优先于已保存缓存；生成中保持 store 里的在途状态（不重置）
+    const pendingDraft = readDirAgentsTask(key)?.draft ?? null;
     setDrawer({ kind, scope, dir, ...(resource ? { resource } : {}) });
     setDrawerSource(entry.source);
-    setDraft(entry.content);
+    setDraft(pendingDraft !== null ? pendingDraft : entry.content);
     setReviseOpen(false);
     setReviseText('');
-    setGenerating(false);
     setSaving(false);
     setDrawerPreviewing(false);
     // 预览值先顶上，再拉一次真值（本地文件可能刚被改过）
+    const seq = ++openSeqRef.current;
     setDescLoading(true);
     void loadDesc(kind, scope, resource).then((fresh) => {
+      if (seq !== openSeqRef.current) return;
       setDrawerSource(fresh.source);
-      setDraft(fresh.content);
+      // 有待保存草稿 / 生成中时，不被服务端已保存内容覆盖
+      if (readDirAgentsTask(key)?.draft == null) setDraft(fresh.content);
       setDescLoading(false);
     });
   };
   const closeDrawer = (): void => { setDrawer(null); };
+
+  /** 后台生成完成时把新草稿回填到打开中的抽屉；draftRev 只在结果落 store 时变化，不覆盖用户手改 */
+  useEffect(() => {
+    if (!drawer || !drawerTask || drawerTask.draft === null) return;
+    setDraft(drawerTask.draft);
+    setReviseOpen(false);
+    setReviseText('');
+  }, [drawer, drawerDraftRev]);
+
+  /** 配置刷新导致目标不再存在（别处删了映射/资源）时清理其任务与草稿 */
+  useEffect(() => {
+    const active = new Set<string>();
+    for (const r of rows) if (r.scope) active.add(descKey('dir', r.scope));
+    for (const r of resources) active.add(descKey('res', r.scope, r.name));
+    pruneDirAgentsTasks(active);
+  }, [rows, resources]);
 
   /** 打开只读预览：先铺缓存值，再拉一次最新的（内容可能刚被别处改过） */
   const openPreview = (kind: 'dir' | 'res', scope: string, dir: string, resource?: string): void => {
@@ -324,54 +360,46 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
     return () => { window.clearTimeout(t); window.removeEventListener('keydown', onKey); };
   }, [drawer, plan, preview]);
 
-  /* ── 描述：AI 生成 / 修改（真实调用；只产草稿，保存仍要手动点）── */
+  /* ── 描述：AI 生成 / 修改（任务与草稿在模块级 store，关闭抽屉不打断；只产草稿，保存仍要手动点）── */
+  const targetOfDrawer = (): { kind: 'dir' | 'res'; scope: string; resource?: string } | null => (
+    drawer
+      ? { kind: drawer.kind, scope: drawer.scope, ...(drawer.resource ? { resource: drawer.resource } : {}) }
+      : null
+  );
+
   const aiGenerate = (): void => {
-    if (!drawer || readOnly) return;
-    setGenerating(true);
-    // ★ 不清空草稿：调用失败时 textarea 会重新出现，清空等于把用户没保存的内容弄丢
-    void generateDirAgents(drawer.scope, { ...(drawer.resource ? { resource: drawer.resource } : {}) })
-      .then((r) => {
-        if (!r.ok) { showToast(r.error ?? '生成失败', true); return; }
-        setDraft(r.content ?? '');
-        showToast(r.truncated ? '已生成草稿（目录树较长，只看了前 150 项）：确认后保存' : '已生成草稿：确认后保存');
-      })
-      .catch((err: Error) => showToast(err.message || '生成失败', true))
-      .finally(() => setGenerating(false));
+    const target = targetOfDrawer();
+    if (!target || readOnly) return;
+    startDirAgentsGenerate(target, { mode: 'generate' });
   };
 
   const aiRevise = (): void => {
-    if (!drawer || readOnly) return;
+    const target = targetOfDrawer();
+    if (!target || readOnly) return;
     const cmd = reviseText.trim();
     if (!cmd) { showToast('先写一句想改什么', true); return; }
-    setGenerating(true);
-    void generateDirAgents(drawer.scope, {
-      ...(drawer.resource ? { resource: drawer.resource } : {}),
+    startDirAgentsGenerate(target, {
+      mode: 'revise',
       instruction: cmd,
       ...(draft.trim() ? { current: draft } : {}),
-    })
-      .then((r) => {
-        if (!r.ok) { showToast(r.error ?? '修改失败', true); return; }
-        setDraft(r.content ?? '');
-        setReviseOpen(false);
-        setReviseText('');
-        showToast('已按指令更新草稿：确认后保存');
-      })
-      .catch((err: Error) => showToast(err.message || '修改失败', true))
-      .finally(() => setGenerating(false));
+    });
   };
 
   const saveDesc = (): void => {
     if (!drawer || readOnly) return;
     const d = drawer;
+    const key = descKey(d.kind, d.scope, d.resource);
+    const pendingDraftRev = drawerTask?.draft != null ? drawerTask.draftRev : undefined;
     setSaving(true);
     void saveDirAgents(d.scope, draft, d.resource)
       .then(() => {
         setDescs((prev) => ({
           ...prev,
-          [descKey(d.kind, d.scope, d.resource)]: { source: 'kb', content: draft },
+          [key]: { source: 'kb', content: draft },
         }));
+        if (pendingDraftRev !== undefined) clearDirAgentsDraft(key, pendingDraftRev);
         setSaving(false);
-        setDrawer(null);
+        setDrawer((cur) => (cur && descKey(cur.kind, cur.scope, cur.resource) === key ? null : cur));
         showToast('已写入知识库（含向量索引重建）');
       })
       .catch((err: Error) => {
@@ -701,10 +729,25 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   };
 
   /**
-   * 描述列的细胞：有内容 → 缩略文本（可点开只读预览）；
-   * 没内容 / 读取失败 → 状态标签（不可点，避免点开一个空框）。
+   * 描述列的细胞：后台任务状态优先（AI 生成中… / 草稿待保存）；
+   * 有内容 → 缩略文本（可点开只读预览）；没内容 / 读取失败 → 状态标签。
    */
-  const descCell = (entry: DescEntry, onOpen: () => void): JSX.Element => {
+  const descCell = (entry: DescEntry, onOpen: () => void, task?: DirAgentsTask): JSX.Element => {
+    if (task?.runToken != null) {
+      return (
+        <span className="ar-desc__tag ar-desc__tag--busy">
+          <span className="ar-spinner" />
+          AI 生成中…
+        </span>
+      );
+    }
+    if (task?.draft != null) {
+      return (
+        <span className="ar-desc__tag ar-desc__tag--pending" title="AI 生成结果尚未保存：点铅笔按钮打开确认并保存">
+          草稿待保存
+        </span>
+      );
+    }
     if (entry.source === 'err') return <span className="ar-desc__tag ar-desc__tag--err">读取失败</span>;
     const text = entry.content.trim();
     if (!text) return <span className="ar-desc__tag ar-desc__tag--none">未生成</span>;
@@ -780,7 +823,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                 <span role="cell" className="ar-desc">
                   {err
                     ? <span className="ar-desc__tag ar-desc__tag--err">读取失败</span>
-                    : descCell(entry, () => openPreview('dir', row.scope, row.dir))}
+                    : descCell(entry, () => openPreview('dir', row.scope, row.dir), targetTask('dir', row.scope))}
                 </span>
                 <span className="ar-ops" role="cell">
                   {syncConfirm === descKey('dir', row.scope) ? (
@@ -792,7 +835,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                   ) : confirming ? (
                     <>
                       <span style={{ fontSize: 'var(--ki-font-size-xs)', color: 'var(--ki-color-danger-ink)' }}>确认移除？</span>
-                      <button type="button" className="ar-btn" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => { setRemoving(null); onRemove(idx); }}>确认</button>
+                      <button type="button" className="ar-btn" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => { setRemoving(null); clearDirAgentsTask(descKey('dir', row.scope)); onRemove(idx); }}>确认</button>
                       <button type="button" className="ar-btn ar-btn--ghost" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => setRemoving(null)}>取消</button>
                     </>
                   ) : (
@@ -966,7 +1009,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                 <span role="cell">{typeBadge(meta)}</span>
                 <span role="cell">{syncCell(meta)}</span>
                 <span role="cell" className="ar-desc">
-                  {descCell(entry, () => openPreview('res', res.scope, res.dir, res.name))}
+                  {descCell(entry, () => openPreview('res', res.scope, res.dir, res.name), targetTask('res', res.scope, res.name))}
                 </span>
                 <span className="ar-ops" role="cell">
                   {syncConfirm === descKey('res', res.scope, res.name) ? (
@@ -978,7 +1021,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                   ) : confirming ? (
                     <>
                       <span style={{ fontSize: 'var(--ki-font-size-xs)', color: 'var(--ki-color-danger-ink)' }}>确认移除？</span>
-                      <button type="button" className="ar-btn" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => { setResRemoving(null); onRemoveResource(res.scope, res.name); showToast('已移除（知识库里的 KIAGENTS.md 保留）'); }}>确认</button>
+                      <button type="button" className="ar-btn" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => { setResRemoving(null); clearDirAgentsTask(descKey('res', res.scope, res.name)); onRemoveResource(res.scope, res.name); showToast('已移除（知识库里的 KIAGENTS.md 保留）'); }}>确认</button>
                       <button type="button" className="ar-btn ar-btn--ghost" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => setResRemoving(null)}>取消</button>
                     </>
                   ) : (
@@ -1084,7 +1127,7 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
             <div className="ar-drawer__head">
               <span className="ar-drawer__title" id="arDrawerTitle">目录描述 · KIAGENTS.md</span>
               <span className="ar-drawer__sp" />
-              <IconTip label="关闭" detail="Esc 也可以关闭；未保存的改动会丢弃">
+              <IconTip label="关闭" detail={generating ? 'Esc 也可以收起；AI 生成会在后台继续' : 'Esc 也可以关闭；未保存的改动会丢弃'}>
                 <button type="button" className="ar-iconbtn" aria-label="关闭" onClick={closeDrawer}>
                   <Icon name="x" />
                 </button>
@@ -1135,6 +1178,9 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                   onChange={(e) => setDraft(e.target.value)}
                 />
               )}
+              {!generating && drawerTask?.draft != null && drawerTask.truncated && (
+                <p className="ar-gen-note">目录树较长：本次生成只看了前 150 项，可按需手动补充。</p>
+              )}
               {reviseOpen && !generating && (
                 <div className="ar-add">
                   <input
@@ -1153,13 +1199,13 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
               <button type="button" className="ar-btn" disabled={generating || descLoading} onClick={toggleDrawerPreview}>
                 {drawerPreviewing ? '编辑' : '预览'}
               </button>
-              <button type="button" className="ar-btn" disabled={readOnly || generating || drawerIsLocal} onClick={aiGenerate}>AI 生成</button>
-              <button type="button" className="ar-btn" disabled={readOnly || generating || drawerIsLocal} onClick={() => setReviseOpen((v) => !v)}>AI 修改</button>
+              <button type="button" className="ar-btn" disabled={readOnly || generating || saving || drawerIsLocal} onClick={aiGenerate}>AI 生成</button>
+              <button type="button" className="ar-btn" disabled={readOnly || generating || saving || drawerIsLocal} onClick={() => setReviseOpen((v) => !v)}>AI 修改</button>
               {drawerIsLocal && (
                 <button type="button" className="ar-btn ar-btn--ghost" disabled={readOnly} onClick={() => { setDrawerSource('kb'); showToast('已切换为可编辑：点「保存」即把本地内容写入知识库副本'); }}>以本地内容覆盖知识库</button>
               )}
               <span className="ar-drawer__count">{`${(draft.length / 1000).toFixed(1)}K / 4K`}</span>
-              <button type="button" className="ar-btn ar-btn--ghost" onClick={closeDrawer}>取消</button>
+              <button type="button" className="ar-btn ar-btn--ghost" onClick={closeDrawer}>{generating ? '收起' : '取消'}</button>
               <button type="button" className="ar-btn ar-btn--primary" disabled={readOnly || generating || saving || drawerIsLocal || descLoading} onClick={saveDesc}>{saving ? '保存中…' : '保存'}</button>
             </div>
           </aside>
