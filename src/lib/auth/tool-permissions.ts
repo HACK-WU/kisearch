@@ -71,6 +71,8 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, Capability>> = {
   ki_event_delete: 'knowledge.write',
   /** 事件编辑（REQ-20261123-009）：描述 / 结论上传 / 关联文档 / 参考文档 / 阶段，单值 action */
   ki_event_edit: 'knowledge.write',
+  /** 事件附属记录（REQ-20261215-003）：提交记录 / Issue 上报、修改、删除，单值 action */
+  ki_event_record: 'knowledge.write',
   /** AI 规则写工具（S-04）：只写 AI 池，人工规则必须走设置页 */
   ki_rule_add: 'knowledge.write',
   ki_rule_delete: 'knowledge.write',

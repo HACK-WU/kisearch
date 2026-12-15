@@ -32,6 +32,8 @@ import { registerEventCreateTool } from './mcp-tools/event-create.js';
 import { registerEventDeleteTool } from './mcp-tools/event-delete.js';
 /** 事件编辑（2026-11-23 · REQ-20261123-009）：docs / refs / set_stage / 上传结论 / 改描述 合并为一个工具 */
 import { registerEventEditTool } from './mcp-tools/event-edit.js';
+/** 事件附属记录（REQ-20261215-003）：提交记录 / Issue 上报、修改、删除 */
+import { registerEventRecordTool } from './mcp-tools/event-record.js';
 import { registerDocBlockTool } from './mcp-tools/doc-block.js';
 import { registerAskTool } from './mcp-tools/ask.js';
 import { registerRecallTool } from './mcp-tools/recall.js';
@@ -89,7 +91,7 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
    * 虽然内部会跑模型，但代价（模型额度 + 内容外发）已由产品确认接受（S-02 D-02-3）。
    */
   registerRecallTool(server, auth?.id ?? 'local', { readOnly });
-  // ── 写工具（13 个）：只读会话**不注册** ⇒ tools/list 不出现（用户诉求「不显示」）──
+  // ── 写工具（14 个）：只读会话**不注册** ⇒ tools/list 不出现（用户诉求「不显示」）──
   // ⚠️ 新增写工具必须放在本块内，否则会暴露给只读 Token；
   //    tools/call 侧另有一道白名单拦截（mcp-http.ts::findReadOnlyViolation）兜住缓存/构造调用。
   if (!readOnly) {
@@ -102,6 +104,7 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
      * 双份维护会让模型在旧名与新名之间随机选，排查时更难定位。
      */
     registerEventEditTool(server);
+    registerEventRecordTool(server);
     registerSyncRelationTool(server);
     registerEditRelationTool(server);
     registerBulkSyncRelationTool(server);

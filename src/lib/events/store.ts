@@ -240,6 +240,18 @@ export function newEventId(now = Date.now()): string {
   return `evt_${now.toString(36)}_${rand}`;
 }
 
+/** 提交记录 id：与 `newEventId` 同构造（REQ-20261215-003 · S-01） */
+export function newCommitId(now = Date.now()): string {
+  const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+  return `cmt_${now.toString(36)}_${rand}`;
+}
+
+/** Issue id：与 `newEventId` 同构造（REQ-20261215-003 · S-01） */
+export function newIssueId(now = Date.now()): string {
+  const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+  return `iss_${now.toString(36)}_${rand}`;
+}
+
 /**
  * 按 ref 找事件，找不到抛 `EVENT_NOT_FOUND`（**带 `available`：前 5 条未收口事件**）。
  *

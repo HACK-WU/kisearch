@@ -50,8 +50,10 @@ export const GOVERNANCE_CODE_NUMBERS = {
    * 为什么不静默降级成 auto：服务层的强制覆盖分支是 `requested !== 'auto'`，
    * 笔误的 "tras" 会进去、又不等于 'trash' ⇒ 全部按 retain 处理。
    * 用户以为传了 trash、实际一篇都没删，且回执说成功。
+   *
+   * 原登记 1015 与 `INVALID_VISIBILITY` 撞号（2026-12-15 修正为 1016）。
    */
-  INVALID_DOC_ACTION: 1015,
+  INVALID_DOC_ACTION: 1016,
 
   // ── S-02 事件（1100-1199）──
   EVENT_NOT_FOUND: 1101,
@@ -92,6 +94,20 @@ export const GOVERNANCE_CODE_NUMBERS = {
   EVENT_DELETE_FORCE_CONFLICT: 1124,
   /** 删除预览与执行之间计划已变化（REQ-20261207-001 · #137） */
   EVENT_DELETE_PLAN_STALE: 1125,
+  /** 提交记录 origin 与事件已有 origin 不一致（REQ-20261215-003） */
+  EVENT_COMMIT_ORIGIN_MISMATCH: 1126,
+  /** 提交记录 branch 与事件已有唯一分支不一致（REQ-20261215-003） */
+  EVENT_COMMIT_BRANCH_MISMATCH: 1132,
+  /** 单事件提交记录数超上限（EVENT_RECORD_LIMITS.COMMIT_MAX_COUNT） */
+  EVENT_COMMIT_LIMIT_EXCEEDED: 1127,
+  /** 单事件 Issue 数超上限（EVENT_RECORD_LIMITS.ISSUE_MAX_COUNT） */
+  EVENT_ISSUE_LIMIT_EXCEEDED: 1128,
+  /** Issue 不存在 / 已删除 */
+  EVENT_ISSUE_NOT_FOUND: 1129,
+  /** Issue 置为已拒绝时缺少非空 rejectReason */
+  EVENT_ISSUE_REJECT_REASON_REQUIRED: 1130,
+  /** 提交记录 / Issue 入参非法（必填缺失、超长、字段组合非法等，REQ-20261215-003） */
+  EVENT_RECORD_INVALID: 1131,
 
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
@@ -334,6 +350,7 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   FORBIDDEN_SCOPE: 403,
   DOC_NOT_FOUND: 404,
   EVENT_NOT_FOUND: 404,
+  EVENT_ISSUE_NOT_FOUND: 404,
   TYPE_NOT_FOUND: 404,
   TRASH_NOT_FOUND: 404,
   // 回收站请求参数非法（2026-11-23）：与 404「条目不存在」区分开，前端可据此给"改参数"而非"刷新"

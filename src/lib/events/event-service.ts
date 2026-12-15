@@ -32,6 +32,8 @@ import { addRefDocs, readRefs, removeRefsFile } from './refs-store.js';
 import { REF_LIMIT } from './refs-service.js';
 import { bindMembersLocked, collectMembers, MEMBER_LIMIT, type BindMembersOutcome, type MemberDoc } from './members.js';
 import { removeAnalysisFile } from './analysis-store.js';
+import { removeCommitsFile } from './commits-store.js';
+import { removeIssuesFile } from './issues-store.js';
 import { removeFindFile } from './find-store.js';
 import { removeAskFile } from './analysis-ask-store.js';
 import { getType, listTypes, resolveStageVisibility } from './type-service.js';
@@ -1268,6 +1270,9 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     removeAnalysisFile(scope, event.id);
     // 查找后台运行态（2026-12-10）：与 refs / analysis 同属事件附属文件，删除时一并清理
     removeFindFile(scope, event.id);
+    // 提交记录 / Issue 列表 sidecar（REQ-20261215-003）：随事件删除一并清理
+    removeCommitsFile(scope, event.id);
+    removeIssuesFile(scope, event.id);
 
     plan.summary.failed = failed;
     return {

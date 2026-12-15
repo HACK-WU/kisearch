@@ -41,6 +41,8 @@ import { EventSummaryCard } from '@/components/governance/event-detail/EventSumm
 import { EventAnalysisCard } from '@/components/governance/event-detail/EventAnalysisCard';
 import { EventSinkCard } from '@/components/governance/event-detail/SinkCard';
 import { EventDocsCard } from '@/components/governance/event-detail/EventDocsCard';
+import { EventCommitCard } from '@/components/governance/event-detail/EventCommitCard';
+import { EventIssueCard } from '@/components/governance/event-detail/EventIssueCard';
 import type { VisTone } from '@/components/governance/event-detail/types';
 import { getDocContent } from '@/api/httpApi';
 import { pickInitialEventId, readLastEventId, rememberLastEventId } from '@/lib/eventsSelection';
@@ -51,7 +53,7 @@ import {
   writeEventsSeenAt, writeEventsUnreadCount,
 } from '@/lib/eventsNotice';
 import {
-  addMembers, addRefs, createEvent, deleteEvent, getDeletionPlan, getEventDetail, getGovernanceCounts,
+  addMembers, addRefs, createEvent, deleteEvent, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
   getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
   reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, updateEvent, updateEventType,
   REF_LIMIT,
@@ -1023,6 +1025,12 @@ export function EventsPage(): JSX.Element {
     return () => { alive = false; };
   }, [active?.id, eventScope]);
   const activeAnalysis = detail?.event.id === active?.id ? (detail?.analysis ?? null) : null;
+  /**
+   * 提交记录 / Issue 列表（REQ-20261215-003）：只从 detail 取 —— active 可能来自列表项
+   * （events.find 优先），列表 DTO 不含这两个字段；用 detail.event.id === active.id 守卫防串事件。
+   */
+  const activeCommits = detail?.event.id === active?.id ? detail?.commits : undefined;
+  const activeIssues = detail?.event.id === active?.id ? detail?.issues : undefined;
   /**
    * 点开事件 = 看过这次结果（2026-11-20）：把当前 draft 的 runId 记进 localStorage，
    * 列表行上的「分析完成」随即消失。只认 runId —— 重新分析后徽标会再次出现。
@@ -2201,6 +2209,28 @@ export function EventsPage(): JSX.Element {
                     }).finally(() => setExpectEdit((s2) => (s2.open ? { ...s2, saving: false } : s2)));
                   }}
                   onExpectCancel={() => setExpectEdit({ open: false, draft: '', saving: false })}
+                />
+
+                {/*
+                  * [6] 提交记录 / [7] Issue 列表（REQ-20261215-003）：
+                  * 数据取自 detail（不取 active——它可能来自列表项，不含新字段）；
+                  * 两卡默认折叠、无数据整卡不渲染；AI 分析 / 追问 / 沉淀不读取这两块。
+                  */}
+                <EventCommitCard
+                  key={`commit:${active.id}`}
+                  origin={activeCommits?.origin ?? ''}
+                  branch={activeCommits?.branch ?? activeCommits?.items?.[0]?.branch ?? ''}
+                  commits={activeCommits?.items ?? []}
+                />
+                <EventIssueCard
+                  key={`issue:${active.id}`}
+                  issues={activeIssues ?? []}
+                  canWrite={canWrite}
+                  busy={busy}
+                  onDelete={(issueId) => void run(async () => {
+                    await deleteEventIssue(eventScope, active.id, issueId);
+                    return '已删除该 Issue';
+                  })}
                 />
 
                 {/* AI 分析（默认不渲染：无草稿且无已确认位置时整卡不出现） */}

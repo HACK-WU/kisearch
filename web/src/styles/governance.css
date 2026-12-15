@@ -3386,3 +3386,286 @@
   margin: 6px 0 0; font-size: 11px; line-height: 1.6;
   color: var(--ki-color-text-subtle); text-wrap: pretty;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   事件详情 · [6] 提交记录 / [7] Issue 列表（REQ-20261215-003）
+   - 卡片壳复用 .gov-dcard；两卡默认可折叠（<details>/<summary>，无 open）
+   - 提交记录 tone = info（蓝）；Issue 列表 tone = warning（琥珀）
+   - 代码高亮复用 web/src/lib/codeHighlight.ts（highlightCodeHtml）
+     + ki.css 的 --ki-code-* token（与 Markdown 代码块同一套配色）
+   ══════════════════════════════════════════════════════════════ */
+.gov-dcard--commit { --gov-tone: var(--ki-color-info); }
+.gov-dcard--issue  { --gov-tone: var(--ki-color-warning); }
+.gov-dcard__icon svg { width: 12px; height: 12px; display: block; }
+
+/* 折叠卡头：整条 summary 可点；默认折叠由 <details> 不带 open 保证 */
+.gov-dcard__head--toggle {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background var(--ki-motion-fast);
+}
+.gov-dcard__head--toggle::-webkit-details-marker { display: none; }
+.gov-dcard__head--toggle::marker { content: ''; }
+.gov-dcard__head--toggle:hover {
+  background: color-mix(in srgb, var(--gov-tone) 8%, var(--ki-color-bg-secondary));
+}
+details.gov-dcard:not([open]) > .gov-dcard__head--toggle { border-bottom-color: transparent; }
+.gov-collapse-chev {
+  flex: none; margin-left: 2px; font-size: 10px; line-height: 1;
+  color: var(--ki-color-text-subtle);
+  transition: transform var(--ki-motion-fast);
+}
+details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transform: rotate(180deg); }
+
+/* Issue 卡头：是否所有 Issue 都解决了 */
+.gov-issue-rollup {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 6px; border-radius: var(--ki-radius-tag);
+  font-size: 11px; font-weight: 600; line-height: 1.6; white-space: nowrap;
+}
+.gov-issue-rollup--ok { color: var(--ki-color-success); background: color-mix(in srgb, var(--ki-color-success) 13%, transparent); }
+.gov-issue-rollup--warn { color: var(--ki-color-warning); background: var(--ki-color-warning-soft); }
+
+/* [6] 提交记录 */
+.gov-commit-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0;
+  padding-bottom: 8px; border-bottom: 1px solid var(--ki-color-border);
+}
+.gov-commit-meta__origin {
+  display: inline-block; max-width: 100%;
+  padding: 1px 6px; border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-tag);
+  background: var(--ki-color-bg-secondary);
+  font-family: var(--ki-font-mono); font-size: 11px; line-height: 1.6;
+  color: var(--ki-color-text-muted); overflow-wrap: anywhere;
+}
+.gov-commit-meta__branch {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  max-width: 100%; min-width: 0;
+  padding: 1px 4px 1px 6px; border-radius: var(--ki-radius-tag);
+  background: color-mix(in srgb, var(--ki-color-info) 10%, transparent);
+  color: var(--ki-color-info);
+  font-family: var(--ki-font-mono); font-size: 11px; font-weight: 600;
+  line-height: 1.6; white-space: nowrap;
+}
+.gov-commit-meta__branch > svg { width: 12px; height: 12px; display: block; flex: none; }
+.gov-commit-meta__branch-link {
+  color: inherit; text-decoration: none;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.gov-commit-meta__branch-link:hover { text-decoration: underline; }
+.gov-commit-meta__branch-copy {
+  flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--ki-radius-tag);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; color: inherit; opacity: .65; cursor: pointer;
+}
+.gov-commit-meta__branch-copy:hover { opacity: 1; background: color-mix(in srgb, var(--ki-color-info) 16%, transparent); }
+.gov-commit-meta__branch-copy svg { width: 11px; height: 11px; display: block; }
+.gov-commit-meta__branch-copy.is-copied { opacity: 1; color: var(--ki-color-success); }
+
+.gov-commit-group + .gov-commit-group { margin-top: 10px; }
+.gov-commit-group__day {
+  display: flex; align-items: center; gap: 6px;
+  margin: 2px 0 6px; font-size: 11px; font-weight: 600; color: var(--ki-color-text-muted);
+}
+.gov-commit-group__icon { width: 12px; height: 12px; flex: none; color: var(--gov-tone); }
+.gov-commit-group__count { margin-left: auto; font-weight: 500; color: var(--ki-color-text-subtle); }
+
+.gov-commit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.gov-commit-row {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 8px 10px; border: 1px solid var(--ki-color-border);
+  border-radius: var(--ki-radius-sm); background: var(--ki-color-surface);
+}
+.gov-commit-row__main { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.gov-commit-row__title {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 12.5px; font-weight: 600; line-height: 1.55;
+  color: var(--ki-color-text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: none; border: 0; padding: 0; text-align: left; cursor: pointer;
+  font-family: inherit;
+}
+.gov-commit-row__title:hover { color: var(--ki-color-info); text-decoration: underline; }
+.gov-commit-row__title:focus-visible { outline: 2px solid var(--ki-color-info); outline-offset: 2px; border-radius: 2px; }
+.gov-commit-row__title--empty { color: var(--ki-color-text-subtle); font-weight: 500; cursor: default; }
+.gov-commit-row__title--empty:hover { color: var(--ki-color-text-subtle); text-decoration: none; }
+.gov-commit-row__meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gov-commit-row__when {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 11px; color: var(--ki-color-text-muted); white-space: nowrap;
+}
+.gov-commit-row__meta-right { flex: none; display: inline-flex; align-items: center; gap: 1px; }
+.gov-commit-row__hash {
+  font-family: var(--ki-font-mono); font-size: 11px; color: var(--ki-color-text-muted);
+  letter-spacing: .02em;
+}
+.gov-commit-icon-btn {
+  flex: none; width: 22px; height: 22px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: var(--ki-radius-tag);
+  background: none; color: var(--ki-color-text-subtle);
+  cursor: pointer; text-decoration: none;
+}
+.gov-commit-icon-btn svg { width: 13px; height: 13px; display: block; }
+.gov-commit-icon-btn:hover { color: var(--ki-color-text); background: var(--ki-color-surface-muted); }
+.gov-commit-icon-btn.is-copied { color: var(--ki-color-success); }
+.gov-commit-row__full {
+  padding: 7px 9px;
+  border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-bg-secondary);
+  font-size: 12px; line-height: 1.65; color: var(--ki-color-text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* [7] Issue 列表 */
+.gov-issue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.gov-issue-item {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  padding: 12px; border: 1px solid var(--ki-color-border);
+  border-radius: var(--ki-radius-sm); background: var(--ki-color-surface-muted);
+}
+.gov-issue-item__head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.gov-issue-sev {
+  flex: none; display: inline-flex; align-items: center;
+  padding: 1px 6px; border-radius: var(--ki-radius-tag);
+  font-size: 11px; font-weight: 700; line-height: 1.7; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.gov-issue-sev--p0 { color: var(--ki-color-danger-ink); background: var(--ki-color-danger-soft); }
+.gov-issue-sev--p1 { color: var(--ki-color-warning); background: var(--ki-color-warning-soft); }
+.gov-issue-sev--p2 { color: var(--ki-color-info); background: color-mix(in srgb, var(--ki-color-info) 12%, transparent); }
+.gov-issue-sev--p3 { color: var(--ki-color-text-muted); background: var(--ki-color-bg-secondary); }
+.gov-issue-sev--none { color: var(--ki-color-text-subtle); background: var(--ki-color-bg-secondary); }
+.gov-issue-block {
+  flex: none; display: inline-flex; align-items: center;
+  padding: 1px 6px; border-radius: var(--ki-radius-tag);
+  font-size: 11px; font-weight: 600; line-height: 1.7; white-space: nowrap;
+}
+.gov-issue-block--blocking { color: var(--ki-color-danger-ink); background: var(--ki-color-danger-soft); }
+.gov-issue-block--nonblocking { color: var(--ki-color-text-muted); background: var(--ki-color-bg-secondary); }
+.gov-issue-status {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 1px 6px; border-radius: var(--ki-radius-tag);
+  font-size: 11px; font-weight: 600; line-height: 1.7; white-space: nowrap;
+}
+.gov-issue-status__dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.gov-issue-status--open { color: var(--ki-color-warning); background: var(--ki-color-warning-soft); }
+.gov-issue-status--resolved { color: var(--ki-color-success); background: color-mix(in srgb, var(--ki-color-success) 13%, transparent); }
+.gov-issue-status--rejected { color: var(--ki-color-danger-ink); background: var(--ki-color-danger-soft); }
+.gov-issue-item__time {
+  flex: none; font-size: 11px; color: var(--ki-color-text-subtle);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.gov-issue-item__reason { font-size: 11.5px; line-height: 1.5; color: var(--ki-color-text-muted); }
+.gov-issue-del {
+  margin-left: auto; flex: none;
+  padding: 2px 6px; border: 1px solid transparent; border-radius: var(--ki-radius-tag);
+  background: none; color: var(--ki-color-text-subtle);
+  font-size: 11px; font-weight: 600; line-height: 1.6; cursor: pointer;
+  transition: background var(--ki-motion-fast), color var(--ki-motion-fast);
+}
+.gov-issue-del:hover { color: var(--ki-color-danger-ink); background: var(--ki-color-danger-soft); }
+.gov-issue-del.is-confirm { color: #fff; background: var(--ki-color-danger); border-color: var(--ki-color-danger); }
+.gov-issue-del.is-confirm:hover { color: #fff; background: var(--ki-color-danger-ink); }
+
+.gov-issue-code {
+  /* 黑色代码块（浅 / 深主题一致）：在 .gov-issue-code 内覆盖 --ki-code-* 为深色语法配色 */
+  --code-bg: #0d1117;
+  --code-head-bg: #161b22;
+  --code-border: rgba(255, 255, 255, 0.12);
+  --code-text: #e6edf3;
+  --code-muted: #9aa4ae;
+  --code-gutter: #6e7681;
+  --code-path: #c9d1d9;
+  --ki-code-keyword: #7ee787;
+  --ki-code-string: #a5d6ff;
+  --ki-code-number: #79c0ff;
+  --ki-code-comment: #8b949e;
+  --ki-code-func: #d2a8ff;
+  --ki-code-type: #ffa657;
+  --ki-code-attr: #79c0ff;
+  --ki-code-punct: #c9d1d9;
+  border: 1px solid var(--code-border);
+  border-radius: var(--ki-radius-sm);
+  background: var(--code-bg);
+  color: var(--code-text);
+  overflow: hidden;
+}
+.gov-issue-code__head {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 5px 8px 5px 10px;
+  background: var(--code-head-bg);
+  border-bottom: 1px solid var(--code-border);
+}
+.gov-issue-code.is-collapsed .gov-issue-code__head { border-bottom-color: transparent; }
+.gov-issue-code__toggle {
+  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto;
+  border: 0; background: none; padding: 0; cursor: pointer; text-align: left;
+  color: inherit;
+}
+.gov-issue-code__path {
+  font-family: var(--ki-font-mono); font-size: 11px; color: var(--code-path);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.gov-issue-code__label {
+  flex: none; font-size: 10px; font-weight: 700; letter-spacing: .06em;
+  color: var(--code-muted); text-transform: uppercase;
+}
+.gov-issue-code__lang {
+  flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  color: var(--code-muted); padding: 0 5px;
+  border: 1px solid var(--code-border); border-radius: var(--ki-radius-tag);
+  line-height: 1.6; text-transform: lowercase;
+}
+.gov-issue-code__chev { flex: none; font-size: 10px; color: var(--code-muted); transition: transform var(--ki-motion-fast); }
+.gov-issue-code.is-collapsed .gov-issue-code__chev { transform: rotate(-90deg); }
+.gov-issue-code__copy {
+  flex: none; padding: 1px 6px; border: 1px solid transparent; border-radius: var(--ki-radius-tag);
+  background: none; color: var(--code-muted);
+  font-size: 11px; font-weight: 600; line-height: 1.6; cursor: pointer;
+}
+.gov-issue-code__copy:hover { color: #ffffff; background: rgba(255, 255, 255, 0.10); }
+.gov-issue-code__copy.is-copied { color: #7ee787; }
+.gov-issue-code__body { display: flex; overflow-x: auto; background: var(--code-bg); }
+.gov-issue-code.is-collapsed .gov-issue-code__body { display: none; }
+.gov-issue-code__gutter {
+  flex: none; margin: 0; padding: 6px 6px 9px 10px; text-align: right;
+  font-family: var(--ki-font-mono); font-size: 11.5px; line-height: 1.6;
+  color: var(--code-gutter); user-select: none; -webkit-user-select: none;
+  background: transparent;
+}
+.gov-issue-code__pre {
+  flex: 1 1 auto; margin: 0; padding: 6px 10px 9px 4px; overflow: visible;
+  font-family: var(--ki-font-mono); font-size: 11.5px; line-height: 1.6;
+  color: var(--code-text); tab-size: 2;
+}
+.gov-issue-code code { font-family: inherit; }
+/* hljs token → --ki-code-*：镜像 ki.css 的 Markdown 代码块映射（同一套配色） */
+.gov-issue-code .hljs-keyword,
+.gov-issue-code .hljs-literal,
+.gov-issue-code .hljs-built_in { color: var(--ki-code-keyword); font-weight: 600; }
+.gov-issue-code .hljs-string { color: var(--ki-code-string); }
+.gov-issue-code .hljs-number { color: var(--ki-code-number); }
+.gov-issue-code .hljs-comment { color: var(--ki-code-comment); }
+.gov-issue-code .hljs-title,
+.gov-issue-code .hljs-title.function_ { color: var(--ki-code-func); }
+.gov-issue-code .hljs-type,
+.gov-issue-code .hljs-title.class_ { color: var(--ki-code-type); }
+.gov-issue-code .hljs-attr,
+.gov-issue-code .hljs-attribute,
+.gov-issue-code .hljs-property { color: var(--ki-code-attr); }
+.gov-issue-code .hljs-operator,
+.gov-issue-code .hljs-punctuation { color: var(--ki-code-punct); }
+
+.gov-issue-fields { margin: 0; display: grid; gap: 4px; }
+.gov-issue-field { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; align-items: start; }
+.gov-issue-field dt {
+  font-size: 11px; font-weight: 600; color: var(--ki-color-text-subtle);
+  line-height: 1.8; white-space: nowrap;
+}
+.gov-issue-field dd { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--ki-color-text); overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .gov-issue-field { grid-template-columns: 1fr; gap: 0; }
+}

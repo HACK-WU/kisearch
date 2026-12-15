@@ -22,9 +22,11 @@ import { docTimes, listRefs, type ListRefsResult } from './refs-service.js';
 import { readRefs } from './refs-store.js';
 import { readStageLogs } from './stage-log.js';
 import { readAnalysisDocRaw, normalizeAnalysisDocForRead } from './analysis-store.js';
+import { readCommitsDoc } from './commits-store.js';
+import { readIssuesDoc } from './issues-store.js';
 import { resolveVisibilityOfRelation } from '../visibility-index.js';
 import type {
-  EventAnalysisDoc, EventRecord, EventStage, EventStageLog, EventTypeRecord, Visibility,
+  EventAnalysisDoc, EventCommitsDoc, EventIssuesDoc, EventRecord, EventStage, EventStageLog, EventTypeRecord, Visibility,
 } from './types.js';
 import type { EventDetailResponseDto } from '../governance-contract.js';
 
@@ -151,6 +153,9 @@ export interface RawEventDetail {
   logs: EventStageLog[];
   /** 已归一：僵尸 `running` 会被判成 `failed` + `ANALYSIS_INTERRUPTED` */
   analysis: EventAnalysisDoc;
+  /** 提交记录 / Issue 列表 sidecar（仅 `includeRecords: true` 时读取；否则为 null） */
+  commits: EventCommitsDoc | null;
+  issues: EventIssuesDoc | null;
   now: number;
 }
 
@@ -165,6 +170,13 @@ export interface LoadEventDetailOptions {
    * 详情页误报"分析已中断"。MCP 读工具传 false 是有意的（它不该替分析进程判断存活）。
    */
   analysisActive?: boolean;
+  /**
+   * 是否读取提交记录 / Issue 列表 sidecar（默认 `false`）。
+   *
+   * 只有 HTTP 详情（`governance-http.ts`）传 `true`；MCP `ki_event_get` 不传 →
+   * 不读盘（AI 隔离从「返回体白名单」收紧到 IO 层，见 S-01 §3.5）。
+   */
+  includeRecords?: boolean;
   now?: number;
 }
 
@@ -188,6 +200,7 @@ export function loadEventDetail(
   const stage = type?.stages.find((s) => s.key === event.stageKey) ?? null;
   const resolveRefs = options.resolveRefs !== false;
   const refs = resolveRefs ? listRefs(scope, event.id).refs : [];
+  const includeRecords = options.includeRecords === true;
   return {
     event,
     type,
@@ -202,6 +215,8 @@ export function loadEventDetail(
       options.analysisActive === true,
       now,
     ),
+    commits: includeRecords ? readCommitsDoc(scope, event.id) : null,
+    issues: includeRecords ? readIssuesDoc(scope, event.id) : null,
     now,
   };
 }

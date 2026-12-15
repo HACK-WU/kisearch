@@ -27,6 +27,7 @@ import { validateUploadFile, type UploadFilePolicy } from './import-upload-polic
 import { ASSET_EXTENSIONS, DEFAULT_MAX_FILE_SIZE_BYTES, DEFAULT_MAX_ASSET_SIZE } from './import.js';
 import { isUserAssignableGroup, deriveGroupPath, relationOfPath } from './import-path.js';
 import { readRefs } from './events/refs-store.js';
+import { deleteIssue } from './events/issues-store.js';
 import {
   readGovernance, writeGovernance, validateTrashSettings, validatePresetKind, BUILTIN_PRESETS, TRASH_KEEP_DAYS,
   type GovernanceConfig, type LifecyclePreset,
@@ -1381,7 +1382,11 @@ export async function handleGovernanceRoutes(
          */
         let detail: ReturnType<typeof loadEventDetail>;
         try {
-          detail = loadEventDetail(scope, found.id, { analysisActive: isAnalysisActive(scope, found.id) });
+          // includeRecords: true —— 只有 HTTP 详情透出提交记录 / Issue（REQ-20261215-003）；MCP ki_event_get 不传 → 不读盘
+          detail = loadEventDetail(scope, found.id, {
+            analysisActive: isAnalysisActive(scope, found.id),
+            includeRecords: true,
+          });
         } catch (err) {
           if (err instanceof GovernanceError && err.code === 'EVENT_NOT_FOUND') {
             return sendJson(res, 404, { ok: false, code: 'EVENT_NOT_FOUND', error: `事件 ${id} 不存在` });
@@ -1418,6 +1423,37 @@ export async function handleGovernanceRoutes(
             };
           }),
           logs: detail.logs,
+          /*
+           * 提交记录 / Issue 列表（REQ-20261215-003 · S-03）：始终返回两个键（空数组 / 空 origin）；
+           * 可选字段归一为前端可直接渲染的固定形状（缺省 ''；rejectReason 仅 rejected 时写键）。
+           */
+          commits: {
+            origin: detail.commits?.origin ?? '',
+            branch: detail.commits?.branch ?? detail.commits?.commits?.[0]?.branch ?? '',
+            items: (detail.commits?.commits ?? []).map((c) => ({
+              id: c.id,
+              branch: c.branch,
+              ...(typeof c.hash === 'string' && c.hash ? { hash: c.hash } : {}),
+              description: c.description,
+              ...(typeof c.committedAt === 'number' ? { committedAt: c.committedAt } : {}),
+              reportedAt: c.reportedAt,
+            })),
+          },
+          issues: (detail.issues?.issues ?? []).map((it) => ({
+            id: it.id,
+            ...(it.file !== undefined ? { file: it.file } : {}),
+            codeBlock: it.codeBlock ?? '',
+            ...(it.codeLanguage !== undefined ? { codeLanguage: it.codeLanguage } : {}),
+            description: it.description,
+            ...(it.severity !== undefined ? { severity: it.severity } : {}),
+            ...(typeof it.blocking === 'boolean' ? { blocking: it.blocking } : {}),
+            consequence: it.consequence ?? '',
+            fixSuggestion: it.fixSuggestion ?? '',
+            status: it.status,
+            ...(it.status === 'rejected' && it.rejectReason !== undefined ? { rejectReason: it.rejectReason } : {}),
+            createdAt: it.createdAt,
+            updatedAt: it.updatedAt,
+          })),
           analysis: {
             draft: detail.analysis.draft,
             confirmed: detail.analysis.confirmed,
@@ -2049,6 +2085,14 @@ export async function handleGovernanceRoutes(
             ? `已将事件 #${event.shortId}「${event.title}」置顶`
             : `已取消置顶事件 #${event.shortId}「${event.title}」`,
         });
+      }
+
+      // ─── Issue 删除（REQ-20261215-003 · S-03）───
+      // 页面行内二次确认后的写操作：DELETE /governance/events/:id/issues/:issueId?scope=...
+      if (id && segs[2] === 'issues' && segs[3] && !segs[4] && method === 'DELETE') {
+        const scope = scopeFromQuery();
+        const out = await deleteIssue(scope, id, segs[3]);
+        return sendJson(res, 200, { ok: true, scope, deletedId: out.deletedId });
       }
 
       // ─── 关联文档（事件成员）───

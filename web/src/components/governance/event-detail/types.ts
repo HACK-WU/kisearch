@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { AnalysisDraft, ConfirmedCodeLocation, EventView, SinkStatus } from '@/api/governanceApi';
+import type { AnalysisDraft, ConfirmedCodeLocation, EventCommitItem, EventIssueItem, EventView, SinkStatus } from '@/api/governanceApi';
 import type { DocVisibilityChoiceDto } from '@/api/governanceContract';
 
 /**
@@ -168,3 +168,28 @@ export type AnalysisCardPlaceholder = {
   draft: AnalysisDraft | null;
   confirmed: ConfirmedCodeLocation[];
 };
+
+/** [6] 提交记录 / [7] Issue 列表（REQ-20261215-003）：展示类型从 API 类型派生（单一真源，见 S-04 §3.4） */
+export type EventCommitRow = Pick<EventCommitItem, 'id' | 'branch' | 'hash' | 'description' | 'committedAt' | 'reportedAt'>;
+
+export interface EventCommitCardProps {
+  /** 所有提交共用的 origin 地址；只在卡体顶部展示一次 */
+  origin: string;
+  /** 事件级唯一分支名；展示在地址后（旧 daemon 未返回时由页面回退首条记录的 branch） */
+  branch: string;
+  commits: EventCommitRow[];
+}
+
+export type EventIssueStatus = EventIssueItem['status'];
+export type EventIssueSeverity = NonNullable<EventIssueItem['severity']>;
+
+export type EventIssueRow = Omit<EventIssueItem, 'updatedAt'>;
+
+export interface EventIssueCardProps {
+  issues: EventIssueRow[];
+  /** 可写账号才显示行内「删除」（只读账号无入口） */
+  canWrite: boolean;
+  /** 页面 run() 期间禁用删除，避免重复提交 */
+  busy?: boolean;
+  onDelete: (issueId: string) => void;
+}

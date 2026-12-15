@@ -208,6 +208,8 @@ const RULES: Rule[] = [
   pattern('DELETE', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
   // 行内改档（REQ-20261207-001）：写操作；漏登记 = 404，与上面两条同一坑
   pattern('PATCH', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
+  // Issue 删除（REQ-20261215-003）：页面行内二次确认后的写操作；漏登记 = 404
+  pattern('DELETE', /^\/governance\/events\/[^/]+\/issues\/[^/]+$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/refs\/search$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/stage$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/reopen$/, 'permission', 'knowledge.write'),

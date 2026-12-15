@@ -1,6 +1,6 @@
 # MCP 工具参考
 
-`ki mcp` 共暴露 **23 个**工具（数量随版本变化，以客户端 `tools/list` 的实际结果为准）。除两个无 `scope` 参数的枚举工具（`ki_scope_list` / `ki_view_list`）外，其余工具均接受 `scope`（缺省 `default`；`strict` 模式下必须在授权白名单内）。
+`ki mcp` 共暴露 **28 个**工具（数量随版本变化，以客户端 `tools/list` 的实际结果为准）。除两个无 `scope` 参数的枚举工具（`ki_scope_list` / `ki_view_list`）外，其余工具均接受 `scope`（缺省 `default`；`strict` 模式下必须在授权白名单内）。
 
 > 三个例外：`ki_ask` 的 `scope` **必填**且只接受单个具体知识库（不吃视图名、不吃逗号分隔多库）；`ki_recall` 的 `scope` **同样必填**但接受多个库或知识视图，漏传会直接报错并回可用清单（服务端不设默认库）；`ki_ask` 与全部写工具只在**非只读** Token 会话里注册；`ki_recall` 例外 —— 它虽也会调模型，但产出只有文档清单与判断、不写任何数据，故**只读 Token 也可用**（该取舍由产品确认）。
 
@@ -35,6 +35,7 @@
 | `ki_event_create` | 创建事件，可同时挂关联文档与参考文档；`type` / `stage` 都接受 id/key 或名称 | `title`、`description`（现象与证据，≤4000 字）、`expectedEffect`（修好之后应当看到什么，≤4000 字）、`type`（id 或名称）、`stage`（可选）、`docs[]`（≤50，每项可带 `visibility`：`stage` / `searchable` / `hidden`）、`refs[]`（≤50，`visibility` 只接受 `stage`——引用不改变被引文档） |
 | `ki_event_delete` | 删除事件。**事件须已关闭**（未收口一律拒绝，先用 `ki_event_edit` 的 `action=stage` 走到末位「已关闭」）；关联文档去向按逐篇可见性自动判定 | `event`、`doc_action`（可选，缺省 `auto`：可检索保留 / 不可检索进回收站；也可传 `wiki` / `trash` 整批强制覆盖）、`dry_run`（可选：只返回逐篇计划，**不删任何数据**；建议先预览再执行） |
 | `ki_event_edit` | 事件编辑的唯一写工具，一次只做一类：改描述 / 改预期效果 / 上传结论 / 关联文档增删 / **单篇改档** / 参考文档增删 / 阶段流转。要点：`description` 与 `expectedEffect` 是两个独立 action（一次只改一栏，避免误覆盖另一栏）；关联文档 `remove` 是**解绑**（文档回长期保留、仍可检索，不删除）；**阶段流转只改档位、不搬文档**——到末位「已关闭」时文档仍留在事件上，去留推迟到删除事件时按逐篇可见性判定 | `event`、`action`（`description` / `expectedEffect` / `analysis` / `members` / `memberVisibility` / `references` / `stage`）、`description`、`expectedEffect`（≤4000 字）、`conclusion`、`chain[]`、`candidates[]`（`analysis` 必带）、`unconfirmed[]`、`dataFlow`（`analysis`：多行文本树，≤40 行 / ≤3000 字；**不传 = 这份结论没有链路**，覆盖时原链路随之清空；超限整批拒绝）、`docRefs[]`（每项可带 `visibility`：`stage` / `searchable` / `hidden`）+ `docAction`（≤50）、`visibility`（仅 `memberVisibility`，限 1 条 docRefs）、`stage` + `note` |
+| `ki_event_record` | 上报 / 修改 / 删除事件的提交记录与 Issue（MCP 上报；事件详情页只读展示，Issue 可在页面删除；两块数据不进 AI 分析 / 追问 / 沉淀上下文）。单值 action：`commit` 上报提交记录 / `issue_add` 上报 Issue / `issue_update` 修改 Issue 字段或状态 / `issue_delete` 删除 Issue。`branch` 与 `origin` 为事件级唯一值，后续不一致会报错；Issue 默认按严重等级排序显示 | `event`、`action`、`commit`：`branch` + `origin` + `hash`（必填）、`description` / `committedAt`（可选）；`issue_add`：`description` + `severity`（P0–P3）+ `blocking`（布尔）必填，`file` / `codeBlock` / `codeLanguage` / `consequence` / `fixSuggestion` 可选；`issue_update`：`issueId` + 至少一个可改字段（含 `severity` / `blocking` / `status` / `rejectReason`）；`issue_delete`：`issueId` |
 
 ## 组织与删除
 

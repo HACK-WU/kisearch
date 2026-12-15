@@ -975,6 +975,40 @@ export function applyLifecycleBatch(
 
 // ─── 事件详情（右栏）───────────────────────────────────
 
+/** 提交记录（REQ-20261215-003）：与后端 HTTP 详情 `commits.items` 对齐 */
+export interface EventCommitItem {
+  id: string;
+  branch: string;
+  /** commit hash（小写十六进制；老数据可能缺省，缺省时页面隐藏 hash / 复制 / 跳转） */
+  hash?: string;
+  description: string;
+  /** commit 的日期时间（ms；MCP 上报可选，缺省回退 reportedAt） */
+  committedAt?: number;
+  reportedAt: number;
+}
+
+export type EventIssueSeverity = 'P0' | 'P1' | 'P2' | 'P3';
+
+/** Issue（REQ-20261215-003）：与后端 HTTP 详情 `issues` 对齐（可选字段已归一为固定形状） */
+export interface EventIssueItem {
+  id: string;
+  /** 代码路径（如 src/lib/events/commits-store.ts:12），显示在代码块头部；复制时去掉行号后缀 */
+  file?: string;
+  codeBlock: string;
+  codeLanguage?: string;
+  description: string;
+  /** 严重等级 P0 / P1 / P2 / P3；老数据可能缺省（页面显示「未分级」并排在末尾） */
+  severity?: EventIssueSeverity;
+  /** 是否阻塞（true=阻塞 / false=非阻塞）；老数据可能缺省（页面不渲染该标签） */
+  blocking?: boolean;
+  consequence: string;
+  fixSuggestion: string;
+  status: 'open' | 'resolved' | 'rejected';
+  rejectReason?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface EventDetail {
   ok: true;
   /** 事件**所属库**（视图下也不是视图名）：后续 refs / analysis / ask 直接复用它 */
@@ -1003,6 +1037,9 @@ export interface EventDetail {
   }>;
   logs: Array<{ fromKey: string | null; toKey: string; at: number; by: string; note?: string }>;
   analysis?: EventAnalysisDto;
+  /** 提交记录 / Issue 列表（REQ-20261215-003）：可选 —— 旧 daemon 不返回，消费方须容忍 undefined */
+  commits?: { origin: string; branch?: string; items: EventCommitItem[] };
+  issues?: EventIssueItem[];
 }
 
 export type AnalysisDraft = AnalysisDraftDto;
@@ -1014,6 +1051,18 @@ export type AnalysisAskTurn = AnalysisAskTurnDto;
 
 export function getEventDetail(scope: string, eventId: string): Promise<EventDetail> {
   return req(`/api/governance/events/${encodeURIComponent(eventId)}?${new URLSearchParams({ scope }).toString()}`);
+}
+
+/** 删除单条 Issue（REQ-20261215-003 · S-03）：页面行内二次确认后调用 */
+export function deleteEventIssue(
+  scope: string,
+  eventId: string,
+  issueId: string,
+): Promise<{ ok: true; scope: string; deletedId: string }> {
+  return req(
+    `/api/governance/events/${encodeURIComponent(eventId)}/issues/${encodeURIComponent(issueId)}?${new URLSearchParams({ scope }).toString()}`,
+    { method: 'DELETE' },
+  );
 }
 
 // ─── 事件源码分析（REQ-20261113-003 · S-03/S-04/S-05）─────

@@ -134,6 +134,99 @@ export interface EventStageLog {
   status?: 'committed' | 'aborted';
 }
 
+// ─── 事件附属记录：提交记录 / Issue 列表（REQ-20261215-003）────────
+
+/**
+ * 提交记录（`.events/{eventId}.commits.json`）。
+ *
+ * origin 是事件级字段（`EventCommitsDoc.origin`），每条提交只存 branch / description；
+ * 详情卡顶部只展示一次 origin（所有提交共用同一 origin）。
+ */
+export interface EventCommitRecord {
+  /** `cmt_<t36>_<rand6>`（见 store.ts::newCommitId） */
+  id: string;
+  /** 分支名，≤200（与事件级 branch 保持一致；老数据保留） */
+  branch: string;
+  /** commit hash（小写十六进制，6–64 位）；老数据可能缺省（页面隐藏 hash / 复制 / 跳转） */
+  hash?: string;
+  /** 提交描述，缺省空串，≤1000 */
+  description: string;
+  /** commit 的日期时间（ms）；MCP 上报时可选传入，缺省不写键，展示回退 `reportedAt` */
+  committedAt?: number;
+  reportedAt: number;
+}
+
+export interface EventCommitsDoc {
+  version: 1;
+  eventId: string;
+  /** 事件级 origin（首次上报写入；后续不一致报 EVENT_COMMIT_ORIGIN_MISMATCH） */
+  origin: string;
+  /** 事件级分支（首次上报写入；后续不一致报 EVENT_COMMIT_BRANCH_MISMATCH）；老数据缺省回退首条 commit.branch */
+  branch?: string;
+  commits: EventCommitRecord[];
+  updatedAt: number;
+}
+
+export const EVENT_ISSUE_SEVERITIES = ['P0', 'P1', 'P2', 'P3'] as const;
+
+export type EventIssueSeverity = (typeof EVENT_ISSUE_SEVERITIES)[number];
+
+export type EventIssueStatus = 'open' | 'resolved' | 'rejected';
+
+/**
+ * Issue 记录（`.events/{eventId}.issues.json`）。
+ * 可选字段缺省**不写键**；`rejectReason` 仅在 `status === 'rejected'` 时存在。
+ */
+export interface EventIssueRecord {
+  /** `iss_<t36>_<rand6>`（见 store.ts::newIssueId） */
+  id: string;
+  /** 代码路径（如 `src/lib/events/commits-store.ts:12`），≤300；显示在代码块头部，复制时去掉行号后缀 */
+  file?: string;
+  /** 代码块，≤8000 */
+  codeBlock?: string;
+  /** 可选语法名（typescript / json…），≤32 */
+  codeLanguage?: string;
+  /** 描述，必填，≤2000 */
+  description: string;
+  /** 严重等级（P0 / P1 / P2 / P3）；新上报必填；老数据可能缺省（页面显示「未分级」并排在末尾） */
+  severity?: EventIssueSeverity;
+  /** 是否阻塞（true=阻塞 / false=非阻塞）；新上报必填；老数据可能缺省（页面不渲染该标签） */
+  blocking?: boolean;
+  /** 后果，≤2000 */
+  consequence?: string;
+  /** 修复建议，≤2000 */
+  fixSuggestion?: string;
+  status: EventIssueStatus;
+  /** 仅 `status === 'rejected'` 时存在，≤1000 */
+  rejectReason?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EventIssuesDoc {
+  version: 1;
+  eventId: string;
+  issues: EventIssueRecord[];
+  updatedAt: number;
+}
+
+/** 事件附属记录的校验上限（S-01 §3.3 / §3.4） */
+export const EVENT_RECORD_LIMITS = {
+  COMMIT_BRANCH_MAX: 200,
+  COMMIT_ORIGIN_MAX: 500,
+  COMMIT_HASH_MAX: 64,
+  COMMIT_DESCRIPTION_MAX: 1000,
+  COMMIT_MAX_COUNT: 100,
+  ISSUE_CODE_BLOCK_MAX: 8000,
+  ISSUE_CODE_LANGUAGE_MAX: 32,
+  ISSUE_FILE_MAX: 300,
+  ISSUE_DESCRIPTION_MAX: 2000,
+  ISSUE_CONSEQUENCE_MAX: 2000,
+  ISSUE_FIX_SUGGESTION_MAX: 2000,
+  ISSUE_REJECT_REASON_MAX: 1000,
+  ISSUE_MAX_COUNT: 100,
+} as const;
+
 /** `_types.json` */
 export interface EventTypesDoc {
   version: 1;

@@ -78,6 +78,8 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   // REQ-20261116-004：关联文档增删（漏登记会 404，不是 403）
   ['POST', '/governance/events/evt_1/members', 'knowledge.write'],
   ['DELETE', '/governance/events/evt_1/members', 'knowledge.write'],
+  // Issue 删除（REQ-20261215-003）：页面行内二次确认 → DELETE /events/:id/issues/:issueId
+  ['DELETE', '/governance/events/evt_1/issues/iss_1', 'knowledge.write'],
   ['POST', '/governance/events/evt_1/analyze', 'knowledge.write'],
   ['GET', '/governance/events/evt_1/analysis', 'knowledge.read'],
   ['POST', '/governance/events/evt_1/analysis/confirm', 'knowledge.write'],
@@ -106,11 +108,11 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
 ];
 
 const READ_TOOLS = ['ki_lifecycle_list', 'ki_event_list', 'ki_event_type_list'];
-const WRITE_TOOLS = ['ki_event_edit'];
+const WRITE_TOOLS = ['ki_event_edit', 'ki_event_record'];
 const FORBIDDEN_CREATE_TOOLS = ['ki_event_create', 'ki_lifecycle_create', 'ki_event_type_create', 'ki_event_delete', 'ki_event_type_write'];
 
 describe('① 路由权限登记（漏一条就是 404）', () => {
-  it('51 条全部命中 permission 且能力正确', () => {
+  it('52 条全部命中 permission 且能力正确', () => {
     const problems: string[] = [];
     for (const [method, p, capability] of ROUTES) {
       const match = matchRoute(method, p);
@@ -125,8 +127,8 @@ describe('① 路由权限登记（漏一条就是 404）', () => {
     assert.deepEqual(problems, [], `以下路由登记有误：\n${problems.join('\n')}`);
   });
 
-  it('表里正好 49 条（新增/删除路由必须同步这张表）', () => {
-    assert.equal(ROUTES.length, 51);
+  it('表里正好 52 条（新增/删除路由必须同步这张表）', () => {
+    assert.equal(ROUTES.length, 52);
   });
 
   it('未登记的治理子路径仍被判 unknown（防"多登记"造成越权面扩大）', () => {
@@ -163,7 +165,7 @@ describe('② 非治理路径不抢路由', () => {
 });
 
 describe('③ MCP 工具四处登记', () => {
-  it('能力表：3 读 + 1 写', () => {
+  it('能力表：3 读 + 2 写', () => {
     for (const tool of READ_TOOLS) assert.equal(TOOL_CAPABILITIES[tool], 'knowledge.read', `${tool} 能力缺失或错误`);
     for (const tool of WRITE_TOOLS) assert.equal(TOOL_CAPABILITIES[tool], 'knowledge.write', `${tool} 能力缺失或错误`);
   });
@@ -182,27 +184,30 @@ describe('③ MCP 工具四处登记', () => {
     for (const tool of WRITE_TOOLS) assert.equal(block.includes(`'${tool}'`), false, `${tool} 不得进 READ_MCP_TOOLS`);
   });
 
-  it('工厂里 4 个工具都注册了，且写工具在 readOnly 分支内', () => {
+  it('工厂里 5 个工具都注册了，且写工具在 readOnly 分支内', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/lib/mcp-server-factory.ts'), 'utf8');
-    for (const fn of ['registerLifecycleListTool', 'registerEventListTool', 'registerEventTypeListTool', 'registerEventEditTool']) {
+    for (const fn of ['registerLifecycleListTool', 'registerEventListTool', 'registerEventTypeListTool', 'registerEventEditTool', 'registerEventRecordTool']) {
       assert.ok(src.includes(`${fn}(server)`), `${fn} 未被调用`);
     }
     // 判"调用"而不是"标识符"：import 行在文件顶部，天然出现在 readOnly 分支之前
     const readBlock = src.slice(0, src.indexOf('if (!readOnly)'));
     const writeBlock = src.slice(src.indexOf('if (!readOnly)'));
-    assert.equal(readBlock.includes('registerEventEditTool(server)'), false, '写工具注册必须在 readOnly 分支内');
-    assert.ok(writeBlock.includes('registerEventEditTool(server)'), '写工具注册必须在 readOnly 分支内');
+    for (const fn of ['registerEventEditTool', 'registerEventRecordTool']) {
+      assert.equal(readBlock.includes(`${fn}(server)`), false, `${fn} 写工具注册必须在 readOnly 分支内`);
+      assert.ok(writeBlock.includes(`${fn}(server)`), `${fn} 写工具注册必须在 readOnly 分支内`);
+    }
   });
 
   /**
-   * A20 在 REQ-20261116-004 之后调整：**事件**的创建/删除与编辑已开放（3 个工具；
-   * 2026-11-23 文档增删 / 阶段流转 / 上传结论 / 改描述合并为 `ki_event_edit`），
+   * A20 在 REQ-20261116-004 之后调整：**事件**的创建/删除、编辑与附属记录已开放（4 个工具；
+   * 2026-11-23 文档增删 / 阶段流转 / 上传结论 / 改描述合并为 `ki_event_edit`；
+   * 2026-12-15 提交记录 / Issue 上报合并为 `ki_event_record`），
    * 其余创建/删除类治理工具仍不得存在（`ki_lifecycle_create` / `ki_event_type_create` 等）。
    * 断言仍双向：白名单外的必须不存在，白名单内的必须真的存在（防止只删断言不落实现）。
    */
-  const ALLOWED_EVENT_TOOLS = ['ki_event_create', 'ki_event_delete', 'ki_event_edit'];
+  const ALLOWED_EVENT_TOOLS = ['ki_event_create', 'ki_event_delete', 'ki_event_edit', 'ki_event_record'];
 
-  it('A20：只开放 3 个事件工具，其余创建 / 删除类治理工具不存在', () => {
+  it('A20：只开放 4 个事件工具，其余创建 / 删除类治理工具不存在', () => {
     const toolFiles = fs.readdirSync(path.join(ROOT, 'src/lib/mcp-tools')).map((f) => fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools', f), 'utf8')).join('\n');
     for (const forbidden of FORBIDDEN_CREATE_TOOLS) {
       if (ALLOWED_EVENT_TOOLS.includes(forbidden)) continue;
@@ -224,11 +229,12 @@ describe('④ 工具名与路由路径一致（防"改了名没改表"）', () =
     assert.ok(src.includes('type.description'), '工具返回体必须带上 description');
   });
 
-  it('工具名集合 = 3 读 + 1 写', () => {
+  it('工具名集合 = 3 读 + 2 写', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools/lifecycle-list.ts'), 'utf8')
       + fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools/event-list.ts'), 'utf8')
       + fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools/event-type-list.ts'), 'utf8')
-      + fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools/event-edit.ts'), 'utf8');
+      + fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools/event-edit.ts'), 'utf8')
+      + fs.readFileSync(path.join(ROOT, 'src/lib/mcp-tools/event-record.ts'), 'utf8');
     for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) {
       assert.ok(src.includes(`'${tool}'`), `工具文件里找不到 ${tool}`);
     }
