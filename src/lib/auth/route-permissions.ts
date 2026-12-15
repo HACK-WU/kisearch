@@ -136,6 +136,8 @@ const RULES: Rule[] = [
   exact('POST', '/ai-resources/agents', 'permission', 'knowledge.write'),
   // 立即同步 / 保存计划 / 删除计划：都改本地工作区或调度台账，写能力同级
   exact('POST', '/ai-resources/sync', 'permission', 'knowledge.write'),
+  // REQ-20261214-001：用户显式切换目录分支（改本地工作区 HEAD，与立即同步同级）
+  exact('POST', '/ai-resources/sync/branch', 'permission', 'knowledge.write'),
   exact('POST', '/ai-resources/sync/schedule', 'permission', 'knowledge.write'),
   exact('POST', '/ai-resources/sync/unschedule', 'permission', 'knowledge.write'),
   // 文档移动（REQ-20261112-002）：与写入同级。未登记的路由默认 404，漏登记既是"功能不可用"

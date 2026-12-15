@@ -106,4 +106,24 @@ describe('AiResourcesPanel · 结构与状态', () => {
     const disabledCount = (html.match(/disabled/g) ?? []).length;
     assert.ok(disabledCount >= 2, '普通目录的同步与计划应禁用');
   });
+
+  it('图标说明走 IconTip：不再用原生 title，按钮保留 aria-label 与 aria-describedby', () => {
+    const html = render({ resources: [{ scope: 'kisearch-memory', name: 'api-docs', dir: '/root/api-docs' }] });
+    assert.match(html, /ki-tip-trigger/, '操作按钮应包在 IconTip 锚点里');
+    for (const label of ['立即同步', '同步计划', '移除映射', '移除资源']) {
+      assert.ok(html.includes(`aria-label="${label}"`), `缺少 ${label} 的 aria-label`);
+      assert.equal(html.includes(`title="${label}"`), false, `${label} 不应再有原生 title`);
+    }
+    assert.equal(html.includes('title="编辑描述"'), false, '编辑按钮不应再有原生 title');
+    assert.match(html, /aria-describedby/, '触发按钮需要 aria-describedby 关联浮层');
+  });
+
+  it('同步必须先过确认：图标不直接调 syncNow；改分支走两步提交', () => {
+    assert.match(panelSrc, /setSyncConfirm\(descKey\('dir', row\.scope\)\)/, '行内同步按钮应打开确认态');
+    assert.match(panelSrc, /setSyncConfirm\(descKey\('res', res\.scope, res\.name\)\)/, '资源行同步按钮应打开确认态');
+    assert.match(panelSrc, /setPlanSyncConfirm\(true\)/, '计划页脚「立即同步」应打开确认条');
+    assert.doesNotMatch(panelSrc, /onClick=\{\(\) => syncNow\(/, '按钮不得绕过确认直接同步');
+    assert.match(panelSrc, /switchDirSyncBranch\(t\.scope, t\.dir, target\)/, '改分支必须先切分支');
+    assert.match(panelSrc, /分支已切换至/, '两步提交失败要有明确文案');
+  });
 });

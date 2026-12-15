@@ -10015,3 +10015,40 @@ select.ki-chat-cfg__ta--select {
 .ki-chat-cfg__group-more > summary { cursor: pointer; padding: 3px 0; color: var(--ki-color-text-muted); }
 .ki-chat-cfg__group-more-row { display: flex; gap: var(--ki-space-2); margin: 0; padding: 2px 0 2px 14px; }
 .ki-chat-cfg__group-more-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ki-color-text-muted); }
+
+/* ── 按钮说明浮层（IconTip · REQ-20261214-001）────────────────────
+   聊天侧内容型浮层（`.ki-chat-src__pop` / `.ki-chat-ref-pop`）只服务"引用卡预览"，
+   它们整块是文本、贴着 chip 定位；这里的对象是**图标按钮的说明**，需要
+   ① 逃出表格 `overflow:hidden` 裁切 → portal 到 body + fixed；
+   ② 层级在 AI 面板（窄屏 1030）之上、全局 Toast（1100）之下 → 1040；
+   ③ 触屏不显示（说明仍由按钮 aria-label 提供），窄屏由组件自己翻转上下。
+   视觉取值沿用对话侧浮层：surface 底 + border-strong 描边 + shadow-2 + radius-sm。 */
+.ki-tip {
+  position: fixed;
+  z-index: 1040;
+  width: max-content;
+  max-width: min(264px, calc(100vw - 16px));
+  padding: 8px 10px;
+  border: 1px solid var(--ki-color-border-strong);
+  border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-surface);
+  color: var(--ki-color-text);
+  box-shadow: var(--ki-shadow-2);
+  font-size: var(--ki-font-size-xs);
+  line-height: 1.5;
+  pointer-events: none;
+  animation: ki-tip-in 160ms cubic-bezier(.25, .6, .35, 1) both;
+}
+.ki-tip[data-placement="bottom"] { animation-name: ki-tip-in-down; }
+.ki-tip__title { display: block; font-size: var(--ki-font-size-sm); font-weight: 600; color: var(--ki-color-text); }
+.ki-tip__detail { display: block; margin-top: 2px; color: var(--ki-color-text-muted); }
+.ki-tip__warn { display: block; margin-top: 2px; color: var(--ki-color-danger-ink); }
+.ki-tip__hint {
+  display: block; margin-top: 4px;
+  font-family: var(--ki-font-mono); font-size: var(--ki-font-size-xs);
+  color: var(--ki-color-text-subtle);
+}
+@keyframes ki-tip-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes ki-tip-in-down { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (hover: none) { .ki-tip { display: none !important; } }
+@media (prefers-reduced-motion: reduce) { .ki-tip { animation: none; } }

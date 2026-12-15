@@ -135,6 +135,8 @@ export interface DirSyncStatus {
   behind: number;
   dirty: boolean;
   syncing: boolean;
+  /** 服务端已脱敏的 `remote.origin.url`；无 origin 为 null */
+  remoteUrl: string | null;
   plan: { schedule: DirSyncSchedule; nextRunAt: number | null; due: boolean } | null;
   lastSync: DirSyncLastResult | null;
 }
@@ -168,6 +170,30 @@ export function runDirSync(scope: string, dir: string): Promise<DirSyncRunRespon
   return reqJson<DirSyncRunResponse>('/api/ai-resources/sync', {
     method: 'POST',
     body: JSON.stringify({ scope, dir }),
+  });
+}
+
+export interface DirBranchSwitchResponse {
+  ok: boolean;
+  /** 切换后的分支（= 请求的目标分支） */
+  branch?: string;
+  /** false = 本来就在该分支 */
+  switched?: boolean;
+  code?: string;
+  error?: string;
+  taskId?: string;
+}
+
+/**
+ * 用户显式切换目录分支（**不在同步链路里**）。
+ *
+ * 服务端会校验：脏工作区 / 分叉 / 分支不存在 / 无 origin → 结构化拒绝且工作区不动。
+ * 前端保存计划时先调它，成功后才保存 schedule（两步提交）。
+ */
+export function switchDirSyncBranch(scope: string, dir: string, branch: string): Promise<DirBranchSwitchResponse> {
+  return reqJson<DirBranchSwitchResponse>('/api/ai-resources/sync/branch', {
+    method: 'POST',
+    body: JSON.stringify({ scope, dir, branch }),
   });
 }
 

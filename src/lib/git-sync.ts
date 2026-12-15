@@ -11,6 +11,11 @@
  * 用户打开工作区看到的是"被 ki 改过的仓库"。`reset --hard` 更糟：直接丢未提交内容。
  * `merge --ff-only` 的失败面是"什么都不做"，正是定时任务需要的方向。
  *
+ * ═══ 例外：用户显式切换分支（REQ-20261214-001）═══
+ * `switchGitBranch` 是**独立动作**，只由「同步计划 → 改分支并保存」触发；
+ * 同步链路（`fastForwardDir` / 定时器）仍然只 fetch + ff-only，永不切分支。
+ * 切换自带闸门：分支名白名单、工作区脏即拒绝、只切已存在或远端可跟踪的分支。
+ *
  * ═══ 边界 ═══
  * · 目标目录可以是仓库的**子目录**（AI 资源经常映射到 `src/lib` 这类子路径）：
  *   实际拉取的是 `rev-parse --show-toplevel` 得到的仓库根。
@@ -60,6 +65,64 @@ export interface GitSyncFail {
 }
 
 export type GitSyncResult<T> = GitSyncOk<T> | GitSyncFail;
+
+/** 切换分支特有的错误码（同步链路的错误码 + 分支校验/存在性） */
+export type GitBranchErrorCode =
+  | GitSyncErrorCode
+  | 'BRANCH_REQUIRED'
+  | 'BRANCH_INVALID'
+  | 'BRANCH_NOT_FOUND'
+  | 'NO_REMOTE';
+
+export interface GitBranchFail {
+  ok: false;
+  code: GitBranchErrorCode;
+  error: string;
+}
+
+export type GitBranchResult<T> = GitSyncOk<T> | GitBranchFail;
+
+/** 把 `remote.origin.url` 的凭据打码（展示 / 日志 / 错误文案唯一口径） */
+export function maskRemoteUrl(url: string | null): string | null {
+  if (!url) return null;
+  let out = url;
+  // https://user:token@host/... → https://***@host/...（scp 形态的 git@host:path 不含凭据，保持原样）
+  const userinfo = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/@\s]+)@/.exec(out);
+  if (userinfo) out = `${userinfo[1]}***@${out.slice(userinfo[0].length)}`;
+  // 查询串里偶尔带 token：?access_token=... / &private_token=...
+  out = out.replace(/([?&](?:access_token|private_token|token|password|auth)=)[^&\s]+/gi, '$1***');
+  return out;
+}
+
+/**
+ * 把任意错误文本里的 URL 凭据打码。
+ *
+ * 为什么需要：git 会把**配置里的 remote 原样**写进 stderr
+ * （如 `fatal: unable to access 'https://user:token@host/repo/'`），
+ * 这段文本会进 API 响应与页面提示 —— 不打码等于把凭据送到浏览器。
+ */
+export function maskRemoteCredentials(text: string): string {
+  return text.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/@\s]+)@/g, '$1***@');
+}
+
+/**
+ * 分支名白名单（防 `-` 选项注入 / 非法 ref）。
+ *
+ * 与 `git check-ref-format` 的常用子集对齐：不校验远端是否真有该分支（那是网络动作）。
+ */
+export function isValidBranchName(branch: string): boolean {
+  const b = branch.trim();
+  if (!b || b.length > 200) return false;
+  if (b.startsWith('-')) return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(b)) return false;
+  if (b.includes('..') || b.includes('//')) return false;
+  if (b.endsWith('.') || b.endsWith('/') || b.endsWith('.lock')) return false;
+  for (const seg of b.split('/')) {
+    if (!seg || seg.startsWith('.') || seg.endsWith('.lock')) return false;
+  }
+  return true;
+}
+
 
 export interface GitSyncOptions {
   /** 单条 git 命令超时（fetch 可能很慢；缺省 60s） */
@@ -177,7 +240,7 @@ export function inspectGitDir(
       if (e.message === 'git 可执行文件不存在') {
         return { ok: false, code: 'GIT_UNAVAILABLE', error: e.message };
       }
-      return { ok: false, code: classifyFetchError(e), error: `fetch 失败：${e.message}` };
+      return { ok: false, code: classifyFetchError(e), error: `fetch 失败：${maskRemoteCredentials(e.message)}` };
     }
   }
 
@@ -239,7 +302,7 @@ export function fastForwardDir(dir: string, opts: GitSyncOptions = {}): GitSyncR
   } catch (err) {
     const e = err as GitCommandError;
     if (e.message === 'git 可执行文件不存在') return { ok: false, code: 'GIT_UNAVAILABLE', error: e.message };
-    return { ok: false, code: classifyFetchError(e), error: `fetch 失败：${e.message}` };
+    return { ok: false, code: classifyFetchError(e), error: `fetch 失败：${maskRemoteCredentials(e.message)}` };
   }
 
   let behind = 0;
@@ -276,7 +339,7 @@ export function fastForwardDir(dir: string, opts: GitSyncOptions = {}): GitSyncR
       DIVERGED: '本地与远端历史分叉：需要人工 merge/rebase 后再同步',
       GIT_FAILED: '快进失败',
     };
-    return { ok: false, code, error: `${hints[code] ?? '快进失败'}：${e.message}` };
+    return { ok: false, code, error: `${hints[code] ?? '快进失败'}：${maskRemoteCredentials(e.message)}` };
   }
 
   let after: string | null = null;
@@ -287,6 +350,145 @@ export function fastForwardDir(dir: string, opts: GitSyncOptions = {}): GitSyncR
   }
   const advanced = before && after && before !== after ? behind : 0;
   return { ok: true, value: { repoRoot, changed: before !== after, before, after, advanced } };
+}
+
+export interface BranchSwitchResult {
+  repoRoot: string;
+  /** 切换后的分支名（= 请求的目标分支） */
+  branch: string;
+  /** false = 本来就在该分支（未做任何 git 动作） */
+  switched: boolean;
+}
+
+function refExists(repoRoot: string, ref: string, timeout: number): boolean {
+  try {
+    runGit(repoRoot, ['rev-parse', '--verify', '--quiet', ref], timeout);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** fetch 一个分支失败时的分类：远端没有该分支 vs 网络/凭据 vs 其它 */
+function classifyBranchFetchError(err: GitCommandError): GitBranchErrorCode {
+  const s = err.stderr.toLowerCase();
+  if (s.includes("couldn't find remote ref") || s.includes('remote ref does not exist')) {
+    return 'BRANCH_NOT_FOUND';
+  }
+  return classifyFetchError(err);
+}
+
+/** 切换失败的分类：工作区会丢改动（git 拒绝）vs 其它 */
+function classifySwitchError(err: GitCommandError): GitBranchErrorCode {
+  const s = err.stderr.toLowerCase();
+  if (
+    s.includes('would be overwritten')
+    || s.includes('local changes')
+    || s.includes('untracked working tree files')
+  ) return 'DIRTY_BLOCKED';
+  return 'GIT_FAILED';
+}
+
+/**
+ * 切换一个仓库的当前分支（用户显式动作，**不在同步链路里**）。
+ *
+ * 规则（REQ-20261214-001 已确认口径）：
+ * · 目标 == 当前分支 → `switched:false`，不碰工作区（脏树也不报错）；
+ * · 工作区有任何未提交改动（含未跟踪）→ `DIRTY_BLOCKED`，**不 stash、不覆盖**；
+ * · 本地已有该分支 → `git switch <b>`；
+ * · 本地没有 → `git fetch <remote> <b>` 后 `git switch -c <b> --track <remote>/<b>`；
+ * · 不自动快进：切完落后多少由后续「立即同步」处理（一次动作只做一件事）。
+ */
+export function switchGitBranch(
+  dir: string,
+  branch: string,
+  opts: GitSyncOptions = {},
+): GitBranchResult<BranchSwitchResult> {
+  const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const target = branch.trim();
+  if (!target) return { ok: false, code: 'BRANCH_REQUIRED', error: '缺少分支名' };
+  if (!isValidBranchName(target)) {
+    return { ok: false, code: 'BRANCH_INVALID', error: `分支名不合法：${target}` };
+  }
+
+  const first = inspectGitDir(dir, { ...opts, fetch: false });
+  if (!first.ok) return first;
+  const { repoRoot, branch: current, dirty } = first.value;
+
+  if (current === target) {
+    return { ok: true, value: { repoRoot, branch: target, switched: false } };
+  }
+  if (dirty) {
+    return {
+      ok: false,
+      code: 'DIRTY_BLOCKED',
+      error: '工作区有未提交改动（含未跟踪文件）：先提交或 stash 再切换分支（ki 不会替你丢改动）',
+    };
+  }
+
+  const remote = opts.remote ?? 'origin';
+  const localExists = refExists(repoRoot, `refs/heads/${target}`, timeout);
+
+  if (!localExists) {
+    try {
+      runGit(repoRoot, ['remote', 'get-url', remote], timeout);
+    } catch {
+      return { ok: false, code: 'NO_REMOTE', error: `没有远端「${remote}」，无法切换到该分支` };
+    }
+    try {
+      /*
+       * 显式 refspec，不能只写 `git fetch origin <b>`：
+       * 单分支克隆（`clone --single-branch`，浅克隆常见）的 fetch refspec 只覆盖那一个分支，
+       * 裸 fetch 只会写 FETCH_HEAD、**不会建 `refs/remotes/origin/<b>`**，
+       * 后续 `switch --track origin/<b>` 就找不到这个远端引用（实测：浅克隆被判 BRANCH_NOT_FOUND）。
+       */
+      runGit(repoRoot, ['fetch', remote, `+refs/heads/${target}:refs/remotes/${remote}/${target}`], timeout);
+    } catch (err) {
+      const e = err as GitCommandError;
+      if (e.message === 'git 可执行文件不存在') return { ok: false, code: 'GIT_UNAVAILABLE', error: e.message };
+      const code = classifyBranchFetchError(e);
+      const hint = code === 'BRANCH_NOT_FOUND'
+        ? `远端「${remote}」没有分支「${target}」`
+        : '拉取该分支失败';
+      return { ok: false, code, error: `${hint}：${maskRemoteCredentials(e.message)}` };
+    }
+    if (!refExists(repoRoot, `refs/remotes/${remote}/${target}`, timeout)) {
+      return { ok: false, code: 'BRANCH_NOT_FOUND', error: `远端「${remote}」没有分支「${target}」` };
+    }
+    try {
+      /*
+       * 不用 `switch -c <b> --track <remote>/<b>`：单分支克隆下 git 会判
+       * `starting point 'origin/<b>' is not a branch`（实测浅克隆必现）。
+       * 改为「在该远端引用上建分支 + 直接写 tracking 配置」，等价且不依赖自动探测。
+       */
+      runGit(repoRoot, ['switch', '--create', target, `refs/remotes/${remote}/${target}`], timeout);
+      runGit(repoRoot, ['config', `branch.${target}.remote`, remote], timeout);
+      runGit(repoRoot, ['config', `branch.${target}.merge`, `refs/heads/${target}`], timeout);
+    } catch (err) {
+      const e = err as GitCommandError;
+      if (e.message === 'git 可执行文件不存在') return { ok: false, code: 'GIT_UNAVAILABLE', error: e.message };
+      return { ok: false, code: classifySwitchError(e), error: `切换分支失败：${maskRemoteCredentials(e.message)}` };
+    }
+  } else {
+    try {
+      runGit(repoRoot, ['switch', target], timeout);
+    } catch (err) {
+      const e = err as GitCommandError;
+      if (e.message === 'git 可执行文件不存在') return { ok: false, code: 'GIT_UNAVAILABLE', error: e.message };
+      return { ok: false, code: classifySwitchError(e), error: `切换分支失败：${maskRemoteCredentials(e.message)}` };
+    }
+  }
+
+  let now: string | null = null;
+  try {
+    now = runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'], timeout);
+  } catch {
+    now = null;
+  }
+  if (now !== target) {
+    return { ok: false, code: 'GIT_FAILED', error: `切换后所在分支不是「${target}」（实际 ${now ?? '未知'}）` };
+  }
+  return { ok: true, value: { repoRoot, branch: target, switched: true } };
 }
 
 /** 目录是否是 git 仓库（不 fetch、不写盘；面板判断"是否显示同步入口"用） */

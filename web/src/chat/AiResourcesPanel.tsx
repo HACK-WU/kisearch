@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useRef, useState, type JSX, type ReactElement } from 'react';
 
 import { Icon } from '@/components/icons';
+import { IconTip } from '@/components/IconTip';
+import { copyText } from '@/lib/clipboard';
 import { toast as globalToast } from '@/components/Toast';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
 import { ScheduleFormFields } from '@/components/ScheduleFormFields';
@@ -20,6 +22,7 @@ import { validateScheduleForm, type ScheduleFormState } from '@/lib/datasourceSc
 import type { ScopeInfo } from '@/api/mcpClient';
 import {
   generateDirAgents, getDirAgents, getDirSync, runDirSync, saveDirAgents, saveDirSyncSchedule,
+  switchDirSyncBranch,
   type DirSyncSchedule, type DirSyncStatus,
 } from '@/api/aiResourcesApi';
 import { MarkdownPreview } from '@/components/MarkdownPreview';
@@ -66,13 +69,25 @@ interface DirMeta {
   loaded: boolean;
   type: 'git' | 'dir' | 'bad';
   syncing: boolean;
+  /** 真实仓库根：用于判断"同一仓库被几行映射" */
+  repoRoot: string | null;
+  branch: string | null;
+  upstream: string | null;
+  behind: number;
+  ahead: number;
+  /** 服务端已脱敏；无 origin 为 null */
+  remoteUrl: string | null;
   plan: DirSyncStatus['plan'];
   lastSync: DirSyncStatus['lastSync'];
   /** 后端错误码（非 git / 不可读 / 不存在），用于 tooltip 与"为什么不给同步按钮" */
   code?: string;
 }
 
-const EMPTY_META: DirMeta = { loaded: false, type: 'dir', syncing: false, plan: null, lastSync: null };
+const EMPTY_META: DirMeta = {
+  loaded: false, type: 'dir', syncing: false,
+  repoRoot: null, branch: null, upstream: null, behind: 0, ahead: 0, remoteUrl: null,
+  plan: null, lastSync: null,
+};
 
 type DescSource = 'local' | 'kb' | 'none' | 'err';
 
@@ -170,10 +185,31 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseText, setReviseText] = useState('');
   const [saving, setSaving] = useState(false);
-  const [plan, setPlan] = useState<{ kind: 'dir' | 'res'; scope: string; dir: string; resource?: string } | null>(null);
+  /** 行内的「立即同步」二次确认：值为该行 key（同一时刻只确认一行） */
+  const [syncConfirm, setSyncConfirm] = useState<string | null>(null);
+  const [plan, setPlan] = useState<{
+    kind: 'dir' | 'res';
+    scope: string;
+    dir: string;
+    resource?: string;
+    /** 打开弹窗那一刻的分支快照（切换成功后本地同步更新） */
+    branch: string | null;
+    upstream: string | null;
+    behind: number;
+    remoteUrl: string | null;
+    repoRoot: string | null;
+  } | null>(null);
   /** 同步计划表单：与数据源行内编辑**同一套** ScheduleFormState（复用公共件 ScheduleFormFields） */
   const [planForm, setPlanForm] = useState<ScheduleFormState>(DEFAULT_SCHEDULE_FORM);
+  /** 计划弹窗里的目标分支（可编辑；默认当前分支） */
+  const [planBranch, setPlanBranch] = useState('');
+  /** 计划弹窗页脚的「立即同步」二次确认 */
+  const [planSyncConfirm, setPlanSyncConfirm] = useState(false);
+  const [planSaving, setPlanSaving] = useState(false);
   const drawerRef = useRef<HTMLTextAreaElement>(null);
+  /** 确认态默认焦点落「取消」：Enter 不会把同步发出去（与数据源确认弹窗同口径） */
+  const syncCancelRef = useRef<HTMLButtonElement>(null);
+  const planSyncCancelRef = useRef<HTMLButtonElement>(null);
 
   const descKey = (kind: 'dir' | 'res', scope: string, resource?: string): string => (
     resource ? `${kind}:${scope}:${resource}` : `${kind}:${scope}`
@@ -264,6 +300,15 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const toggleDrawerPreview = (): void => { setDrawerPreviewing((v) => !v); };
 
   useEffect(() => {
+    if (!syncConfirm) return;
+    syncCancelRef.current?.focus();
+  }, [syncConfirm]);
+  useEffect(() => {
+    if (!planSyncConfirm) return;
+    planSyncCancelRef.current?.focus();
+  }, [planSyncConfirm]);
+
+  useEffect(() => {
     // ★ 预览弹框可从**行内**打开（此时 drawer 为 null）：早退条件必须把它算进来，
     //   否则 Esc 关不掉它（用户以为"弹框卡住了"）。
     if (!drawer && !preview && !plan) return;
@@ -351,6 +396,12 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
             loaded: true,
             type: 'git',
             syncing: r.value.syncing,
+            repoRoot: r.value.repoRoot ?? null,
+            branch: r.value.branch ?? null,
+            upstream: r.value.upstream ?? null,
+            behind: r.value.behind ?? 0,
+            ahead: r.value.ahead ?? 0,
+            remoteUrl: r.value.remoteUrl ?? null,
             plan: r.value.plan,
             lastSync: r.value.lastSync,
           }
@@ -358,6 +409,12 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
             loaded: true,
             type: r.code === 'NOT_GIT' ? 'dir' : 'bad',
             syncing: false,
+            repoRoot: null,
+            branch: null,
+            upstream: null,
+            behind: 0,
+            ahead: 0,
+            remoteUrl: null,
             plan: null,
             lastSync: null,
             ...(r.code ? { code: r.code } : {}),
@@ -366,7 +423,9 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
       return meta;
     } catch (err) {
       const meta: DirMeta = {
-        loaded: true, type: 'bad', syncing: false, plan: null, lastSync: null,
+        loaded: true, type: 'bad', syncing: false,
+        repoRoot: null, branch: null, upstream: null, behind: 0, ahead: 0, remoteUrl: null,
+        plan: null, lastSync: null,
         code: (err as { code?: string }).code ?? 'STATUS_FAILED',
       };
       setSyncMeta((prev) => ({ ...prev, [key]: meta }));
@@ -378,6 +437,74 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const metaOf = (kind: 'dir' | 'res', scope: string, name?: string): DirMeta => (
     syncMeta[descKey(kind, scope, name)] ?? EMPTY_META
   );
+
+  /** 同步按钮的补充说明（分支 / 上游 / 落后；口径 = 上次 fetch，不实时打远端） */
+  const syncHintOf = (meta: DirMeta): string | undefined => {
+    if (meta.type !== 'git') return undefined;
+    if (meta.branch === null) return 'detached HEAD：不在任何分支上';
+    const upstream = meta.upstream ? ` · 上游 ${meta.upstream}` : ' · 无上游';
+    const behind = meta.behind > 0 ? ` · 落后 ${meta.behind} 个提交` : '';
+    return `当前 ${meta.branch}${upstream}${behind}（上次 fetch 口径）`;
+  };
+
+  const syncBlockedReason = (meta: DirMeta, dir: string): string | undefined => {
+    if (readOnly) return '当前库只读：不能触发同步';
+    if (!dir.trim()) return '先填写目录';
+    if (!meta.loaded) return '正在检测目录类型…';
+    if (meta.type === 'bad') return '目录不可读，无法同步';
+    if (meta.type !== 'git') return '普通目录没有同步（只对 git 目录生效）';
+    if (meta.syncing) return '正在同步中…';
+    return undefined;
+  };
+
+  const planBlockedReason = (meta: DirMeta, dir: string): string | undefined => {
+    if (readOnly) return '当前库只读：不能修改同步计划';
+    if (!dir.trim()) return '先填写目录';
+    if (!meta.loaded) return '正在检测目录类型…';
+    if (meta.type === 'bad') return '目录不可读，无法设置计划';
+    if (meta.type !== 'git') return '普通目录没有同步计划（只对 git 目录生效）';
+    return undefined;
+  };
+
+  /** 计划弹窗「分支」行的当前态说明（口径同状态接口：不 fetch） */
+  const planBranchHint = (p: NonNullable<typeof plan>): string => {
+    if (p.branch === null) {
+      return p.remoteUrl
+        ? '当前是 detached HEAD：先切到一个分支，定时同步才能快进。'
+        : '当前是 detached HEAD，且没有 origin：先配置远端与分支。';
+    }
+    const upstream = p.upstream ? ` · 上游 ${p.upstream}` : ' · 无上游';
+    const behind = p.behind > 0 ? ` · 落后 ${p.behind} 个提交` : '';
+    return `当前 ${p.branch}${upstream}${behind}`;
+  };
+
+  /** 同一仓库被几行映射（切换分支会一起影响；确认文案要写明） */
+  const repoRootCount = (repoRoot: string | null): number => {
+    if (!repoRoot) return 0;
+    let n = 0;
+    for (const row of rows) {
+      if (row.dir.trim() && metaOf('dir', row.scope).repoRoot === repoRoot) n += 1;
+    }
+    for (const res of resources) {
+      if (metaOf('res', res.scope, res.name).repoRoot === repoRoot) n += 1;
+    }
+    return n;
+  };
+
+  /** 切分支后刷新同一仓库的所有行（否则别的行的"当前分支"会停在旧值） */
+  const refreshRepoRows = (repoRoot: string | null): void => {
+    if (!repoRoot) return;
+    for (const row of rows) {
+      if (row.dir.trim() && metaOf('dir', row.scope).repoRoot === repoRoot) {
+        void loadSyncStatus('dir', row.scope, row.dir);
+      }
+    }
+    for (const res of resources) {
+      if (metaOf('res', res.scope, res.name).repoRoot === repoRoot) {
+        void loadSyncStatus('res', res.scope, res.dir, res.name);
+      }
+    }
+  };
 
   // 与描述状态同款防抖预取：面板打开 / 行集合变化时拉一轮（输入路径不触发请求风暴）
   useEffect(() => {
@@ -409,19 +536,46 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   };
 
   const openPlan = (kind: 'dir' | 'res', scope: string, dir: string, name?: string): void => {
-    setPlan({ kind, scope, dir, ...(name ? { resource: name } : {}) });
-    const schedule = metaOf(kind, scope, name).plan?.schedule;
+    const meta = metaOf(kind, scope, name);
+    setPlan({
+      kind,
+      scope,
+      dir,
+      ...(name ? { resource: name } : {}),
+      branch: meta.branch,
+      upstream: meta.upstream,
+      behind: meta.behind,
+      remoteUrl: meta.remoteUrl,
+      repoRoot: meta.repoRoot,
+    });
+    setPlanBranch(meta.branch ?? '');
+    setPlanSyncConfirm(false);
+    setPlanSaving(false);
+    const schedule = meta.plan?.schedule;
     setPlanForm(schedule ? formFromSchedule(schedule) : { ...DEFAULT_SCHEDULE_FORM, enabled: false });
   };
 
-  const savePlan = (): void => {
-    if (!plan) return;
+  const copyPlanRemoteUrl = (): void => {
+    const url = plan?.remoteUrl;
+    if (!url) return;
+    void copyText(url)
+      .then(() => showToast('已复制仓库地址（已脱敏，不含凭据）'))
+      .catch(() => showToast('复制失败：请手动选中地址复制', true));
+  };
+
+  const savePlan = async (): Promise<void> => {
+    if (!plan || planSaving) return;
     const check = validateScheduleForm(planForm);
     if (!check.ok) {
       showToast(check.message ?? '同步计划填写有误', true);
       return;
     }
     const t = plan;
+    const target = planBranch.trim();
+    if (!target) {
+      showToast(t.branch ? `请填写分支名（当前分支：${t.branch}）` : '先切到一个分支再保存计划', true);
+      return;
+    }
     const schedule = {
       enabled: planForm.enabled,
       mode: planForm.mode,
@@ -430,21 +584,45 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
       at: planForm.mode === 'at' ? planForm.at : null,
       repeat: planForm.mode === 'at' ? planForm.repeat : null,
     };
-    void saveDirSyncSchedule(t.scope, t.dir, schedule)
-      .then((r) => {
-        if (!r.ok) {
-          showToast(r.error ?? '保存计划失败', true);
+    const needSwitch = target !== (t.branch ?? '');
+    setPlanSaving(true);
+    try {
+      // 两步提交：先切分支（成功才动计划），避免"计划说 main、实际在 dev"
+      if (needSwitch) {
+        const sw = await switchDirSyncBranch(t.scope, t.dir, target);
+        if (!sw.ok) {
+          showToast(sw.error ?? '切换分支失败', true);
           return;
         }
-        const summary = summaryFromSchedule({
-          ...schedule,
-          revision: 0,
-        } as DirSyncSchedule);
-        showToast(planForm.enabled ? `已保存同步计划：${summary}` : '已关闭定时同步');
-        setPlan(null);
-      })
-      .catch((err: Error) => showToast(err.message || '保存计划失败', true))
-      .finally(() => { void loadSyncStatus(t.kind, t.scope, t.dir, t.resource); });
+        setPlan((prev) => (prev ? { ...prev, branch: target } : prev));
+      }
+      const r = await saveDirSyncSchedule(t.scope, t.dir, schedule);
+      if (!r.ok) {
+        showToast(
+          needSwitch
+            ? `分支已切换至 ${target}，但计划未保存：${r.error ?? '请重试保存'}`
+            : (r.error ?? '保存计划失败'),
+          true,
+        );
+        return;
+      }
+      const summary = summaryFromSchedule({ ...schedule, revision: 0 } as DirSyncSchedule);
+      showToast(planForm.enabled ? `已保存同步计划：${summary}` : '已关闭定时同步');
+      setPlan(null);
+    } catch (err) {
+      showToast((err as Error).message || '保存计划失败', true);
+    } finally {
+      setPlanSaving(false);
+      // 切换成功后弹窗可能还开着（计划保存失败）：用最新状态刷新"当前/上游/落后"，别留旧分支的值
+      void loadSyncStatus(t.kind, t.scope, t.dir, t.resource).then((fresh) => {
+        setPlan((prev) => (
+          prev && prev.kind === t.kind && prev.scope === t.scope && prev.dir === t.dir && prev.resource === t.resource
+            ? { ...prev, branch: fresh.branch, upstream: fresh.upstream, behind: fresh.behind, remoteUrl: fresh.remoteUrl }
+            : prev
+        ));
+      });
+      if (needSwitch) refreshRepoRows(t.repoRoot);
+    }
   };
 
   /* ── 新增 / 移除 ── */
@@ -605,7 +783,13 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                     : descCell(entry, () => openPreview('dir', row.scope, row.dir))}
                 </span>
                 <span className="ar-ops" role="cell">
-                  {confirming ? (
+                  {syncConfirm === descKey('dir', row.scope) ? (
+                    <span className="ar-confirm" role="group" aria-label="确认立即同步">
+                      <span className="ar-confirm__text">确认同步？</span>
+                      <button type="button" className="ar-btn ar-btn--primary ar-btn--mini" onClick={() => { setSyncConfirm(null); syncNow('dir', row.scope, row.dir); }}>确认</button>
+                      <button ref={syncCancelRef} type="button" className="ar-btn ar-btn--ghost ar-btn--mini" onClick={() => setSyncConfirm(null)}>取消</button>
+                    </span>
+                  ) : confirming ? (
                     <>
                       <span style={{ fontSize: 'var(--ki-font-size-xs)', color: 'var(--ki-color-danger-ink)' }}>确认移除？</span>
                       <button type="button" className="ar-btn" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => { setRemoving(null); onRemove(idx); }}>确认</button>
@@ -613,55 +797,88 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                     </>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        className="ar-iconbtn"
-                        aria-label={`预览 ${row.scope || '该行'} 的描述`}
-                        title={entry.content.trim() ? '预览描述（只读）' : '还没有描述可预览'}
+                      <IconTip
+                        label="预览描述"
+                        detail={entry.content.trim() ? '只读预览 KIAGENTS.md（目录本地文件优先）' : '还没有描述可预览'}
                         disabled={!entry.content.trim()}
-                        onClick={() => openPreview('dir', row.scope, row.dir)}
+                        disabledReason="还没有描述：先编辑或让 AI 生成"
                       >
-                        <Icon name="file" />
-                      </button>
-                      <button
-                        type="button"
-                        className="ar-iconbtn"
-                        aria-label={`编辑 ${row.scope || '该行'} 的描述`}
-                        title={err ? '目录不可读，无法生成描述' : '编辑描述'}
+                        <button
+                          type="button"
+                          className="ar-iconbtn"
+                          aria-label={`预览 ${row.scope || '该行'} 的描述`}
+                          disabled={!entry.content.trim()}
+                          onClick={() => openPreview('dir', row.scope, row.dir)}
+                        >
+                          <Icon name="file" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="编辑目录描述"
+                        detail="写入知识库副本，不改本地文件"
                         disabled={readOnly || err}
-                        onClick={() => openDrawer('dir', row.scope, row.dir)}
+                        disabledReason={err ? '目录不可读，无法生成描述' : (readOnly ? '当前库只读' : undefined)}
                       >
-                        <Icon name="edit" />
-                      </button>
-                      <button
-                        type="button"
-                        className="ar-iconbtn"
-                        aria-label="立即同步"
-                        title={meta.type !== 'git' ? '普通目录无同步' : '立即同步（只快进，不导入知识库）'}
-                        disabled={readOnly || meta.type !== 'git' || meta.syncing || !row.dir.trim()}
-                        onClick={() => syncNow('dir', row.scope, row.dir)}
+                        <button
+                          type="button"
+                          className="ar-iconbtn"
+                          aria-label={`编辑 ${row.scope || '该行'} 的描述`}
+                          disabled={readOnly || err}
+                          onClick={() => openDrawer('dir', row.scope, row.dir)}
+                        >
+                          <Icon name="edit" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="立即同步"
+                        detail="只快进到远端最新，不导入知识库"
+                        hint={syncHintOf(meta)}
+                        disabled={syncBlockedReason(meta, row.dir) !== undefined}
+                        disabledReason={syncBlockedReason(meta, row.dir)}
                       >
-                        <Icon name="refresh" />
-                      </button>
-                      <button
-                        type="button"
-                        className="ar-iconbtn"
-                        aria-label="同步计划"
-                        title="同步计划"
-                        disabled={readOnly || meta.type !== 'git'}
-                        onClick={() => openPlan('dir', row.scope, row.dir)}
+                        <button
+                          type="button"
+                          className="ar-iconbtn"
+                          aria-label="立即同步"
+                          disabled={syncBlockedReason(meta, row.dir) !== undefined}
+                          onClick={() => setSyncConfirm(descKey('dir', row.scope))}
+                        >
+                          <Icon name="refresh" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="同步计划"
+                        detail="设定定时快进；可查看并切换分支"
+                        hint={meta.plan?.schedule.enabled ? `已开启：${summaryFromSchedule(meta.plan.schedule)}` : '未开启（手动同步仍可用）'}
+                        disabled={planBlockedReason(meta, row.dir) !== undefined}
+                        disabledReason={planBlockedReason(meta, row.dir)}
                       >
-                        <Icon name="clock" />
-                      </button>
-                      <button
-                        type="button"
-                        className="ar-iconbtn ar-iconbtn--danger"
-                        aria-label="移除映射"
+                        <button
+                          type="button"
+                          className="ar-iconbtn"
+                          aria-label="同步计划"
+                          disabled={planBlockedReason(meta, row.dir) !== undefined}
+                          onClick={() => openPlan('dir', row.scope, row.dir)}
+                        >
+                          <Icon name="clock" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="移除映射"
+                        detail="只移除这条映射；知识库里的 KIAGENTS.md 保留，不动目录文件"
                         disabled={readOnly}
-                        onClick={() => setRemoving(row.scope)}
+                        disabledReason={readOnly ? '当前库只读' : undefined}
                       >
-                        <Icon name="trash" />
-                      </button>
+                        <button
+                          type="button"
+                          className="ar-iconbtn ar-iconbtn--danger"
+                          aria-label="移除映射"
+                          disabled={readOnly}
+                          onClick={() => setRemoving(row.scope)}
+                        >
+                          <Icon name="trash" />
+                        </button>
+                      </IconTip>
                     </>
                   )}
                 </span>
@@ -752,7 +969,13 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                   {descCell(entry, () => openPreview('res', res.scope, res.dir, res.name))}
                 </span>
                 <span className="ar-ops" role="cell">
-                  {confirming ? (
+                  {syncConfirm === descKey('res', res.scope, res.name) ? (
+                    <span className="ar-confirm" role="group" aria-label="确认立即同步">
+                      <span className="ar-confirm__text">确认同步？</span>
+                      <button type="button" className="ar-btn ar-btn--primary ar-btn--mini" onClick={() => { setSyncConfirm(null); syncNow('res', res.scope, res.dir, res.name); }}>确认</button>
+                      <button ref={syncCancelRef} type="button" className="ar-btn ar-btn--ghost ar-btn--mini" onClick={() => setSyncConfirm(null)}>取消</button>
+                    </span>
+                  ) : confirming ? (
                     <>
                       <span style={{ fontSize: 'var(--ki-font-size-xs)', color: 'var(--ki-color-danger-ink)' }}>确认移除？</span>
                       <button type="button" className="ar-btn" style={{ minHeight: 24, padding: '0 8px' }} onClick={() => { setResRemoving(null); onRemoveResource(res.scope, res.name); showToast('已移除（知识库里的 KIAGENTS.md 保留）'); }}>确认</button>
@@ -760,28 +983,70 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                     </>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        className="ar-iconbtn"
-                        aria-label={`预览 ${res.name} 的描述`}
-                        title={entry.content.trim() ? '预览描述（只读）' : '还没有描述可预览'}
+                      <IconTip
+                        label="预览描述"
+                        detail={entry.content.trim() ? '只读预览 KIAGENTS.md（目录本地文件优先）' : '还没有描述可预览'}
                         disabled={!entry.content.trim()}
-                        onClick={() => openPreview('res', res.scope, res.dir, res.name)}
+                        disabledReason="还没有描述：先编辑或让 AI 生成"
                       >
-                        <Icon name="file" />
-                      </button>
-                      <button type="button" className="ar-iconbtn" aria-label={`编辑 ${res.name} 的描述`} title="编辑描述" disabled={readOnly} onClick={() => openDrawer('res', res.scope, res.dir, res.name)}>
-                        <Icon name="edit" />
-                      </button>
-                      <button type="button" className="ar-iconbtn" aria-label="立即同步" title={meta.type === 'git' ? '立即同步（只快进，不导入）' : '不是 git 目录'} disabled={readOnly || meta.type !== 'git' || meta.syncing} onClick={() => syncNow('res', res.scope, res.dir, res.name)}>
-                        <Icon name="refresh" />
-                      </button>
-                      <button type="button" className="ar-iconbtn" aria-label="同步计划" title="同步计划" disabled={readOnly || meta.type !== 'git'} onClick={() => openPlan('res', res.scope, res.dir, res.name)}>
-                        <Icon name="clock" />
-                      </button>
-                      <button type="button" className="ar-iconbtn ar-iconbtn--danger" aria-label="移除资源" disabled={readOnly} onClick={() => setResRemoving(rowKey)}>
-                        <Icon name="trash" />
-                      </button>
+                        <button
+                          type="button"
+                          className="ar-iconbtn"
+                          aria-label={`预览 ${res.name} 的描述`}
+                          disabled={!entry.content.trim()}
+                          onClick={() => openPreview('res', res.scope, res.dir, res.name)}
+                        >
+                          <Icon name="file" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="编辑资源描述"
+                        detail="写入知识库副本，不改本地文件"
+                        disabled={readOnly}
+                        disabledReason={readOnly ? '当前库只读' : undefined}
+                      >
+                        <button type="button" className="ar-iconbtn" aria-label={`编辑 ${res.name} 的描述`} disabled={readOnly} onClick={() => openDrawer('res', res.scope, res.dir, res.name)}>
+                          <Icon name="edit" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="立即同步"
+                        detail="只快进到远端最新，不导入知识库"
+                        hint={syncHintOf(meta)}
+                        disabled={syncBlockedReason(meta, res.dir) !== undefined}
+                        disabledReason={syncBlockedReason(meta, res.dir)}
+                      >
+                        <button
+                          type="button"
+                          className="ar-iconbtn"
+                          aria-label="立即同步"
+                          disabled={syncBlockedReason(meta, res.dir) !== undefined}
+                          onClick={() => setSyncConfirm(descKey('res', res.scope, res.name))}
+                        >
+                          <Icon name="refresh" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="同步计划"
+                        detail="设定定时快进；可查看并切换分支"
+                        hint={meta.plan?.schedule.enabled ? `已开启：${summaryFromSchedule(meta.plan.schedule)}` : '未开启（手动同步仍可用）'}
+                        disabled={planBlockedReason(meta, res.dir) !== undefined}
+                        disabledReason={planBlockedReason(meta, res.dir)}
+                      >
+                        <button type="button" className="ar-iconbtn" aria-label="同步计划" disabled={planBlockedReason(meta, res.dir) !== undefined} onClick={() => openPlan('res', res.scope, res.dir, res.name)}>
+                          <Icon name="clock" />
+                        </button>
+                      </IconTip>
+                      <IconTip
+                        label="移除资源"
+                        detail="只移除这条资源映射；知识库里的 KIAGENTS.md 保留，不动目录文件"
+                        disabled={readOnly}
+                        disabledReason={readOnly ? '当前库只读' : undefined}
+                      >
+                        <button type="button" className="ar-iconbtn ar-iconbtn--danger" aria-label="移除资源" disabled={readOnly} onClick={() => setResRemoving(rowKey)}>
+                          <Icon name="trash" />
+                        </button>
+                      </IconTip>
                     </>
                   )}
                 </span>
@@ -819,9 +1084,11 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
             <div className="ar-drawer__head">
               <span className="ar-drawer__title" id="arDrawerTitle">目录描述 · KIAGENTS.md</span>
               <span className="ar-drawer__sp" />
-              <button type="button" className="ar-iconbtn" aria-label="关闭" onClick={closeDrawer}>
-                <Icon name="x" />
-              </button>
+              <IconTip label="关闭" detail="Esc 也可以关闭；未保存的改动会丢弃">
+                <button type="button" className="ar-iconbtn" aria-label="关闭" onClick={closeDrawer}>
+                  <Icon name="x" />
+                </button>
+              </IconTip>
             </div>
             <div className="ar-drawer__meta">
               <span className="ar-scope">{drawer.scope || '（未命名）'}</span>
@@ -907,9 +1174,11 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
             <div className="ar-drawer__head">
               <span className="ar-drawer__title" id="arPreviewTitle">目录描述 · 预览</span>
               <span className="ar-drawer__sp" />
-              <button type="button" className="ar-iconbtn" aria-label="关闭预览" onClick={() => setPreview(null)}>
-                <Icon name="x" />
-              </button>
+              <IconTip label="关闭预览" detail="只读预览；要改内容请用铅笔按钮">
+                <button type="button" className="ar-iconbtn" aria-label="关闭预览" onClick={() => setPreview(null)}>
+                  <Icon name="x" />
+                </button>
+              </IconTip>
             </div>
             <div className="ar-drawer__meta">
               <span className="ar-scope">{preview.resource ? `${preview.scope} / ${preview.resource}` : (preview.scope || '（未命名）')}</span>
@@ -956,12 +1225,47 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
             <div className="ar-modal__head">
               <span className="ar-modal__title" id="arPlanTitle">同步计划 · {plan.scope}</span>
               <span className="ar-drawer__sp" />
-              <button type="button" className="ar-iconbtn" aria-label="关闭" onClick={() => setPlan(null)}>
-                <Icon name="x" />
-              </button>
+              <IconTip label="关闭" detail="Esc 也可以关闭；未保存的改动会丢弃">
+                <button type="button" className="ar-iconbtn" aria-label="关闭" onClick={() => setPlan(null)}>
+                  <Icon name="x" />
+                </button>
+              </IconTip>
             </div>
             <div className="ar-modal__body">
               <p className="ar-field__hint">仅对 ki 托管的 git 目录生效；你自己的 git 工作仓库只读，不会自动 pull。</p>
+
+              {/* 仓库与分支：地址由服务端脱敏后下发（不把凭据带到浏览器）；分支保存时切换 */}
+              <div className="ar-plan-repo">
+                <div className="ar-plan-repo__row">
+                  <span className="ar-plan-repo__label">Git 地址</span>
+                  <code className="ar-plan-repo__url" title={plan.remoteUrl ?? undefined}>
+                    {plan.remoteUrl ?? '未配置 origin（只影响切远端分支）'}
+                  </code>
+                  {plan.remoteUrl ? (
+                    <button type="button" className="ar-btn ar-btn--mini" onClick={copyPlanRemoteUrl}>复制</button>
+                  ) : null}
+                </div>
+                <div className="ar-plan-repo__row">
+                  <span className="ar-plan-repo__label">分支</span>
+                  <input
+                    className="ki-form-input ar-plan-repo__input"
+                    value={planBranch}
+                    aria-label="目标分支"
+                    placeholder="例如 main"
+                    disabled={readOnly || planSaving}
+                    onChange={(event) => setPlanBranch(event.target.value)}
+                  />
+                </div>
+                <p className={`ar-plan-repo__hint${plan.branch === null ? ' ar-plan-repo__hint--warn' : ''}`}>
+                  {planBranchHint(plan)}
+                </p>
+                {repoRootCount(plan.repoRoot) > 1 ? (
+                  <p className="ar-plan-repo__hint">
+                    同一仓库被 {repoRootCount(plan.repoRoot)} 行映射：切换分支会一起影响。
+                  </p>
+                ) : null}
+              </div>
+
               {/*
                 * 复用数据源行内编辑的定时表单（2026-12-14 抽成公共件 `ScheduleFormFields`）：
                 * 同一套「启用开关 + 周期/指定时间 + 日历面板 + 重复 + 校验提示」，
@@ -974,11 +1278,26 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                 offNote="关闭后不再自动 pull；手动「立即同步」仍可用。"
               />
             </div>
+            {planSyncConfirm ? (
+              <div className="ar-confirm-strip" role="group" aria-label="确认立即同步">
+                <span className="ar-confirm-strip__text">
+                  将 fetch 并快进到 {plan.branch ?? '当前分支'}{plan.upstream ? ` · ${plan.upstream}` : ''}，不改知识库。
+                </span>
+                <button
+                  type="button"
+                  className="ar-btn ar-btn--primary ar-btn--mini"
+                  onClick={() => { const t = plan; setPlan(null); syncNow(t.kind, t.scope, t.dir, t.resource); }}
+                >确认同步</button>
+                <button ref={planSyncCancelRef} type="button" className="ar-btn ar-btn--ghost ar-btn--mini" onClick={() => setPlanSyncConfirm(false)}>取消</button>
+              </div>
+            ) : null}
             <div className="ar-modal__foot">
-              <button type="button" className="ar-btn" onClick={() => { const t = plan; setPlan(null); syncNow(t.kind, t.scope, t.dir, t.resource); }}>立即同步</button>
+              <button type="button" className="ar-btn" disabled={planSaving || planSyncConfirm} onClick={() => setPlanSyncConfirm(true)}>立即同步</button>
               <span className="ar-card__sp" />
-              <button type="button" className="ar-btn ar-btn--ghost" onClick={() => setPlan(null)}>取消</button>
-              <button type="button" className="ar-btn ar-btn--primary" onClick={savePlan}>保存</button>
+              <button type="button" className="ar-btn ar-btn--ghost" disabled={planSaving} onClick={() => setPlan(null)}>取消</button>
+              <button type="button" className="ar-btn ar-btn--primary" disabled={planSaving} onClick={() => { void savePlan(); }}>
+                {planSaving ? '保存中…' : '保存'}
+              </button>
             </div>
           </div>
         </>

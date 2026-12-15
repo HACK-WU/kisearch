@@ -18,8 +18,8 @@ import path from 'node:path';
 
 import { isScopeReadonly, loadConfig, type KiConfig } from './config.js';
 import { createTaskReporter } from './task-registry.js';
-import type { GitSyncErrorCode } from './git-sync.js';
-import { fastForwardDir, inspectGitDir } from './git-sync.js';
+import type { GitBranchErrorCode, GitSyncErrorCode } from './git-sync.js';
+import { fastForwardDir, inspectGitDir, isValidBranchName, maskRemoteUrl, switchGitBranch } from './git-sync.js';
 import { findDirSyncEntry, recordDirSyncResult, type DirSyncEntry, type DirSyncLastResult } from './dir-sync-registry.js';
 import { computeNextRun } from './datasource-schedule.js';
 
@@ -30,6 +30,31 @@ export type DirSyncRunCode =
   | 'SCOPE_READONLY'
   | 'BUSY'
   | 'TASK_UNAVAILABLE';
+
+export type DirBranchSwitchCode =
+  | GitBranchErrorCode
+  | 'SCOPE_REQUIRED'
+  | 'SCOPE_READONLY'
+  | 'BUSY'
+  | 'TASK_UNAVAILABLE';
+
+export interface DirBranchSwitchOk {
+  ok: true;
+  taskId: string;
+  repoRoot: string;
+  branch: string;
+  /** false = 本来就在该分支（未做任何 git 动作，也未写台账结果） */
+  switched: boolean;
+}
+
+export interface DirBranchSwitchFail {
+  ok: false;
+  code: DirBranchSwitchCode;
+  error: string;
+  taskId?: string;
+}
+
+export type DirBranchSwitchResult = DirBranchSwitchOk | DirBranchSwitchFail;
 
 export interface DirSyncRunOk {
   ok: true;
@@ -93,7 +118,14 @@ export async function runDirSync(
   if (!probe.ok) return probe;
   const realRoot = probe.value.repoRoot;
 
-  if (running.has(realRoot)) {
+  /*
+   * 同时登记「仓库根」与「配置时写的目录」：
+   * AI 资源常映射仓库子目录（如 `repo/src/lib`），读根守卫用的是映射目录的 realRoot，
+   * 只登记仓库根会让"子目录正在同步"漏判 —— 恰恰是最常见的映射形态。
+   */
+  const configuredRoot = resolveRealRoot(dir);
+  const locks = lockKeys(realRoot, configuredRoot);
+  if (!tryLockRepo(locks, args.trigger)) {
     return { ok: false, code: 'BUSY', error: '该仓库正在同步中，请稍后再试' };
   }
 
@@ -110,19 +142,12 @@ export async function runDirSync(
     });
   } catch (err) {
     // 不建任务就不跑：否则"跑了但没人知道"（护栏 #3）
+    unlockRepo(locks);
     return { ok: false, code: 'TASK_UNAVAILABLE', error: `任务台账不可用：${(err as Error).message}` };
   }
   // 不把目录写进 params：绝对路径会出现在任务列表里（跨用户可见），且它与本任务的结果无关
   task.update({ state: 'running', startedAt: (deps.now ?? Date.now)() });
 
-  /*
-   * 同时登记「仓库根」与「配置时写的目录」：
-   * AI 资源常映射仓库子目录（如 `repo/src/lib`），读根守卫用的是映射目录的 realRoot，
-   * 只登记仓库根会让"子目录正在同步"漏判 —— 恰恰是最常见的映射形态。
-   */
-  const configuredRoot = resolveRealRoot(dir);
-  running.set(realRoot, args.trigger);
-  running.set(configuredRoot, args.trigger);
   try {
     const ff = fastForwardDir(dir, { ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) });
     const at = (deps.now ?? Date.now)();
@@ -158,8 +183,98 @@ export async function runDirSync(
     } catch { /* 台账写失败不掩盖真实错误 */ }
     return { ok: false, code: 'GIT_FAILED', error: message, taskId };
   } finally {
-    running.delete(realRoot);
-    running.delete(configuredRoot);
+    unlockRepo(locks);
+  }
+}
+
+/** 按仓库根 + 配置目录取锁键（去重，避免同一路径重复登记） */
+function lockKeys(...dirs: string[]): string[] {
+  return [...new Set(dirs.filter(Boolean))];
+}
+
+function tryLockRepo(keys: string[], trigger: DirSyncTrigger): boolean {
+  if (keys.some((key) => running.has(key))) return false;
+  for (const key of keys) running.set(key, trigger);
+  return true;
+}
+
+function unlockRepo(keys: string[]): void {
+  for (const key of keys) running.delete(key);
+}
+
+/**
+ * 切换一个目录所在仓库的分支（用户显式动作，**不写 lastSync**）。
+ *
+ * 与 `runDirSync` 同构：校验 → 锁 → 建任务 → 执行 → 结束任务。
+ * 差异：不落台账结果（切分支不是一次同步）、不 fetch+ff（只切，落后多少交给「立即同步」）。
+ */
+export async function runDirBranchSwitch(
+  args: { config?: KiConfig; scope: string; dir: string; branch: string; operatorLabel?: string },
+  deps: { kiDir?: string; timeoutMs?: number; now?: () => number } = {},
+): Promise<DirBranchSwitchResult> {
+  const config = args.config ?? loadConfig();
+  const scope = args.scope.trim();
+  const dir = args.dir.trim();
+  const branch = args.branch.trim();
+  if (!scope) return { ok: false, code: 'SCOPE_REQUIRED', error: '缺少 scope' };
+  if (!dir) return { ok: false, code: 'DIR_UNREADABLE', error: '缺少目录' };
+  if (!isValidBranchName(branch)) {
+    return { ok: false, code: 'BRANCH_INVALID', error: branch ? `分支名不合法：${branch}` : '缺少分支名' };
+  }
+  if (isScopeReadonly(config, scope)) {
+    return { ok: false, code: 'SCOPE_READONLY', error: '该知识库为只读：不能切换目录分支' };
+  }
+
+  // 非 git / 不可读不该占用任务台账
+  const probe = inspectGitDir(dir, { fetch: false });
+  if (!probe.ok) return probe;
+  const realRoot = probe.value.repoRoot;
+  const configuredRoot = resolveRealRoot(dir);
+  const locks = lockKeys(realRoot, configuredRoot);
+  if (!tryLockRepo(locks, 'manual')) {
+    return { ok: false, code: 'BUSY', error: '该仓库正在同步或切换中，请稍后再试' };
+  }
+
+  let task;
+  const taskId = globalThis.crypto.randomUUID();
+  try {
+    task = createTaskReporter(config, {
+      id: taskId,
+      source: 'web',
+      // 复用 dir-sync：协调器把该 operation 判为 engine-only（不占 scope 写锁）。
+      // 新增 operation 名必须登记 operation-coordinator，收益为零。
+      operation: 'dir-sync',
+      scope,
+      operator: { type: 'user', label: args.operatorLabel ?? 'AI 资源 · 切换分支' },
+    });
+  } catch (err) {
+    unlockRepo(locks);
+    return { ok: false, code: 'TASK_UNAVAILABLE', error: `任务台账不可用：${(err as Error).message}` };
+  }
+  task.update({ state: 'running', startedAt: (deps.now ?? Date.now)() });
+
+  try {
+    const r = switchGitBranch(dir, branch, { ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) });
+    if (!r.ok) {
+      task.finish('failed', { errorCode: r.code, error: r.error });
+      return { ok: false, code: r.code, error: r.error, taskId };
+    }
+    task.finish('succeeded');
+    return {
+      ok: true,
+      taskId,
+      repoRoot: r.value.repoRoot,
+      branch: r.value.branch,
+      switched: r.value.switched,
+    };
+  } catch (err) {
+    const message = (err as Error).message;
+    try {
+      task.finish('failed', { errorCode: 'GIT_FAILED', error: message });
+    } catch { /* 台账写失败不掩盖真实错误 */ }
+    return { ok: false, code: 'GIT_FAILED', error: message, taskId };
+  } finally {
+    unlockRepo(locks);
   }
 }
 
@@ -177,6 +292,8 @@ export interface DirSyncStatus {
   behind: number;
   dirty: boolean;
   syncing: boolean;
+  /** 脱敏后的 `remote.origin.url`（服务端打码：凭据不下发浏览器）；无 origin 时 null */
+  remoteUrl: string | null;
   /** null = 这个目录没配同步计划（手动仍可用） */
   plan: { schedule: DirSyncEntry['schedule']; nextRunAt: number | null; due: boolean } | null;
   lastSync: DirSyncLastResult | null;
@@ -209,6 +326,7 @@ export function describeDirSync(
       behind: probe.value.behind,
       dirty: probe.value.dirty,
       syncing: isDirSyncing(dir),
+      remoteUrl: maskRemoteUrl(probe.value.remoteUrl),
       plan: entry && next
         ? { schedule: entry.schedule, nextRunAt: next.nextRunAt, due: next.due }
         : null,

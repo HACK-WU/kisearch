@@ -27,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getKiDir, getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
 import { readDirAgents, writeDirAgents } from './dir-agents.js';
-import { describeDirSync, runDirSync } from './dir-sync-runner.js';
+import { describeDirSync, runDirBranchSwitch, runDirSync } from './dir-sync-runner.js';
 import {
   DirSyncError,
   removeDirSyncEntry,
@@ -1964,6 +1964,39 @@ export async function handleApiRequest(
             dir,
             trigger: 'manual',
             operatorLabel: 'AI 资源 · 立即同步',
+          });
+          const conflict = result.ok ? 200
+            : (result.code === 'DIVERGED' || result.code === 'DIRTY_BLOCKED' || result.code === 'BUSY' ? 409 : 400);
+          sendJson(res, conflict, result);
+        }),
+        [scope],
+      );
+      return;
+    }
+    if (p === '/ai-resources/sync/branch' && req.method === 'POST') {
+      const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+      const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-sync-run', requestConfig)) return;
+      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync/branch')) return;
+      const dir = typeof body?.dir === 'string' ? body.dir : '';
+      if (!dir.trim()) {
+        sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
+        return;
+      }
+      const branch = typeof body?.branch === 'string' ? body.branch : '';
+      await getSharedOperationCoordinator().submit(
+        { operation: 'dir-sync', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, async () => {
+          const result = await runDirBranchSwitch({
+            config: requestConfig,
+            scope,
+            dir,
+            branch,
+            operatorLabel: 'AI 资源 · 切换分支',
           });
           const conflict = result.ok ? 200
             : (result.code === 'DIVERGED' || result.code === 'DIRTY_BLOCKED' || result.code === 'BUSY' ? 409 : 400);
