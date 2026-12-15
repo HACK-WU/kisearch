@@ -34,6 +34,7 @@
  */
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ackDisclosure,
@@ -212,6 +213,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   // 后者会触发 `GET /conversations/:id` 的 404 噪声与"会话已删除"兜底）
   const { convId: urlConvId, askId: urlAskId } = useParams<{ convId?: string; askId?: string }>();
   const navigate = useNavigate();
+  /** 当前路由路径：图片预览状态要随路由离开清掉（dock 常驻不卸载，只靠 open/conv/scope 不够） */
+  const routePathname = useLocation().pathname;
 
   // ── 订阅常驻 store（订阅式而非快照：流式推进需要组件重渲染）──
   const state = useSyncExternalStoreCompat(store);
@@ -279,6 +282,50 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   const [pendingImages, setPendingImages] = useState<ChatImageRef[]>([]);
   const [imageUploading, setImageUploading] = useState(false);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  /**
+   * 用户消息图片的页内放大预览（REQ-20261215-001）——**纯瞬时 UI 态**（不进 chatStore）。
+   * 只记录当前放大的图片地址；关闭即清空，刷新 / 切会话不保留。
+   * ⚠️ 状态 / ref / effect 必须在 `if (!open) return null` 早退**之前**（Rules of Hooks）。
+   */
+  const [previewImage, setPreviewImage] = useState<{ url: string } | null>(null);
+  /** 打开预览的缩略图入口：关闭后把焦点还回去（Esc 与点遮罩共用同一出口） */
+  const previewTriggerRef = useRef<HTMLElement | null>(null);
+  /** 打开预览（记录触发元素，供关闭后还原焦点） */
+  const openImagePreview = useCallback((url: string, trigger: HTMLElement): void => {
+    previewTriggerRef.current = trigger;
+    setPreviewImage({ url });
+  }, []);
+  /** 关闭预览：清空遮罩并异步把焦点还给原缩略图（等遮罩卸载后再聚焦） */
+  const closeImagePreview = useCallback((): void => {
+    setPreviewImage(null);
+    const trigger = previewTriggerRef.current;
+    previewTriggerRef.current = null;
+    if (trigger && trigger.isConnected) {
+      window.setTimeout(() => {
+        if (trigger.isConnected) trigger.focus();
+      }, 0);
+    }
+  }, []);
+  /**
+   * 面板隐藏 / 切 scope / 切会话 / 路由离开时清掉预览（不还原焦点 —— 入口已隐藏或换掉，不能把焦点拉回去）。
+   * 依赖 state.activeConvId 而不是每次渲染：流式更新不会关闭预览；含 routePathname：
+   * dock 宿主不随路由卸载，浏览器前进/后退时不能把遮罩留在新页面上。
+   */
+  useEffect(() => {
+    previewTriggerRef.current = null;
+    setPreviewImage(null);
+  }, [open, scope, state.activeConvId, routePathname]);
+  /** Esc 关闭预览：捕获阶段接住，避免同一次 Esc 又触发其它返回逻辑（同 DocDeleteDialog 口径） */
+  useEffect(() => {
+    if (!previewImage) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      closeImagePreview();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [previewImage, closeImagePreview]);
   /**
    * 张数上限的**生效值**：以服务端配置为准（`llm.maxImagesPerMessage`），
    * 缺省才回落到内置默认。前后端同一口径 —— 否则"前端允许 4 张、后端按 2 拒绝"
@@ -364,7 +411,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   }, [refToast]);
 
   /** 当前是否在独立对话页（/chat）—— 多实例门控用（见下方 Ctrl+L effect） */
-  const isChatRoute = useLocation().pathname.startsWith('/chat');
+  const isChatRoute = routePathname.startsWith('/chat');
 
   /**
    * 把**当前选区**加入引用（两条入口共用：划选 mouseup / Ctrl+L 快捷键）。
@@ -2323,6 +2370,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               key={m.id}
               message={m}
               convId={state.activeConvId ?? ''}
+              onPreviewImage={openImagePreview}
               live={live}
               // 兜底：meta/done 校正真实 id 引发重挂载时不播入场动画（防"闪一下"）
               instant={state.lastStreamedIds.includes(m.id)}
@@ -3109,7 +3157,63 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           fetcher={kiGetModuleInfo}
         />
       ) : null}
+
+      {/* 用户消息图片页内放大预览（REQ-20261215-001）：portal 到 body，层级高于现有全部模态 */}
+      {previewImage ? (
+        <ImageLightbox key={previewImage.url} url={previewImage.url} onClose={closeImagePreview} />
+      ) : null}
     </>
+  );
+}
+
+/**
+ * 图片放大预览层（REQ-20261215-001）：全屏遮罩 + 等比适配视口的放大图。
+ *
+ * - **portal 到 body**：消息流在 `.ki-chat-panel__body`（overflow-y:auto）里，就地渲染的
+ *   `position:fixed` 仍可能被祖先层叠上下文/裁剪影响；挂 body 是既有模态的通行做法。
+ * - **点遮罩空白关闭、点图片本身不关闭**：判 `e.target === e.currentTarget`；
+ *   点图不关闭是用户确认的基线，避免查看细节时轻点误关。
+ * - 打开后焦点进入遮罩；Esc 由 ChatPanel 的捕获监听统一关闭（避免同一次 Esc 触发其它返回）。
+ * - 加载失败给可读提示（而非空遮罩卡死），提示不拦截点击 → 仍可点空白 / Esc 关闭。
+ */
+function ImageLightbox({ url, onClose }: { url: string; onClose: () => void }): JSX.Element {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    rootRef.current?.focus();
+  }, []);
+  return createPortal(
+    <div
+      ref={rootRef}
+      className="ki-image-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label="图片预览"
+      tabIndex={-1}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        // 放大层只有遮罩本体可聚焦（无额外按钮）：截住 Tab，避免焦点跑到遮罩后方的对话控件
+        if (e.key !== 'Tab') return;
+        e.preventDefault();
+        rootRef.current?.focus();
+      }}
+    >
+      {failed ? (
+        <p className="ki-image-lightbox__error">图片加载失败，点击空白处关闭</p>
+      ) : (
+        <img
+          className="ki-image-lightbox__img"
+          src={url}
+          alt=""
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </div>,
+    document.body,
   );
 }
 
@@ -3135,6 +3239,7 @@ function MessageBubble({
   onEditChange,
   onEditSubmit,
   onEditCancel,
+  onPreviewImage,
   instant,
 }: {
   message: ChatMessage;
@@ -3167,6 +3272,8 @@ function MessageBubble({
   onEditChange: (text: string) => void;
   onEditSubmit: (text: string) => void;
   onEditCancel: () => void;
+  /** 页内放大预览（REQ-20261215-001）：传图片地址 + 触发元素（关闭后还原焦点） */
+  onPreviewImage: (url: string, trigger: HTMLElement) => void;
   /** 刚从流式收尾重挂载的消息：跳过入场动画（防"完成后闪一下"，见 chatStore.lastStreamedId） */
   instant?: boolean;
 }): JSX.Element {
@@ -3221,19 +3328,19 @@ function MessageBubble({
         </div>
       ) : isUser ? (
         <div className="ki-chat-msg__body">
-          {/* 本轮上传的图片（REQ-20261123-006）：点开放大；刷新 / 切回会话后仍在 */}
+          {/* 本轮上传的图片（REQ-20261123-006）：点击在本页放大预览（REQ-20261215-001），不再新开标签页；刷新 / 切回会话后仍在 */}
           {message.images && message.images.length > 0 ? (
             <div className="ki-chat-msg__imgs">
               {message.images.map((img) => (
-                <a
+                <button
                   key={img.id}
-                  href={conversationImageUrl(convId, img.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="点击查看原图"
+                  type="button"
+                  aria-label="放大查看图片"
+                  title="点击放大查看"
+                  onClick={(e) => onPreviewImage(conversationImageUrl(convId, img.id), e.currentTarget)}
                 >
                   <img src={conversationImageUrl(convId, img.id)} alt="" loading="lazy" />
-                </a>
+                </button>
               ))}
             </div>
           ) : null}
