@@ -1,6 +1,6 @@
 ---
 name: ki-client
-description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上传文档/目录、部署知识地图图集。触发："把图取下来"、"这张图画的是什么"、"下载那篇文档"、"传到远端 ki"、"把图集部署到生产"、"ki-client"。
+description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上传文档/目录、部署知识地图图集、上报事件提交记录（commit add）。触发："把图取下来"、"这张图画的是什么"、"下载那篇文档"、"传到远端 ki"、"把图集部署到生产"、"ki-client"。
 ---
 
 # ki-client：跨机取件与上传
@@ -9,13 +9,14 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 
 **目的**：本仓 **MCP 工具面不提供取图工具**（2026-11-25 移除了 `ki_get_image`）——`ki_get_module_info` 只回答「这篇文档有哪些图、`ref` 是什么」，**字节要靠 HTTP 取**。`ki-client` 就是这条通道的命令行封装：一次命令把字节落到本地，打印**绝对路径 + sha256**，再交给读图能力或编辑器。
 
-**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`events`（挂事件前查状态）、`atlas upload` / `atlas status`（图集远程部署）、`atlas get`（知识地图 md 下载到本地副本）。
+**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`events`（挂事件前查状态）、`commit add`（当前 git 仓库提交采集并上报事件）、`atlas upload` / `atlas status`（图集远程部署）、`atlas get`（知识地图 md 下载到本地副本）。
 
 **使用场景**：
 - 要看知识库里某张图的**像素内容**（MCP 只给清单，看不到图）
 - 跨机把一篇文档的正文与全部附件取回本地
 - 把本地文档 / 整个目录传到远端 ki（跨机场景 `ki import --source` 够不着）
 - 把知识地图图集包装到远端库并核对基线
+- 把当前仓库的提交记录上报到事件（`commit add`；Issue 仍走 MCP `ki_event_record`）
 - **不适用**：单条知识读写 → `use_skill("ki-memories")` 的 MCP 工具；文件已在 ki 同机 → `ki import --source`；只是想问问题 → `ki_ask`
 
 **与产品内置 AI 对话的关系**：对话里的 `ki_get_image` **仍然存在**且返回真图片——那是服务端进程内直调，与「客户端命令行取件」是两条独立通道，不要混谈。
@@ -29,6 +30,7 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 | 要整篇正文 + 图 | `ki-client doc get --scope --group --relation --out` |
 | 挂事件前确认能不能挂 | `ki-client events --scope <库> --event '#N'` |
 | 不知道挂哪个事件 | `ki-client events --scope <库> --q <关键词>` |
+| 上报提交记录（本地 git 采集） | `ki-client commit add --scope <库> --event '#N'` |
 | 传单/多篇 markdown | `ki-client upload --scope <库> <文件...>` |
 | 传整个目录 | `ki-client upload-dir --scope <库> <目录>` |
 | 部署知识地图图集 | `ki-client atlas upload --scope <库> --file <zip>` |
@@ -98,6 +100,20 @@ ki-client upload-dir --scope kb ./docs --batch-bytes 33554432
 - **缺图默认算失败**：正文引用了但包里没有的图，服务端不会报错（md 成功、图变死链）→ 客户端逐条列出并按退出码 1 返回；确认不需要这些图时加 `--allow-missing-assets` 降级为警告。看到退出码 1 先看是不是这一类，别当成网络失败
 - **同步清理候选（`--prune`）**：传完把「远端库里有、这次目录里已经没有」的文档列出来，**只列不删**——Token 通道没有删除权。删除只能走 Web「同步清理」勾选，或服务端本机 `ki import --source <同一目录> --group <组> --prune --yes`（不带 `--yes` 只预览）。目录里什么都没变（全部文件跳过）时照样会算；服务端太旧报 `CONTRACT_TOO_OLD`（不是 404）。**别自己删 group 重导**——那会全量重算向量，中途失败库是空的
 
+## 上报提交记录：commit add
+
+```bash
+ki-client commit add --scope kb --event '#3'
+ki-client commit add --scope kb --event '#3' --range main..HEAD
+ki-client commit add --scope kb --event '#3' --since '2026-12-15 09:00'
+```
+
+- 默认只报当前 `HEAD`；`--range` / `--since` 互斥补报（从旧到新），`--description` 仅单条 HEAD 覆盖
+- 自动读取 branch / origin / 完整 hash / 提交时间 / 提交信息；SSH origin 归一为 HTTPS 并剥离 URL 凭证；需要可写 Token
+- 同一事件同 hash 重复执行返回「已存在」，不新增；单条说明超过 1000 字会在发送前拦截
+- 服务端需支持 `POST /open/v1/events/commit`（`ping` 的提交上报能力）；旧服务端会报 `CONTRACT_TOO_OLD`，可改用 MCP `ki_event_record`
+- **Issue 不在 ki-client 通道内**：Issue 的 `issue_add` / `issue_update` / `issue_delete` 仍走 MCP `ki_event_record`
+
 ## 图集：upload / status / get
 
 ```bash
@@ -130,13 +146,15 @@ ki-client atlas get --remote prod --scope kb-atlas        # 默认落 <项目根
 | `UNKNOWN_REMOTE` | `remote list` 看可用源 |
 | `TOKEN_MISSING` | 设 `KI_TOKEN_<源名大写>` 或 `remote add --token-stdin` |
 | `REMOTE_UNREACHABLE` | 先 `ping`；跨机查防火墙与端口 |
-| `CONTRACT_TOO_OLD` | 服务端缺能力（取件接口 / `downloadApi` 关闭 / 不支持图集）→ 升级服务端或请运维开启 |
+| `CONTRACT_TOO_OLD` | 服务端缺能力（取件接口 / `downloadApi` 关闭 / 不支持图集 / 不支持提交记录上报）→ 升级服务端或请运维开启 |
 | `FILE_EXISTS` | 加 `--overwrite` |
+| `GIT_ERROR` | 本地 git 读取失败（非仓库 / detached HEAD / 无 origin / 无提交等）→ 按提示修正仓库状态，或改用 MCP 上报 |
+| `OPEN_API_EVENT_RECORD_INVALID` / `OPEN_API_EVENT_COMMIT_*` | 提交记录字段非法 / origin·branch 冲突 / 达到 100 条上限 → 按错误正文修正 |
 | `CONFIG_INVALID` | 配置文件形状不对，按提示改；未知配置项不会被静默忽略 |
 | `OPEN_API_SCOPE_FORBIDDEN` | Token 未授权该库。**最常见成因是根本没传 `--scope`**（服务端缺省判 `default` 库）→ 显式补 `--scope <已授权库>` 再试。403 响应刻意不回显授权清单（防跨租户枚举库名），要看清单只能靠 ping 成功时的「授权库」行，或去 ki 所在机器跑 `ki mcp token list` |
-| `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在。`events` 会直接打出可挂的未收口清单并返回退出码 1（**不是故障**）→ 改用清单里的编号，或核对 `--scope` |
-| `OPEN_API_NOT_FOUND` | 取件：`group` + `relation` 与库内落点不一致（`relation` = 落库文件名去 `.md`，不是标题；撞名可能带后缀）；上传：路径/端点不对，或接口被关闭 |
-| `OPEN_API_TOKEN_READONLY` | 只读 Token 不能上传 → 换读写 Token 或 `ki mcp token update <id> --read-write` |
+| `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在。`events` / `commit add` 会直接打出可挂的未收口清单并返回退出码 1（**不是故障**）→ 改用清单里的编号，或核对 `--scope` |
+| `OPEN_API_NOT_FOUND` | 取件：`group` + `relation` 与库内落点不一致（`relation` = 落库文件名去 `.md`，不是标题；撞名可能带后缀）；上传 / 提交上报：路径/端点不对，或接口被关闭 |
+| `OPEN_API_TOKEN_READONLY` | 只读 Token 不能上传 / 上报 → 换读写 Token 或 `ki mcp token update <id> --read-write` |
 | `OPEN_API_SCOPE_READONLY` | 目标库被设为只读 → `ki scope readonly <库名> --off` |
 | `SERVER_ERROR` | 输出里带 `OPEN_API_*` 码与出路，照着走 |
 
