@@ -89,8 +89,28 @@ describe('② commit / issue_add / issue_update / issue_delete', () => {
     assert.equal(body.commit.hash, 'abcdef1234567890abcdef1234567890abcdef12');
     assert.equal(body.commit.description, 'feat: test');
     assert.equal(body.commit.committedAt, Date.parse('2026-12-15T10:30:00+08:00'));
+    assert.equal(body.duplicate, false);
     assert.equal(readCommitsDoc(scope, ev.id)?.commits.length, 1);
     assert.equal(readCommitsDoc(scope, ev.id)?.branch, 'feat/event-commit-issue');
+  });
+
+  it('commit 重复同 hash → duplicate=true 且返回已有记录，不追加第二条', async () => {
+    const ev = await createEvent(scope, { title: 'MCP commit 幂等', typeId: 'et_1' });
+    const base = {
+      scope,
+      event: ev.id,
+      action: 'commit',
+      branch: 'feat/idem',
+      origin: 'https://git.example.com/team/monitor.git',
+      hash: 'abcdef1234567890abcdef1234567890abcdef12',
+    };
+    const first = parse(await call({ ...base, description: 'first' }));
+    assert.equal(first.duplicate, false);
+    const second = parse(await call({ ...base, description: 'second' }));
+    assert.equal(second.duplicate, true);
+    assert.equal(second.commit.id, first.commit.id);
+    assert.equal(second.commit.description, 'first');
+    assert.equal(readCommitsDoc(scope, ev.id)?.commits.length, 1);
   });
 
   it('issue_add → issue_update（resolved / rejected 缺原因报错 / 带原因成功）→ issue_delete', async () => {

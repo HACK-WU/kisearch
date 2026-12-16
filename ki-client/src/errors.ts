@@ -22,6 +22,8 @@ export type ClientErrorCode =
   | 'SERVER_ERROR'
   /** 落盘时目标已存在且没给 --overwrite */
   | 'FILE_EXISTS'
+  /** 本地 git 仓库读取失败（非仓库 / detached HEAD / 无 origin / 命令失败等） */
+  | 'GIT_ERROR'
   /** 命令行用法错误 */
   | 'USAGE';
 

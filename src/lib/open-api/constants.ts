@@ -72,6 +72,14 @@ export const OPEN_API_READ_PATHS: readonly string[] = [
 ] as const;
 
 /**
+ * `POST /open/v1/events/commit?scope=` —— 外部程序上报事件提交记录（REQ-20261215-005）。
+ *
+ * 写端点，归 `uploadApi` 开关与 daemon 漂移守卫管；与读取的 `GET /open/v1/events` 分路径，
+ * 避免方法分派之外再把读写开关混在一起。
+ */
+export const OPEN_API_EVENT_COMMIT_PATH = `${OPEN_API_PREFIX}/events/commit`;
+
+/**
  * `/open/v1` 契约版本：**破坏性变更**才 +1，与 `package.json` 的发布版本解耦
  * （否则每次发版都等于宣称契约变更，客户端无法据此判断兼容性）。
  *
@@ -114,6 +122,16 @@ export interface OpenApiCapabilities {
   prune: {
     /** 该端点是否可用（受 `uploadApi` 管，与 `import/status` 同侧） */
     query: boolean;
+  };
+  /**
+   * 事件提交记录写入（REQ-20261215-005）：`POST /open/v1/events/commit`。
+   *
+   * 受 `uploadApi` 总开关管；旧服务端无此字段 → 客户端视为 false，提示升级或改用 MCP。
+   * 只做非破坏性新增，不 bump `CONTRACT_VERSION`。
+   */
+  eventRecord: {
+    /** 提交记录上报是否可用 */
+    commit: boolean;
   };
 }
 
@@ -180,6 +198,14 @@ export type OpenApiErrorCode =
   | 'OPEN_API_EVENT_NOT_FOUND'
   /** 绑定的事件已收口（400）：已收口事件不再接收新文档 */
   | 'OPEN_API_EVENT_CLOSED'
+  /** 提交记录入参非法（400）：必填缺失 / 超长 / 非法 hash / committedAt 等（REQ-20261215-005） */
+  | 'OPEN_API_EVENT_RECORD_INVALID'
+  /** 提交记录 origin 与事件已有 origin 不一致（409），附 existingOrigin / providedOrigin */
+  | 'OPEN_API_EVENT_COMMIT_ORIGIN_MISMATCH'
+  /** 提交记录 branch 与事件已有唯一分支不一致（409），附 existingBranch / providedBranch */
+  | 'OPEN_API_EVENT_COMMIT_BRANCH_MISMATCH'
+  /** 单事件提交记录数超上限（400） */
+  | 'OPEN_API_EVENT_COMMIT_LIMIT_EXCEEDED'
   /**
    * 图集远程部署（2026-11-25）。
    *

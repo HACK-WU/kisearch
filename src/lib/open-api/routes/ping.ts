@@ -68,6 +68,9 @@ export async function handleOpenApiPing(input: {
        * 只算不删 —— 删除权不在本通道（见 `routes/prune.ts` 文件头）。
        */
       prune: { query: ctx.uploadApi },
+      eventRecord: {
+        commit: ctx.uploadApi,
+      },
       atlas: {
         upload: ctx.uploadApi,
         /**

@@ -9,7 +9,9 @@
  *      （复用已登记的只读库拦截 op，与成员 / 描述写串行）；
  *   3. **origin / branch 是事件级字段**：所有提交共用同一 origin 与唯一分支，
  *      后续不一致 → EVENT_COMMIT_ORIGIN_MISMATCH / EVENT_COMMIT_BRANCH_MISMATCH；
- *      `hash` 为必填 commit hash（6–64 位十六进制）。
+ *      `hash` 为必填 commit hash（6–64 位十六进制）；
+ *   4. **同事件同 hash 幂等**：已有同 hash 时直接返回已有记录并标记 duplicate，
+ *      不再新增第二条；重复判断位于 origin/branch 校验之后、可选字段与上限校验之前。
  */
 
 import fs from 'node:fs';
@@ -29,6 +31,12 @@ export interface CommitReportInput {
   description?: string;
   /** commit 的日期时间（ISO 8601 字符串或毫秒时间戳，可选） */
   committedAt?: string | number;
+}
+
+export interface CommitAppendResult {
+  record: EventCommitRecord;
+  /** true = 同事件已存在该 hash，未新增记录，record 为已有记录 */
+  duplicate: boolean;
 }
 
 export function getCommitsPath(scope: string, eventId: string): string {
@@ -103,14 +111,12 @@ export async function appendCommitRecord(
   scope: string,
   eventRef: string,
   input: CommitReportInput,
-): Promise<EventCommitRecord> {
+): Promise<CommitAppendResult> {
   return withScopeWriteLock(scope, 'event-update', async () => {
     const event = mustFindEvent(scope, eventRef);
     const branch = requireText(input.branch, 'branch', EVENT_RECORD_LIMITS.COMMIT_BRANCH_MAX);
     const origin = requireText(input.origin, 'origin', EVENT_RECORD_LIMITS.COMMIT_ORIGIN_MAX);
     const hash = normalizeHash(input.hash);
-    const description = optionalText(input.description, 'description', EVENT_RECORD_LIMITS.COMMIT_DESCRIPTION_MAX) ?? '';
-    const committedAt = normalizeCommittedAt(input.committedAt);
     const doc = readCommitsDoc(scope, event.id);
     if (doc && doc.origin && doc.origin !== origin) {
       throw new GovernanceError(
@@ -128,6 +134,14 @@ export async function appendCommitRecord(
       );
     }
     const commits = doc?.commits ?? [];
+    // 同 hash 幂等必须在可选字段校验与上限之前：重跑同一批提交时
+    // 即使已满 100 条 / 提交说明超长，也应返回已有记录而不是报错。
+    const existing = commits.find(
+      (c) => typeof c.hash === 'string' && c.hash.trim().toLowerCase() === hash,
+    );
+    if (existing) return { record: existing, duplicate: true };
+    const description = optionalText(input.description, 'description', EVENT_RECORD_LIMITS.COMMIT_DESCRIPTION_MAX) ?? '';
+    const committedAt = normalizeCommittedAt(input.committedAt);
     if (commits.length >= EVENT_RECORD_LIMITS.COMMIT_MAX_COUNT) {
       throw new GovernanceError(
         'EVENT_COMMIT_LIMIT_EXCEEDED',
@@ -151,7 +165,7 @@ export async function appendCommitRecord(
       commits: [...commits, rec],
       updatedAt: now,
     });
-    return rec;
+    return { record: rec, duplicate: false };
   });
 }
 

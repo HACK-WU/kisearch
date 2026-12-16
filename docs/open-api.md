@@ -297,6 +297,48 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
 
 这个接口是只读的：**只读 Token 也能用**；关闭上传通道后它仍然可用（与 `ping` 同理，属诊断入口）。
 
+### 上报事件提交记录
+
+在外部开发仓里自动采集提交信息后，可以通过 `/open/v1/events/commit` 上报到指定事件（通常由 `ki-client commit add` 自动完成；脚本也可以直接调）：
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $KI_TOKEN" \
+  -H "Content-Type: application/json" \
+  "http://127.0.0.1:7423/open/v1/events/commit?scope=default" \
+  -d '{
+    "event": "#3",
+    "branch": "feat/auto-commit",
+    "origin": "https://github.com/team/monitor.git",
+    "hash": "abcdef1234567890abcdef1234567890abcdef12",
+    "description": "feat: 支持提交记录上报",
+    "committedAt": "2026-12-15T10:30:00+08:00"
+  }'
+```
+
+```json
+{
+  "ok": true,
+  "scope": "default",
+  "event": "#3",
+  "commit": {
+    "id": "cmt_...",
+    "branch": "feat/auto-commit",
+    "hash": "abcdef1234567890abcdef1234567890abcdef12",
+    "description": "feat: 支持提交记录上报",
+    "committedAt": 1765756200000,
+    "reportedAt": 1765756800000
+  },
+  "duplicate": false
+}
+```
+
+- 需要**可写 Token**（只读 Token 返回 403 `OPEN_API_TOKEN_READONLY`），且受 `uploadApi` 开关管理（关闭时路径返回 404）；`ping` 的 `capabilities.eventRecord.commit` 表示该能力是否可用。
+- `event`、`branch`、`origin`、`hash` 必填；`description`、`committedAt` 可选；`hash` 为 6–64 位十六进制；单事件最多 100 条提交记录。
+- `branch` 与 `origin` 是事件级唯一值：与事件已有值不一致返回 409 `OPEN_API_EVENT_COMMIT_ORIGIN_MISMATCH` / `OPEN_API_EVENT_COMMIT_BRANCH_MISMATCH`，响应带上已有值与本次值，不会覆盖。
+- 同一事件同一 `hash` 重复上报不会新增第二条：返回 `duplicate: true` 与已有记录。
+- 事件不存在返回 404 `OPEN_API_EVENT_NOT_FOUND` 并附带未收口事件 `available` 清单；字段非法返回 400 `OPEN_API_EVENT_RECORD_INVALID`；达到上限返回 400 `OPEN_API_EVENT_COMMIT_LIMIT_EXCEEDED`；只读库返回 403 `OPEN_API_SCOPE_READONLY`。
+- 该端点**不改变**事件详情里的 AI 分析 / 追问 / 沉淀上下文——提交记录也不会被 AI 分析读取。
+
 ### 上限与「为什么传不上去」
 
 | 上限 | 默认 | 怎么调 |
@@ -342,7 +384,8 @@ ki mcp status                      # 查看当前状态：uploadApi / uploadApiS
 
 - `/open/v1/import/upload`、`/open/v1/import/status` 与 `/open/v1/import/prune` 一律返回 **404**（不暴露接口是否存在）。
 - `/open/v1/atlas/package` 与 `/open/v1/atlas/status`（图集部署）同样返回 **404**——它们也属于「外部往库里写」。
-- `/open/v1/ping` 与 `/open/v1/events` 仍然可用（确认 Token、服务状态，以及有哪些事件可供挂载）。
+- `POST /open/v1/events/commit`（提交记录上报）同样返回 **404**，`ping` 的 `capabilities.eventRecord.commit` 变为 `false`。
+- `/open/v1/ping` 与 `GET /open/v1/events` 仍然可用（确认 Token、服务状态，以及有哪些事件可供挂载）。
 - Web 页面、`/api/*`、`/mcp` 工具、`/healthz` **完全不受影响**。
 
 `ki mcp status` 里的 `uploadApiSource` 说明这个值从哪来：`lock` = 运行中实例的真实值，`config` = 配置里写的，`default` = 都没设（默认开启）。如果实例当前没在运行，状态会按配置/默认显示「下次启动会怎样」，不会拿上一次残留的运行状态充数。

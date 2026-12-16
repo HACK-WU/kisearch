@@ -101,6 +101,7 @@ remotes:
 | `status --task <id>` | 查一次导入进度（`upload --wait` 会自动轮询到终态） |
 | `events --scope <库> --event <#N\|evt_…>` | 查单个事件：存在 / 是否收口 / 阶段可见性 / 终态动作（字段保留，不生效） |
 | `events --scope <库> [--status] [--q] [--limit]` | 列事件（默认只列未收口），用于「该挂哪个」 |
+| `commit add --scope <库> --event <#N\|evt_…> [--repo <目录>] [--range <from..to> \| --since <时间>] [--description <说明>]` | 从本地 git 读取提交并上报事件（默认只报 HEAD；SSH origin 转 HTTPS；同 hash 幂等；需写 Token） |
 
 ### 上传：两条通道、分批、增量
 
@@ -199,6 +200,29 @@ ki-client events --scope kb --q 登录           # 不知道挂哪个时列出�
 列表参数 `--status`（默认 `open`）/ `--q` / `--limit`（1–50，默认 20）在**客户端**先校验，
 非法值不会白跑一次请求。
 
+## 提交记录上报（`commit add`）
+
+在开发仓执行一条命令，自动读取当前 git 信息并上报到事件（不用手动抄 branch / origin / hash）：
+
+```bash
+# 默认只报当前 HEAD
+ki-client commit add --scope kb --event '#3'
+
+# 补报一段提交范围（从旧到新），或按时间补报
+ki-client commit add --scope kb --event '#3' --range main..HEAD
+ki-client commit add --scope kb --event '#3' --since '2026-12-15 09:00'
+
+# 单条覆盖提交说明（不能与 --range / --since 同用）
+ki-client commit add --scope kb --event '#3' --description 'fix: 支持提交记录自动上报'
+```
+
+- 读取本地 `git`：当前分支、`origin`、提交 hash、提交时间、完整提交信息；`--repo <目录>` 可指定仓库（默认当前目录）。
+- `origin` 自动归一为可点击地址：SSH（`git@host:org/repo.git` / `ssh://...`）转 HTTPS，http(s) 保留原协议，并剥离 URL 中的账号 / 口令 / token；`origin` 与事件已有值不一致时报错，不覆盖。
+- 事件级唯一分支/仓库：同一事件后续上报的 branch / origin 必须一致，否则返回冲突错误。
+- 同事件同 hash 幂等：重复执行返回「已存在」，不新增记录；补报范围中途失败会停止并列出已成功 / 失败项，重跑同一命令即可续传。
+- 必须显式传 `--scope` 与 `--event`；需要可写 Token（只读 Token 会被拒绝）；服务端需支持 `POST /open/v1/events/commit`（旧服务端会明确提示升级，可继续用 MCP `ki_event_record`）。
+- `--json` 输出 `{ ok, remote, scope, event, reported, duplicates }`，失败时含 `failed` 与错误码。
+
 ## 错误码
 
 | code | 含义与出路 |
@@ -207,8 +231,9 @@ ki-client events --scope kb --q 登录           # 不知道挂哪个时列出�
 | `UNKNOWN_REMOTE` | 源名不存在 → `remote list` 看可用源 |
 | `TOKEN_MISSING` | 该源没有可用 token → 设 `KI_TOKEN_<源名>` 或 `remote add --token-stdin` |
 | `REMOTE_UNREACHABLE` | 连不上 → 先 `ping`；跨机检查防火墙与端口 |
-| `CONTRACT_TOO_OLD` | 服务端缺能力：没有取件接口（或 `downloadApi` 关闭）、`uploadApi` 关闭、或不支持图集远程部署 → 升级服务端 / 请运维开启 |
+| `CONTRACT_TOO_OLD` | 服务端缺能力：没有取件接口（或 `downloadApi` 关闭）、`uploadApi` 关闭、不支持图集远程部署，或缺少 `/open/v1/events/commit` → 升级服务端 / 请运维开启 |
 | `FILE_EXISTS` | 目标文件已存在 → 加 `--overwrite` |
+| `GIT_ERROR` | 本地 git 读取失败（非仓库 / detached HEAD / 无 origin / 无提交 / 命令失败）→ 按提示修正仓库状态，或用 MCP 上报 |
 | `CONFIG_INVALID` | 配置文件解析或形状不对 → 按提示修正；未知配置项不会被静默忽略 |
 | `SERVER_ERROR` | 服务端非 2xx，输出里带 `OPEN_API_*` 码与出路；`err.serverCode` 是那枚码（如 `OPEN_API_EVENT_NOT_FOUND`） |
 
@@ -218,9 +243,9 @@ ki-client events --scope kb --q 登录           # 不知道挂哪个时列出�
 npm install
 npm run build       # tsc → dist/
 npm run typecheck
-npm test            # 先 build，再跑 node:test（116 例：参数解析 / URL 拼接 / 文件名净化 /
+npm test            # 先 build，再跑 node:test（128 例：参数解析 / URL 拼接 / 文件名净化 /
                     #   配置读写 / 源解析 / ustar 打包（含真 tar 解包校验）/ HTTP 层 /
-                    #   分批与通道选择 / md+附件分组 / 图集远程部署 / 事件查询）
+                    #   分批与通道选择 / md+附件分组 / 图集远程部署 / 事件查询 / 提交记录上报）
 node dist/cli.js --help
 ```
 

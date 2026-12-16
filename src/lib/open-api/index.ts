@@ -19,7 +19,7 @@ import type { KiConfig } from '../config.js';
 import type { TokenAuth } from '../mcp-token.js';
 import { assertDaemonIdentityCurrent } from '../scope-collection.js';
 import { resolveOpenApiPrincipal, type OpenApiPrincipal } from './auth.js';
-import { OPEN_API_ATLAS_MD_PATH, OPEN_API_ATLAS_PATH, OPEN_API_PREFIX, OPEN_API_READ_PATHS, OPEN_API_UPLOAD_PATH } from './constants.js';
+import { OPEN_API_ATLAS_MD_PATH, OPEN_API_ATLAS_PATH, OPEN_API_EVENT_COMMIT_PATH, OPEN_API_PREFIX, OPEN_API_READ_PATHS, OPEN_API_UPLOAD_PATH } from './constants.js';
 import { sendOpenApiError } from './respond.js';
 import { handleOpenApiPing } from './routes/ping.js';
 import { handleOpenApiImportStatus, handleOpenApiImportUpload } from './routes/import.js';
@@ -31,6 +31,7 @@ import { handleOpenApiImportStatus, handleOpenApiImportUpload } from './routes/i
  */
 import { handleOpenApiImportPrune } from './routes/prune.js';
 import { handleOpenApiEvents } from './routes/events.js';
+import { handleOpenApiEventCommit } from './routes/event-commit.js';
 import { handleOpenApiAtlasMd, handleOpenApiAtlasPackage, handleOpenApiAtlasStatus } from './routes/atlas.js';
 /**
  * 只读取件两端点（REQ-20261124-002 · S-02 / S-03）。
@@ -95,6 +96,11 @@ const ROUTES: OpenApiRoute[] = [
    * 与 ping 同侧（诊断入口不随写开关关闭）。
    */
   { method: 'GET', path: `${OPEN_API_PREFIX}/events`, handler: handleOpenApiEvents },
+  /**
+   * 事件提交记录写入（REQ-20261215-005）：`ki-client commit add` 的落点。
+   * 写端点，归 `uploadApi` 开关与 daemon 漂移守卫管；路径与读取的 `/events` 分开。
+   */
+  { method: 'POST', path: OPEN_API_EVENT_COMMIT_PATH, handler: handleOpenApiEventCommit },
   /**
    * 只读取件（2026-11-24 · REQ-20261124-002）：附件原始字节 + 文档正文与附图清单。
    *
@@ -162,7 +168,7 @@ export async function handleOpenApiRequest(
   //
   // 图集上传/状态同受此开关（2026-11-25）：运维关掉「外部往我这儿写」时，图集不能被漏在外面。
   // 这是**显式**加的判据 —— `isUploadPath` 只匹配 `/open/v1/import` 前缀，加端点时不会自动覆盖。
-  if (!ctx.uploadApi && (isUploadPath(url.pathname) || isAtlasUploadPath(url.pathname))) {
+  if (!ctx.uploadApi && (isUploadPath(url.pathname) || isAtlasUploadPath(url.pathname) || url.pathname === OPEN_API_EVENT_COMMIT_PATH)) {
     sendOpenApiError(res, 404, 'OPEN_API_NOT_FOUND', 'Not Found');
     return;
   }
@@ -190,7 +196,7 @@ export async function handleOpenApiRequest(
   // 「服务活着、token 有效、上限多少」的通道，拦掉它等于把诊断入口一起关死
   // （`scope-collection.ts` 的注释点名了 `/healthz` 与 ping 这两个端点必须可用）。
   // 图集写入同样罩：图集落在 `<kb>/<scope>/.atlas/`，kbDir 随配置变化，漂移时继续写等于写错库
-  if (isUploadPath(url.pathname) || isAtlasWritePath(url.pathname)) {
+  if (isUploadPath(url.pathname) || isAtlasWritePath(url.pathname) || url.pathname === OPEN_API_EVENT_COMMIT_PATH) {
     try {
       assertDaemonIdentityCurrent(ctx.config);
     } catch (err) {

@@ -51,13 +51,14 @@ describe('① 提交记录（appendCommitRecord）', () => {
     const ev = await createEvent(scope, { title: '提交记录', typeId: 'et_1' });
     const before = mustFindEvent(scope, ev.id);
 
-    const rec = await appendCommitRecord(scope, ev.id, {
+    const { record: rec, duplicate: firstDuplicate } = await appendCommitRecord(scope, ev.id, {
       branch: 'feat/event-commit-issue',
       origin: 'https://git.example.com/team/monitor.git',
       hash: 'ABCDEF1234567890ABCDEF1234567890ABCDEF12',
       description: '  feat: test  ',
       committedAt: '2026-12-15T10:30:00+08:00',
     });
+    assert.equal(firstDuplicate, false);
     assert.match(rec.id, /^cmt_/);
     assert.equal(rec.branch, 'feat/event-commit-issue');
     assert.equal(rec.hash, 'abcdef1234567890abcdef1234567890abcdef12');
@@ -65,7 +66,7 @@ describe('① 提交记录（appendCommitRecord）', () => {
     assert.equal(rec.committedAt, Date.parse('2026-12-15T10:30:00+08:00'));
     assert.equal(typeof rec.reportedAt, 'number');
 
-    const rec2 = await appendCommitRecord(scope, ev.id, {
+    const { record: rec2 } = await appendCommitRecord(scope, ev.id, {
       branch: 'feat/event-commit-issue',
       origin: 'https://git.example.com/team/monitor.git',
       hash: '1111112222223333334444445555556666667777',
@@ -73,7 +74,7 @@ describe('① 提交记录（appendCommitRecord）', () => {
     });
     assert.equal(rec2.description, '');
     assert.equal(rec2.committedAt, 1765800000000);
-    const rec3 = await appendCommitRecord(scope, ev.id, {
+    const { record: rec3 } = await appendCommitRecord(scope, ev.id, {
       branch: 'feat/event-commit-issue',
       origin: 'https://git.example.com/team/monitor.git',
       hash: 'deadbeefcafebabe1234567890abcdef12345678',
@@ -99,7 +100,7 @@ describe('① 提交记录（appendCommitRecord）', () => {
       commits: [{ id: 'cmt_old', branch: 'legacy/branch', description: 'old', reportedAt: 1 }],
       updatedAt: 1,
     }));
-    const rec = await appendCommitRecord(scope, ev.id, {
+    const { record: rec } = await appendCommitRecord(scope, ev.id, {
       branch: 'legacy/branch', origin: 'https://legacy.example/repo.git', hash: 'abcdef123456', description: 'new',
     });
     assert.equal(rec.branch, 'legacy/branch');
@@ -147,6 +148,72 @@ describe('① 提交记录（appendCommitRecord）', () => {
       'EVENT_COMMIT_BRANCH_MISMATCH',
     );
     await expectCode(() => appendCommitRecord(scope, 'evt_missing', { branch: 'b', origin: 'https://a', hash: h }), 'EVENT_NOT_FOUND');
+  });
+
+  it('幂等：同事件同 hash 返回已有记录且不新增；老记录无 hash 不参与匹配；上限前先判重', async () => {
+    const ev = await createEvent(scope, { title: '幂等', typeId: 'et_1' });
+    const first = await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://a', hash: 'ABCDEF123456', description: 'first',
+    });
+    assert.equal(first.duplicate, false);
+    const second = await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://a', hash: 'abcdef123456', description: 'different description ignored',
+    });
+    assert.equal(second.duplicate, true);
+    assert.equal(second.record.id, first.record.id);
+    assert.equal(second.record.description, 'first');
+    assert.equal(readCommitsDoc(scope, ev.id)?.commits.length, 1);
+
+    // 写锁是 fail-fast（并发同 scope 会得到 SCOPE_OPERATION_BUSY）；放行者返回已存在，重试仍幂等
+    const concurrent = await Promise.all(Array.from({ length: 4 }, () => appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://a', hash: 'abcdef123456',
+    }).catch((err) => err as Error)));
+    const ok = concurrent.filter((x): x is Exclude<typeof x, Error> => !(x instanceof Error));
+    const busy = concurrent.filter((x): x is Error => x instanceof Error);
+    assert.ok(ok.length >= 1);
+    assert.equal(ok.every((x) => x.duplicate && x.record.id === first.record.id), true);
+    assert.equal(busy.every((e) => (e as Error & { code?: string }).code === 'SCOPE_OPERATION_BUSY'), true);
+    assert.equal(readCommitsDoc(scope, ev.id)?.commits.length, 1);
+
+    // 老记录无 hash：不参与匹配；新 hash 正常追加
+    const legacyEv = await createEvent(scope, { title: '老记录无 hash', typeId: 'et_1' });
+    fs.mkdirSync(getEventsDir(scope), { recursive: true });
+    fs.writeFileSync(getCommitsPath(scope, legacyEv.id), JSON.stringify({
+      version: 1,
+      eventId: legacyEv.id,
+      origin: 'https://a',
+      branch: 'b',
+      commits: [{ id: 'cmt_legacy', branch: 'b', description: 'old', reportedAt: 1 }],
+      updatedAt: 1,
+    }));
+    const appended = await appendCommitRecord(scope, legacyEv.id, { branch: 'b', origin: 'https://a', hash: 'abcdef123456' });
+    assert.equal(appended.duplicate, false);
+    assert.equal(readCommitsDoc(scope, legacyEv.id)?.commits.length, 2);
+
+    // 已满 100 条时：重复已有 hash 仍成功；新 hash 才报上限
+    const fullEv = await createEvent(scope, { title: '满上限幂等', typeId: 'et_1' });
+    fs.mkdirSync(getEventsDir(scope), { recursive: true });
+    fs.writeFileSync(getCommitsPath(scope, fullEv.id), JSON.stringify({
+      version: 1,
+      eventId: fullEv.id,
+      origin: 'https://a',
+      branch: 'b',
+      commits: Array.from({ length: EVENT_RECORD_LIMITS.COMMIT_MAX_COUNT }, (_, i) => ({
+        id: `cmt_f${i}`,
+        branch: 'b',
+        ...(i === 0 ? { hash: 'abcdef123456' } : {}),
+        description: '',
+        reportedAt: 1,
+      })),
+      updatedAt: 1,
+    }));
+    const dupAtLimit = await appendCommitRecord(scope, fullEv.id, { branch: 'b', origin: 'https://a', hash: 'abcdef123456' });
+    assert.equal(dupAtLimit.duplicate, true);
+    assert.equal(dupAtLimit.record.id, 'cmt_f0');
+    await expectCode(
+      () => appendCommitRecord(scope, fullEv.id, { branch: 'b', origin: 'https://a', hash: 'fedcba654321' }),
+      'EVENT_COMMIT_LIMIT_EXCEEDED',
+    );
   });
 
   it('上限：已满 100 条再上报 → EVENT_COMMIT_LIMIT_EXCEEDED', async () => {

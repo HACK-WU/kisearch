@@ -41,6 +41,10 @@ export interface PingInfo {
       /** `POST /open/v1/import/prune` 是否可用（受服务端 uploadApi 管） */
       query: boolean;
     };
+    eventRecord: {
+      /** `POST /open/v1/events/commit` 是否可用（受服务端 uploadApi 管；旧服务端缺失视为 false） */
+      commit: boolean;
+    };
   };
   /** 原始返回体，`--json` 时原样输出 */
   raw: Record<string, unknown>;
@@ -248,10 +252,12 @@ export async function pingRemote(remote: ResolvedRemote, scope?: string): Promis
     maxAssetSize?: unknown;
     atlas?: { upload?: unknown; download?: unknown; maxPackageSize?: unknown };
     prune?: { query?: unknown };
+    eventRecord?: { commit?: unknown };
   };
   const download = caps.download ?? {};
   const atlas = caps.atlas ?? {};
   const prune = caps.prune ?? {};
+  const eventRecord = caps.eventRecord ?? {};
   return {
     contractVersion,
     capabilities: {
@@ -264,6 +270,7 @@ export async function pingRemote(remote: ResolvedRemote, scope?: string): Promis
         maxPackageSize: typeof atlas.maxPackageSize === 'number' ? atlas.maxPackageSize : null,
       },
       prune: { query: prune.query === true },
+      eventRecord: { commit: eventRecord.commit === true },
     },
     raw,
   };
@@ -283,6 +290,16 @@ export function assertCapability(info: PingInfo, need: 'asset' | 'doc', remoteNa
       'CONTRACT_TOO_OLD',
       `源 "${remoteName}" 关闭了${need === 'asset' ? '附件' : '文档'}下载接口`,
       `让运维在服务端配置 mcp.http.downloadApi: true 后重启（当前 ping 显示 download.${need}=false）`,
+    );
+  }
+}
+
+export function assertCommitCapability(info: PingInfo, remoteName: string): void {
+  if (!info.capabilities.eventRecord.commit) {
+    throw new ClientError(
+      'CONTRACT_TOO_OLD',
+      `源 "${remoteName}" 不支持提交记录上报（缺少 POST /open/v1/events/commit 或 uploadApi 已关闭）`,
+      '升级 ki 服务端到包含 /open/v1/events/commit 的版本，并确认 uploadApi 开启；旧版本可继续用 MCP ki_event_record 上报',
     );
   }
 }

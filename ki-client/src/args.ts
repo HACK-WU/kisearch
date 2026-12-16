@@ -28,6 +28,8 @@ const VALUE_FLAGS = new Set([
   'file', 'title',
   // 事件查询（2026-12-04）：与 `status` 子命令同名，但这里说的是 `--status` 这个值型 flag
   'status', 'q', 'limit',
+  // 提交记录上报（REQ-20261215-005）：本地 git 仓库 / 范围 / 覆盖说明
+  'repo', 'range', 'since', 'description',
 ]);
 
 /** 纯布尔 flag */

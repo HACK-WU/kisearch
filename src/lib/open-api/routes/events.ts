@@ -81,7 +81,7 @@ function toView(event: EventRecord, type: EventTypeRecord | null): OpenApiEventV
  *
  * 接已读好的事件列表而不是自己去读：调用方刚刚为「找这个事件」读过一次全量。
  */
-function availableEvents(events: readonly EventRecord[]): Array<{ id: string; shortId: number; title: string }> {
+export function availableEvents(events: readonly EventRecord[]): Array<{ id: string; shortId: number; title: string }> {
   return events
     .filter((e) => !isEventClosed(e))
     .slice(0, AVAILABLE_MAX)

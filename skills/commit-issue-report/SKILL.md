@@ -1,17 +1,17 @@
 ---
 name: commit-issue-report
-description: 手动把当前仓库的提交记录或 Issue 上报到指定事件，支持 Issue 状态更新。触发："上报提交记录"、"上报 Issue"、"更新 Issue 状态"、"上报 commit"。
+description: 手动把当前仓库的提交记录或 Issue 上报到指定事件，支持 Issue 状态更新。提交记录优先用 ki-client 自动采集，MCP 保留兜底。触发："上报提交记录"、"上报 Issue"、"更新 Issue 状态"、"上报 commit"。
 ---
 
 # 提交记录与 Issue 上报（commit-issue-report）
 
 ## 概述
 
-**目的**：给开发仓库一个**用户手动触发**的上报入口——用户自己提交代码后，在需要时把真实 commit 或针对提交的 Issue 写入指定事件。补上 `ki_event_record` 只有字段定义、没有操作口径的空白，同时避免自动上报带来的漏报、重报与噪音。
+**目的**：给开发仓库一个**用户手动触发**的上报入口——用户自己提交代码后，在需要时把真实 commit 或针对提交的 Issue 写入指定事件。补上提交记录 / Issue 的写入操作口径，同时避免自动上报带来的漏报、重报与噪音。
 
 **功能**：
-- 提交记录上报：从当前仓库 git 读取分支 / origin / 完整 hash / 提交时间 / 提交信息，调用 `ki_event_record(action="commit")`；默认只报 HEAD，可按用户明确要求补报指定范围。
-- Issue 上报：按用户描述与仓库代码块构造 `issue_add`（描述 / 严重等级 / 是否阻塞必填），返回并展示 `issueId`；支持修改字段、更新状态（resolved / rejected + 原因）与删除。
+- 提交记录上报：**优先 `ki-client commit add`** 自动从当前仓库读取分支 / origin / 完整 hash / 提交时间 / 提交信息并上报；`ki-client` 不可用、服务端暂不支持或无本地仓库时，回退 MCP `ki_event_record(action="commit")` 手动读 git 上报。默认只报 HEAD，可按用户明确要求补报指定范围；服务端按同事件同 hash 幂等。
+- Issue 上报：按用户描述与仓库代码块构造 `issue_add`（描述 / 严重等级 / 是否阻塞必填），返回并展示 `issueId`；支持修改字段、更新状态（resolved / rejected + 原因）与删除（始终走 MCP）。
 - 前置校验：scope / 事件号明确、真实 git 字段、SSH origin 归一、分支 / 仓库冲突处理、只读降级、回执输出。
 
 **使用场景**（只能由用户手动触发）：
@@ -22,7 +22,7 @@ description: 手动把当前仓库的提交记录或 Issue 上报到指定事件
 **不适用**：
 - 创建 / 查重 / 收口事件、绑定事件 `docs` / `refs` → `use_skill("event-report")`
 - 检索 / 写入项目记忆 → `use_skill("ki-memories")`
-- 上传文档 / 图集、跨机取件 → `use_skill("ki-client")`
+- 上传文档 / 图集、跨机取件 → `use_skill("ki-client")`；但**提交记录上报时**本 skill 会直接调用 `ki-client commit add` 作为首选通道
 - **不自动执行**：不监听 git commit、不后台扫描、不挂 git hook、不在 AGENTS.md / `agents-md-init` 加触发行；用户没有明确要求时不调用任何写工具。
 
 ---
@@ -31,7 +31,8 @@ description: 手动把当前仓库的提交记录或 Issue 上报到指定事件
 
 ```
 用户明确要求
-  ├─ 上报提交记录 → 定 scope / 事件 / 仓库 → 读 git（默认 HEAD）→ 校验 → commit → 回执
+  ├─ 上报提交记录 → 定 scope / 事件 / 仓库 → 优先 ki-client commit add（默认 HEAD）→ 回执
+  │                   └─ 不可用 / 服务端不支持 → 读 git（默认 HEAD）→ MCP commit 兜底 → 回执
   ├─ 上报 Issue   → 定 scope / 事件 → 收必填字段与代码证据 → issue_add → 回执（含 issueId）
   ├─ 更新 Issue   → 需要 issueId → issue_update → 回执
   └─ 删除 Issue   → 需要 issueId 且用户明确要求 → issue_delete → 回执
@@ -41,20 +42,43 @@ description: 手动把当前仓库的提交记录或 Issue 上报到指定事件
 
 ## 1. 前置与公共规则
 
-1. **只做用户本次要求的那一个动作**：`commit` / `issue_add` / `issue_update` / `issue_delete` 四选一；一次调用只做一类，不混传字段（工具会按 action 白名单拒绝）。多条提交 / 多条 Issue 逐条调用。
+1. **只做用户本次要求的那一个动作**：提交记录与 Issue 是两类，不要混在同一次调用里；Issue 的 `issue_add` / `issue_update` / `issue_delete` 一次只做一类，不混传字段；多条 Issue 逐条调用（提交记录补报用 `ki-client commit add --range/--since` 或逐条 MCP commit）。
 2. **scope 不猜**：优先取用户给出的 scope；用户未给时读项目根 `AGENTS.md`「项目记忆索引」首行登记的 `<scope>-memory`；仍拿不到、或项目里有多个 scope / 与事件所属库不确定时，向用户确认一次。写入必须用真实库名，不能用视图名。
 3. **事件号必须明确**：接受 `#<数字>`、`<数字>` 或 `evt_...`。用户没给或上下文不唯一时问一次；用户忘了事件号时可用 `ki_event_list` 列出未收口事件供其选择，但**不替用户选**。
-4. **工具不可用即停**：`ki_event_record` 不在当前工具列表里（只读会话 / 无 `knowledge.write` / MCP 未接），说明无法上报，不重试、不换脚本绕过。
+4. **执行通道**：提交记录优先 `ki-client commit add`；该命令不可用、服务端不支持（`CONTRACT_TOO_OLD`）或仓库在无法访问远端的机器上时，回退 MCP `ki_event_record(action="commit")`。Issue 只用 MCP；MCP 工具不可见（只读会话 / 无 `knowledge.write` / MCP 未接）时说明无法上报，不重试、不绕过。
 5. **不改事件生命周期**：不调用 `ki_event_edit` 改阶段 / 描述 / 成员，不写 `ki_memories` / `ki_sync_relation`，不上传文档；本 skill 只写事件附属的 commit / Issue 记录。
 6. **信息齐全即执行，缺什么问什么**：scope、事件号、Issue 严重等级、是否阻塞、`issueId` 等缺失或含糊时，一次问清；不猜、不默认填值。
 
 ---
 
-## 2. 提交记录上报（`action="commit"`）
+## 2. 提交记录上报（优先 `ki-client commit add`）
 
-### 2.1 读取真实 git 信息
+### 2.1 首选：`ki-client commit add`
 
-在用户指定的仓库路径（默认当前工作目录）执行：
+先确认三件事：scope（不猜）、事件号（不猜）、待报提交（用户说"刚才的提交"时先用 `git log -1 --format=%h%n%cI%n%s` 核对 HEAD 与用户所指一致；未提交的工作区改动不报）。然后在仓库执行：
+
+```bash
+ki-client commit add --scope <scope> --event '<#N 或 evt_…>' [--repo <仓库路径>]
+```
+
+- **默认只报当前 HEAD**；需要补报时显式加 `--range <from..to>` 或 `--since <时间>`（二者互斥，按从旧到新补报）；`--description <说明>` 仅用于单条 HEAD 覆盖。
+- 命令自动读取 branch / origin / 完整 hash / 提交时间 / 完整提交信息，并把 SSH origin 归一为可点击 HTTPS 地址（去除 URL 凭证）；需要可写 Token。
+- **同事件同 hash 幂等**：重复执行返回「已存在」，不新增第二条；补报范围中途失败会停止并列出已成功 / 失败项，重跑同一命令即可续传。
+- `--json` 可拿结构化结果（新建 / 已存在 / 失败项）。
+- 如果报 `CONTRACT_TOO_OLD`（服务端缺少提交上报能力）、本机没有 `ki-client`、或仓库在无法访问远端的机器上 → 改走 2.2 MCP 兜底；不要绕过权限或换未授权方式。
+- 仓库状态异常（非 git 仓库 / detached HEAD / 无 origin / 无提交）按错误出路提示用户修正，不编造字段。
+- **不自动执行**：不监听提交、不扫描历史、不挂 hook；用户没有明确要求不调用。
+
+回执（可直接转述人读输出）：
+
+```text
+已上报 8f3a2c（feat/event-commit-issue）：feat: 支持提交记录上报
+完成：新建 1 条 / 已存在 0 条（事件 #N）
+```
+
+### 2.2 MCP 兜底（`ki_event_record(action="commit")`）
+
+仅当 2.1 不可用 / 不适用时使用。在用户指定的仓库路径（默认当前工作目录）执行：
 
 ```bash
 git rev-parse --is-inside-work-tree
@@ -85,7 +109,7 @@ git log --reverse --format=%H <范围或 -n N>
 
 上报前先用 `git log -1 --format=%h%n%cI%n%s` 核对 HEAD 的短 hash / 时间 / 标题就是用户所指的提交：用户说"刚才的提交"但 HEAD 明显对不上、或用户尚未提交时，停下来问，不给旧 HEAD 误报。**未提交的工作区改动不报**。
 
-### 2.2 调用与校验
+调用：
 
 ```text
 ki_event_record(
@@ -98,13 +122,8 @@ ki_event_record(
 - 可选字段为空时直接省略，不传空串。
 - 上限：`branch` ≤ 200、`origin` ≤ 500、`description` ≤ 1000、`hash` 6–64 位十六进制；超限时告知用户并请其确认缩写 / 裁剪，**不偷偷截断**。
 - 事件级唯一：`origin` 与 `branch` 是事件级字段，首次上报后固定；后续不一致会返回 `EVENT_COMMIT_ORIGIN_MISMATCH` / `EVENT_COMMIT_BRANCH_MISMATCH`。出现冲突时展示已有值与当前值，让用户确认是事件号错了还是仓库 / 分支不对；若只是同一仓库的 SSH / HTTPS 写法不同，确认后以事件已有值为准；**不自动改写，不换事件重试**。
-- 提交记录一旦写入不提供修改 / 删除入口；写前核对字段。MCP 也没有按 hash 去重，重复调用会追加重复记录；用户重复要求上报同一提交时先提醒确认，不自动重试。
-
-### 2.3 回执
-
-```text
-已上报 #N 提交 <hash 前 6 位>（<branch>）：<提交标题>
-```
+- **同事件同 hash 幂等**：重复上报返回已有记录并带 `duplicate: true`，不会追加第二条；把 `duplicate=true` 当作已上报成功，不重复调用。
+- 提交记录一旦写入不提供修改 / 删除入口；写前核对字段。
 
 ---
 
@@ -178,14 +197,16 @@ ki_event_record(
 
 | 错误 | 处理 |
 |---|---|
-| `EVENT_NOT_FOUND` | 事件号不存在：让用户确认事件号；不猜、不新建事件 |
-| 非 git 仓库 / 无 HEAD / 无 origin / detached HEAD | 说明缺哪项（先提交、设置 remote 或切回分支），请用户提供；不把 `HEAD` 当分支名，不猜 origin |
-| `EVENT_COMMIT_ORIGIN_MISMATCH` / `EVENT_COMMIT_BRANCH_MISMATCH` | 展示已有值与当前值，让用户确认事件 / 仓库 / 分支；不自动覆盖 |
-| `EVENT_RECORD_INVALID` | 按返回的字段原因补齐或改小；不静默截断，不原样重试 |
-| `EVENT_COMMIT_LIMIT_EXCEEDED` / `EVENT_ISSUE_LIMIT_EXCEEDED` | 单事件达到 100 条上限；停止上报并告知用户 |
+| `EVENT_NOT_FOUND` / `OPEN_API_EVENT_NOT_FOUND` | 事件号不存在：让用户确认事件号；不猜、不新建事件（CLI 输出会附可用未收口清单） |
+| `GIT_ERROR` / 非 git 仓库 / 无 HEAD / 无 origin / detached HEAD | 说明缺哪项（先提交、设置 remote 或切回分支），请用户提供；不把 `HEAD` 当分支名，不猜 origin |
+| `EVENT_COMMIT_ORIGIN_MISMATCH` / `EVENT_COMMIT_BRANCH_MISMATCH` / `OPEN_API_EVENT_COMMIT_*_MISMATCH` | 展示已有值与当前值，让用户确认事件 / 仓库 / 分支；不自动覆盖 |
+| `EVENT_RECORD_INVALID` / `OPEN_API_EVENT_RECORD_INVALID` | 按返回的字段原因补齐或改小；不静默截断，不原样重试 |
+| `EVENT_COMMIT_LIMIT_EXCEEDED` / `OPEN_API_EVENT_COMMIT_LIMIT_EXCEEDED` / `EVENT_ISSUE_LIMIT_EXCEEDED` | 单事件达到 100 条上限；停止上报并告知用户 |
+| `CONTRACT_TOO_OLD` | 服务端暂不支持 `ki-client commit add`（或上传接口关闭）：提交记录改走 MCP 2.2 兜底；Issue 不受影响 |
+| `OPEN_API_TOKEN_READONLY` | 用的是只读 Token，不能上报：说明无法写入，换可写 Token；不绕过 |
 | `EVENT_ISSUE_NOT_FOUND` | `issueId` 不存在或已删除；让用户核对 |
 | `EVENT_ISSUE_REJECT_REASON_REQUIRED` | 已拒绝缺少原因：问用户原因后重调 `issue_update` |
-| `SCOPE_READONLY` / 无权限 / 工具不可见 | 说明当前会话或库不可写，停止；不重试、不绕过 |
+| `SCOPE_READONLY` / `OPEN_API_SCOPE_READONLY` / 无权限 / 工具不可见 | 说明当前会话或库不可写，停止；不重试、不绕过 |
 | 其他错误 | 原样反馈错误信息与错误码；不盲目重试 |
 
 ---
@@ -196,7 +217,13 @@ ki_event_record(
 
 用户：把刚才的提交上报到 #N。
 
-动作：确认 scope（读项目 AGENTS.md 或用户给出）→ 在仓库读取 HEAD 的 branch / origin / hash / 提交时间 / 提交信息 → 调 `ki_event_record(action="commit", ...)`。
+动作：确认 scope（读项目 AGENTS.md 或用户给出）与事件号，核对 HEAD 是用户所指提交；优先执行：
+
+```bash
+ki-client commit add --scope <scope> --event '#N'
+```
+
+若 `ki-client` 不可用或服务端报 `CONTRACT_TOO_OLD`，再回退 2.2 读 git 并调 `ki_event_record(action="commit", ...)`。
 
 回执：
 
@@ -239,7 +266,8 @@ ki_event_record(
 - 同一个 action 里混传 commit 与 Issue 字段，或一次调用上报多条
 - 用户没给严重等级 / 阻塞标记时擅自默认
 - 编造 `codeBlock`，或把密钥 / 真实内网地址等敏感信息写进记录
-- 超长字段偷偷截断；写失败后不告知用户就重试；重复上报同一提交不提醒
+- 超长字段偷偷截断；写失败后不告知用户就重试；重复上报返回「已存在」时仍反复调用
+- 有可用 `ki-client commit add` 时仍绕开它手工抄字段调 MCP（除非它不可用 / 服务端不支持 / 用户明确要求）
 - 缺 `issueId` 就猜一条 Issue 来更新 / 删除；用户没要求就删除
 - 把本 skill 当成事件创建 / 收口 / 文档绑定 / 记忆沉淀通道
 
@@ -251,13 +279,14 @@ ki_event_record(
 |---|---|
 | `event-report` | 它负责事件本身：建事件、查重、文档三分法、收口；本 skill 只负责事件附属的提交记录与 Issue。没有事件号 / 需要收口 → 交回用户走事件流程，不自动创建 |
 | `agents-md-init` | 没有依赖：本 skill 是手动触发，**不往 AGENTS.md 写自动触发行**，也不需要修改 `agents-md-init` |
+| `ki-client` | 提交记录上报的首选通道 `ki-client commit add`（自动采集 git、SSH origin 归一、同 hash 幂等）；Issue 与兜底仍走 MCP |
 | `ki-memories` | 不写项目记忆；提交记录与 Issue 不进 AI 分析上下文 |
 
 ---
 
 ## 8. 首次使用自检
 
-1. `ki_event_record` 在当前工具列表中可见吗？不可见 → 当前为只读会话 / 无写权限，停止并告知用户。
+1. 提交记录先试 `ki-client commit add`；不可用 / 服务端不支持（`CONTRACT_TOO_OLD`）再检查 `ki_event_record` 是否可见。Issue 必须有 `ki_event_record`；不可见 → 当前为只读会话 / 无写权限，停止并告知用户。
 2. scope 与事件号明确吗？不明确 → 问用户一次，不猜。
 3. 仓库是 git 仓库且有 `origin` 吗？不是 / 没有 → 告知用户并请其提供，不编造。
 4. 用户只是让你"看看提交记录"而不是上报吗？是 → 只读 `git log`，不调用本 skill 的写工具。

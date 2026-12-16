@@ -102,7 +102,7 @@ function assertRecordActionShape(args: RecordArgs): void {
 }
 
 async function handleCommit(args: RecordArgs) {
-  const rec = await withTimeout(
+  const result = await withTimeout(
     appendCommitRecord(args.scope, args.event, {
       branch: args.branch!,
       origin: args.origin!,
@@ -114,7 +114,13 @@ async function handleCommit(args: RecordArgs) {
     'ki_event_record',
   );
   const ev = mustFindEvent(args.scope, args.event);
-  return ok({ ok: true, scope: args.scope, event: `#${ev.shortId}`, commit: rec });
+  return ok({
+    ok: true,
+    scope: args.scope,
+    event: `#${ev.shortId}`,
+    commit: result.record,
+    duplicate: result.duplicate,
+  });
 }
 
 async function handleIssueAdd(args: RecordArgs) {
@@ -171,7 +177,7 @@ export function registerEventRecordTool(server: McpServer): void {
   server.tool(
     'ki_event_record',
     '上报 / 修改 / 删除事件的提交记录与 Issue（MCP 上报；事件详情页只读展示，Issue 可在页面删除；两块数据不进 AI 分析上下文）。'
-      + '单值 action：commit=上报提交记录（branch、origin、hash 必填，description / committedAt 可选）；'
+      + '单值 action：commit=上报提交记录（branch、origin、hash 必填，description / committedAt 可选；同事件同 hash 幂等，已存在时返回 duplicate=true 与已有记录）；'
       + 'issue_add=上报 Issue（description、severity、blocking 必填；severity 为 P0 / P1 / P2 / P3；blocking 为 true=阻塞 / false=非阻塞）；'
       + 'issue_update=修改 Issue 字段或状态（issueId + 至少一个可改字段，含 severity、blocking；status=rejected 需 rejectReason）；'
       + 'issue_delete=删除 Issue（issueId）。一次只做一类，字段不匹配即报错。',

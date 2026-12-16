@@ -17,6 +17,7 @@ import { runRemote } from './commands/remote.js';
 import { runAsset } from './commands/asset.js';
 import { runDoc } from './commands/doc.js';
 import { runEvents } from './commands/events.js';
+import { runCommit } from './commands/commit.js';
 import { runUpload } from './commands/upload.js';
 import { runAtlas } from './commands/atlas.js';
 import { getJson } from './http.js';
@@ -63,6 +64,12 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            upload --lifecycle event 之前先查它，别等整包传完被拒
   events --scope <库> [--status open|closed|all] [--q <关键词>] [--limit 1~50]
                            列事件（默认只列未收口），用于「该挂哪个」
+  commit add --scope <库> --event <#N|evt_…> [--repo <目录>]
+             [--range <from..to> | --since <时间>] [--description <说明>]
+                           从本地 git 仓库读取提交信息并上报到事件（默认只报 HEAD；
+                           需补报时显式给 --range / --since；--description 仅单条覆盖；
+                           SSH origin 自动归一为 HTTPS；同事件同 hash 幂等）
+                           需要可写 Token，且服务端支持 POST /open/v1/events/commit
 
 全局参数：
   --remote <名字>          指定用哪个源（配置多个源时必须给）
@@ -135,6 +142,11 @@ async function main(argv: string[]): Promise<number> {
     case 'events': {
       const remote = resolveRemote(readConfig(configPath), args.string('remote'));
       return runEvents(subArgs, remote);
+    }
+
+    case 'commit': {
+      const remote = resolveRemote(readConfig(configPath), args.string('remote'));
+      return runCommit(subArgs, remote);
     }
 
     case 'upload':

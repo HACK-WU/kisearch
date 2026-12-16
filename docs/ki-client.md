@@ -13,6 +13,7 @@ MCP 只能告诉模型「这篇文档有哪些图、各自的 ref 是什么」�
 | 把整篇正文连图一起拿走 | `ki-client doc get` |
 | 把一组 Markdown 传到远端 | `ki-client upload-dir` |
 | 把知识地图装到远端 | `ki-client atlas upload` |
+| 把提交记录上报到事件 | `ki-client commit add` |
 
 前提：远端那台机器上的 ki 已开启 HTTP 服务（`ki mcp --http`；要在浏览器里看页面再加 `--web`），并且你有可用的 Token。Token 的签发见 [cli.md 的 `mcp token` 章节](./cli.md#mcp)。
 
@@ -239,6 +240,31 @@ id：      evt_...
 
 ---
 
+## 提交记录：commit add
+
+在开发仓库里把真实提交信息上报到指定事件，不需要手动抄 branch / origin / hash：
+
+```bash
+# 默认只报当前 HEAD
+ki-client commit add --scope kb --event '#3'
+
+# 需要补报时显式给范围（从旧到新），或按时间
+ki-client commit add --scope kb --event '#3' --range main..HEAD
+ki-client commit add --scope kb --event '#3' --since '2026-12-15 09:00'
+
+# 单条覆盖提交说明（不能与 --range / --since 同用）
+ki-client commit add --scope kb --event '#3' --description 'fix: 支持提交记录自动上报'
+```
+
+- 自动读取本地 git 的当前分支、`origin`、完整 hash、提交时间与提交信息；`--repo <目录>` 可指定仓库目录（默认当前目录）。
+- `origin` 自动转成可点击地址：SSH 会转成 HTTPS；URL 里的账号 / 口令 / token 会被去掉；与事件已有 `origin` / 分支不一致时会报错，不会覆盖已有值。
+- 一个事件固定使用同一个 `origin` 与同一个分支；换仓库或分支会报冲突。
+- 同一事件重复上报同一个提交不会新增第二条，只会提示「已存在」；补报范围中途失败会停止并列出成功 / 失败项，重跑同一条命令即可续传。
+- 必须显式传 `--scope` 与 `--event`，并使用可写 Token；需要服务端已开启上传接口并支持提交记录上报。
+- 加 `--json` 可拿结构化结果（新建 / 已存在 / 失败项）。
+
+---
+
 ## 知识地图：atlas upload / status / get
 
 图集是「单页 HTML 的 zip」（由 `project-atlas` 之类流程打包出来）；`atlas get` 取回的是它的
@@ -295,14 +321,16 @@ remotes:
 | `UNKNOWN_REMOTE` | 源名不存在 → `ki-client remote list` 看可用源 |
 | `TOKEN_MISSING` | 该源没有可用 Token → `echo "$T" \| ki-client remote add ... --token-stdin`，或设 `KI_TOKEN_<源名>` |
 | `REMOTE_UNREACHABLE` | 连不上 → 先 `ping`；跨机检查防火墙与端口 |
-| `CONTRACT_TOO_OLD` | 服务端缺能力：没开取件接口、没开上传接口、或不支持图集远程部署 → 升级服务端，或请运维打开对应开关 |
+| `CONTRACT_TOO_OLD` | 服务端缺能力：没开取件接口、没开上传接口、不支持图集远程部署，或不支持提交记录上报 → 升级服务端，或请运维打开对应开关 |
 | `FILE_EXISTS` | 目标文件已存在 → 加 `--overwrite` |
+| `GIT_ERROR` | 读取本地 git 失败（不是仓库、detached HEAD、没有 origin、没有提交等）→ 按提示修正仓库状态，或改用 MCP 上报 |
 | `CONFIG_INVALID` | 配置文件解析或结构不对 → 按提示修正；未知配置项不会被静默忽略 |
 | `OPEN_API_SCOPE_FORBIDDEN` | Token 未被授权访问这个库。**最常见的原因是命令里根本没带 `--scope`**（服务端按 `default` 库判断权限）→ 补上 `--scope <你的库>` 重试；403 时的响应不含授权清单，要看清单得在 ki 所在机器执行 `ki mcp token list` |
 | `OPEN_API_NOT_FOUND` | 取件时 `--group` / `--relation` 与库里的落点对不上（`--relation` 是文档名，不是正文标题）；上传时路径或接口不对；`events` 时说明服务端没有该端点（太旧），不是事件不存在 |
 | `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在 → 输出里已附可用未收口清单；确认 `--scope` 传对，或改用清单里的编号 |
-| `OPEN_API_TOKEN_READONLY` | 用的是只读 Token，不能上传 → 换读写 Token，或让管理员执行 `ki mcp token update <id> --read-write` |
+| `OPEN_API_TOKEN_READONLY` | 用的是只读 Token，不能上传 / 上报 → 换读写 Token，或让管理员执行 `ki mcp token update <id> --read-write` |
 | `OPEN_API_SCOPE_READONLY` | 目标库被设成只读 → 让管理员执行 `ki scope readonly <库名> --off` |
+| `OPEN_API_EVENT_RECORD_INVALID` / `OPEN_API_EVENT_COMMIT_ORIGIN_MISMATCH` / `OPEN_API_EVENT_COMMIT_BRANCH_MISMATCH` / `OPEN_API_EVENT_COMMIT_LIMIT_EXCEEDED` | 提交记录字段非法、仓库 / 分支与事件已有值冲突、或单事件超过 100 条上限 → 按错误正文修正；冲突时核对事件号与仓库 / 分支 |
 | `SERVER_ERROR` | 服务端返回非 2xx → 输出里带具体错误码与出路 |
 
 更细的服务端错误码见 [open-api.md](./open-api.md)。
