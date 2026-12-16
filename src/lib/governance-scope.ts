@@ -15,8 +15,9 @@
  *      分类页请求随视图规模线性变慢（超限显式进 skipped，不静默丢）。
  */
 
-import type { KiConfig } from './config.js';
-import { resolveScopeTargets, isViewRequest, isViewError } from './scope-view.js';
+import { getScopeMode, type KiConfig } from './config.js';
+import { resolveScopeTargets, isViewRequest, isViewError, readViews } from './scope-view.js';
+import { validateScope } from './scope.js';
 import { isScopeAccessAllowed, missingViewMembers } from './scope-access.js';
 import { isScopeAuthorized } from './mcp-token.js';
 import { GovernanceError } from './governance-errors.js';
@@ -35,12 +36,22 @@ export interface GovernanceTargets {
   requested: string;
   /** 是视图时 = 视图名；单库为 null */
   view: string | null;
+  /**
+   * 显式多库只读（`scopes=a,b,c`）：与命名 view 互斥。
+   * 事件页的「全部 / 自定义多选」走这里；写端点永不产生该形态。
+   */
+  multi: boolean;
   /** 实际要读的物理库（视图已展开、去重、≤ MAX_MEMBERS） */
   members: string[];
   /** 未参与本次读取的成员（strict 未注册 / 超出上限），下游并入响应 `skipped` */
   skipped: { scope: string; reason: string }[];
   /** 是否因成员超限被截断 */
   truncated: boolean;
+}
+
+/** 读路径是否应走「多库聚合」分支（命名视图或显式多库） */
+export function isAggregateTargets(targets: Pick<GovernanceTargets, 'view' | 'multi'>): boolean {
+  return targets.view !== null || targets.multi;
 }
 
 /**
@@ -51,16 +62,92 @@ export interface GovernanceTargets {
  *   - 真实库名             → 单库，鉴权沿用「名字在授权集合内」
  *   - 视图名               → 展开成员 + 全有或全无鉴权 + 上限截断
  *   - 含逗号（多段）       → 400 SCOPE_MULTI_UNSUPPORTED
+ *   - `scopes` 参数        → 显式多库只读（具体库列表，保序去重 + 逐库鉴权 + 上限截断）
  *   - 视图成员全被跳过     → 400 VIEW_NO_USABLE_MEMBER
  *
  * @throws GovernanceError（VIEW_EMPTY / VIEWS_CORRUPT / SCOPE_MULTI_UNSUPPORTED /
- *         VIEW_NO_USABLE_MEMBER / FORBIDDEN_SCOPE）
+ *         VIEW_NO_USABLE_MEMBER / FORBIDDEN_SCOPE / SCOPE_PARAM_CONFLICT / SCOPE_SELECTION_INVALID）
  */
 export function resolveGovernanceTargets(
   config: KiConfig,
   raw: string | undefined,
-  opts: { authScopes: string[] | null },
+  opts: { authScopes: string[] | null; scopesParam?: string | null },
 ): GovernanceTargets {
+  const scopesParam = (opts.scopesParam ?? '').trim();
+  if (scopesParam) {
+    if ((raw ?? '').trim()) {
+      throw new GovernanceError(
+        'SCOPE_PARAM_CONFLICT',
+        'scope 与 scopes 不能同时传入：单库/视图用 scope，多库只用 scopes',
+      );
+    }
+    const parts = scopesParam.split(',').map((s) => s.trim()).filter(Boolean);
+    const unique = [...new Set(parts)];
+    if (unique.length === 0) {
+      throw new GovernanceError('SCOPE_SELECTION_INVALID', 'scopes 参数为空，至少需要一个具体知识库名');
+    }
+    const viewsMap = readViews(config);
+    for (const item of unique) {
+      if (Object.prototype.hasOwnProperty.call(viewsMap, item)) {
+        throw new GovernanceError(
+          'SCOPE_SELECTION_INVALID',
+          `scopes 只接受具体知识库，不接受视图「${item}」`,
+          { scope: item },
+        );
+      }
+      try {
+        validateScope(item);
+      } catch (err) {
+        throw new GovernanceError(
+          'SCOPE_SELECTION_INVALID',
+          `scopes 包含非法知识库名「${item}」：${(err as Error).message}`,
+          { scope: item },
+        );
+      }
+    }
+    const denied = unique.filter((item) => !isScopeAuthorized(opts.authScopes, item));
+    if (denied.length > 0) {
+      throw new GovernanceError(
+        'FORBIDDEN_SCOPE',
+        `无权访问 scope「${denied.join('、')}」`,
+        { scopes: denied },
+      );
+    }
+    /*
+     * strict 档与单库/视图同口径：未注册的库进 skipped，不算「超上限截断」；
+     * 全部被跳过时报 SCOPE_SELECTION_INVALID（不静默返回空集合）。
+     */
+    const strict = getScopeMode(config) === 'strict';
+    const skipped: { scope: string; reason: string }[] = [];
+    const usable: string[] = [];
+    for (const item of unique) {
+      if (strict && !Object.prototype.hasOwnProperty.call(config.scopes, item)) {
+        skipped.push({ scope: item, reason: '未注册（scopeMode=strict，不在配置 scopes 白名单）' });
+        continue;
+      }
+      usable.push(item);
+    }
+    if (usable.length === 0) {
+      throw new GovernanceError(
+        'SCOPE_SELECTION_INVALID',
+        'scopes 中没有已注册的可用知识库（scopeMode=strict）',
+        { scopes: unique },
+      );
+    }
+    const members = usable.slice(0, MAX_MEMBERS);
+    for (const item of usable.slice(MAX_MEMBERS)) {
+      skipped.push({ scope: item, reason: `超出单次合并上限 ${MAX_MEMBERS}，本次未读取` });
+    }
+    return {
+      requested: unique.join(','),
+      view: null,
+      multi: true,
+      members,
+      skipped,
+      truncated: usable.length > MAX_MEMBERS,
+    };
+  }
+
   const requested = (raw ?? '').trim() || 'default';
 
   // 多段在治理域没有语义：既没有「多库并列」的页面，也无法定义混排后的归属展示。
@@ -97,7 +184,7 @@ export function resolveGovernanceTargets(
     if (!isScopeAuthorized(opts.authScopes, scope)) {
       throw new GovernanceError('FORBIDDEN_SCOPE', `无权访问 scope「${scope}」`, { scope });
     }
-    return { requested: scope, view: null, members: [scope], skipped: [], truncated: false };
+    return { requested: scope, view: null, multi: false, members: [scope], skipped: [], truncated: false };
   }
 
   const view = targets.views[0];
@@ -131,5 +218,5 @@ export function resolveGovernanceTargets(
     );
   }
 
-  return { requested: view, view, members, skipped, truncated };
+  return { requested: view, view, multi: false, members, skipped, truncated };
 }

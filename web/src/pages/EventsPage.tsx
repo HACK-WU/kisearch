@@ -12,7 +12,7 @@
  *     不是 demo 里 560px + 遮罩的只读弹窗 —— 这是 S-07 §3.3「直接复用 ModuleDrawer」的结果。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import '@/styles/governance.css';
 
@@ -24,6 +24,12 @@ import '@/styles/governance.css';
  */
 const EVENTS_TOAST_MS = 2000;
 import { useScopeValue } from '@/lib/scopeContext';
+import { useIsViewName, useScopeList } from '@/lib/hooks';
+import { ScopeRangePicker } from '@/components/ScopeRangePicker';
+import {
+  deriveEventsRangeTarget, eventsRangeBadge, eventsRangeKey, readEventsRange, writeEventsRange,
+  type EventsRangeTarget, type EventsScopeRange,
+} from '@/lib/eventsRange';
 import { docLatestTime } from '@/lib/browseFilters';
 import {
   govFailedMembers, govFailedNotice, govFailedTitle, govLoadedNotice, govMergeFailed, VIEW_WRITE_HINT,
@@ -58,7 +64,7 @@ import {
   reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, updateEvent, updateEventType,
   REF_LIMIT,
   GovernanceApiError,
-  type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type SinkStatus, type StagePatch,
+  type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type ScopeSelector, type SinkStatus, type StagePatch,
   type Visibility,
 } from '@/api/governanceApi';
 import type { DeletionPlanDto, DocVisibilityChoiceDto } from '@/api/governanceContract';
@@ -89,6 +95,16 @@ const SORT_LABEL: Record<SortKey, string> = {
 /** 已置顶 = `pinnedAt` 有正数（后端缺省为 undefined，详情 DTO 为 null） */
 function isPinnedEvent(e: Pick<EventView, 'pinnedAt'>): boolean {
   return typeof e.pinnedAt === 'number' && e.pinnedAt > 0;
+}
+
+/** 普通区排序（只重排当前已取回列表；置顶区另排） */
+function sortNormalByKey(list: EventView[], sort: SortKey): EventView[] {
+  // `createdAt` 在 `EventRecord` 里是必填，但 `readAllEvents` 只校验 id/stageKey，
+  // 2026-11 之前手工写入的老文件可能没有 → 回退到 updatedAt，避免整批沉到末尾。
+  const created = (e: EventView): number => e.createdAt ?? e.updatedAt ?? 0;
+  if (sort === 'created-desc') return [...list].sort((a, b) => created(b) - created(a));
+  if (sort === 'created-asc') return [...list].sort((a, b) => created(a) - created(b));
+  return [...list].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
 const VIS_TEXT: Record<string, string> = {
@@ -130,9 +146,43 @@ function relTime(ms?: number | null): string {
  */
 
 export function EventsPage(): JSX.Element {
-  // 跟顶部 scope 选择器走：治理数据本身按 scope 隔离，写死 'default' 会让页头徽标撒谎、
-  // 也让「添加参考文档」去错库里搜（同一台机器上事件与文档可能不在同一 scope）
-  const scope = useScopeValue();
+  // 顶栏 scope：全局选择；默认的「展示范围」跟随它，但页内可临时圈定别的库集合
+  const topScope = useScopeValue();
+  const scopeListQuery = useScopeList();
+  const concreteScopes = useMemo(
+    () => (scopeListQuery.data?.scopes ?? []).map((s) => s.scope),
+    [scopeListQuery.data],
+  );
+  const topIsView = useIsViewName(topScope);
+  /** 页内展示范围（持久化到本机，刷新 / 重进保留上次选择） */
+  const [range, setRange] = useState<EventsScopeRange>(() => readEventsRange() ?? { mode: 'follow' });
+  const rangeTarget = useMemo<EventsRangeTarget>(
+    () => deriveEventsRangeTarget({ range, topScope, topIsView, concreteScopes }),
+    [range, topScope, topIsView, concreteScopes],
+  );
+  const isGrouped = rangeTarget.grouped;
+  /** 5 个事件域读接口的请求目标：单库 string 或只读多库 string[] */
+  const requestScope: ScopeSelector = useMemo(
+    () => (rangeTarget.kind === 'multi' ? rangeTarget.scopes : rangeTarget.scope),
+    [rangeTarget],
+  );
+  const requestKey = useMemo(() => eventsRangeKey(rangeTarget), [rangeTarget]);
+  /**
+   * scope 级本机缓存（基线 / 未读数 / last-event）的 key：
+   * 单库或视图目标 = 实际 scope；显式多库（≥2）= null（不写，避免污染顶栏 scope 的侧栏红点）。
+   */
+  const cacheScope: string | null = rangeTarget.kind === 'multi' ? null : rangeTarget.scope;
+  /** 单库写操作（新建事件 / 类型增删改）的目标库；聚合或多库时为 null */
+  const singleWriteScope: string | null =
+    rangeTarget.kind === 'multi' || (range.mode === 'follow' && topIsView) ? null : rangeTarget.scope;
+  /** 多库分组展开态：初始只展开首个分组；展开某组时只自动折叠下方组、上方保持原状 */
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const groupsInitKeyRef = useRef<string | null>(null);
+  const listPaneRef = useRef<HTMLDivElement | null>(null);
+  const rangeBadge = useMemo(
+    () => eventsRangeBadge(range, rangeTarget, topScope, concreteScopes.length),
+    [range, rangeTarget, topScope, concreteScopes.length],
+  );
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<Tab>('list');
   /**
@@ -147,6 +197,11 @@ export function EventsPage(): JSX.Element {
   const [sort, setSort] = useState<SortKey>('updated-desc');
   const [keyword, setKeyword] = useState('');
   const [events, setEvents] = useState<EventView[]>([]);
+  /** 当前列表的 ref 镜像：loadDetail 用它取事件所属库作详情请求的 scope 提示（避免请求结果缓存重建导致的 effect 循环） */
+  const eventsRef = useRef<EventView[]>([]);
+  eventsRef.current = events;
+  /** 已成功加载到的是哪一版 requestKey（分组初始化必须等它对齐，避免用上一个范围的事件误初始化展开态） */
+  const loadedRequestKeyRef = useRef<string | null>(null);
   /**
    * 当前 scope 的列表是否至少成功加载过一次（2026-11-30）。
    *
@@ -240,10 +295,18 @@ export function EventsPage(): JSX.Element {
   }, [setSearchParams]);
   const [detail, setDetail] = useState<EventDetail | null>(null);
   /**
-   * **事件相关请求**要用「事件所属库」：视图下顶栏 scope 是视图名，拿它读 refs / analysis
-   * 会 404 或落到错误的库。详情响应 `scope` 已回填真实库（后端 S-05），故优先用它。
+   * **事件相关请求**要用「事件所属库」：多库/视图下顶栏 scope 不是真实库。
+   * 优先取当前列表行自带的所属库（切换事件当下就准确），其次取与选中事件匹配的详情，
+   * 最后才退回请求目标 / 顶栏 scope —— 避免切到别的库事件时拿上一个事件的详情 scope 发请求。
    */
-  const eventScope = detail?.event?.scope ?? detail?.scope ?? scope;
+  const activeRowScope = activeId
+    ? eventsRef.current.find((e) => e.id === activeId)?.scope
+    : undefined;
+  const matchedDetail = detail && (!activeId || detail.event.id === activeId) ? detail : null;
+  const eventScope = activeRowScope
+    ?? matchedDetail?.event?.scope
+    ?? matchedDetail?.scope
+    ?? (typeof requestScope === 'string' ? requestScope : topScope);
   const [refs, setRefs] = useState<RefItem[]>([]);
   /**
    * 操作提示（2026-12-09 迁至统一提示出口 `components/Toast`）。
@@ -292,6 +355,10 @@ export function EventsPage(): JSX.Element {
     /** 实际参与合并的成员库（`truncated` 时提示「只合并了前 N 个」） */
     members: string[];
   } | null>(null);
+  const failedScopeSet = useMemo(
+    () => new Set((viewMeta?.failed ?? []).map((f) => f.scope)),
+    [viewMeta],
+  );
   const [addStageOpen, setAddStageOpen] = useState(false);
   const [newEventOpen, setNewEventOpen] = useState(false);
   const [newTypeOpen, setNewTypeOpen] = useState(false);
@@ -371,24 +438,24 @@ export function EventsPage(): JSX.Element {
    * 首次访问基线：`updatedAt` 早于它的历史事件一律算已读，避免升级后一屏全红。
    * 只在「全部标记已读」时前进。
    */
-  const [floor, setFloor] = useState<number>(() => readEventsFloor(scope));
+  const [floor, setFloor] = useState<number>(() => (cacheScope ? readEventsFloor(cacheScope) : 0));
   /** 存储不可用（隐私模式）时行标记与红点整体关闭，否则会变成永远清不掉的点 */
   const storageOk = useMemo(() => isStorageAvailable(), []);
-  /** 切 scope 时从存储重读三类已读 + 基线，避免拿上一个库的状态判未读 */
+  /** 切范围 / 换库时从存储重读三类已读 + 基线，避免拿上一个库的状态判未读 */
   useEffect(() => {
-    setFloor(readEventsFloor(scope));
+    setFloor(cacheScope ? readEventsFloor(cacheScope) : 0);
     setSeenUpdated(readSeenUpdated());
     setSeenAnalysis(readSeenAnalysis());
     setSeenAsk(readSeenAsk());
     setSeenSink(readSeenSink());
     setListLoaded(false);
-  }, [scope]);
+  }, [requestKey, cacheScope]);
   useEffect(() => {
     let alive = true;
     const tick = async (): Promise<void> => {
       if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const res = await listRunningAnalyses(scope);
+        const res = await listRunningAnalyses(requestScope);
         if (!alive) return;
         setRunningIds(new Set(res.ids));
         const next: Record<string, { status: string; runId: string }> = {};
@@ -422,7 +489,7 @@ export function EventsPage(): JSX.Element {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [scope]);
+  }, [requestScope]);
   const [transOpen, setTransOpen] = useState(false);
   /** 「删除事件」两步确认（会清空阶段日志，不可恢复） */
   const [delConfirm, setDelConfirm] = useState(false);
@@ -467,6 +534,14 @@ export function EventsPage(): JSX.Element {
   /** 查找面板回抛的状态：卡头 chip 用（检索中 / N 篇候选） */
   const [findStatus, setFindStatus] = useState<{ state: string; count: number } | null>(null);
   const [typeFilter, setTypeFilter] = useState('');
+  /** 切范围时清掉失效的类型筛选（多库按类型名、单库/视图按 typeKey/裸 id，互不通用） */
+  const handleRangeChange = useCallback((next: EventsScopeRange): void => {
+    setRange(next);
+    writeEventsRange(next);
+    setTypeFilter('');
+    // 换范围 = 换一批事件：立即清掉旧选中，避免详情 effect 拿着旧 activeId 用新范围发请求（404 / 串库）
+    selectEvent(null);
+  }, [selectEvent]);
   /** 「事件描述」内联编辑态（REQ-20261113-003 · S-05） */
   /** 描述内联编辑：单一 state（C-12）；切事件由 activeId 的 effect 复位 */
   const [descEdit, setDescEdit] = useState<{ open: boolean; draft: string; saving: boolean }>({
@@ -516,7 +591,7 @@ export function EventsPage(): JSX.Element {
     setRefConfirmKey(null);
     // 触发信号必须归零：否则切回事件时残留的 signal 会被面板当成"用户刚点了分析"
     setStartSignal(0);
-  }, [scope, activeId]);
+  }, [requestKey, activeId]);
 
   /**
    * 上传弹窗（REQ-20261118-001）单独收回：它带着上一个事件的 `eventId`、名额与已选文件，
@@ -526,14 +601,14 @@ export function EventsPage(): JSX.Element {
    * 删除计划（REQ-20261207-001）同源：计划里是上一个事件的逐篇清单，
    * 留在屏上会让「确认删除」作用到错误的 id 上，所以一并清掉。
    */
-  useEffect(() => { setUploadRefOpen(false); setDelPlan(null); }, [scope, activeId]);
+  useEffect(() => { setUploadRefOpen(false); setDelPlan(null); }, [requestKey, activeId]);
 
   /**
    * 沉淀启动信号同样必须归零（2026-12-09）：`EventSinkCard` 的 key 随事件重挂，
    * 残留信号会让新事件一进来就被启动一次沉淀。
    * 单独一个 effect：上面那个收抽屉的 effect 有「首句必须是 setDocTarget(null)」的既有契约测试钉着。
    */
-  useEffect(() => { setSinkStartSignal(0); }, [scope, activeId]);
+  useEffect(() => { setSinkStartSignal(0); }, [requestKey, activeId]);
 
   /**
    * 换库 = 换一批事件（2026-11-19）。事件 id 只在本库内有效，留着上一个库的选中态会有两处后果：
@@ -543,13 +618,13 @@ export function EventsPage(): JSX.Element {
    * 否则紧跟着跑的深链兜底 effect 会把这次主动换库也报成「找不到事件」。
    * `lastScope` 挡住首帧：初次挂载就是同一个 scope，不该清掉深链进来的选中。
    */
-  const lastScope = useRef(scope);
+  const lastRequestKey = useRef(requestKey);
   useEffect(() => {
-    if (lastScope.current === scope) return;
-    lastScope.current = scope;
+    if (lastRequestKey.current === requestKey) return;
+    lastRequestKey.current = requestKey;
     deepLinkWarned.current = true;
     selectEvent(null);
-  }, [scope, selectEvent]);
+  }, [requestKey, selectEvent]);
 
   // 页面只判 capability，不判 role（authContext 的约定）
   const { can, status: authStatus } = useAuth();
@@ -578,13 +653,16 @@ export function EventsPage(): JSX.Element {
    */
   const writeBlocked = !canWrite;
   /**
-   * **需要库级上下文**的操作在视图下仍禁用：新建事件 / 类型增删改。
+   * **需要库级上下文**的操作在聚合下仍禁用：新建事件 / 类型增删改。
    * 它们的目标库无法从"当前选中的事件"推出，必须让用户先切到具体库。
    */
-  const libWriteBlocked = !canWrite || isViewScope;
+  const libWriteBlocked = !canWrite || isViewScope || isGrouped;
+  const aggregateWriteHint = isGrouped
+    ? '多库展示下只读：请切到具体知识库再操作'
+    : VIEW_WRITE_HINT;
   // 鉴权加载中（permissions 暂空）只禁用、不弹"只读"横幅，避免进页闪一下
-  // 只读横幅只针对「账号只读」；视图态另有自己的提示条，两者不能混
-  const showReadOnlyHint = !canWrite && !isViewScope && authStatus !== 'loading';
+  // 只读横幅只针对「账号只读」；视图/多库态另有自己的提示条，两者不能混
+  const showReadOnlyHint = !canWrite && !isViewScope && !isGrouped && authStatus !== 'loading';
   /**
    * 视图下要说的**状态**（2026-11-20 用户拍板：删掉「聚合视图 / 编号 #N / 流转说明」那段
    * 解释性文案，只保留会影响「你以为看到的是全部」的三种状态；三种都没有时整条不渲染）。
@@ -592,12 +670,14 @@ export function EventsPage(): JSX.Element {
    * 顺序按严重度：读取失败（数据缺失）> 还有更多（数据未加载）> 成员超上限。
    */
   const viewNotices = viewMeta
-    ? [
-      viewMeta.failed.length > 0 ? govFailedNotice(viewMeta.failed) : '',
-      viewMeta.hasMore ? govLoadedNotice(events.length, viewMeta.total, viewMeta.hasMore) : '',
-      viewMeta.truncated ? `仅合并前 ${viewMeta.members.length} 个成员库。` : '',
-      viewMeta.skipped.length > 0 ? `未参与：${viewMeta.skipped.map((s) => s.scope).join('、')}。` : '',
-    ].filter((s) => s !== '').join(' ')
+    ? (isGrouped
+      ? (viewMeta.failed.length > 0 ? govFailedNotice(viewMeta.failed) : '')
+      : [
+        viewMeta.failed.length > 0 ? govFailedNotice(viewMeta.failed) : '',
+        viewMeta.hasMore ? govLoadedNotice(events.length, viewMeta.total, viewMeta.hasMore) : '',
+        viewMeta.truncated ? `仅合并前 ${viewMeta.members.length} 个成员库。` : '',
+        viewMeta.skipped.length > 0 ? `未参与：${viewMeta.skipped.map((s) => s.scope).join('、')}。` : '',
+      ].filter((s) => s !== '').join(' '))
     : '';
 
   /**
@@ -665,18 +745,21 @@ export function EventsPage(): JSX.Element {
          * `includePinned: true`（2026-11-19）：置顶事件不受「类型 / 状态」筛选影响。
          * 只开给事件页 —— MCP 与脚本走同一函数，它们要的是严格筛出来的集合。
          */
-        listEvents(scope, {
+        listEvents(requestScope, {
           status,
-          ...(typeFilter ? { type: typeFilter } : {}),
+          ...(typeFilter
+            ? (isGrouped ? { typeName: typeFilter } : { type: typeFilter })
+            : {}),
           ...(keyword ? { q: keyword } : {}),
           limit: 100,
           includePinned: true,
         }),
-        listEventTypes(scope),
-        getGovernanceCounts(scope).catch(() => null),
+        listEventTypes(requestScope),
+        getGovernanceCounts(requestScope).catch(() => null),
       ]);
       // 晚到的响应直接丢弃：更新的请求已经在路上（或已经回来）
       if (seq !== listSeq.current) return;
+      loadedRequestKeyRef.current = requestKey;
       setEvents(list.events);
       setListLoaded(true);
       setTypes(typeList.types);
@@ -693,11 +776,15 @@ export function EventsPage(): JSX.Element {
          * 能看到“上次访问以来”的变更；全新浏览器没有该值则退化为当前最新改动。
          */
         const max = govCounts.eventsMaxUpdatedAt ?? 0;
-        if (max > 0) {
-          const priorVisit = readEventsSeenAt(scope);
-          const nextFloor = ensureEventsFloor(scope, priorVisit > 0 ? priorVisit : max);
+        /*
+         * 多库（cacheScope=null）不写 scope 级基线 / 未读缓存：
+         * 否则会把其他库的动态算进顶栏 scope 的侧栏红点。
+         */
+        if (cacheScope && max > 0) {
+          const priorVisit = readEventsSeenAt(cacheScope);
+          const nextFloor = ensureEventsFloor(cacheScope, priorVisit > 0 ? priorVisit : max);
           if (nextFloor > 0) setFloor(nextFloor);
-          writeEventsSeenAt(scope, max);
+          writeEventsSeenAt(cacheScope, max);
         }
       }
       // 视图判定优先看列表响应（本页自己的请求），counts 仅作兜底
@@ -728,9 +815,10 @@ export function EventsPage(): JSX.Element {
        * 否则右栏换成了另一条事件，用户会以为追问记录 / 分析卡丢了（真机复现见
        * `.debug/ask-gone-on-tab-switch-20261123/`）。记忆里那条已删 / 不在当前列表 → 仍回落第一条。
        */
-      const deepLinked = matchDeepLink(list.events, viewNow);
-      const rememberedRaw = readLastEventId(scope);
-      const remembered = rememberedRaw ? findEventKey(list.events, rememberedRaw, !viewNow) : null;
+      const aggregateNow = viewNow || isGrouped;
+      const deepLinked = matchDeepLink(list.events, aggregateNow);
+      const rememberedRaw = cacheScope ? readLastEventId(cacheScope) : null;
+      const remembered = rememberedRaw ? findEventKey(list.events, rememberedRaw, !aggregateNow) : null;
       setActiveId((prev) => pickInitialEventId({
         current: prev,
         deepLinked,
@@ -744,7 +832,7 @@ export function EventsPage(): JSX.Element {
       // 只有「最后一次请求」能收掉转圈，否则中途的过期响应会提前把 loading 关掉
       if (seq === listSeq.current) setListLoading(false);
     }
-  }, [scope, status, keyword, typeFilter, matchDeepLink, findEventKey]);
+  }, [requestScope, requestKey, cacheScope, isGrouped, status, keyword, typeFilter, matchDeepLink, findEventKey]);
 
   useEffect(() => { void loadList(); }, [loadList]);
 
@@ -756,8 +844,8 @@ export function EventsPage(): JSX.Element {
    * （key 已按 scope 分开，这里不写即可保留）。
    */
   useEffect(() => {
-    if (activeId) rememberLastEventId(scope, activeId);
-  }, [scope, activeId]);
+    if (cacheScope && activeId) rememberLastEventId(cacheScope, activeId);
+  }, [cacheScope, activeId]);
 
   /** 兜底同步：首屏与深链的选中由 `loadList` 直接 `setActiveId`，不经过 `selectEvent` */
   useEffect(() => {
@@ -794,7 +882,7 @@ export function EventsPage(): JSX.Element {
   useEffect(() => {
     if (!entryDeepLink || deepLinkWarned.current || events.length === 0) return;
     deepLinkWarned.current = true;
-    if (matchDeepLink(events, isViewScope)) return;
+    if (matchDeepLink(events, isViewScope || isGrouped)) return;
     /*
      * 不能只写「可能已被删除」：地址栏里的 `?event=` 是**库内** id（2026-11-19 起点选也会写回），
      * 换库 / 转发给用别的库的人都会走到这里，而事件其实一直在，只是不在当前库。
@@ -802,11 +890,11 @@ export function EventsPage(): JSX.Element {
      */
     setMessage({
       tone: 'err',
-      text: isViewScope
-        ? `未找到事件 ${entryDeepLink}：视图下只支持按事件 id 定位（#N 在各库会重复），请改用事件 id 或切到具体知识库`
-        : `未找到事件 ${entryDeepLink}：它可能已被删除，或不在当前知识库「${scope}」中`,
+      text: isViewScope || isGrouped
+        ? `未找到事件 ${entryDeepLink}：${isViewScope ? '视图下' : '多库展示下'}只支持按事件 id 定位（#N 在各库会重复），请改用事件 id 或切到具体知识库`
+        : `未找到事件 ${entryDeepLink}：它可能已被删除，或不在当前知识库「${cacheScope ?? topScope}」中`,
     });
-  }, [entryDeepLink, events, matchDeepLink, scope, isViewScope]);
+  }, [entryDeepLink, events, matchDeepLink, cacheScope, topScope, isViewScope, isGrouped]);
 
   /**
    * 操作提示自动收（2026-11-18）：成功 2.6s 自隐 —— 它已是 fixed 浮层、不占布局，
@@ -826,7 +914,12 @@ export function EventsPage(): JSX.Element {
        * 必须**先**取详情拿「事件所属库」，再用它读 refs —— 视图下两者不是同一个 scope，
        * 并行发出去会让 refs 请求带着视图名打在空目录上（旧实现是 Promise.all）。
        */
-      d = await getEventDetail(scope, id);
+      /*
+       * 详情优先用事件行上的所属库：单库/视图/多库下它都准确，且多库时不必扫全部成员；
+       * 列表里找不到（如筛选后仍保留选中、跨库深链兜底）才退回当前请求目标（多库由后端展开查找）。
+       */
+      const scopeHint = eventsRef.current.find((e) => e.id === id)?.scope;
+      d = await getEventDetail(scopeHint ?? requestScope, id);
     } catch (err) {
       setMessage({ tone: 'err', text: (err as Error).message });
       return;
@@ -855,7 +948,7 @@ export function EventsPage(): JSX.Element {
     if (refs) setRefs(refs);
     else if (switchingEvent) setRefs([]);
     if (refsError) setMessage({ tone: 'err', text: (refsError as Error).message });
-  }, [scope]);
+  }, [requestScope]);
 
   /**
    * 刷新左侧列表（2026-11-20：刷新按钮归属列表，放回列表区，不再占页头）。
@@ -924,7 +1017,7 @@ export function EventsPage(): JSX.Element {
     const check = async (): Promise<void> => {
       if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const latest = await getEventAnalysis(scope, activeId);
+        const latest = await getEventAnalysis(eventScope, activeId);
         if (!alive) return;
         const nextSig = sigOf(latest);
         if (detailSigRef.current === undefined) {
@@ -948,7 +1041,7 @@ export function EventsPage(): JSX.Element {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [scope, activeId, loadDetail]);
+  }, [eventScope, activeId, loadDetail]);
 
   /*
    * 切事件后右栏回到顶部（2026-11-19）：`--noscroll` 下右栏是独立滚动容器，
@@ -1045,8 +1138,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenAnalysis, [eventId]: activeAnalysisRunId };
     persistSeenAnalysis(next);
     setSeenAnalysis(next);
-    notifyEventsReadChanged(scope);
-  }, [active?.id, activeAnalysisRunId, seenAnalysis, scope]);
+    if (cacheScope) notifyEventsReadChanged(cacheScope);
+  }, [active?.id, activeAnalysisRunId, seenAnalysis, cacheScope]);
 
   /**
    * 追问结果已读（2026-11-23）：点开事件即记为看过，行上「追问完成」随即消失。
@@ -1062,8 +1155,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenAsk, [eventId]: activeAskSeenKey };
     persistSeenAsk(next);
     setSeenAsk(next);
-    notifyEventsReadChanged(scope);
-  }, [active?.id, activeAskSeenKey, seenAsk, scope]);
+    if (cacheScope) notifyEventsReadChanged(cacheScope);
+  }, [active?.id, activeAskSeenKey, seenAsk, cacheScope]);
 
   /**
    * 沉淀结果已读（2026-12-09）：点开事件即记为看过，行上「已沉淀 / 沉淀失败」随即消失。
@@ -1079,8 +1172,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenSink, [eventId]: runId };
     persistSeenSink(next);
     setSeenSink(next);
-    notifyEventsReadChanged(scope);
-  }, [active?.id, activeSinkDone?.runId, activeSinkDone?.status, seenSink, scope]);
+    if (cacheScope) notifyEventsReadChanged(cacheScope);
+  }, [active?.id, activeSinkDone?.runId, activeSinkDone?.status, seenSink, cacheScope]);
 
   // 切事件先清空概要卡的沉淀 pill；新卡片加载后会重新回传
   useEffect(() => {
@@ -1109,8 +1202,22 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenUpdated, [eventId]: activeUpdatedAt };
     persistSeenUpdated(next);
     setSeenUpdated(next);
-    notifyEventsReadChanged(scope);
-  }, [active?.id, activeUpdatedAt, seenUpdated, scope]);
+    if (cacheScope) notifyEventsReadChanged(cacheScope);
+  }, [active?.id, activeUpdatedAt, seenUpdated, cacheScope]);
+
+  /**
+   * 显式多库（≥2 库）：每库内容未读用**事件所属库自己的 floor**（不拿顶栏 scope 的）。
+   * 单库 / 命名视图沿用现有单一 floor 口径。
+   */
+  const scopeFloors = useMemo(() => {
+    if (cacheScope) return null;
+    const map = new Map<string, number>();
+    for (const e of events) {
+      const sc = e.scope ?? '';
+      if (sc && !map.has(sc)) map.set(sc, readEventsFloor(sc));
+    }
+    return map;
+  }, [cacheScope, events]);
 
   /**
    * 行级未读与内容未读计数（2026-11-30）。
@@ -1127,10 +1234,11 @@ export function EventsPage(): JSX.Element {
       const done = finishedRuns[e.id] ?? null;
       const ask = finishedAsks[e.id] ?? null;
       const sink = finishedSinks[e.id] ?? null;
-      if (isContentUnread(e.updatedAt, floor, seenUpdated[e.id])) content += 1;
+      const evFloor = scopeFloors ? (scopeFloors.get(e.scope ?? '') ?? 0) : floor;
+      if (isContentUnread(e.updatedAt, evFloor, seenUpdated[e.id])) content += 1;
       if (hasEventUnread({
         updatedAt: e.updatedAt,
-        floor,
+        floor: evFloor,
         seenUpdatedAt: seenUpdated[e.id],
         analysis: done,
         seenAnalysisRunId: seenAnalysis[e.id],
@@ -1141,12 +1249,12 @@ export function EventsPage(): JSX.Element {
       })) ids.add(e.id);
     }
     return { ids, content };
-  }, [events, floor, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, finishedSinks, seenSink, storageOk]);
+  }, [events, floor, scopeFloors, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, finishedSinks, seenSink, storageOk]);
   useEffect(() => {
-    if (!storageOk || !listLoaded) return;
-    writeEventsUnreadCount(scope, unread.content);
-    notifyEventsReadChanged(scope);
-  }, [scope, storageOk, listLoaded, unread.content]);
+    if (!cacheScope || !storageOk || !listLoaded) return;
+    writeEventsUnreadCount(cacheScope, unread.content);
+    notifyEventsReadChanged(cacheScope);
+  }, [cacheScope, storageOk, listLoaded, unread.content]);
 
   /**
    * 全部标记已读：只作用于**当前已加载列表**（>100 截断与筛选之外的不动），
@@ -1184,14 +1292,19 @@ export function EventsPage(): JSX.Element {
      * 先写 0 再广播：state 更新后的计数 effect 还会再写一次，但侧栏可能在这一帧
      * 就被广播唤醒，读到旧计数会短暂保持亮着。
      */
-    writeEventsUnreadCount(scope, 0);
-    notifyEventsReadChanged(scope);
+    if (cacheScope) {
+      writeEventsUnreadCount(cacheScope, 0);
+      notifyEventsReadChanged(cacheScope);
+    }
     setMessage({ tone: 'ok', text: '已把当前列表标记为已读' });
   };
-  const type = useMemo(
-    () => types.find((t) => t.id === (active?.typeId ?? '')) ?? null,
-    [types, active],
-  );
+  const type = useMemo(() => {
+    if (!active) return null;
+    const scoped = active.scope
+      ? types.find((t) => t.scope === active.scope && t.id === active.typeId)
+      : undefined;
+    return scoped ?? types.find((t) => t.id === active.typeId) ?? null;
+  }, [types, active]);
 
   /**
    * 视图模式下同一类型在每个成员库各有一份（内置 `id` 相同，`typeKey=scope:id` 不同）：
@@ -1206,6 +1319,19 @@ export function EventsPage(): JSX.Element {
       return true;
     });
   }, [types]);
+
+  /** 多库分组下的类型筛选选项：按类型名去重（跨库同名类型合并） */
+  const multiTypeNames = useMemo(() => {
+    if (!isGrouped) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const t of types) {
+      if (seen.has(t.name)) continue;
+      seen.add(t.name);
+      out.push(t.name);
+    }
+    return out;
+  }, [isGrouped, types]);
 
   /** 选中键统一取 `typeKey ?? id`：后端只为视图模式补 typeKey，单库回退裸 id */
   const selectedType = useMemo(
@@ -1226,11 +1352,10 @@ export function EventsPage(): JSX.Element {
      */
     description?: string;
   }): Promise<void> => {
-    if (!selectedType) return;
+    if (!selectedType || !singleWriteScope) return;
     /*
-     * 取最新 revision 用裸 id 反查：这里只在**可写**场景走到，而视图 scope 的写是全禁的
-     * （后端 409），因此不存在「命中另一个库的同名类型」的问题。
-     * 若将来放开视图写，这里必须改成按 `typeKey` 精确定位。
+     * 取最新 revision 用裸 id 反查：这里只在**可写**场景走到，而视图/多库聚合的写是全禁的
+     * （按钮已禁用 + 后端 409），因此不存在「命中另一个库的同名类型」的问题。
      */
     const latest = types.find((t) => t.id === selectedType.id) ?? selectedType;
     const base: StagePatch[] = latest.stages.map((st) => ({
@@ -1241,7 +1366,7 @@ export function EventsPage(): JSX.Element {
     }));
     const patch = mutate(base, latest);
     await run(async () => {
-      const res = await updateEventType(scope, latest.id, {
+      const res = await updateEventType(singleWriteScope, latest.id, {
         revision: latest.revision,
         ...(patch.stages ? { stages: patch.stages } : {}),
         ...(patch.terminalAction ? { terminalAction: patch.terminalAction } : {}),
@@ -1253,11 +1378,12 @@ export function EventsPage(): JSX.Element {
 
   /** 删除类型：内置不可删；仍有事件在用时服务端返回 TYPE_IN_USE */
   const removeType = async (): Promise<void> => {
-    if (!selectedType) return;
+    if (!selectedType || !singleWriteScope) return;
     const target = selectedType;
+    const targetScope = singleWriteScope;
     await run(async () => {
       const res = await fetch(
-        `/api/governance/event-types/${encodeURIComponent(target.id)}?scope=${encodeURIComponent(scope)}`,
+        `/api/governance/event-types/${encodeURIComponent(target.id)}?scope=${encodeURIComponent(targetScope)}`,
         { method: 'DELETE' },
       );
       const payload = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
@@ -1296,6 +1422,87 @@ export function EventsPage(): JSX.Element {
   };
 
   /**
+   * 多库分组视图的数据（仅 isGrouped 生效）：
+   *   · 按 rangeTarget.scopes 顺序（顶栏具体库已在派生时排首位）；
+   *   · 只保留有事件的库；当前顶栏具体库恒保留（0 条也出组，组内给空提示 / 读取失败）；
+   *   · 失败库不出组（顶栏库除外）；
+   *   · 组内置顶在前（按 pinnedAt 降序），普通区按当前 sort。
+   */
+  const groupedEvents = useMemo(() => {
+    if (rangeTarget.kind !== 'multi') return [];
+    const forcedTop = !topIsView && rangeTarget.scopes.includes(topScope) ? topScope : null;
+    const out: Array<{
+      scope: string;
+      pinned: EventView[];
+      normal: EventView[];
+      failed?: string;
+    }> = [];
+    for (const scope of rangeTarget.scopes) {
+      const inScope = events.filter((e) => e.scope === scope);
+      const pinned = inScope.filter((e) => isPinnedEvent(e)).sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
+      const normal = sortNormalByKey(inScope.filter((e) => !isPinnedEvent(e)), sort);
+      const fail = viewMeta?.failed.find((f) => f.scope === scope);
+      if (scope !== forcedTop) {
+        if (fail || (pinned.length === 0 && normal.length === 0)) continue;
+      }
+      out.push({
+        scope,
+        pinned,
+        normal,
+        ...(fail ? { failed: fail.error } : {}),
+      });
+    }
+    return out;
+  }, [rangeTarget, topScope, topIsView, events, sort, viewMeta?.failed]);
+
+  /**
+   * 新范围首次拿到分组后：只展开第 1 个 scope，其余默认折叠。
+   * 用 requestKey 记忆初始化过哪一版范围 —— 同范围内切筛选 / 刷新列表 / 新增分组都不重置用户操作，
+   * 新出现（或之前被筛掉）的分组默认折叠。
+   */
+  useLayoutEffect(() => {
+    if (!isGrouped) {
+      groupsInitKeyRef.current = null;
+      return;
+    }
+    /* 必须等「本范围的数据」真的加载完：切范围当帧 listLoaded 仍是旧 true，靠 requestKey 对齐挡住旧事件 */
+    if (!listLoaded || loadedRequestKeyRef.current !== requestKey || groupedEvents.length === 0) return;
+    if (groupsInitKeyRef.current === requestKey) return;
+    groupsInitKeyRef.current = requestKey;
+    setExpandedGroups(new Set([groupedEvents[0].scope]));
+  }, [isGrouped, listLoaded, requestKey, groupedEvents]);
+
+  /**
+   * 展开组事件区限高（内部滚动）：让「1 个展开组 + 下方最多 3 个折叠组头」留在列表视口内，
+   * 其余 scope 继续向下滚动可见（2026-12-15 用户确认方案 A）。
+   */
+  useLayoutEffect(() => {
+    const el = listPaneRef.current;
+    if (!isGrouped || tab !== 'list' || !el) {
+      el?.style.removeProperty('--gov-scope-body-max');
+      return undefined;
+    }
+    const measure = (): void => {
+      const listH = el.clientHeight;
+      if (listH <= 0) return;
+      const headH = el.querySelector<HTMLElement>('.gov-scopehead')?.offsetHeight ?? 32;
+      const reserve = Math.min(3, Math.max(0, groupedEvents.length - 1));
+      const GAP = 8; // .gov-scopegroup + .gov-scopegroup margin-top
+      /* 留 4px 余量：保证第 5 个分组header 完整落在视口外（不露一条 2px 边框） */
+      const SLACK = 4;
+      const max = Math.max(120, Math.floor(listH - headH * (1 + reserve) - GAP * reserve - SLACK));
+      el.style.setProperty('--gov-scope-body-max', `${max}px`);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      el.style.removeProperty('--gov-scope-body-max');
+    };
+  }, [isGrouped, tab, groupedEvents.length]);
+
+  /**
    * 排序只在**已取回的当前页**内进行：后端 `listEvents` 固定 `updatedAt` 降序且不接排序参数，
    * 前端一次取 `limit:100`（当前事件量远小于此，无差异）。将来事件破百要真排序，
    * 应给 `/governance/events` 加 `sort` 参数在服务端排 —— 否则第 101 条起永远排不进来。
@@ -1303,14 +1510,7 @@ export function EventsPage(): JSX.Element {
   const sortedEvents = useMemo(() => {
     // 先分区、后排序（2026-11-19）：置顶项由 `pinnedEvents` 单独渲染，
     // 三种排序键都只在普通区内生效 —— 否则「最早创建」会把置顶项顶到下面去。
-    const arr = events.filter((e) => !isPinnedEvent(e));
-    // `createdAt` 在 `EventRecord` 里是必填，但 `readAllEvents` 只校验 id/stageKey，
-    // 2026-11 之前手工写入的老文件可能没有 → 回退到 updatedAt，避免整批沉到末尾。
-    const created = (e: EventView): number => e.createdAt ?? e.updatedAt ?? 0;
-    if (sort === 'created-desc') arr.sort((a, b) => created(b) - created(a));
-    else if (sort === 'created-asc') arr.sort((a, b) => created(a) - created(b));
-    else arr.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    return arr;
+    return sortNormalByKey(events.filter((e) => !isPinnedEvent(e)), sort);
   }, [events, sort]);
 
   /**
@@ -1325,17 +1525,24 @@ export function EventsPage(): JSX.Element {
   );
 
   /**
-   * 第一条未读事件（按**当前显示顺序**：置顶区在上、普通区按排序键）。
+   * 第一条未读事件（按**当前显示顺序**：分组模式按库顺序 → 组内置顶 → 组内排序）。
    *
    * 提示带的「N 条有更新」点击后跳到这里；点开一条即记为已读、计数减一，
    * 再点就自动跳到下一条 —— 等于“逐条处理”，不用自己翻。
    */
   const nextUnreadId = useMemo(() => {
     if (unread.ids.size === 0) return null;
+    if (isGrouped) {
+      for (const g of groupedEvents) {
+        for (const e of g.pinned) if (unread.ids.has(e.id)) return e.id;
+        for (const e of g.normal) if (unread.ids.has(e.id)) return e.id;
+      }
+      return null;
+    }
     for (const e of pinnedEvents) if (unread.ids.has(e.id)) return e.id;
     for (const e of sortedEvents) if (unread.ids.has(e.id)) return e.id;
     return null;
-  }, [unread, pinnedEvents, sortedEvents]);
+  }, [unread, isGrouped, groupedEvents, pinnedEvents, sortedEvents]);
 
   /** 跳到第一条未读并滚到可视区；重复点击逐条前进 */
   const goToNextUnread = (): void => {
@@ -1371,7 +1578,10 @@ export function EventsPage(): JSX.Element {
    * 复制一份的结果是改了一处、另一处悄悄不一致（例如新增的置顶标识只出现在一半行里）。
    */
   const renderEventRow = (event: EventView, pinned: boolean): JSX.Element => {
-    const t = types.find((x) => x.id === event.typeId);
+    const scopedType = event.scope
+      ? types.find((x) => x.scope === event.scope && x.id === event.typeId)
+      : undefined;
+    const t = scopedType ?? types.find((x) => x.id === event.typeId);
     // 已收口 = `closedAt` 非空（收口的唯一权威）。只降视觉权重、不禁用：
     // 收口事件仍要能点开复盘，灰底 ≠ 不可操作。
     const isClosed = event.closedAt !== null && event.closedAt !== undefined;
@@ -1617,7 +1827,7 @@ export function EventsPage(): JSX.Element {
        */}
       <header className="gov-head gov-head--events">
         <p className="gov-head__path">
-          <span className="gov-badge gov-badge--kb">{scope}</span>
+          <span className="gov-badge gov-badge--kb" title={rangeBadge.title}>{rangeBadge.text}</span>
           {/* 计数读取失败时整段不渲染：留空 span 会让 flex gap 多出一段空白，也会让人以为"0 个" */}
           {counts ? (
             <span className="gov-cell-muted">未收口 {counts.open} · 已收口 {counts.closed}</span>
@@ -1633,20 +1843,34 @@ export function EventsPage(): JSX.Element {
          */}
         {tab === 'list' ? (
           <div className="gov-head__filters">
+            <ScopeRangePicker
+              scopes={scopeListQuery.data?.scopes ?? []}
+              range={range}
+              topScope={topScope}
+              topIsView={topIsView}
+              summary={rangeBadge.text}
+              failedScopes={failedScopeSet}
+              onChange={handleRangeChange}
+            />
             <DropdownFilter
               label="类型"
               value={typeFilter}
-              options={[
-                { value: '', label: '全部类型' },
-                ...types.map((t) => ({
-                  /*
-                   * 视图下裸 id（`et_1`）在每个库都存在 → 必须用 `库:et_N` 精确定位；
-                   * label 带库名，否则两库里同名的自定义类型无法区分。
-                   */
-                  value: t.typeKey ?? t.id,
-                  label: t.scope ? `${t.scope} · ${t.name}` : t.name,
-                })),
-              ]}
+              options={isGrouped
+                ? [
+                  { value: '', label: '全部类型' },
+                  ...multiTypeNames.map((name) => ({ value: name, label: name })),
+                ]
+                : [
+                  { value: '', label: '全部类型' },
+                  ...types.map((t) => ({
+                    /*
+                     * 视图下裸 id（`et_1`）在每个库都存在 → 必须用 `库:et_N` 精确定位；
+                     * label 带库名，否则两库里同名的自定义类型无法区分。
+                     */
+                    value: t.typeKey ?? t.id,
+                    label: t.scope ? `${t.scope} · ${t.name}` : t.name,
+                  })),
+                ]}
               onChange={setTypeFilter}
             />
             <DropdownFilter
@@ -1693,8 +1917,8 @@ export function EventsPage(): JSX.Element {
           <button
             className="gov-btn gov-btn--sm"
             disabled={libWriteBlocked}
-            /* 视图下事件本身可写；但「新建事件」必须落在某一个具体库，故仍需切库 */
-            title={isViewScope ? '新建事件需要先切到具体知识库（事件必须落在具体库）' : readOnlyHint}
+            /* 视图/多库聚合下事件本身可写；但「新建事件」必须落在某一个具体库，故仍需切到具体库 */
+            title={isViewScope || isGrouped ? '新建事件需要先切到具体知识库（事件必须落在具体库）' : readOnlyHint}
             onClick={() => setNewEventOpen(true)}
           >
             ＋ 新建事件
@@ -1721,15 +1945,15 @@ export function EventsPage(): JSX.Element {
        * 代价要说清：编号跨库重复、写入口落到事件所属库这两条语义，页面上不再有书面说明
        * （每行仍显示所属库、视图写入口仍按 `eventScope` 发请求）。删的是说明，不是能力。
        */}
-      {isViewScope && viewNotices !== '' ? (
+      {(isViewScope || isGrouped) && viewNotices !== '' ? (
         <p className="gov-hint" title={govFailedTitle(viewMeta?.failed ?? [])}>{viewNotices}</p>
       ) : null}
       {/*
-       * 单库截断提示（#58）：上面那条挂在 `isViewScope` 下，单库同样写死 limit 100 却没有出口。
+       * 单库截断提示（#58）：上面那条挂在聚合态下，单库同样写死 limit 100 却没有出口。
        * 位置 / 样式 / 文案与视图那条完全同源（同为 `.gov-hint` + `govLoadedNotice`），
        * 只是不掺「未参与 / 成员超上限」这些视图专有说法。不截断时不渲染（0 像素差）。
        */}
-      {!isViewScope && viewMeta?.hasMore ? (
+      {!isViewScope && !isGrouped && viewMeta?.hasMore ? (
         <p className="gov-hint">
           {govLoadedNotice(events.length, viewMeta.total, viewMeta.hasMore)}
         </p>
@@ -1763,7 +1987,7 @@ export function EventsPage(): JSX.Element {
             <button
               className="gov-btn gov-btn--sm"
               disabled={busy || libWriteBlocked}
-              title={isViewScope ? VIEW_WRITE_HINT : readOnlyHint}
+              title={isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint}
               onClick={() => setNewTypeOpen(true)}
             >
               ＋ 新建类型
@@ -1771,7 +1995,7 @@ export function EventsPage(): JSX.Element {
             <button
               className="gov-btn gov-btn--sm gov-btn--danger-ghost"
               disabled={busy || !selectedType || selectedType.builtin || libWriteBlocked}
-              title={writeBlocked ? (isViewScope ? VIEW_WRITE_HINT : readOnlyHint) : selectedType?.builtin ? '内置类型不可删除' : '删除该类型（仍有事件在用时会被拒绝）'}
+              title={writeBlocked ? (isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint) : selectedType?.builtin ? '内置类型不可删除' : '删除该类型（仍有事件在用时会被拒绝）'}
               onClick={() => void removeType()}
             >
               删除类型
@@ -1816,7 +2040,7 @@ export function EventsPage(): JSX.Element {
                                   type="button"
                                   aria-pressed={stage.visibility === value}
                                   disabled={busy || libWriteBlocked}
-                                  title={isViewScope ? VIEW_WRITE_HINT : readOnlyHint}
+                                  title={isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint}
                                   onClick={() => void patchType((stages) => {
                                     const next = [...stages];
                                     next[i] = { ...next[i], visibility: value };
@@ -1839,7 +2063,7 @@ export function EventsPage(): JSX.Element {
                             <button
                               className="gov-btn gov-btn--ghost gov-btn--sm"
                               disabled={busy || i === selectedType.stages.length - 1 || libWriteBlocked}
-                              title={writeBlocked ? (isViewScope ? VIEW_WRITE_HINT : readOnlyHint) : i === selectedType.stages.length - 1 ? '末位是终态，不能停用' : '停用后不能再流转到该阶段'}
+                              title={writeBlocked ? (isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint) : i === selectedType.stages.length - 1 ? '末位是终态，不能停用' : '停用后不能再流转到该阶段'}
                               onClick={() => void patchType((stages) => {
                                 const next = [...stages];
                                 next[i] = { ...next[i], disabled: !next[i].disabled };
@@ -1858,7 +2082,7 @@ export function EventsPage(): JSX.Element {
                   <button
                     className="gov-btn gov-btn--sm"
                     disabled={busy || libWriteBlocked}
-                    title={isViewScope ? VIEW_WRITE_HINT : readOnlyHint}
+                    title={isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint}
                     onClick={() => setAddStageOpen(true)}
                   >
                     ＋ 追加阶段
@@ -1892,7 +2116,7 @@ export function EventsPage(): JSX.Element {
                     type="button"
                     className="gov-btn gov-btn--ghost gov-btn--sm gov-typedesc__edit"
                     disabled={busy || libWriteBlocked}
-                    title={writeBlocked ? (isViewScope ? VIEW_WRITE_HINT : readOnlyHint) : '编辑类型描述'}
+                    title={writeBlocked ? (isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint) : '编辑类型描述'}
                     onClick={() => setDescDraft(selectedType.description ?? '')}
                   >
                     ✎ 编辑描述
@@ -1950,7 +2174,7 @@ export function EventsPage(): JSX.Element {
                 type="button"
                 className="gov-btn gov-btn--ghost gov-btn--sm"
                 disabled={busy || libWriteBlocked}
-                title={writeBlocked ? (isViewScope ? VIEW_WRITE_HINT : readOnlyHint) : '为这个类型添加描述'}
+                title={writeBlocked ? (isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint) : '为这个类型添加描述'}
                 onClick={() => setDescDraft('')}
               >
                 ＋ 添加描述
@@ -2024,49 +2248,132 @@ export function EventsPage(): JSX.Element {
                 </button>
               </div>
             ) : null}
-            <div className="gov-pane__list">
-              {/*
-                * 置顶分区（2026-11-19）：只有真的存在置顶项时才画分隔与标题 ——
-                * 没人置顶时列表与升级前**像素级一致**（不给所有用户平白多两行标题）。
-                */}
-              {pinnedEvents.length > 0 ? (
+            <div className="gov-pane__list" ref={listPaneRef}>
+              {isGrouped ? (
                 <>
-                  {/*
-                    * 分区标题（2026-11-19 改版）：带计数 + `sticky` 吸附列表顶部。
-                    * 解释句不再常驻（每屏都要读一遍的噪音），收进 ⓘ 的 title。
-                    */}
-                  <div className="gov-evgroup">
-                    <span className="gov-evgroup__label">置顶</span>
-                    <span className="gov-evgroup__count">{pinnedEvents.length}</span>
-                    <span
-                      className="gov-evgroup__info"
-                      role="img"
-                      title="置顶事件不受「类型 / 状态」筛选与排序影响"
-                      aria-label="置顶事件不受类型与状态筛选影响"
-                    >i</span>
-                  </div>
-                  {pinnedEvents.map((event) => renderEventRow(event, true))}
-                  {/* 普通区被筛空时不画空标题：只剩一行「已收口」下面是空白，像页面没加载出来 */}
-                  {sortedEvents.length > 0 ? (
-                    <div className="gov-evgroup">
-                      <span className="gov-evgroup__label">{status === 'all' ? '其他事件' : statusLabel}</span>
-                      <span className="gov-evgroup__count">{sortedEvents.length}</span>
-                      <span
-                        className="gov-evgroup__info"
-                        role="img"
-                        title={`${SORT_LABEL[sort]}在前`}
-                        aria-label={`排序：${SORT_LABEL[sort]}`}
-                      >i</span>
+                  {groupedEvents.map((g) => {
+                    const expanded = expandedGroups.has(g.scope);
+                    const count = g.pinned.length + g.normal.length;
+                    const filterActive = status !== 'all' || typeFilter !== '' || keyword.trim() !== '';
+                    return (
+                      <section key={g.scope} className="gov-scopegroup" data-scope-group={g.scope}>
+                        <button
+                          type="button"
+                          className="gov-scopehead"
+                          aria-expanded={expanded}
+                          onClick={() => {
+                            setExpandedGroups((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(g.scope)) {
+                                next.delete(g.scope);
+                                return next;
+                              }
+                              /*
+                               * 展开只自动折叠**下方** scope（含被筛掉/暂未显示的同序组）；
+                               * 上方 scope 保持原状，不调整滚动位置（被点的组头停在原位）。
+                               */
+                              const order = rangeTarget.kind === 'multi'
+                                ? rangeTarget.scopes
+                                : groupedEvents.map((x) => x.scope);
+                              const idx = order.indexOf(g.scope);
+                              if (idx >= 0) {
+                                for (const s of order.slice(idx + 1)) next.delete(s);
+                              }
+                              next.add(g.scope);
+                              return next;
+                            });
+                          }}
+                        >
+                          <svg className="gov-scopehead__chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M2.5 4.5 6 8l3.5-3.5" />
+                          </svg>
+                          <span className="gov-scopehead__name" title={g.scope}>{g.scope}</span>
+                          <span className="gov-scopehead__count" title={`当前筛选下 ${count} 条事件`}>{count}</span>
+                        </button>
+                        {expanded ? (
+                          <div className="gov-scopegroup__body">
+                            {g.failed ? (
+                              <div className="gov-scope-empty" title={g.failed}>读取失败</div>
+                            ) : count === 0 ? (
+                              <div className="gov-scope-empty">{filterActive ? '当前筛选下暂无事件' : '暂无事件'}</div>
+                            ) : (
+                              <>
+                                {g.pinned.length > 0 ? (
+                                  <>
+                                    <div className="gov-subgroup">
+                                      <span className="gov-subgroup__label">
+                                        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                          <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z" />
+                                        </svg>
+                                        置顶
+                                      </span>
+                                      <span className="gov-subgroup__count">{g.pinned.length}</span>
+                                    </div>
+                                    {g.pinned.map((event) => renderEventRow(event, true))}
+                                  </>
+                                ) : null}
+                                {g.normal.map((event) => renderEventRow(event, false))}
+                              </>
+                            )}
+                          </div>
+                        ) : null}
+                      </section>
+                    );
+                  })}
+                  {groupedEvents.length === 0 ? (
+                    <div className="gov-cell-muted" style={{ padding: 16 }}>
+                      {rangeTarget.kind === 'multi' && rangeTarget.scopes.every((s) => failedScopeSet.has(s))
+                        ? '当前所选知识库读取失败'
+                        : '当前范围下没有符合条件的事件'}
                     </div>
                   ) : null}
                 </>
-              ) : null}
-              {sortedEvents.map((event) => renderEventRow(event, false))}
-              {events.length === 0 ? (
-                <div className="gov-cell-muted" style={{ padding: 16 }}>
-                  {isViewScope ? '当前视图下没有符合条件的事件' : '暂无事件'}
-                </div>
-              ) : null}
+              ) : (
+                <>
+                  {/*
+                    * 置顶分区（2026-11-19）：只有真的存在置顶项时才画分隔与标题 ——
+                    * 没人置顶时列表与升级前**像素级一致**（不给所有用户平白多两行标题）。
+                    */}
+                  {pinnedEvents.length > 0 ? (
+                    <>
+                      {/*
+                        * 分区标题（2026-11-19 改版）：带计数 + `sticky` 吸附列表顶部。
+                        * 解释句不再常驻（每屏都要读一遍的噪音），收进 ⓘ 的 title。
+                        */}
+                      <div className="gov-evgroup">
+                        <span className="gov-evgroup__label">置顶</span>
+                        <span className="gov-evgroup__count">{pinnedEvents.length}</span>
+                        <span
+                          className="gov-evgroup__info"
+                          role="img"
+                          title="置顶事件不受「类型 / 状态」筛选与排序影响"
+                          aria-label="置顶事件不受类型与状态筛选影响"
+                        >i</span>
+                      </div>
+                      {pinnedEvents.map((event) => renderEventRow(event, true))}
+                      {/* 普通区被筛空时不画空标题：只剩一行「已收口」下面是空白，像页面没加载出来 */}
+                      {sortedEvents.length > 0 ? (
+                        <div className="gov-evgroup">
+                          <span className="gov-evgroup__label">{status === 'all' ? '其他事件' : statusLabel}</span>
+                          <span className="gov-evgroup__count">{sortedEvents.length}</span>
+                          <span
+                            className="gov-evgroup__info"
+                            role="img"
+                            title={`${SORT_LABEL[sort]}在前`}
+                            aria-label={`排序：${SORT_LABEL[sort]}`}
+                          >i</span>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {sortedEvents.map((event) => renderEventRow(event, false))}
+                  {events.length === 0 ? (
+                    <div className="gov-cell-muted" style={{ padding: 16 }}>
+                      {isViewScope ? '当前视图下没有符合条件的事件' : '暂无事件'}
+                    </div>
+                  ) : null}
+                </>
+              )}
             </div>
           </div>
 
@@ -2382,7 +2689,7 @@ export function EventsPage(): JSX.Element {
                     group: ref.group,
                     /* 展示串：「来源库 · 组名[ · 失效原因]」；视图下顶栏 scope 是视图名，故一律标注来源库 */
                     meta: [
-                      ref.sourceScope && ref.sourceScope !== scope ? ref.sourceScope + " · " : "",
+                      ref.sourceScope && ref.sourceScope !== cacheScope ? ref.sourceScope + " · " : "",
                       ref.group,
                       ref.stale ? (ref.staleReason === "scope-missing" ? " · 源库已不存在" : " · 文档已不存在") : "",
                     ].join(""),
@@ -2571,11 +2878,12 @@ export function EventsPage(): JSX.Element {
           onClose={() => setNewTypeOpen(false)}
           onCreate={(payload) => {
             setNewTypeOpen(false);
+            if (!singleWriteScope) return;
             void run(async () => {
               const res = await fetch('/api/governance/event-types', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ scope, ...payload }),
+                body: JSON.stringify({ scope: singleWriteScope, ...payload }),
               });
               const body = await res.json() as { ok?: boolean; type?: EventTypeView; error?: string };
               if (!res.ok || body.ok === false) throw new Error(body.error ?? `HTTP ${res.status}`);
@@ -2598,7 +2906,7 @@ export function EventsPage(): JSX.Element {
           key={`${docTarget.scope}/${docTarget.group}/${docTarget.name}`}
           /* 必须用条目所属库：视图名下会读不到正文 */
           scope={docTarget.scope}
-          navigationScope={scope}
+          navigationScope={cacheScope ?? undefined}
           module={docTarget.name}
           group={docTarget.group}
           fetcher={getDocContent}
@@ -2629,9 +2937,9 @@ export function EventsPage(): JSX.Element {
 
       {addRefOpen && active ? (
         <DocPickerModal
-          /* 加入落事件所属库；搜索按顶部 scope（视图或多库）——参考文档支持跨库 */
+          /* 加入落事件所属库；搜索按当前可用单 scope（视图 / 自定义单选）——参考文档支持跨库 */
           scope={eventScope}
-          searchScope={scope}
+          searchScope={cacheScope ?? topScope}
           mode="ref"
           eventId={active.id}
           existing={refs}
@@ -2758,17 +3066,18 @@ export function EventsPage(): JSX.Element {
         />
       ) : null}
 
-      {newEventOpen ? (
+      {newEventOpen && singleWriteScope ? (
         <NewEventModal
-          scope={scope}
+          scope={singleWriteScope}
           types={types}
           busy={busy}
           onClose={() => setNewEventOpen(false)}
           onCreate={(title, description, typeId, stageKey, docs, refDocs) => {
             setNewEventOpen(false);
+            const targetScope = singleWriteScope;
             void run(async () => {
               // 起始阶段必须一并提交：后端缺省落首阶段，UI 的选择会被静默丢弃
-              const res = await createEvent(scope, {
+              const res = await createEvent(targetScope, {
                 title,
                 ...(description ? { description } : {}),
                 typeId,

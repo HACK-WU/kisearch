@@ -84,7 +84,7 @@ test('样式：外部 chip / 来源行 / 跨版本说明都有定义', () => {
 test('走查 #1：详情按「版本 + 确认数」签名变化自动刷新', () => {
   const page = read('src/pages/EventsPage.tsx');
   assert.ok(page.includes('detailSigRef'), '缺少详情新鲜度基线');
-  assert.ok(page.includes('getEventAnalysis(scope, activeId)'), '轮询要拉分析产物，不能只拉 running 标记');
+  assert.ok(page.includes('getEventAnalysis(eventScope, activeId)'), '轮询要拉分析产物，不能只拉 running 标记');
   assert.ok(page.includes('nextSig !== detailSigRef.current'), '只在签名变化时整条刷新');
   // 第二轮优化：人工确认不换 runId，签名必须含已确认数
   assert.ok(page.includes('sigOf'), '签名要含 runId 与已确认位置数');

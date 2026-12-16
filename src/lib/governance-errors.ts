@@ -285,6 +285,10 @@ export const GOVERNANCE_CODE_NUMBERS = {
   VIEWS_CORRUPT: 1704,
   /** 视图下事件定位需要 `evt_…`：`#N` 是各库独立计数，跨库有歧义 */
   EVENT_SCOPE_REQUIRED: 1705,
+  /** 读接口同时传了 scope 与 scopes（语义冲突，不静默取其一） */
+  SCOPE_PARAM_CONFLICT: 1706,
+  /** scopes 参数为空 / 含非法名 / 含视图名（只接受具体物理库） */
+  SCOPE_SELECTION_INVALID: 1707,
 
   // ── AI 沉淀（REQ-20261208-001，1630-1649；与事件分析同段：都属「事件域 AI 执行」）──
   // ⚠️ 不得塞进 1500-1599（契约测试断言该段只放传输层错误）。

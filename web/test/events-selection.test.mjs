@@ -126,6 +126,6 @@ describe('③ 页面接入契约（防回退）', () => {
   });
 
   it('选中变化时写入记忆（否则切页回来仍然恢复不了）', () => {
-    assert.match(page, /useEffect\(\(\) => \{\s*if \(activeId\) rememberLastEventId\(scope, activeId\);/);
+    assert.match(page, /useEffect\(\(\) => \{\s*if \(cacheScope && activeId\) rememberLastEventId\(cacheScope, activeId\);/);
   });
 });

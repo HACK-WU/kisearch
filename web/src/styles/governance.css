@@ -62,11 +62,11 @@
   gap: var(--ki-space-2);
   min-width: 0;
 }
-/* 页头搜索框：只过滤左侧列表，宽度固定一档，避免把右侧分段按钮挤走。
-   2026-12-10 用户反馈「太短」：220 → 320。外层改 `0 1 auto` + `min-width:0`，
-   空间不够时由内层 `.gov-input`（自带 min-width:120px）收缩，不再整块溢出。 */
-.gov-head__search { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
-.gov-head__search .gov-input { width: 320px; }
+/* 页头搜索框：只过滤左侧列表。2026-12-15 加入「展示范围」第 4 个筛选按钮后，
+   搜索框改为可收缩（原固定 320 会与筛选按钮一起把中列顶破）：max 320 / min 120，
+   空间不够时先缩到 120，再不够由 `.gov-head__mid` 换行。 */
+.gov-head__search { display: flex; align-items: center; gap: 6px; flex: 1 1 180px; min-width: 120px; max-width: 320px; }
+.gov-head__search .gov-input { width: 100%; min-width: 120px; }
 
 /*
  * 事件页页头栅格（2026-11-20 用户要求「类型按钮与事件详情卡片左对齐」）。
@@ -97,8 +97,8 @@
   white-space: nowrap;
 }
 .gov-head--events .gov-head__path .gov-cell-muted { flex: none; white-space: nowrap; }
-/* 中列：筛选按钮 + 搜索框，搜索框紧挨最后一个筛选按钮右侧 */
-.gov-head__mid { display: flex; align-items: center; gap: var(--ki-space-2); min-width: 0; }
+/* 中列：筛选按钮 + 搜索框，搜索框紧挨最后一个筛选按钮右侧；放不下时允许换行（不再顶破栅格） */
+.gov-head__mid { display: flex; align-items: center; gap: var(--ki-space-2); min-width: 0; flex-wrap: wrap; }
 
 /* ≤1080（与 .gov-split 单列断点一致）：页头回退成可换行的一行，不再强行分三列 */
 @media (max-width: 1080px) {
@@ -107,9 +107,8 @@
   .gov-head__mid { flex-wrap: wrap; }
 }
 @media (max-width: 1200px) {
-  /* 一行放不下时，搜索框先缩宽；再窄就整体换行（.gov-head 已 flex-wrap）
-     2026-12-10 用户反馈「太短」：160 → 220（320 在中等屏会把筛选按钮挤换行） */
-  .gov-head__search .gov-input { width: 220px; }
+  /* 中等屏先缩搜索框上限（2026-12-10 用户反馈「太短」：160 → 220）；再窄就由中列换行兜住 */
+  .gov-head__search { max-width: 220px; }
 }
 /* 页头说明跟全站页头副标题对齐：12px + 弱化色（表格里的 `.gov-cell-muted` 不受影响，仍是 12px subtle） */
 .gov-head__path .gov-cell-muted { font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
@@ -3668,4 +3667,340 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
 
 @media (max-width: 640px) {
   .gov-issue-field { grid-template-columns: 1fr; gap: 0; }
+}
+
+/* ════════ 事件列表 · 展示范围选择器 + 多库分组（2026-12-15）════════ */
+
+.gov-range-dd { position: relative; display: inline-block; }
+.gov-range-trigger[aria-expanded="true"] {
+  border-color: var(--ki-color-primary);
+  background: var(--ki-color-primary-soft);
+  color: var(--ki-color-primary);
+  font-weight: 600;
+}
+.gov-range-trigger__text {
+  display: inline-block;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.gov-range-trigger__caret { font-size: 10px; opacity: 0.75; flex: none; }
+.gov-range-panel {
+  position: fixed;
+  z-index: 150;
+  padding: 6px;
+  overflow-y: auto;
+  background: var(--ki-color-surface);
+  border: 1px solid var(--ki-color-border);
+  border-radius: var(--ki-radius-md);
+  box-shadow: var(--ki-shadow-2);
+}
+.gov-range-quick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--ki-radius-sm);
+  background: transparent;
+  color: var(--ki-color-text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.gov-range-quick:hover:not(:disabled) { background: var(--ki-color-hover); }
+.gov-range-quick:disabled { cursor: not-allowed; opacity: 0.55; }
+.gov-range-quick[aria-checked="true"] {
+  background: var(--ki-color-primary-soft);
+  color: var(--ki-color-primary);
+  font-weight: 600;
+}
+.gov-range-quick:focus-visible { outline: 2px solid var(--ki-color-focus); outline-offset: -1px; }
+.gov-range-radio {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--ki-color-border-strong);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--ki-color-surface);
+}
+.gov-range-quick[aria-checked="true"] .gov-range-radio { border-color: var(--ki-color-primary); }
+.gov-range-quick[aria-checked="true"] .gov-range-radio::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ki-color-primary);
+}
+.gov-range-quick__meta {
+  margin-left: auto;
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ki-color-text-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+.gov-range-sep { height: 1px; margin: 5px 0; background: var(--ki-color-border); }
+.gov-range-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 8px 6px;
+  font-size: 11px;
+  color: var(--ki-color-text-subtle);
+}
+.gov-range-caption strong { font-weight: 700; color: var(--ki-color-text-muted); }
+.gov-range-caption__count {
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+}
+.gov-range-search { position: relative; margin: 0 2px 4px; }
+.gov-range-search input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 26px;
+  border: 1px solid var(--ki-color-border-strong);
+  border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-surface);
+  color: var(--ki-color-text);
+  font: inherit;
+  font-size: var(--ki-font-size-sm);
+}
+.gov-range-search input:focus-visible {
+  outline: 2px solid var(--ki-color-focus);
+  outline-offset: -1px;
+  border-color: var(--ki-color-primary);
+}
+.gov-range-search input::placeholder { color: var(--ki-color-text-subtle); }
+.gov-range-search svg {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  color: var(--ki-color-text-subtle);
+  pointer-events: none;
+}
+.gov-range-list {
+  max-height: 188px;
+  overflow-y: auto;
+  padding: 2px;
+  scrollbar-width: thin;
+}
+.gov-range-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ki-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.gov-range-opt:hover { background: var(--ki-color-hover); }
+.gov-range-opt:focus-visible { outline: 2px solid var(--ki-color-focus); outline-offset: -1px; }
+.gov-range-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--ki-color-border-strong);
+  border-radius: 3px;
+  background: var(--ki-color-surface);
+  color: var(--ki-color-surface);
+}
+.gov-range-opt[aria-checked="true"] .gov-range-check {
+  background: var(--ki-color-primary);
+  border-color: var(--ki-color-primary);
+}
+[data-theme="dark"] .gov-range-opt[aria-checked="true"] .gov-range-check { color: #10231b; }
+.gov-range-check svg { display: none; width: 10px; height: 10px; }
+.gov-range-opt[aria-checked="true"] .gov-range-check svg { display: block; }
+.gov-range-opt__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.gov-range-opt__meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  color: var(--ki-color-text-subtle);
+}
+.gov-range-tag {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--ki-color-bg-muted);
+  color: var(--ki-color-text-subtle);
+  font-family: var(--ki-font-family, inherit);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.gov-range-tag--err { background: var(--ki-color-danger-soft); color: var(--ki-color-danger-ink); }
+.gov-range-empty {
+  padding: 12px 8px;
+  font-size: var(--ki-font-size-sm);
+  color: var(--ki-color-text-subtle);
+  text-align: center;
+}
+.gov-range-foot {
+  margin-top: 4px;
+  padding: 5px 8px 2px;
+  border-top: 1px solid var(--ki-color-border);
+  font-size: 11px;
+  color: var(--ki-color-text-subtle);
+  line-height: 1.5;
+}
+.gov-range-foot--warn { color: var(--ki-color-danger-ink); font-weight: 600; }
+
+/* 多库分组：组头 sticky / 可折叠 */
+.gov-scopegroup + .gov-scopegroup { margin-top: 8px; }
+.gov-scopehead {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: calc(100% + var(--ki-space-2) * 2);
+  margin: 0 calc(var(--ki-space-2) * -1);
+  padding: 6px 10px;
+  border: 0;
+  border-top: 1px solid var(--ki-color-border);
+  border-bottom: 1px solid var(--ki-color-border);
+  background: color-mix(in srgb, var(--ki-color-primary-soft) 55%, var(--ki-color-surface));
+  color: var(--ki-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  user-select: none;
+  transition: background var(--ki-motion-fast, 150ms);
+}
+.gov-scopehead:hover { background: color-mix(in srgb, var(--ki-color-primary-soft) 82%, var(--ki-color-surface)); }
+.gov-scopehead:focus-visible { outline: 2px solid var(--ki-color-focus); outline-offset: -2px; }
+.gov-scopegroup:first-child .gov-scopehead { border-top: 0; }
+.gov-scopehead__chev {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--ki-color-text-subtle);
+  transition: transform var(--ki-motion-fast, 150ms);
+}
+.gov-scopehead[aria-expanded="false"] .gov-scopehead__chev { transform: rotate(-90deg); }
+.gov-scopehead__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.gov-scopehead__count {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ki-color-primary) 10%, transparent);
+  color: var(--ki-color-primary);
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+/*
+ * 展开组事件区限高（JS 在列表容器上写 --gov-scope-body-max，按「展开 1 组 + 下方最多 3 个组头」留空间）：
+ * 超出时在组内滚动，其余 scope 组头仍留在视口内；滚到组内末尾后继续滚外层列表可达后续 scope。
+ */
+.gov-scopegroup__body {
+  padding-top: 2px;
+  max-height: var(--gov-scope-body-max, none);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+/* 事件列表（外层列表 + 展开组内滚）滚动条：沿用全站 --ki-color-scrollbar 的暖绿淡色细条，
+   去掉系统默认的深灰粗条与上下箭头（2026-12-15 用户反馈颜色不搭） */
+.gov-pane__list,
+.gov-scopegroup__body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ki-color-scrollbar) transparent;
+}
+.gov-pane__list::-webkit-scrollbar,
+.gov-scopegroup__body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+  background: transparent;
+}
+.gov-pane__list::-webkit-scrollbar-track,
+.gov-scopegroup__body::-webkit-scrollbar-track { background: transparent; }
+.gov-pane__list::-webkit-scrollbar-thumb,
+.gov-scopegroup__body::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--ki-color-scrollbar);
+  background-clip: content-box;
+}
+.gov-pane__list::-webkit-scrollbar-thumb:hover,
+.gov-scopegroup__body::-webkit-scrollbar-thumb:hover {
+  background: var(--ki-color-border-strong);
+  background-clip: content-box;
+}
+.gov-pane__list::-webkit-scrollbar-button,
+.gov-scopegroup__body::-webkit-scrollbar-button { display: none; }
+.gov-pane__list::-webkit-scrollbar-corner,
+.gov-scopegroup__body::-webkit-scrollbar-corner { background: transparent; }
+.gov-scopehead + .gov-scopegroup__body .gov-ev:first-child {
+  border-radius: 0 0 var(--ki-radius-sm) var(--ki-radius-sm);
+}
+.gov-subgroup {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px 3px;
+  font-size: 11px;
+  color: var(--ki-color-text-subtle);
+}
+.gov-subgroup__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: var(--ki-color-text-muted);
+}
+.gov-subgroup__label svg { width: 10px; height: 10px; color: var(--ki-color-primary); display: block; }
+.gov-subgroup__count {
+  font-family: var(--ki-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  opacity: 0.8;
+}
+.gov-scope-empty {
+  padding: 10px;
+  font-size: var(--ki-font-size-sm);
+  color: var(--ki-color-text-subtle);
 }

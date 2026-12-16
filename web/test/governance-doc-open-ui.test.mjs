@@ -62,7 +62,7 @@ test('事件页：关联文档与参考文档的文档名都是可点按钮，�
 test('事件页：抽屉复用 ModuleDrawer，正文走 doc/get（read 通道）', () => {
   assert.match(events, /import \{ ModuleDrawer \} from '@\/components\/ModuleDrawer';/);
   assert.match(events, /import \{ getDocContent \} from '@\/api\/httpApi';/);
-  assert.match(events, /<ModuleDrawer[\s\S]{0,320}?fetcher=\{getDocContent\}/, '抽屉必须用 getDocContent 取正文');
+  assert.match(events, /<ModuleDrawer[\s\S]{0,480}?fetcher=\{getDocContent\}/, '抽屉必须用 getDocContent 取正文');
   assert.match(
     events,
     /key=\{`\$\{docTarget\.scope\}\/\$\{docTarget\.group\}\/\$\{docTarget\.name\}`\}/,
@@ -178,12 +178,13 @@ test('回收站图片附件：dirName 从页面透传到 /api/asset?trash=', () 
 
 test('切 scope（事件页还要换事件）时收起抽屉，避免串库', () => {
   // 2026-11-17 改版：同一 effect 还要收回 AI 查找面板/二次确认等跨事件临时态，
-  // 契约不变：依赖必须是 [scope, activeId]，且第一句就是 setDocTarget(null)。
+  // 契约不变：依赖必须是 [requestKey, activeId]（requestKey 覆盖顶栏 scope 与页内展示范围），
+  // 且第一句就是 setDocTarget(null)。
   // 2026-12-10：查找后台化后同一 effect 还重置 findMode（start/resume），块变长，放宽窗口。
   assert.match(
     events,
-    /useEffect\(\(\) => \{\s*setDocTarget\(null\);[\s\S]{0,400}?\}, \[scope, activeId\]\);/,
-    '事件页：scope 或选中事件变化即收起抽屉',
+    /useEffect\(\(\) => \{\s*setDocTarget\(null\);[\s\S]{0,400}?\}, \[requestKey, activeId\]\);/,
+    '事件页：范围或选中事件变化即收起抽屉',
   );
   // 2026-11-16 起该 effect 顺带把页码归 1（REQ-20261116-001），故允许 setDocTarget 后跟其他动作；
   // 契约不变：必须是「依赖 [scope]、且以 setDocTarget(null) 开头」的那个 effect。

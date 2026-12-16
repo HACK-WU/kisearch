@@ -109,7 +109,7 @@ describe('④ DocPickerModal 的候选规则', () => {
   });
 
   it('参考文档搜索用顶部 scope，加入时带 sourceScope（跨库引用）', () => {
-    assert.match(page, /searchScope=\{scope\}/);
+    assert.match(page, /searchScope=\{cacheScope \?\? topScope\}/);
     assert.match(page, /sourceScope: d\.scope/);
     // 关联文档仍固定事件所属库
     assert.match(page, /searchScope=\{eventScope\}/);

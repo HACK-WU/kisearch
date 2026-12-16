@@ -152,7 +152,10 @@ describe('接线守卫', () => {
   it('视图上下文由页面传 navigationScope（缺了就会切库）', async () => {
     for (const file of ['src/pages/EventsPage.tsx', 'src/pages/LifecyclePage.tsx', 'src/pages/SearchPage.tsx']) {
       const source = await readFile(path.join(webRoot, file), 'utf8');
-      assert.match(source, /navigationScope=\{scope\}/, `${file} 未传 navigationScope`);
+      const expected = file.endsWith('EventsPage.tsx')
+        ? /navigationScope=\{cacheScope \?\? undefined\}/ // 事件页：单库/视图用 cacheScope，多库聚合不传
+        : /navigationScope=\{scope\}/;
+      assert.match(source, expected, `${file} 未传 navigationScope`);
     }
   });
 

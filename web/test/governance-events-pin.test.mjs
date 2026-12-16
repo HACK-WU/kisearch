@@ -33,7 +33,8 @@ describe('① 请求：事件页显式开启「置顶免疫」', () => {
 
 describe('② 排序：先分区、后排序', () => {
   it('普通区排序前先滤掉置顶项', () => {
-    const m = page.match(/const sortedEvents = useMemo\(\(\) => \{[\s\S]*?const arr = ([^;]+);/);
+    assert.match(page, /function sortNormalByKey\(/, '应有统一的普通区排序函数');
+    const m = page.match(/const sortedEvents = useMemo\(\(\) => \{[\s\S]*?return sortNormalByKey\(([^;]+)\);/);
     assert.ok(m, '未定位 sortedEvents 的初始数组');
     assert.match(m[1], /!isPinnedEvent\(e\)/, `普通区必须排除置顶项，实际=${m[1].trim()}`);
   });

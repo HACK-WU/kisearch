@@ -103,6 +103,8 @@ describe('② 错误码登记', () => {
     // REQ-20261120-001：治理视图聚合独占 17xx，且**不得**塞进 15xx（上一条测试强制）
     assert.equal(GOVERNANCE_CODE_NUMBERS.SCOPE_MULTI_UNSUPPORTED, 1701);
     assert.equal(GOVERNANCE_CODE_NUMBERS.VIEW_NO_USABLE_MEMBER, 1702);
+    assert.equal(GOVERNANCE_CODE_NUMBERS.SCOPE_PARAM_CONFLICT, 1706);
+    assert.equal(GOVERNANCE_CODE_NUMBERS.SCOPE_SELECTION_INVALID, 1707);
   });
 });
 

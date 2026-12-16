@@ -47,7 +47,7 @@ import { SINCE_WINDOWS, changeKindOf, matchChange, type ChangeKind, type SinceKe
  * 分类页搜不到（2026-12-09 统一）。改这里同时影响浏览 / 分类 / 事件弹窗，勿各写一份。
  */
 import { matchDocQuery, normalizeSearchQuery } from './doc-path.js';
-import { resolveGovernanceTargets } from './governance-scope.js';
+import { isAggregateTargets, resolveGovernanceTargets } from './governance-scope.js';
 import {
   assertNotScopeView,
   isScopeViewWriteError,
@@ -935,8 +935,8 @@ export async function handleGovernanceRoutes(
    * 视图名交给写锁里的 `assertNotScopeView` 去拒（`VIEW_NOT_WRITABLE`）。
    * 若在写侧也展开，视图下的「改分类」会静默落到第一个成员库。
    */
-  const readTargets = (raw: string | undefined) =>
-    resolveGovernanceTargets(loadConfig(), raw, { authScopes: ctx.authScopes });
+  const readTargets = (raw: string | undefined, rawScopes?: string | undefined) =>
+    resolveGovernanceTargets(loadConfig(), raw, { authScopes: ctx.authScopes, scopesParam: rawScopes });
 
   const body = (): Promise<Record<string, unknown>> => readJsonBody(req);
   /**
@@ -1084,8 +1084,8 @@ export async function handleGovernanceRoutes(
     // ─── 事件类型 ───────────────────────────────────────
     if (segs[0] === 'event-types') {
       if (method === 'GET' && !segs[1]) {
-        const targets = readTargets(str(q.get('scope')));
-        if (targets.view) {
+        const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
+        if (isAggregateTargets(targets)) {
           const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
           const types: Array<Record<string, unknown>> = [];
           for (const member of targets.members) {
@@ -1104,7 +1104,8 @@ export async function handleGovernanceRoutes(
           return sendJson(res, 200, {
             ok: true,
             scope: targets.requested,
-            view: targets.view,
+            ...(targets.view ? { view: targets.view } : {}),
+            ...(targets.multi ? { multi: true } : {}),
             members: targets.members,
             types,
             buckets,
@@ -1151,7 +1152,7 @@ export async function handleGovernanceRoutes(
     // ─── 事件 ───────────────────────────────────────────
     if (segs[0] === 'events') {
       if (method === 'GET' && !segs[1]) {
-        const targets = readTargets(str(q.get('scope')));
+        const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
         const status = (str(q.get('status')) ?? 'open') as 'open' | 'closed' | 'all';
         const limit = num(q.get('limit')) ?? 20;
         const offset = num(q.get('offset')) ?? 0;
@@ -1170,8 +1171,60 @@ export async function handleGovernanceRoutes(
         const typeSep = typeRaw ? typeRaw.indexOf(':') : -1;
         const typeScope = typeRaw && typeSep > 0 ? typeRaw.slice(0, typeSep) : null;
         const typeId = typeRaw ? (typeSep > 0 ? typeRaw.slice(typeSep + 1) : typeRaw) : null;
+        /** 显式多库的跨库类型筛选：按类型名在各成员库内取同名 typeId */
+        const typeName = str(q.get('typeName'));
 
         // 形状组装已抽到 events/event-view.ts（返回类型绑契约 DTO），这里不再本地拼
+
+        if (targets.multi) {
+          const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
+          const merged: Array<{ scope: string; item: ReturnType<typeof listEvents>['items'][number] }> = [];
+          let total = 0;
+          let hasMore = false;
+          for (const member of targets.members) {
+            try {
+              let memberTypeId = typeId;
+              if (typeName) {
+                const matched = listTypes(member).find((t) => t.name === typeName);
+                // 找不到同名类型时传一个必然不命中的 id：普通事件全部过滤，置顶仍按免疫语义保留
+                memberTypeId = matched ? matched.id : '__none__';
+              }
+              const r = listEvents(member, {
+                status,
+                ...(memberTypeId ? { typeId: memberTypeId } : {}),
+                ...(keyword ? { q: keyword } : {}),
+                limit,
+                offset: 0,
+                docsPreviewLimit,
+                includePinned,
+              });
+              buckets.push({ scope: member, total: r.total });
+              total += r.total;
+              if (r.total > r.items.length) hasMore = true;
+              for (const item of r.items) merged.push({ scope: member, item });
+            } catch (err) {
+              // 单成员失败只污染自己的桶：一个库坏掉不该让整个事件页变空
+              buckets.push({ scope: member, error: (err as Error).message });
+            }
+          }
+          /*
+           * 显式多库：**不做全局排序 / 全局截断** —— 页面按库分组展示，
+           * 每库各取前 limit 条；否则热点库会把其他库挤出前 limit。
+           * 顺序保持 targets.members（前端已把顶栏 scope 排首位）。
+           */
+          return sendJson(res, 200, {
+            ok: true,
+            scope: targets.requested,
+            multi: true,
+            members: targets.members,
+            total,
+            hasMore,
+            events: merged.map(({ scope: member, item }) => toEventListView(item, member)),
+            buckets,
+            ...(targets.skipped.length > 0 ? { skipped: targets.skipped } : {}),
+            ...(targets.truncated ? { truncated: true } : {}),
+          });
+        }
 
         if (targets.view) {
           const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
@@ -1286,7 +1339,7 @@ export async function handleGovernanceRoutes(
        * 只读进程内 activeRuns，无磁盘 I/O，可以秒级轮询。
        */
       if (method === 'GET' && segs[1] === 'running' && !segs[2]) {
-        const targets = readTargets(str(q.get('scope')));
+        const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
         // 分析中的 id 是 `evt_…`（近似全局唯一），直接合并即可
         const ids = targets.members.flatMap((member) => listActiveAnalysisIds(member));
         /*
@@ -1316,6 +1369,7 @@ export async function handleGovernanceRoutes(
           ok: true,
           scope: targets.requested,
           ...(targets.view ? { view: targets.view } : {}),
+          ...(targets.multi ? { multi: true } : {}),
           ids,
           finished,
           asking,
@@ -1328,10 +1382,10 @@ export async function handleGovernanceRoutes(
 
       const id = segs[1];
       if (id && method === 'GET' && !segs[2]) {
-        const targets = readTargets(str(q.get('scope')));
+        const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
         let scope = targets.members[0];
         let found: { id: string } | null = null;
-        if (targets.view) {
+        if (isAggregateTargets(targets)) {
           /*
            * 视图下只接受 `evt_…`：`#N` 是各库独立的 shortId 计数（store.ts:81-84），
            * 跨库必然歧义 —— 猜库会把用户带到另一个库的另一个事件，属静默串数据。
@@ -1339,10 +1393,11 @@ export async function handleGovernanceRoutes(
           if (!/^evt_/.test(id)) {
             // 路径段是 URL 编码的（`#1` → `%231`）：给人看的文案要解码，否则「%231」像乱码
             const shown = (() => { try { return decodeURIComponent(id); } catch { return id; } })();
+            const aggLabel = targets.view ? '视图下' : '多库下';
             throw new GovernanceError(
               'EVENT_SCOPE_REQUIRED',
-              `视图下打开事件详情请使用事件 id（evt_…）：「${shown}」是各库独立编号，跨库有歧义`,
-              { view: targets.view, ref: shown },
+              `${aggLabel}打开事件详情请使用事件 id（evt_…）：「${shown}」是各库独立编号，跨库有歧义`,
+              { ...(targets.view ? { view: targets.view } : { multi: true }), ref: shown },
             );
           }
           const hits: Array<{ scope: string; id: string }> = [];
@@ -1358,7 +1413,7 @@ export async function handleGovernanceRoutes(
             throw new GovernanceError(
               'EVENT_SCOPE_REQUIRED',
               `事件 ${id} 在多个成员库中命中（${hits.map((h) => h.scope).join('、')}），请切到具体知识库查看`,
-              { view: targets.view, scopes: hits.map((h) => h.scope) },
+              { ...(targets.view ? { view: targets.view } : { multi: true }), scopes: hits.map((h) => h.scope) },
             );
           }
           scope = hits[0].scope;
@@ -1401,6 +1456,7 @@ export async function handleGovernanceRoutes(
            */
           scope,
           ...(targets.view ? { view: targets.view, viewMembers: targets.members } : {}),
+          ...(targets.multi ? { multi: true } : {}),
           event: detail.event,
           /*
            * 文档行的「最近更新」（2026-11-23）：详情页关联文档卡按行展示时间，
@@ -3073,14 +3129,14 @@ export async function handleGovernanceRoutes(
     }
 
     if (segs[0] === 'counts' && method === 'GET') {
-      const targets = readTargets(str(q.get('scope')));
+      const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
       const sum = {
         docs: 0, eventsOpen: 0, eventsClosed: 0, trash: 0, pendingIndex: 0, eventsMaxUpdatedAt: 0,
         docsMaxCreatedAt: 0, docsMaxUpdatedAt: 0,
       };
 
-      // 视图分支：逐成员累加。侧栏 badge 与分类页头部同源，两处口径不能各算一套。
-      if (targets.view) {
+      // 视图 / 显式多库分支：逐成员累加。侧栏 badge 与分类页头部同源，两处口径不能各算一套。
+      if (isAggregateTargets(targets)) {
         const buckets: Array<Record<string, unknown>> = [];
         for (const member of targets.members) {
           try {
@@ -3124,7 +3180,8 @@ export async function handleGovernanceRoutes(
         return sendJson(res, 200, {
           ok: true,
           scope: targets.requested,
-          view: targets.view,
+          ...(targets.view ? { view: targets.view } : {}),
+          ...(targets.multi ? { multi: true } : {}),
           members: targets.members,
           ...sum,
           buckets,

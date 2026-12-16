@@ -169,12 +169,12 @@ describe('⑦ 列表行显示当前阶段（2026-11-19）', () => {
 
 describe('⑧ 换库清理选中态（2026-11-19）', () => {
   it('scope 变化时清掉选中与 ?event=，并压掉深链告警', () => {
-    assert.match(page, /lastScope\.current === scope/);
+    assert.match(page, /lastRequestKey\.current === requestKey/);
     assert.match(page, /deepLinkWarned\.current = true;\s*\n\s*selectEvent\(null\);/);
   });
 
   it('深链找不到时区分「已删除」与「不在当前库」（别让人以为数据丢了）', () => {
-    assert.match(page, /它可能已被删除，或不在当前知识库「\$\{scope\}」中/);
+    assert.match(page, /它可能已被删除，或不在当前知识库「\$\{cacheScope \?\? topScope\}」中/);
   });
 });
 
@@ -205,7 +205,7 @@ describe('⑨ 深链兜底只判一次（2026-11-19 误报修复）', () => {
     // 2026-11-20 起 matchDeepLink 多一个 isViewScope 入参（视图下 shortId 跨库撞号，只认 evt_ id）
     assert.match(
       effectBlock,
-      /deepLinkWarned\.current = true;\s*\n\s*if \(matchDeepLink\(events, isViewScope\)\) return;/,
+      /deepLinkWarned\.current = true;\s*\n\s*if \(matchDeepLink\(events, isViewScope \|\| isGrouped\)\) return;/,
     );
   });
 

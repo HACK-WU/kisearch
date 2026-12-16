@@ -290,11 +290,15 @@ describe('侧栏接线（AppShell）', () => {
 describe('事件页接线（EventsPage）', () => {
   it('loadList 仍记录「上次进页面时间」，但不再把内容当已读', () => {
     const loadAt = eventsPageSrc.indexOf('const loadList = useCallback');
-    const writeAt = eventsPageSrc.indexOf('writeEventsSeenAt(scope, max)');
+    const writeAt = eventsPageSrc.indexOf('writeEventsSeenAt(cacheScope, max)');
     assert.ok(loadAt > 0 && writeAt > loadAt, '「上次进页面时间」必须在 loadList 内推进（自己的写操作走后 run(fn) → loadList）');
     assert.ok(
-      eventsPageSrc.includes('ensureEventsFloor(scope, priorVisit > 0 ? priorVisit : max)'),
+      eventsPageSrc.includes('ensureEventsFloor(cacheScope, priorVisit > 0 ? priorVisit : max)'),
       '首次访问基线必须用「推进前的上次访问时间」兜底，否则升级后看不到上次访问以来的变更',
+    );
+    assert.ok(
+      eventsPageSrc.includes('if (cacheScope && max > 0)'),
+      '显式多库（cacheScope=null）不得写 scope 级基线 / 未读缓存（会污染顶栏 scope 的侧栏红点）',
     );
   });
 
@@ -312,8 +316,8 @@ describe('事件页接线（EventsPage）', () => {
     assert.ok(eventsPageSrc.includes('className="gov-ev__unread"'), '缺少行首未读圆点');
     assert.ok(eventsPageSrc.includes('className="gov-pane__unread"'), '缺少列表上方提示带');
     assert.ok(eventsPageSrc.includes('onClick={markAllRead}'), '缺少「全部标记已读」入口');
-    assert.ok(eventsPageSrc.includes('writeEventsUnreadCount(scope, unread.content)'), '内容未读数必须缓存给侧栏');
-    assert.ok(eventsPageSrc.includes('notifyEventsReadChanged(scope)'), '写完已读必须广播');
+    assert.ok(eventsPageSrc.includes('writeEventsUnreadCount(cacheScope, unread.content)'), '内容未读数必须缓存给侧栏');
+    assert.ok(eventsPageSrc.includes('notifyEventsReadChanged(cacheScope)'), '写完已读必须广播');
   });
 
   it('点击「N 条有更新」跳到第一条未读（按显示顺序），重复点击逐条前进', () => {

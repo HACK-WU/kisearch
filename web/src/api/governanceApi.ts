@@ -39,6 +39,18 @@ export type Visibility = 'full' | 'fts-only' | 'hidden';
 export const REF_LIMIT = 50;
 export type TrashReason = 'temp-expired' | 'event-closed' | 'event-expired' | 'manual';
 
+/**
+ * 治理读接口的 scope 选择：string = 单库/命名视图（`scope=`）；
+ * 数组 = 显式多库只读（`scopes=a,b,c`，仅事件域读端点支持）。
+ */
+export type ScopeSelector = string | readonly string[];
+
+function scopeQuery(scope: ScopeSelector): URLSearchParams {
+  return typeof scope === 'string'
+    ? new URLSearchParams({ scope })
+    : new URLSearchParams({ scopes: Array.from(scope).join(',') });
+}
+
 export class GovernanceApiError extends Error {
   readonly code?: string;
   readonly details?: unknown;
@@ -174,15 +186,16 @@ export interface EventTypeView {
   typeKey?: string;
 }
 
-export function listEventTypes(scope: string): Promise<{
+export function listEventTypes(scope: ScopeSelector): Promise<{
   ok: true;
   scope: string;
   types: EventTypeView[];
   view?: string;
+  multi?: boolean;
   members?: string[];
   buckets?: Array<{ scope: string; total?: number; error?: string }>;
 }> {
-  return req(`/api/governance/event-types?${new URLSearchParams({ scope }).toString()}`);
+  return req(`/api/governance/event-types?${scopeQuery(scope).toString()}`);
 }
 
 export interface StagePatch {
@@ -249,11 +262,22 @@ export interface EventListResponse extends GovernanceViewMeta {
 }
 
 export function listEvents(
-  scope: string,
-  opts: { status?: 'open' | 'closed' | 'all'; type?: string; q?: string; limit?: number; offset?: number; includePinned?: boolean } = {},
+  scope: ScopeSelector,
+  opts: {
+    status?: 'open' | 'closed' | 'all';
+    type?: string;
+    /** 显式多库专用：按类型名跨库匹配（与 `type` 二选一） */
+    typeName?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+    includePinned?: boolean;
+  } = {},
 ): Promise<EventListResponse> {
-  const params = new URLSearchParams({ scope, status: opts.status ?? 'open' });
+  const params = scopeQuery(scope);
+  params.set('status', opts.status ?? 'open');
   if (opts.type) params.set('type', opts.type);
+  if (opts.typeName) params.set('typeName', opts.typeName);
   if (opts.q) params.set('q', opts.q);
   if (opts.limit) params.set('limit', String(opts.limit));
   if (opts.offset) params.set('offset', String(opts.offset));
@@ -593,6 +617,8 @@ export function getTrashContent(
  */
 export interface GovernanceViewMeta {
   view?: string;
+  /** 显式多库只读（`scopes=`）：与命名视图共用聚合字段，但不带 view 名 */
+  multi?: boolean;
   /** 本次实际参与合并的成员库（已去重、≤12） */
   members?: string[];
   /** 每库读取结果摘要：某个库失败只污染自己的桶，其余照常 */
@@ -751,10 +777,11 @@ export interface FinishedSinkView {
 }
 
 export function listRunningAnalyses(
-  scope: string,
+  scope: ScopeSelector,
 ): Promise<{
   ok: true;
   scope: string;
+  multi?: boolean;
   ids: string[];
   finished?: FinishedAnalysisView[];
   /** 正在追问的事件 id（2026-11-23） */
@@ -768,11 +795,11 @@ export function listRunningAnalyses(
   /** 正在跑 AI 查找的事件 id（2026-12-10 · #140 G1，列表行「查找中」浮标） */
   findIds?: string[];
 }> {
-  return req(`/api/governance/events/running?${new URLSearchParams({ scope }).toString()}`);
+  return req(`/api/governance/events/running?${scopeQuery(scope).toString()}`);
 }
 
-export function getGovernanceCounts(scope: string): Promise<GovernanceCounts> {
-  return req(`/api/governance/counts?${new URLSearchParams({ scope }).toString()}`);
+export function getGovernanceCounts(scope: ScopeSelector): Promise<GovernanceCounts> {
+  return req(`/api/governance/counts?${scopeQuery(scope).toString()}`);
 }
 
 export interface GovernanceDiagnostics {
@@ -1015,6 +1042,8 @@ export interface EventDetail {
   scope: string;
   /** 视图模式下：请求时的视图名（仅用于展示） */
   view?: string;
+  /** 显式多库请求（`scopes=`） */
+  multi?: boolean;
   viewMembers?: string[];
   event: EventView & { typeName?: string };
   /**
@@ -1049,8 +1078,8 @@ export type ConclusionNode = ConclusionNodeDto;
 export type EventAnalysis = EventAnalysisDto;
 export type AnalysisAskTurn = AnalysisAskTurnDto;
 
-export function getEventDetail(scope: string, eventId: string): Promise<EventDetail> {
-  return req(`/api/governance/events/${encodeURIComponent(eventId)}?${new URLSearchParams({ scope }).toString()}`);
+export function getEventDetail(scope: ScopeSelector, eventId: string): Promise<EventDetail> {
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}?${scopeQuery(scope).toString()}`);
 }
 
 /** 删除单条 Issue（REQ-20261215-003 · S-03）：页面行内二次确认后调用 */
