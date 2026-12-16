@@ -72,6 +72,8 @@ export interface AskBlockProps {
    * —— 别的标签页刚追问完，这里会一直停在旧问答上。
    */
   reloadSignal?: number;
+  /** 追问结束 / 失败后重拉事件详情（工作区可能在追问准备阶段创建 / 更新） */
+  onReloadDetail?: () => void;
   /**
    * 覆盖成功后把新 doc 交给父级（S03）。
    *
@@ -82,7 +84,7 @@ export interface AskBlockProps {
 }
 
 export function AskBlock(props: AskBlockProps): JSX.Element {
-  const { scope, eventId, canAsk, canWrite, activeRunId, reloadSignal = 0, onAnalysisUpdated } = props;
+  const { scope, eventId, canAsk, canWrite, activeRunId, reloadSignal = 0, onAnalysisUpdated, onReloadDetail } = props;
   const [turns, setTurns] = useState<AnalysisAskTurn[]>([]);
   /**
    * 服务端认为「还在跑」的那一轮（#82）：
@@ -334,7 +336,10 @@ export function AskBlock(props: AskBlockProps): JSX.Element {
         setError((err as Error).message || '提问失败，请重试');
       }
     } finally {
-      if (seqRef.current === seq) setAsking(false);
+      if (seqRef.current === seq) {
+        setAsking(false);
+        onReloadDetail?.();
+      }
     }
   };
 

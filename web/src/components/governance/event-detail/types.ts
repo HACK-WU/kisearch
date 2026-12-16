@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { AnalysisDraft, ConfirmedCodeLocation, EventCommitItem, EventIssueItem, EventView, SinkStatus } from '@/api/governanceApi';
+import type { AnalysisDraft, ConfirmedCodeLocation, EventCommitItem, EventIssueItem, EventView, EventWorkspaceView, SinkStatus } from '@/api/governanceApi';
 import type { DocVisibilityChoiceDto } from '@/api/governanceContract';
 
 /**
@@ -96,6 +96,8 @@ export interface EventSummaryCardProps {
   expectEdit: { open: boolean; draft: string; saving: boolean };
   /** 阶段线 + 可见性提示条（页面渲染） */
   stageSlot?: ReactNode;
+  /** AI 工作区（工作树模式）：null / undefined 时不渲染工作区小节 */
+  workspace?: EventWorkspaceView | null;
   /** C-15：未分析态入口引导（`draft === null && confirmed.length === 0`） */
   showAnalyzeGuide: boolean;
   onAnalyze: () => void;

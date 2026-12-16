@@ -32,6 +32,7 @@ import {
 import { resolveAnalysisTargetDir, resolveSharedTargetDirs, readPromptConfig } from '../chat/prompt-config.js';
 import { loadConfig } from '../config.js';
 import { validateTargetRootDir, verifyCandidateLocation } from './analysis-fs-tools.js';
+import { readEventWorkspace } from './workspace-store.js';
 import type {
   AnalysisCandidate,
   AnalysisDraft,
@@ -315,7 +316,7 @@ function assertRunIdMatch(current: string | null, expected: string | null | unde
  * **不依赖草稿**：重置分析后 `draft` 为空，但用户仍要能手工补位置（R-03）。
  * 目录只从配置解析 —— 与 `startEventAnalysis` 同一真源（`resolveAnalysisTargetDir`）。
  */
-function resolveEditableTargetRoot(scope: string, cfg = loadConfig()): string {
+function resolveEditableTargetRoot(scope: string, eventId: string, cfg = loadConfig()): string {
   const promptCfg = readPromptConfig(cfg).config;
   // 代码目录是**共用配置**（`shared.targetDirs`）：与 startEventAnalysis 同一真源
   const configured = resolveAnalysisTargetDir(resolveSharedTargetDirs(promptCfg), scope);
@@ -329,6 +330,15 @@ function resolveEditableTargetRoot(scope: string, cfg = loadConfig()): string {
   const dirCheck = validateTargetRootDir(configured);
   if (!dirCheck.ok) {
     throw new GovernanceError('ANALYSIS_TARGET_UNREADABLE', dirCheck.error, { targetDir: configured });
+  }
+  /*
+   * 工作区模式（S-06）：若工作区命中主根，则有效主根为工作树映射子目录；
+   * 命中关联库 / AI 资源根时主根不变。只做路径校验，不跑 git。
+   */
+  const workspace = readEventWorkspace(scope, eventId);
+  if (workspace && path.resolve(workspace.sourceRoot) === path.resolve(dirCheck.realRoot)) {
+    const mapped = validateTargetRootDir(path.join(workspace.worktreePath, workspace.relativeRoot));
+    if (mapped.ok) return mapped.realRoot;
   }
   return dirCheck.realRoot;
 }
@@ -446,7 +456,7 @@ export async function saveDraftEdits(
 
   // 需要代码目录的两种情况：有手工位置，或要新建草稿（draft.targetDir 是必填）
   const needRoot = (value.confirmedAdd?.length ?? 0) > 0 || !before.draft;
-  const realRoot = needRoot ? resolveEditableTargetRoot(scope, deps?.loadConfigFn?.()) : null;
+  const realRoot = needRoot ? resolveEditableTargetRoot(scope, eventId, deps?.loadConfigFn?.()) : null;
   const additions = realRoot && value.confirmedAdd?.length
     ? await buildManualLocations(realRoot, value.confirmedAdd, before.draft?.commit ?? null, now)
     : [];
@@ -465,7 +475,7 @@ export async function saveDraftEdits(
      * 解析一次**（读配置是同步小开销，可接受）。
      */
     const base = cur.draft ?? buildManualDraft(
-      realRoot ?? resolveEditableTargetRoot(scope, deps?.loadConfigFn?.()),
+      realRoot ?? resolveEditableTargetRoot(scope, eventId, deps?.loadConfigFn?.()),
       now,
     );
     const nextDraft: AnalysisDraft = {
@@ -570,7 +580,7 @@ function assertTargetDirMatchesRoot(configRoot: string, requested: string): void
   if (norm(requested) !== norm(configRoot)) {
     throw new GovernanceError(
       'ANALYSIS_TARGET_OUT_OF_ROOT',
-      `targetDir 必须是分析配置根目录「${configRoot}」，收到「${requested}」`,
+      `targetDir 必须是分析根目录「${configRoot}」，收到「${requested}」`,
       { configRoot, targetDir: requested },
     );
   }
@@ -611,7 +621,7 @@ export async function saveExternalAnalysis(
     throw new GovernanceError('ANALYSIS_EDIT_INVALID', errors[0]!.reason, { errors });
   }
 
-  const configRoot = resolveEditableTargetRoot(scope, deps?.loadConfigFn?.());
+  const configRoot = resolveEditableTargetRoot(scope, eventId, deps?.loadConfigFn?.());
   if (input.targetDir !== undefined && input.targetDir !== null) {
     assertTargetDirMatchesRoot(configRoot, input.targetDir);
   }

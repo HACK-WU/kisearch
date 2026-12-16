@@ -472,6 +472,8 @@ export interface EventSinkCardProps {
   onDeleted?: () => void;
   /** 沉淀状态变化（供概要卡显示「AI 沉淀中」；运行中 / 失败 / 完成都回调） */
   onSinkStateChange?: (sink: SinkDto | null) => void;
+  /** 沉淀运行态 / 终态变化后重拉事件详情（工作区可能在准备阶段创建 / 更新） */
+  onReloadDetail?: () => void;
 }
 
 /** 收口后探测自动沉淀的节奏：每 2s 一次，最多 15 次（≈30s） */
@@ -489,6 +491,7 @@ export function EventSinkCard({
   onOpenDoc,
   onDeleted,
   onSinkStateChange,
+  onReloadDetail,
 }: EventSinkCardProps): JSX.Element | null {
   const [sink, setSink] = useState<SinkDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -540,6 +543,15 @@ export function EventSinkCard({
   useEffect(() => {
     onSinkStateChange?.(sink);
   }, [sink, onSinkStateChange]);
+
+  // 沉淀状态跃迁（如 queued → running → ready/failed）时刷新详情，展示工作区创建 / 更新
+  const prevStatusForReloadRef = useRef<SinkDto['status'] | null>(null);
+  useEffect(() => {
+    const st = sink?.status ?? null;
+    if (!st || st === prevStatusForReloadRef.current) return;
+    prevStatusForReloadRef.current = st;
+    onReloadDetail?.();
+  }, [sink, onReloadDetail]);
 
   // 运行中轮询（同一条链只挂一个定时器）
   useEffect(() => {

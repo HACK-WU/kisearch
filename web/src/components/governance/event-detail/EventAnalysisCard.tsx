@@ -49,6 +49,8 @@ export interface EventAnalysisCardProps {
    * 父级据此在**切换事件前**拦一次，避免"改了半天点别的事件就没了"。
    */
   onDirtyChange?: (dirty: boolean) => void;
+  /** 分析 / 追问后重拉事件详情（工作区可能在准备阶段创建 / 更新） */
+  onReloadDetail?: () => void;
 }
 
 type ChipTone = 'idle' | 'run' | 'ok' | 'warn' | 'err' | 'ext';
@@ -120,7 +122,7 @@ function chipOf(analysis: EventAnalysis | null): { tone: ChipTone; text: string;
 export function EventAnalysisCard(props: EventAnalysisCardProps): JSX.Element | null {
   const {
     scope, event, analysis, canWrite, canAsk, busy, readOnlyHint, startSignal,
-    reloadSignal = 0, onUpdated, onOpenSettings, onRemoveLocation, onReset, onDirtyChange,
+    reloadSignal = 0, onUpdated, onOpenSettings, onRemoveLocation, onReset, onDirtyChange, onReloadDetail,
   } = props;
   const draft = analysis?.draft ?? null;
   const confirmed = analysis?.confirmed ?? [];
@@ -428,6 +430,7 @@ export function EventAnalysisCard(props: EventAnalysisCardProps): JSX.Element | 
                 startSignal={startSignal}
                 onUpdated={onUpdated}
                 onOpenSettings={onOpenSettings}
+                {...(onReloadDetail ? { onReloadDetail } : {})}
               />
             ) : null}
 
@@ -440,6 +443,7 @@ export function EventAnalysisCard(props: EventAnalysisCardProps): JSX.Element | 
                 canWrite={canWrite}
                 reloadSignal={reloadSignal}
                 activeRunId={draft.runId}
+                {...(onReloadDetail ? { onReloadDetail } : {})}
                 /* 补丁覆盖成功后刷新卡面；`resumeAvailable` 从原 analysis 带过来（见 onSaved 的注释） */
                 onAnalysisUpdated={(next) => onUpdated({
                   ...(analysis ?? { draft: null, confirmed: [] }),

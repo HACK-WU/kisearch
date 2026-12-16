@@ -951,6 +951,14 @@ export function EventsPage(): JSX.Element {
   }, [requestScope]);
 
   /**
+   * 工作区创建 / 更新后刷新详情（S-07）：AI 分析启动成功、追问终态、沉淀状态跃迁时调用。
+   * 只重拉当前 active 的事件详情，不改变既有 analysis 更新通道。
+   */
+  const reloadDetail = useCallback((): void => {
+    if (activeIdRef.current) void loadDetail(activeIdRef.current);
+  }, [loadDetail]);
+
+  /**
    * 刷新左侧列表（2026-11-20：刷新按钮归属列表，放回列表区，不再占页头）。
    *
    * 四件事一起做：重取列表 → 已选中时顺带刷新详情 → **详情子树的内部数据一起重拉**
@@ -1122,6 +1130,7 @@ export function EventsPage(): JSX.Element {
    * 提交记录 / Issue 列表（REQ-20261215-003）：只从 detail 取 —— active 可能来自列表项
    * （events.find 优先），列表 DTO 不含这两个字段；用 detail.event.id === active.id 守卫防串事件。
    */
+  const activeWorkspace = detail?.event.id === active?.id ? (detail?.workspace ?? null) : null;
   const activeCommits = detail?.event.id === active?.id ? detail?.commits : undefined;
   const activeIssues = detail?.event.id === active?.id ? detail?.issues : undefined;
   /**
@@ -2397,6 +2406,7 @@ export function EventsPage(): JSX.Element {
                   delConfirm={delConfirm}
                   descEdit={descEdit}
                   expectEdit={expectEdit}
+                  workspace={activeWorkspace}
                   showAnalyzeGuide={!activeAnalysis?.draft && (activeAnalysis?.confirmed.length ?? 0) === 0}
                   stageSlot={(
                     <>
@@ -2555,6 +2565,7 @@ export function EventsPage(): JSX.Element {
                   startSignal={startSignal}
                   /* 刷新按钮（2026-11-24）：让卡内自持副本的子块（追问记录、分析面板）跟着重拉 */
                   reloadSignal={detailReload}
+                  onReloadDetail={reloadDetail}
                   onUpdated={(next: EventAnalysis) => {
                     setDetail((prev) => (prev ? { ...prev, analysis: next } : prev));
                   }}
@@ -2592,6 +2603,7 @@ export function EventsPage(): JSX.Element {
                   canWrite={canWrite}
                   startSignal={sinkStartSignal}
                   onSinkStateChange={handleSinkStateChange}
+                  onReloadDetail={reloadDetail}
                   onNotify={(text, tone) => setMessage({ tone: tone === 'warn' ? 'err' : 'ok', text })}
                   /* 文档名带 scope 打开：沉淀产物常落在 `{原库}-wiki`，只按事件库打开会串库 */
                   onOpenDoc={(item) => setDocTarget({ scope: item.scope ?? eventScope, group: item.group, name: item.relation })}

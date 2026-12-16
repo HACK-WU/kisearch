@@ -210,6 +210,43 @@ export interface EventIssuesDoc {
   updatedAt: number;
 }
 
+export type WorkspaceRootSource = 'scope' | 'view-member' | 'linked' | 'resource';
+
+/**
+ * 事件级 AI 工作区记录（`.events/{eventId}.workspace.json`，REQ-20261215-003 · 工作区扩展）。
+ *
+ * 工作树固定为 `{eventsDir}/worktrees/{eventId}`（detached checkout 到 commitHash）；
+ * 同一事件唯一、持久保留，AI 分析 / 追问 / 沉淀前复用它。
+ */
+export interface EventWorkspaceRecord {
+  version: 1;
+  eventId: string;
+  origin: string;
+  branch: string;
+  /** 命中配置根（realpath）与来源元数据 */
+  sourceRoot: string;
+  rootLabel: string;
+  rootSource: WorkspaceRootSource;
+  /** 原仓库根与配置根相对仓库根的 POSIX 路径（'' 表示仓库根） */
+  repoRoot: string;
+  relativeRoot: string;
+  /** 确定性工作树根：`{eventsDir}/worktrees/{eventId}` */
+  worktreePath: string;
+  /** 工作区当前检出的完整 commit id */
+  commitHash: string;
+  /** 锚点提交标题（description 首行，trim；可为空串） */
+  commitTitle: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** HTTP 事件详情暴露的最小工作区视图（不暴露 repoRoot / sourceRoot 等内部字段） */
+export interface EventWorkspaceView {
+  path: string;
+  commitHash: string;
+  commitTitle: string;
+}
+
 /** 事件附属记录的校验上限（S-01 §3.3 / §3.4） */
 export const EVENT_RECORD_LIMITS = {
   COMMIT_BRANCH_MAX: 200,

@@ -24,9 +24,10 @@ import { readStageLogs } from './stage-log.js';
 import { readAnalysisDocRaw, normalizeAnalysisDocForRead } from './analysis-store.js';
 import { readCommitsDoc } from './commits-store.js';
 import { readIssuesDoc } from './issues-store.js';
+import { readEventWorkspaceForDetail } from './workspace-store.js';
 import { resolveVisibilityOfRelation } from '../visibility-index.js';
 import type {
-  EventAnalysisDoc, EventCommitsDoc, EventIssuesDoc, EventRecord, EventStage, EventStageLog, EventTypeRecord, Visibility,
+  EventAnalysisDoc, EventCommitsDoc, EventIssuesDoc, EventRecord, EventStage, EventStageLog, EventTypeRecord, EventWorkspaceRecord, Visibility,
 } from './types.js';
 import type { EventDetailResponseDto } from '../governance-contract.js';
 
@@ -156,6 +157,8 @@ export interface RawEventDetail {
   /** 提交记录 / Issue 列表 sidecar（仅 `includeRecords: true` 时读取；否则为 null） */
   commits: EventCommitsDoc | null;
   issues: EventIssuesDoc | null;
+  /** AI 工作区记录（仅 `includeWorkspace: true` 时读取；否则为 null） */
+  workspace: EventWorkspaceRecord | null;
   now: number;
 }
 
@@ -177,6 +180,13 @@ export interface LoadEventDetailOptions {
    * 不读盘（AI 隔离从「返回体白名单」收紧到 IO 层，见 S-01 §3.5）。
    */
   includeRecords?: boolean;
+  /**
+   * 是否读取工作区记录（默认 `false`）。
+   *
+   * 只有 HTTP 详情（`governance-http.ts`）传 `true`；MCP `ki_event_get` 不传 →
+   * 返回 DTO 不含 workspace（S-07 §3.4）。
+   */
+  includeWorkspace?: boolean;
   now?: number;
 }
 
@@ -217,6 +227,7 @@ export function loadEventDetail(
     ),
     commits: includeRecords ? readCommitsDoc(scope, event.id) : null,
     issues: includeRecords ? readIssuesDoc(scope, event.id) : null,
+    workspace: options.includeWorkspace === true ? readEventWorkspaceForDetail(scope, event.id) : null,
     now,
   };
 }

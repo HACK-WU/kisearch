@@ -51,6 +51,11 @@ export interface ResolveAiResourceArgs {
    */
   includeCodeRoots?: boolean;
   /**
+   * 可选：调用方已解析好的有效代码根（如工作区替换后的根）。
+   * 传入时跳过内部 resolveCodeRoots，并用它对根做目录说明；旧调用方不传 → 行为不变。
+   */
+  codeRootsOverride?: CodeRootsResolution;
+  /**
    * 测试注入（与 `code-roots.ts::ResolveCodeRootsArgs.deps` 同一范式）：
    * `listScopes` 换掉全局库清单、`scopeLinks` 换掉磁盘边表，让关联块可做确定性断言。
    * 生产代码不传。
@@ -141,17 +146,21 @@ export async function resolveAiResources(args: ResolveAiResourceArgs): Promise<A
   }
 
   let codeRoots: CodeRootsResolution;
-  try {
-    codeRoots = resolveCodeRoots({
-      config: args.config,
-      scope: args.scope,
-      targetDirs: resolveSharedTargetDirs(promptConfig),
-      ...(args.authScopes !== undefined ? { authScopes: args.authScopes } : {}),
-    });
-  } catch (err) {
-    // `resolveCodeRoots` 内部已尽量不抛；这里兜底，避免一条链路因目录配置异常整体失败
-    process.stderr.write(`[ai-resources] 解析 scope「${args.scope}」的代码根失败：${(err as Error).message}\n`);
-    codeRoots = { roots: [], skipped: [{ label: args.scope, reason: 'view-error' }], truncated: 0, views: [] };
+  if (args.codeRootsOverride) {
+    codeRoots = args.codeRootsOverride;
+  } else {
+    try {
+      codeRoots = resolveCodeRoots({
+        config: args.config,
+        scope: args.scope,
+        targetDirs: resolveSharedTargetDirs(promptConfig),
+        ...(args.authScopes !== undefined ? { authScopes: args.authScopes } : {}),
+      });
+    } catch (err) {
+      // `resolveCodeRoots` 内部已尽量不抛；这里兜底，避免一条链路因目录配置异常整体失败
+      process.stderr.write(`[ai-resources] 解析 scope「${args.scope}」的代码根失败：${(err as Error).message}\n`);
+      codeRoots = { roots: [], skipped: [{ label: args.scope, reason: 'view-error' }], truncated: 0, views: [] };
+    }
   }
 
   const rootDescriptions = await describeRoots(codeRoots);

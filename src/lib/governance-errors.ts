@@ -108,6 +108,24 @@ export const GOVERNANCE_CODE_NUMBERS = {
   EVENT_ISSUE_REJECT_REASON_REQUIRED: 1130,
   /** 提交记录 / Issue 入参非法（必填缺失、超长、字段组合非法等，REQ-20261215-003） */
   EVENT_RECORD_INVALID: 1131,
+  /** 事件有提交记录但锚点提交缺 hash / hash 非法（工作区扩展，REQ-20261215-003） */
+  EVENT_WORKSPACE_COMMIT_MISSING: 1133,
+  /** 无可用配置代码根 / 无 remote 匹配事件 origin（工作区扩展） */
+  EVENT_WORKSPACE_REPO_NOT_FOUND: 1134,
+  /** 事件分支非法或本地 / 远端均不存在（工作区扩展） */
+  EVENT_WORKSPACE_BRANCH_NOT_FOUND: 1135,
+  /** 锚点 commit 不存在或不在事件分支历史上（工作区扩展） */
+  EVENT_WORKSPACE_COMMIT_NOT_FOUND: 1136,
+  /** 工作区 fetch 远端失败（工作区扩展） */
+  EVENT_WORKSPACE_FETCH_FAILED: 1137,
+  /** 工作树创建 / 子目录映射校验失败（工作区扩展） */
+  EVENT_WORKSPACE_CREATE_FAILED: 1138,
+  /** 工作区准备锁被占用（工作区扩展） */
+  EVENT_WORKSPACE_BUSY: 1139,
+  /** git 不可执行（工作区扩展） */
+  EVENT_WORKSPACE_GIT_UNAVAILABLE: 1140,
+  /** 已有工作区切换到新提交失败且原地重建仍失败（工作区扩展） */
+  EVENT_WORKSPACE_UPDATE_FAILED: 1141,
 
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
@@ -355,6 +373,15 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   DOC_NOT_FOUND: 404,
   EVENT_NOT_FOUND: 404,
   EVENT_ISSUE_NOT_FOUND: 404,
+  EVENT_WORKSPACE_COMMIT_MISSING: 409,
+  EVENT_WORKSPACE_REPO_NOT_FOUND: 409,
+  EVENT_WORKSPACE_BRANCH_NOT_FOUND: 409,
+  EVENT_WORKSPACE_COMMIT_NOT_FOUND: 409,
+  EVENT_WORKSPACE_FETCH_FAILED: 502,
+  EVENT_WORKSPACE_CREATE_FAILED: 500,
+  EVENT_WORKSPACE_BUSY: 409,
+  EVENT_WORKSPACE_GIT_UNAVAILABLE: 500,
+  EVENT_WORKSPACE_UPDATE_FAILED: 500,
   TYPE_NOT_FOUND: 404,
   TRASH_NOT_FOUND: 404,
   // 回收站请求参数非法（2026-11-23）：与 404「条目不存在」区分开，前端可据此给"改参数"而非"刷新"

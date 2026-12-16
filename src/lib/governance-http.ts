@@ -1441,6 +1441,7 @@ export async function handleGovernanceRoutes(
           detail = loadEventDetail(scope, found.id, {
             analysisActive: isAnalysisActive(scope, found.id),
             includeRecords: true,
+            includeWorkspace: true,
           });
         } catch (err) {
           if (err instanceof GovernanceError && err.code === 'EVENT_NOT_FOUND') {
@@ -1510,6 +1511,13 @@ export async function handleGovernanceRoutes(
             createdAt: it.createdAt,
             updatedAt: it.updatedAt,
           })),
+          workspace: detail.workspace
+            ? {
+              path: detail.workspace.worktreePath,
+              commitHash: detail.workspace.commitHash,
+              commitTitle: detail.workspace.commitTitle,
+            }
+            : null,
           analysis: {
             draft: detail.analysis.draft,
             confirmed: detail.analysis.confirmed,

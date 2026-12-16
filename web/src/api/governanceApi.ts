@@ -1036,6 +1036,15 @@ export interface EventIssueItem {
   updatedAt: number;
 }
 
+export interface EventWorkspaceView {
+  /** 工作树根绝对路径 */
+  path: string;
+  /** 工作区当前检出的完整 commit hash */
+  commitHash: string;
+  /** 锚点提交标题（描述首行，可为空串） */
+  commitTitle: string;
+}
+
 export interface EventDetail {
   ok: true;
   /** 事件**所属库**（视图下也不是视图名）：后续 refs / analysis / ask 直接复用它 */
@@ -1069,6 +1078,8 @@ export interface EventDetail {
   /** 提交记录 / Issue 列表（REQ-20261215-003）：可选 —— 旧 daemon 不返回，消费方须容忍 undefined */
   commits?: { origin: string; branch?: string; items: EventCommitItem[] };
   issues?: EventIssueItem[];
+  /** AI 工作区（工作树模式）：旧 daemon 不返回；无工作区为 null */
+  workspace?: EventWorkspaceView | null;
 }
 
 export type AnalysisDraft = AnalysisDraftDto;

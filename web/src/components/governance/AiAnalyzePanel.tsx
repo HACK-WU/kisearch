@@ -86,10 +86,14 @@ export interface AiAnalyzePanelProps {
   startSignal: number;
   onUpdated: (next: EventAnalysis) => void;
   onOpenSettings: () => void;
+  /** 分析启动后重拉事件详情（工作区在准备阶段创建 / 更新，概要卡需要刷新） */
+  onReloadDetail?: () => void;
 }
 
 export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
   const { scope, event, analysis, canWrite, startSignal, onOpenSettings } = args;
+  const onReloadDetailRef = useRef(args.onReloadDetail);
+  onReloadDetailRef.current = args.onReloadDetail;
 
   const [draft, setDraft] = useState<AnalysisDraft | null>(analysis?.draft ?? null);
   const [confirmed, setConfirmed] = useState(analysis?.confirmed ?? []);
@@ -169,6 +173,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
     try {
       const res = await startEventAnalysis(scope, event.id, { forceOverwrite, resume });
       syncFromAnalysis(res.analysis, true);
+      onReloadDetailRef.current?.();
     } catch (err) {
       const e = err instanceof GovernanceApiError ? { code: err.code, message: err.message } : null;
       // 已有未处理草稿：先问再覆盖（两段式，见 S02 §3.7）
