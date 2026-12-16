@@ -247,9 +247,8 @@ export async function localBranchContainsCommit(
   try {
     await runGit(repoRoot, ['merge-base', '--is-ancestor', commit, `refs/heads/${branch}`], GIT_LOCAL_TIMEOUT_MS);
     return { branchExists: true, containsCommit: true };
-  } catch (err) {
+  } catch {
     // merge-base --is-ancestor 的“非祖先”返回非零退出码；其他错误同样按不包含处理
-    if (isGitUnavailable(err)) return { branchExists: true, containsCommit: false };
     return { branchExists: true, containsCommit: false };
   }
 }

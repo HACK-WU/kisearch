@@ -113,11 +113,10 @@ async function handleCommit(args: RecordArgs) {
     TOOL_TIMEOUT.WRITE,
     'ki_event_record',
   );
-  const ev = mustFindEvent(args.scope, args.event);
   return ok({
     ok: true,
     scope: args.scope,
-    event: `#${ev.shortId}`,
+    event: `#${result.event.shortId}`,
     commit: result.record,
     duplicate: result.duplicate,
   });

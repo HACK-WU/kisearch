@@ -37,6 +37,8 @@ export interface CommitAppendResult {
   record: EventCommitRecord;
   /** true = 同事件已存在该 hash，未新增记录，record 为已有记录 */
   duplicate: boolean;
+  /** 已解析的事件摘要（避免调用方再次 mustFindEvent 全量扫描） */
+  event: { id: string; shortId: number };
 }
 
 export function getCommitsPath(scope: string, eventId: string): string {
@@ -139,7 +141,13 @@ export async function appendCommitRecord(
     const existing = commits.find(
       (c) => typeof c.hash === 'string' && c.hash.trim().toLowerCase() === hash,
     );
-    if (existing) return { record: existing, duplicate: true };
+    if (existing) {
+      return {
+        record: existing,
+        duplicate: true,
+        event: { id: event.id, shortId: event.shortId },
+      };
+    }
     const description = optionalText(input.description, 'description', EVENT_RECORD_LIMITS.COMMIT_DESCRIPTION_MAX) ?? '';
     const committedAt = normalizeCommittedAt(input.committedAt);
     if (commits.length >= EVENT_RECORD_LIMITS.COMMIT_MAX_COUNT) {
@@ -165,7 +173,11 @@ export async function appendCommitRecord(
       commits: [...commits, rec],
       updatedAt: now,
     });
-    return { record: rec, duplicate: false };
+    return {
+      record: rec,
+      duplicate: false,
+      event: { id: event.id, shortId: event.shortId },
+    };
   });
 }
 

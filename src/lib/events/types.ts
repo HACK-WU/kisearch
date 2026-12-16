@@ -240,13 +240,6 @@ export interface EventWorkspaceRecord {
   updatedAt: number;
 }
 
-/** HTTP 事件详情暴露的最小工作区视图（不暴露 repoRoot / sourceRoot 等内部字段） */
-export interface EventWorkspaceView {
-  path: string;
-  commitHash: string;
-  commitTitle: string;
-}
-
 /** 事件附属记录的校验上限（S-01 §3.3 / §3.4） */
 export const EVENT_RECORD_LIMITS = {
   COMMIT_BRANCH_MAX: 200,

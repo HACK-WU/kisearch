@@ -12,12 +12,12 @@
 import type http from 'node:http';
 
 import { appendCommitRecord } from '../../events/commits-store.js';
-import { mustFindEvent, readAllEvents } from '../../events/store.js';
+import { readAllEvents } from '../../events/store.js';
 import { isGovernanceError } from '../../governance-errors.js';
 import { readBody } from '../../http-body.js';
 import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
 import { requireScopeAuthorized } from '../scope-guard.js';
-import { sendJson, sendOpenApiError } from '../respond.js';
+import { sendJson, sendOpenApiError, sendScopeOperationBusyError, sendScopeReadonlyError } from '../respond.js';
 import { availableEvents } from './events.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
@@ -39,29 +39,28 @@ function sendGovernanceError(
   err: unknown,
 ): boolean {
   if ((err as { code?: string })?.code === 'SCOPE_OPERATION_BUSY') {
-    sendOpenApiError(res, 409, 'OPEN_API_STORAGE_FAILED', (err as Error).message, {
-      hint: '等当前任务结束后重试',
-    });
+    sendScopeOperationBusyError(res, err);
     return true;
   }
   if (isScopeReadonlyError(err)) {
-    sendOpenApiError(
+    sendScopeReadonlyError(
       res,
-      403,
-      'OPEN_API_SCOPE_READONLY',
       `${scope} 是只读库，不能上报提交记录；请先取消其只读标记`,
-      { hint: `ki scope readonly ${scope} --off` },
+      `ki scope readonly ${scope} --off`,
     );
     return true;
   }
   if (!isGovernanceError(err)) return false;
 
   switch (err.code) {
-    case 'EVENT_NOT_FOUND':
-      sendOpenApiError(res, 404, 'OPEN_API_EVENT_NOT_FOUND', err.message, {
-        available: availableEvents(readAllEvents(scope)),
-      });
+    case 'EVENT_NOT_FOUND': {
+      const details = err.details ?? {};
+      const payload = Array.isArray(details.available)
+        ? details
+        : { ...details, available: availableEvents(readAllEvents(scope)) };
+      sendOpenApiError(res, 404, 'OPEN_API_EVENT_NOT_FOUND', err.message, payload);
       return true;
+    }
     case 'EVENT_RECORD_INVALID':
       sendOpenApiError(res, 400, 'OPEN_API_EVENT_RECORD_INVALID', err.message, {
         governanceCode: err.code,
@@ -158,9 +157,12 @@ export async function handleOpenApiEventCommit(input: RouteInput): Promise<void>
     return;
   }
 
-  const eventRef = typeof body.event === 'string' ? body.event.trim() : '';
+  const eventRaw = body.event;
+  const eventRef = typeof eventRaw === 'string'
+    ? eventRaw.trim()
+    : (typeof eventRaw === 'number' && Number.isInteger(eventRaw) && eventRaw > 0 ? String(eventRaw) : '');
   if (!eventRef) {
-    sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', '请求体缺少非空 event（#N、数字或 evt_…）');
+    sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', '请求体缺少非空 event（#N、正整数或 evt_…）');
     return;
   }
 
@@ -172,11 +174,10 @@ export async function handleOpenApiEventCommit(input: RouteInput): Promise<void>
       ...(body.description !== undefined ? { description: body.description as string } : {}),
       ...(body.committedAt !== undefined ? { committedAt: body.committedAt as string | number } : {}),
     });
-    const ev = mustFindEvent(scope, eventRef);
     sendJson(res, 200, {
       ok: true,
       scope,
-      event: `#${ev.shortId}`,
+      event: `#${result.event.shortId}`,
       commit: result.record,
       duplicate: result.duplicate,
     });

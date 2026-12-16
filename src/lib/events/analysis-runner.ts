@@ -83,7 +83,7 @@ import { clearResume, readResume, writeResume, type ResumeState } from './analys
 import { readRefs } from './refs-store.js';
 import { readCommitsDoc } from './commits-store.js';
 import { readIssuesDoc } from './issues-store.js';
-import { prepareEventWorkspace, verifyEventWorkspaceForResume } from './workspace-service.js';
+import { prepareEventWorkspace, verifyEventWorkspaceForResume, workspaceStepTitle } from './workspace-service.js';
 import { resolveEventRootContext } from './event-code-roots.js';
 import { buildEventEvidenceContext } from './event-evidence-context.js';
 import { executeRecall } from '../mcp-tools/recall.js';
@@ -645,12 +645,14 @@ function buildRuntimeEnv(
   toolNames: readonly string[],
   warnings: readonly string[] = [],
   extraLines: readonly string[] = [],
+  rootNameOverride?: string,
 ): string {
   /*
    * 只给**目录名**，不给绝对路径：这段文本随请求发往上游模型，绝对路径等于把用户名与
    * 服务器目录结构外发；而模型实际需要的信息只是「有一个根、工具返回的路径相对它」。
    */
-  const rootName = targetDir ? (targetDir.split(/[\\/]/).filter(Boolean).pop() ?? '') : '';
+  const rootName = rootNameOverride?.trim()
+    || (targetDir ? (targetDir.split(/[\\/]/).filter(Boolean).pop() ?? '') : '');
   return [
     '【运行环境】',
     rootName
@@ -1415,7 +1417,7 @@ const ANALYSIS_FORMAT_RETRY = {
   },
 } as const;
 
-export async function startEventAnalysis(
+async function startEventAnalysisUnlocked(
   scope: string,
   eventRef: string,
   opts?: {
@@ -1580,7 +1582,10 @@ export async function startEventAnalysis(
    */
   const workspacePrep = resume
     ? await verifyEventWorkspaceForResume(scope, event.id, existingDoc.draft?.commit ?? null, {
-      config: cfg, promptConfig: promptCfg, ...(deps ? { deps } : {}),
+      config: cfg,
+      promptConfig: promptCfg,
+      authScopes: opts?.authScopes ?? null,
+      ...(deps ? { deps } : {}),
     })
     : await prepareEventWorkspace(scope, event.id, {
       config: cfg,
@@ -1656,12 +1661,8 @@ export async function startEventAnalysis(
   const workspaceStep: AnalysisStepRecord | null = workspaceAction && !resume
     ? {
       name: 'workspace',
-      title: workspaceAction === 'created'
-        ? '准备工作区：创建工作树'
-        : workspaceAction === 'updated'
-          ? '准备工作区：更新到最新提交'
-          : '准备工作区：复用已有工作区',
-      ms: 1,
+      title: workspaceStepTitle(workspaceAction),
+      ms: Math.max(0, nowFn() - startedAt),
       metrics: { mode: workspaceAction },
     }
     : null;
@@ -1693,17 +1694,17 @@ export async function startEventAnalysis(
     updatedAt: startedAt,
   };
 
-  // 全新开始（非续跑）时清掉上一轮的断点，避免下次误续到旧上下文
-  if (!resume) clearResume(scope, event.id);
-
   /*
-   * 并发复查（S-06）：工作区准备有 await，可能与其他同事件启动交错；
-   * 写 draft 前重新检查，命中正在跑的运行则直接复用，不覆盖。
+   * 并发复查：工作区准备有 await；命中正在跑的运行则直接复用，
+   * 且在确认不会覆盖之后才清理上一轮断点（避免并发启动误清活跃运行的 resume）。
    */
   const recheckDoc = readNormalizedAnalysisDoc(scope, event.id);
   if (activeRuns.has(key) || recheckDoc.draft?.status === 'running') {
     return { ok: true, reused: true, doc: recheckDoc };
   }
+
+  // 全新开始（非续跑）时清掉上一轮的断点，避免下次误续到旧上下文
+  if (!resume) clearResume(scope, event.id);
 
   const doc = await writeDraftStart(scope, event.id, initialDraft);
   const controller = new AbortController();
@@ -1727,7 +1728,6 @@ export async function startEventAnalysis(
     codeRoots,
     rootResolution,
     workspace,
-    workspaceAction,
     runId,
     startedAt,
     controller,
@@ -1741,6 +1741,41 @@ export async function startEventAnalysis(
   });
 
   return { ok: true, reused: false, doc };
+}
+
+const startQueues = new Map<string, Promise<void>>();
+
+async function runStartQueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = startQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => current);
+  startQueues.set(key, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (startQueues.get(key) === tail) startQueues.delete(key);
+  }
+}
+
+export async function startEventAnalysis(
+  scope: string,
+  eventRef: string,
+  opts?: {
+    forceOverwrite?: boolean;
+    resume?: boolean;
+    deps?: AnalysisRunnerDeps;
+    authScopes?: string[] | null;
+  },
+): Promise<StartAnalysisResult> {
+  const initial = findEventIn(readAllEvents(scope), eventRef);
+  if (!initial) {
+    throw new GovernanceError('EVENT_NOT_FOUND', `事件「${eventRef}」不存在`);
+  }
+  const key = runKey(scope, initial.id);
+  return runStartQueue(key, () => startEventAnalysisUnlocked(scope, eventRef, opts));
 }
 
 async function executeAnalysisBackground(input: {
@@ -1768,7 +1803,6 @@ async function executeAnalysisBackground(input: {
   rootResolution?: CodeRootsResolution;
   /** 工作区记录（仅工作区模式；legacy 为 null） */
   workspace?: EventWorkspaceRecord | null;
-  workspaceAction?: 'created' | 'reused' | 'updated' | null;
   /** 断点续跑：带着上次的模型上下文与步骤继续（2026-11-20） */
   resume?: ResumeState;
   deps?: AnalysisRunnerDeps;
@@ -1902,9 +1936,11 @@ async function executeAnalysisBackground(input: {
         ...(onDemandSkills.length > 0 ? ['use_skill'] : []),
       ],
       buildWriteWarnings(scope, analysisCfg, cfg),
-      // 关联块非空才追加（空串会让 buildRuntimeEnv 多出一个空行）
-      ...(scopeLinksBlock ? [scopeLinksBlock] : []),
-      [kbScopeEnv],
+      [
+        ...(scopeLinksBlock ? [scopeLinksBlock] : []),
+        kbScopeEnv,
+      ].filter(Boolean),
+      workspace?.rootLabel,
     ),
     // 目录说明（R2）：只有 fs_* 真的装配时才有内容（见上面 fsExposed）
     codeRootsBlock,
@@ -1927,17 +1963,19 @@ async function executeAnalysisBackground(input: {
    * 改成程序开场调一次 ki_recall，把「建议先读哪几篇 + 整体结论」直接放进上下文；
    * 失败（模型不可用 / 未确认外发 / 频控 / 超时）只记一条步骤，分析照常继续。
    */
-  const evidenceBlock = workspace
+  const evidenceBlock = workspace && !resume
     ? buildEventEvidenceContext({
       workspace,
       commits: readCommitsDoc(scope, event.id),
       issues: readIssuesDoc(scope, event.id),
     })
     : '';
-  const userBlocks = [
-    buildLightEventContext({ event, type: eventType, members, refs, logs }),
-    ...(evidenceBlock ? [evidenceBlock] : []),
-  ];
+  const userBlocks = resume
+    ? []
+    : [
+      buildLightEventContext({ event, type: eventType, members, refs, logs }),
+      ...(evidenceBlock ? [evidenceBlock] : []),
+    ];
   /** 把当前 steps 立刻落盘（预取阶段没有轮次，靠它让过程区看到「在检索」） */
   const persistSteps = async (): Promise<void> => {
     const now = nowFn();

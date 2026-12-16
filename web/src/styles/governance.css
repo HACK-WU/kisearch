@@ -2636,17 +2636,17 @@
   margin-top: 2px; padding-top: var(--ki-space-3);
   border-top: 1px dashed var(--ki-color-border);
 }
-.workspace-fields { margin: 0; display: grid; gap: 8px; }
-.workspace-field {
+.gov-workspace-fields { margin: 0; display: grid; gap: 8px; }
+.gov-workspace-field {
   display: grid; grid-template-columns: 64px minmax(0, 1fr);
   gap: 10px; align-items: start;
 }
-.workspace-field dt {
+.gov-workspace-field dt {
   font-size: 11px; font-weight: 600; color: var(--ki-color-text-subtle);
   line-height: 1.8; white-space: nowrap;
 }
-.workspace-field dd { margin: 0; min-width: 0; }
-.workspace-path {
+.gov-workspace-field dd { margin: 0; min-width: 0; }
+.gov-workspace-path {
   display: block; padding: 6px 8px;
   border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-sm);
   background: var(--ki-color-bg-secondary);
@@ -2655,20 +2655,20 @@
   overflow-wrap: anywhere; word-break: break-all;
   user-select: all; -webkit-user-select: all;
 }
-.workspace-commit { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.workspace-commit__hash {
+.gov-workspace-commit { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gov-workspace-commit__hash {
   flex: none; display: inline-flex; align-items: center;
   padding: 1px 6px; border-radius: var(--ki-radius-tag);
   background: color-mix(in srgb, var(--ki-color-primary) 10%, transparent);
   color: var(--ki-color-primary);
   font-family: var(--ki-font-mono); font-size: 11px; font-weight: 600; line-height: 1.6;
 }
-.workspace-commit__title {
+.gov-workspace-commit__title {
   flex: 1 1 260px; min-width: 0;
   font-size: 12.5px; line-height: 1.6; color: var(--ki-color-text);
   overflow-wrap: anywhere;
 }
-.workspace-status { margin-left: auto; flex: none; }
+.gov-workspace-status { margin-left: auto; flex: none; }
 
 /* ── AI 分析卡的「分析结论」块 ── */
 .gov-conclusion {
@@ -4047,6 +4047,6 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
 
 /* 工作区小节窄屏（S-07，对齐已确认 demo） */
 @media (max-width: 640px) {
-  .workspace-field { grid-template-columns: 1fr; gap: 2px; }
-  .workspace-commit__title { flex-basis: 100%; }
+  .gov-workspace-field { grid-template-columns: 1fr; gap: 2px; }
+  .gov-workspace-commit__title { flex-basis: 100%; }
 }

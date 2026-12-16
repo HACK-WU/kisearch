@@ -604,7 +604,7 @@ export function registerEventEditTool(server: McpServer): void {
       dataFlow: z.string().optional().describe(
         '[analysis] 数据链路（多行文本树，≤40 行 / ≤3000 字）；不传表示这份结论没有链路',
       ),
-      targetDir: z.string().optional().describe('[analysis] 必须等于分析配置根目录'),
+      targetDir: z.string().optional().describe('[analysis] 可省略；传入时必须等于当前分析有效根目录（工作区模式下为工作树映射目录）'),
       overwrite: z.boolean().optional().describe('[analysis] 覆盖已有 AI 结论必须传 true（不可恢复）'),
       skipInvalidCandidates: z.boolean().optional().describe('[analysis] 剔除验真失败的位置（默认 false=整批失败）'),
       expectedRunId: z.string().nullable().optional().describe('[analysis] 并发闸门：期望的当前 runId；null=期望没有草稿'),

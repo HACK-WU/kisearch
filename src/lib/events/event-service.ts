@@ -1274,14 +1274,6 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     // 提交记录 / Issue 列表 sidecar（REQ-20261215-003）：随事件删除一并清理
     removeCommitsFile(scope, event.id);
     removeIssuesFile(scope, event.id);
-    // AI 工作区（工作树 + 记录）：删除事件时清理；失败仅告警，启动清理兜底
-    try {
-      const wsOut = await removeEventWorkspace(scope, event.id);
-      if (wsOut.warning) console.warn(`[events] 删除工作区失败 (${scope}/${event.id})：${wsOut.warning}`);
-    } catch (err) {
-      console.warn(`[events] 删除工作区异常 (${scope}/${event.id})：${(err as Error).message}`);
-    }
-
     plan.summary.failed = failed;
     return {
       event,
@@ -1292,6 +1284,14 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
       shortIdReleased: false as const,
     };
   });
+
+  // AI 工作区（工作树 + 记录）：锁外清理，避免等待工作区锁时阻塞同库其他写入
+  try {
+    const wsOut = await removeEventWorkspace(scope, outcome.event.id);
+    if (wsOut.warning) console.warn(`[events] 删除工作区失败 (${scope}/${outcome.event.id})：${wsOut.warning}`);
+  } catch (err) {
+    console.warn(`[events] 删除工作区异常 (${scope}/${outcome.event.id})：${(err as Error).message}`);
+  }
 
   // 删除后清理沉淀产物（锁外）：sink wiki 保留（D15），只删 `.sink.json` 与在跑任务
   notifyHook(eventDeletedHook, { scope, eventId: outcome.event.id, at: Date.now() }, 'event-deleted');

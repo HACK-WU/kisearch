@@ -32,7 +32,7 @@ import {
 import { resolveAnalysisTargetDir, resolveSharedTargetDirs, readPromptConfig } from '../chat/prompt-config.js';
 import { loadConfig } from '../config.js';
 import { validateTargetRootDir, verifyCandidateLocation } from './analysis-fs-tools.js';
-import { readEventWorkspace } from './workspace-store.js';
+import { readEventWorkspace, resolveWorkspaceMappedRoot } from './workspace-store.js';
 import type {
   AnalysisCandidate,
   AnalysisDraft,
@@ -337,8 +337,16 @@ function resolveEditableTargetRoot(scope: string, eventId: string, cfg = loadCon
    */
   const workspace = readEventWorkspace(scope, eventId);
   if (workspace && path.resolve(workspace.sourceRoot) === path.resolve(dirCheck.realRoot)) {
-    const mapped = validateTargetRootDir(path.join(workspace.worktreePath, workspace.relativeRoot));
-    if (mapped.ok) return mapped.realRoot;
+    const mappedPath = resolveWorkspaceMappedRoot(workspace);
+    const mapped = validateTargetRootDir(mappedPath);
+    if (!mapped.ok) {
+      throw new GovernanceError(
+        'ANALYSIS_TARGET_UNREADABLE',
+        `工作区映射目录不可用：${mapped.error}`,
+        { targetDir: mappedPath },
+      );
+    }
+    return mapped.realRoot;
   }
   return dirCheck.realRoot;
 }
@@ -528,7 +536,7 @@ export interface ExternalAnalysisInput {
    * 覆盖后原值随之消失。与追问补丁的「不传即保留」正相反，别照抄那一边的判据。
    */
   dataFlow?: string;
-  /** 传入时必须等于配置解析出的分析根目录（两个基准会让 ref 解析漂移） */
+  /** 传入时必须等于当前分析有效根目录（工作区模式下为工作树映射目录；可省略，省略时不校验） */
   targetDir?: string;
   commit?: string | null;
   /** 覆盖已有【非外部】结论必须显式 true；**不豁免** expectedRunId */
@@ -568,7 +576,7 @@ function assertExternalImportGate(doc: EventAnalysisDoc, input: ExternalAnalysis
   }
 }
 
-/** `targetDir` 只接受与配置根等价的路径（realpath 后比较，防符号链接绕过） */
+/** `targetDir` 只接受与当前分析有效根等价的路径（realpath 后比较，防符号链接绕过） */
 function assertTargetDirMatchesRoot(configRoot: string, requested: string): void {
   const norm = (p: string): string => {
     try {

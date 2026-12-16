@@ -33,7 +33,6 @@ const state = {
   queryScopes: [],
   duplicateHashes: new Set(),
   failHash: null,
-  eventMissing: false,
   capability: true,
 };
 let nextId = 0;
@@ -140,7 +139,7 @@ before(async () => {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         state.calls.push(body);
         state.queryScopes.push(url.searchParams.get('scope'));
-        if (state.eventMissing || body.event === '#99') {
+        if (body.event === '#99') {
           return json(404, {
             ok: false,
             code: 'OPEN_API_EVENT_NOT_FOUND',
@@ -202,8 +201,11 @@ describe('normalizeOrigin：可点击地址与凭证剥离', () => {
     assert.equal(normalizeOrigin('http://git.example.com/team/repo/'), 'http://git.example.com/team/repo');
   });
 
-  it('不可识别地址 → GIT_ERROR', () => {
-    expectCode(() => normalizeOrigin('file:///tmp/repo'), 'GIT_ERROR');
+  it('不可识别地址 → GIT_ERROR，且不在错误信息里回显凭据', () => {
+    const ftp = expectCode(() => normalizeOrigin('ftp://user:TOPSECRET@example.com/repo.git'), 'GIT_ERROR');
+    assert.equal(ftp.message.includes('TOPSECRET'), false);
+    const malformed = expectCode(() => normalizeOrigin('https://user:TOPSECRET@exa mple.com/repo.git'), 'GIT_ERROR');
+    assert.equal(malformed.message.includes('TOPSECRET'), false);
     expectCode(() => normalizeOrigin('not-a-remote'), 'GIT_ERROR');
     expectCode(() => normalizeOrigin('   '), 'GIT_ERROR');
   });
@@ -232,7 +234,7 @@ describe('commit add：默认 HEAD 与参数', () => {
     assert.match(out, /完成：新建 1 条 \/ 已存在 0 条/);
   });
 
-  it('--description 覆盖 HEAD 提交信息；与 --range 同用报 USAGE', async () => {
+  it('--description 覆盖 HEAD 提交信息；与 --range 同用报 USAGE；超长说明本地预检拦截', async () => {
     state.calls = [];
     state.duplicateHashes.clear();
     const { code } = await capture(() => runCommit(
@@ -246,6 +248,14 @@ describe('commit add：默认 HEAD 与参数', () => {
       parseArgs(['add', '--scope', 'kb', '--event', '#3', '--repo', repoDir, '--range', `${commitHashes[0]}..HEAD`, '--description', 'x']),
       remote(),
     ), 'USAGE');
+
+    const beforeLong = state.calls.length;
+    const longErr = await expectRejectsCode(() => runCommit(
+      parseArgs(['add', '--scope', 'kb', '--event', '#3', '--repo', repoDir, '--description', 'x'.repeat(1001)]),
+      remote(),
+    ), 'USAGE');
+    assert.match(longErr.message, /超过 1000 字/);
+    assert.equal(state.calls.length, beforeLong, '超长说明必须在首次 POST 前拦住');
   });
 
   it('参数互斥 / 缺失 / 未知子命令报 USAGE，不发请求', async () => {

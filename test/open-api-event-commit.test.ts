@@ -202,6 +202,21 @@ describe('② 成功写入与同 hash 幂等', () => {
     assert.equal(readCommitsDoc(SCOPE, ev.id)?.commits.length, 2);
     assert.equal(readCommitsDoc(SCOPE, ev.id)?.branch, BASE_COMMIT.branch);
   });
+
+  it('数字 event（正整数 shortId）与错误文案一致，可正常上报', async () => {
+    const ev = await createEvent(SCOPE, { title: 'OA 数字事件', typeId: 'et_1' });
+    const res = await postCommit(openApi.base, SCOPE, {
+      event: ev.shortId,
+      ...BASE_COMMIT,
+      branch: 'feat/numeric-event',
+      origin: 'https://github.com/team/numeric.git',
+      hash: '2222333344445555666677778888999900001111',
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.event, `#${ev.shortId}`);
+    assert.equal(res.body.duplicate, false);
+  });
 });
 
 describe('③ 错误映射与安全边界', () => {

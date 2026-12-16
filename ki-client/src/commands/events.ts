@@ -19,6 +19,7 @@
 import type { ParsedArgs } from '../args.js';
 import { ClientError } from '../errors.js';
 import { getJson } from '../http.js';
+import { reportEventNotFound } from '../lib/eventNotFound.js';
 import type { ResolvedRemote } from '../remote.js';
 
 /** 服务端对外收窄的列表上限（`MAX_LIMIT`，另给默认 20） */
@@ -156,35 +157,13 @@ export async function runEvents(args: ParsedArgs, remote: ResolvedRemote): Promi
       // 认码不认字段：没有清单也要给出明确出路，而不是把原始错误抛回去让用户以为程序坏了。
       const notFound = err instanceof ClientError && err.serverCode === 'OPEN_API_EVENT_NOT_FOUND';
       if (!notFound) throw err;
-      const available = Array.isArray(err.details?.available)
-        ? (err.details!.available as Array<{ id?: string; shortId?: number; title?: string }>)
-        : [];
-
-      if (asJson) {
-        console.log(JSON.stringify({
-          ok: false,
-          remote: remote.name,
-          scope,
-          event: eventRef,
-          error: 'OPEN_API_EVENT_NOT_FOUND',
-          available,
-        }, null, 2));
-        return 1;
-      }
-      console.log(`事件「${eventRef}」在 scope=${scope} 里不存在。`);
-      // 服务端 `available` 是**截断**的（只回前 5 条），不能把它当「全部可挂事件」展示，
-      // 否则用户会以为库里斯只有这些。命中上限时明确指路到列表模式。
-      const CAPPED_AT = 5;
-      console.log(available.length > 0 ? '可挂的未收口事件：' : '当前没有任何未收口事件（可先用 ki_event_create 建一个）。');
-      for (const item of available) console.log(`  #${item.shortId}  ${item.title}`);
-      if (available.length > 0) {
-        if (available.length >= CAPPED_AT) {
-          console.log(`（服务端最多回显 ${CAPPED_AT} 条，可能还有更多：ki-client events --scope ${scope} 看全量）`);
-        } else {
-          console.log('\n改用其中之一的编号重跑，或确认 scope 是否传对。');
-        }
-      }
-      return 1;
+      return reportEventNotFound({
+        asJson,
+        remoteName: remote.name,
+        scope,
+        eventRef,
+        ...(err.details ? { details: err.details } : {}),
+      });
     }
   }
 

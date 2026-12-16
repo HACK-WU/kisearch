@@ -239,19 +239,24 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             <div className="gov-summary__desc-head">
               <span className="gov-summary__desc-title">工作区</span>
               <span className="gov-dcard__hint">工作树模式 · 可复用</span>
-              <span className="gov-dchip gov-dchip--ok workspace-status" title="后续分析 / 追问 / 沉淀优先复用该工作区">已就绪</span>
+              <span className="gov-dchip gov-dchip--ok gov-workspace-status" title="后续分析 / 追问 / 沉淀优先复用该工作区">已就绪</span>
             </div>
-            <dl className="workspace-fields">
-              <div className="workspace-field">
+            <dl className="gov-workspace-fields">
+              <div className="gov-workspace-field">
                 <dt>路径</dt>
-                <dd><code className="workspace-path">{workspace.path}</code></dd>
+                <dd><code className="gov-workspace-path">{workspace.path}</code></dd>
               </div>
-              <div className="workspace-field">
+              <div className="gov-workspace-field">
                 <dt>最新提交</dt>
                 <dd>
-                  <div className="workspace-commit">
-                    <code className="workspace-commit__hash" title={`完整 hash：${workspace.commitHash}`}>{workspace.commitHash.slice(0, 12)}</code>
-                    <span className="workspace-commit__title">{workspace.commitTitle || '（无提交说明）'}</span>
+                  <div className="gov-workspace-commit">
+                    <code
+                      className="gov-workspace-commit__hash"
+                      title={workspace.commitHash?.trim() ? `完整 hash：${workspace.commitHash}` : undefined}
+                    >
+                      {workspace.commitHash?.trim() ? workspace.commitHash.slice(0, 12) : '（无 hash）'}
+                    </code>
+                    <span className="gov-workspace-commit__title">{workspace.commitTitle || '（无提交说明）'}</span>
                   </div>
                 </dd>
               </div>

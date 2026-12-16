@@ -26,7 +26,7 @@ import { scopeDirExists } from '../../store.js';
 import { withScopeWriteLock } from '../../scope-write-lock.js';
 import { readBody, type BodyTooLargeError } from '../../http-body.js';
 import { requireScopeAuthorized } from '../scope-guard.js';
-import { sendBinary, sendJson, sendOpenApiError } from '../respond.js';
+import { sendBinary, sendJson, sendOpenApiError, sendScopeOperationBusyError, sendScopeReadonlyError } from '../respond.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
 
@@ -147,13 +147,15 @@ function sendAtlasFailure(
   // 写锁忙 / 只读门禁等：这些有明确语义，别都塞进 500
   const code = (err as { code?: string }).code;
   if (code === 'SCOPE_OPERATION_BUSY') {
-    sendOpenApiError(res, 409, 'OPEN_API_STORAGE_FAILED', (err as Error).message, { hint: '等当前任务结束后重试' });
+    sendScopeOperationBusyError(res, err);
     return;
   }
   if (isScopeReadonlyError(err)) {
-    sendOpenApiError(res, 403, 'OPEN_API_SCOPE_READONLY', (err as Error).message, {
-      hint: '由运维解除该库的只读标记（ki scope readonly <库> --off）后重试',
-    });
+    sendScopeReadonlyError(
+      res,
+      (err as Error).message,
+      '由运维解除该库的只读标记（ki scope readonly <库> --off）后重试',
+    );
     return;
   }
   // 未预期异常只回通用文案：内部信息可能含本地路径

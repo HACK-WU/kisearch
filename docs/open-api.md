@@ -290,7 +290,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
            "closed": false, "updatedAt": 1763000000000}}
 ```
 
-- `closed: true` 表示已关闭，**不能再挂文档**（上传会返回 `OPEN_API_EVENT_CLOSED`）；关闭后也不能删除事件以外的任何变更，需要先「重新打开」。
+- `closed: true` 表示已关闭，**不能再挂文档**（上传会返回 `OPEN_API_EVENT_CLOSED`）；提交记录上报与 MCP 既有口径一致，仍允许写入（见下），其他事件变更不能删除。
 - `stage.visibility` 是挂上去之后这批文档的检索档位：`hidden` = 语义与全文都搜不到，`fts-only` = 只能全文搜到，`full` = 都能搜到。
 - `terminalAction` 字段仍在返回体里，但**已不参与任何行为**：收口不再搬文档，文档去留推迟到删除事件时按逐篇可见性判定。历史上「`trash` = 进回收站」的口径已作废。
 - 列表最多 50 条（`limit` 取值 1–50）。
@@ -337,7 +337,7 @@ curl -s -X POST -H "Authorization: Bearer $KI_TOKEN" \
 - `branch` 与 `origin` 是事件级唯一值：与事件已有值不一致返回 409 `OPEN_API_EVENT_COMMIT_ORIGIN_MISMATCH` / `OPEN_API_EVENT_COMMIT_BRANCH_MISMATCH`，响应带上已有值与本次值，不会覆盖。
 - 同一事件同一 `hash` 重复上报不会新增第二条：返回 `duplicate: true` 与已有记录。
 - 事件不存在返回 404 `OPEN_API_EVENT_NOT_FOUND` 并附带未收口事件 `available` 清单；字段非法返回 400 `OPEN_API_EVENT_RECORD_INVALID`；达到上限返回 400 `OPEN_API_EVENT_COMMIT_LIMIT_EXCEEDED`；只读库返回 403 `OPEN_API_SCOPE_READONLY`。
-- 该端点**不改变**事件详情里的 AI 分析 / 追问 / 沉淀上下文——提交记录也不会被 AI 分析读取。
+- 提交记录会参与事件 AI 证据：事件存在提交记录时，AI 分析 / 追问 / 沉淀会先准备对应代码工作区，并把提交记录与 Issue 列表（按长度截断）作为证据注入上下文；需要已配置能匹配 `origin` 的代码仓库，否则工作区准备失败会阻断相关 AI 链路。
 
 ### 上限与「为什么传不上去」
 

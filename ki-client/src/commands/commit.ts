@@ -12,9 +12,12 @@ import fs from 'node:fs';
 import type { ParsedArgs } from '../args.js';
 import { ClientError } from '../errors.js';
 import { assertCommitCapability, pingRemote, postJson } from '../http.js';
+import { reportEventNotFound } from '../lib/eventNotFound.js';
 import type { ResolvedRemote } from '../remote.js';
 
 const USAGE = 'commit add --scope <库> --event <#N|evt_…> [--repo <目录>] [--range <from..to> | --since <时间>] [--description <说明>] [--json]';
+/** 与服务端 EVENT_RECORD_LIMITS.COMMIT_DESCRIPTION_MAX 保持一致，提交前预检避免中途中断 */
+const MAX_DESCRIPTION_CHARS = 1000;
 
 interface CommitMeta {
   hash: string;
@@ -96,7 +99,7 @@ export function normalizeOrigin(raw: string): string {
     }
     throw new ClientError(
       'GIT_ERROR',
-      `无法识别 origin「${input}」为可点击的仓库地址`,
+      '无法识别 origin（不是可点击的 http(s) / SSH 地址）',
       '把 origin 配成 http(s) 或 SSH 地址（如 git@github.com:org/repo.git），或改用 MCP 上报',
     );
   }
@@ -107,7 +110,7 @@ export function normalizeOrigin(raw: string): string {
   } catch {
     throw new ClientError(
       'GIT_ERROR',
-      `无法解析 origin「${input}」`,
+      '无法解析 origin（地址格式不合法）',
       '把 origin 配成 http(s) 或 SSH 地址，或改用 MCP 上报',
     );
   }
@@ -128,9 +131,15 @@ export function normalizeOrigin(raw: string): string {
 
   throw new ClientError(
     'GIT_ERROR',
-    `不支持的 origin 协议「${url.protocol}」（${input}）`,
+    `不支持的 origin 协议「${url.protocol}」`,
     '把 origin 配成 http(s) 或 SSH 地址，或改用 MCP 上报',
   );
+}
+
+function describeSelection(range?: string, since?: string): string {
+  if (range !== undefined) return `范围「${range}」`;
+  if (since !== undefined) return `时间「${since}」`;
+  return 'HEAD';
 }
 
 /** 解析 `git log -z --format=%H%x00%cI%x00%B` 的输出（每条 3 字段，末尾一个空段） */
@@ -139,7 +148,11 @@ export function parseGitLog(stdout: string): CommitMeta[] {
   if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
   if (parts.length === 0) return [];
   if (parts.length % 3 !== 0) {
-    throw new ClientError('GIT_ERROR', '解析 git log 输出失败（字段数不完整）', '确认 git 版本正常后重试');
+    throw new ClientError(
+      'GIT_ERROR',
+      '解析 git log 输出失败（字段数不完整）',
+      '检查 git 版本或 log.showSignature 等会影响输出的 git 配置后重试',
+    );
   }
   const items: CommitMeta[] = [];
   for (let i = 0; i < parts.length; i += 3) {
@@ -182,7 +195,7 @@ async function readBranch(repo: string): Promise<string> {
 }
 
 async function readCommits(repo: string, range?: string, since?: string): Promise<CommitMeta[]> {
-  const args = ['log', '-z', '--format=%H%x00%cI%x00%B'];
+  const args = ['-c', 'log.showSignature=false', 'log', '-z', '--format=%H%x00%cI%x00%B'];
   if (range !== undefined) {
     args.push('--reverse', range);
   } else if (since !== undefined) {
@@ -192,10 +205,9 @@ async function readCommits(repo: string, range?: string, since?: string): Promis
   }
   const res = await execGit(repo, args);
   if (!res.ok) {
-    const scope = range !== undefined ? `范围「${range}」` : since !== undefined ? `时间「${since}」` : 'HEAD';
     throw new ClientError(
       'GIT_ERROR',
-      `读取提交失败（${scope}）：${res.detail}`,
+      `读取提交失败（${describeSelection(range, since)}）：${res.detail}`,
       '确认仓库已有提交且范围/时间合法；浅克隆可先补齐历史',
     );
   }
@@ -227,36 +239,6 @@ function jsonError(
       ...(err.details ? { details: err.details } : {}),
     },
   }, null, 2);
-}
-
-function reportEventNotFound(
-  asJson: boolean,
-  remote: ResolvedRemote,
-  scope: string,
-  eventRef: string,
-  err: ClientError,
-): number {
-  const available = Array.isArray(err.details?.available)
-    ? (err.details!.available as Array<{ id?: string; shortId?: number; title?: string }>)
-    : [];
-  if (asJson) {
-    console.log(JSON.stringify({
-      ok: false,
-      remote: remote.name,
-      scope,
-      event: eventRef,
-      error: 'OPEN_API_EVENT_NOT_FOUND',
-      available,
-    }, null, 2));
-    return 1;
-  }
-  console.log(`事件「${eventRef}」在 scope=${scope} 里不存在。`);
-  console.log(available.length > 0 ? '可挂的未收口事件：' : '当前没有任何未收口事件（可先用 ki_event_create 建一个）。');
-  for (const item of available) console.log(`  #${item.shortId}  ${item.title}`);
-  if (available.length >= 5) {
-    console.log(`（服务端最多回显 5 条，可能还有更多：ki-client events --scope ${scope} 看全量）`);
-  }
-  return 1;
 }
 
 export async function runCommit(args: ParsedArgs, remote: ResolvedRemote): Promise<number> {
@@ -324,13 +306,22 @@ export async function runCommit(args: ParsedArgs, remote: ResolvedRemote): Promi
   const [branch, origin] = await Promise.all([readBranch(repo), readOrigin(repo)]);
   const items = await readCommits(repo, rangeRaw, sinceRaw);
   if (items.length === 0) {
+    const selection = describeSelection(rangeRaw, sinceRaw);
     throw new ClientError(
       'USAGE',
-      `指定范围内没有提交${rangeRaw !== undefined ? `：${rangeRaw}` : sinceRaw !== undefined ? `：${sinceRaw}` : ''}`,
+      `指定范围内没有提交${selection === 'HEAD' ? '' : `（${selection}）`}`,
       '检查 --range / --since 参数，或改用默认 HEAD 上报',
     );
   }
   if (descRaw !== undefined) items[0]!.description = descRaw;
+  const tooLong = items.find((item) => item.description.length > MAX_DESCRIPTION_CHARS);
+  if (tooLong) {
+    throw new ClientError(
+      'USAGE',
+      `提交 ${tooLong.hash.slice(0, 6)} 的说明超过 ${MAX_DESCRIPTION_CHARS} 字（实际 ${tooLong.description.length} 字），未发送任何请求`,
+      '用 --description 指定较短说明（仅单条 HEAD），或缩小上报范围后重试',
+    );
+  }
 
   const reported: CommitSummary[] = [];
   const duplicates: CommitSummary[] = [];
@@ -347,10 +338,11 @@ export async function runCommit(args: ParsedArgs, remote: ResolvedRemote): Promi
         ...(item.description ? { description: item.description } : {}),
         ...(item.committedAt ? { committedAt: item.committedAt } : {}),
       }, { scope });
+      const serverDescription = res.commit?.description?.trim() ? res.commit.description : '';
       const summary: CommitSummary = {
         hash: item.hash,
         shortHash,
-        title: titleOf(res.commit?.description ?? item.description),
+        title: titleOf(serverDescription || item.description),
         ...(res.commit?.id ? { id: res.commit.id } : {}),
       };
       if (res.duplicate) duplicates.push(summary);
@@ -361,7 +353,13 @@ export async function runCommit(args: ParsedArgs, remote: ResolvedRemote): Promi
     } catch (err) {
       if (!(err instanceof ClientError)) throw err;
       if (err.serverCode === 'OPEN_API_EVENT_NOT_FOUND') {
-        return reportEventNotFound(asJson, remote, scope, eventRef, err);
+        return reportEventNotFound({
+          asJson,
+          remoteName: remote.name,
+          scope,
+          eventRef,
+          ...(err.details ? { details: err.details } : {}),
+        });
       }
       if (asJson) {
         console.log(jsonError(remote, scope, eventRef, reported, duplicates, { hash: item.hash, shortHash, title }, err));

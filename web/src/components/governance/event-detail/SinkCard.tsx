@@ -545,13 +545,18 @@ export function EventSinkCard({
   }, [sink, onSinkStateChange]);
 
   // 沉淀状态跃迁（如 queued → running → ready/failed）时刷新详情，展示工作区创建 / 更新
-  const prevStatusForReloadRef = useRef<SinkDto['status'] | null>(null);
+  const prevStatusForReloadRef = useRef<SinkDto['status'] | null | undefined>(undefined);
   useEffect(() => {
+    if (loading) return;
     const st = sink?.status ?? null;
+    if (prevStatusForReloadRef.current === undefined) {
+      prevStatusForReloadRef.current = st;
+      return;
+    }
     if (!st || st === prevStatusForReloadRef.current) return;
     prevStatusForReloadRef.current = st;
     onReloadDetail?.();
-  }, [sink, onReloadDetail]);
+  }, [loading, sink, onReloadDetail]);
 
   // 运行中轮询（同一条链只挂一个定时器）
   useEffect(() => {

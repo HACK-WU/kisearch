@@ -220,6 +220,7 @@ ki-client commit add --scope kb --event '#3' --description 'fix: 支持提交记
 - `origin` 自动归一为可点击地址：SSH（`git@host:org/repo.git` / `ssh://...`）转 HTTPS，http(s) 保留原协议，并剥离 URL 中的账号 / 口令 / token；`origin` 与事件已有值不一致时报错，不覆盖。
 - 事件级唯一分支/仓库：同一事件后续上报的 branch / origin 必须一致，否则返回冲突错误。
 - 同事件同 hash 幂等：重复执行返回「已存在」，不新增记录；补报范围中途失败会停止并列出已成功 / 失败项，重跑同一命令即可续传。
+- 单条提交说明上限 1000 字；超长会在发送任何请求前拦截并提示（可缩小范围或用 `--description` 单条覆盖）。
 - 必须显式传 `--scope` 与 `--event`；需要可写 Token（只读 Token 会被拒绝）；服务端需支持 `POST /open/v1/events/commit`（旧服务端会明确提示升级，可继续用 MCP `ki_event_record`）。
 - `--json` 输出 `{ ok, remote, scope, event, reported, duplicates }`，失败时含 `failed` 与错误码。
 

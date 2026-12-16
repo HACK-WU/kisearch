@@ -49,8 +49,12 @@ describe('② EventsPage 取数与刷新回调', () => {
 
   it('reloadDetail 复用 loadDetail，并传给 EventAnalysisCard / EventSinkCard', () => {
     assert.match(page, /const reloadDetail = useCallback\(\(\): void => \{[\s\S]*?if \(activeIdRef\.current\) void loadDetail\(activeIdRef\.current\);[\s\S]*?\}, \[loadDetail\]\);/);
-    const analysisChunk = page.slice(page.indexOf('<EventAnalysisCard'), page.indexOf('<EventSinkCard'));
-    const sinkChunk = page.slice(page.indexOf('<EventSinkCard'), page.indexOf('<EventDocsCard'));
+    const analysisAt = page.indexOf('<EventAnalysisCard');
+    const sinkAt = page.indexOf('<EventSinkCard');
+    const docsAt = page.indexOf('<EventDocsCard');
+    assert.ok(analysisAt >= 0 && sinkAt > analysisAt && docsAt > sinkAt, '刷新回调测试锚点必须存在且顺序正确');
+    const analysisChunk = page.slice(analysisAt, sinkAt);
+    const sinkChunk = page.slice(sinkAt, docsAt);
     assert.match(analysisChunk, /onReloadDetail=\{reloadDetail\}/);
     assert.match(sinkChunk, /onReloadDetail=\{reloadDetail\}/);
   });
@@ -69,10 +73,10 @@ describe('③ 概要卡工作区小节（已确认 UI）', () => {
     assert.match(summary, /\{workspace \? \(/);
     assert.match(summary, /className="gov-summary__workspace"/);
     assert.match(summary, /工作树模式 · 可复用/);
-    assert.match(summary, /gov-dchip gov-dchip--ok workspace-status/);
-    assert.match(summary, /className="workspace-path">\{workspace\.path\}<\/code>/);
-    assert.match(summary, /workspace\.commitHash\.slice\(0, 12\)/);
-    assert.match(summary, /title=\{`完整 hash：\$\{workspace\.commitHash\}`\}/);
+    assert.match(summary, /gov-dchip gov-dchip--ok gov-workspace-status/);
+    assert.match(summary, /className="gov-workspace-path">\{workspace\.path\}<\/code>/);
+    assert.match(summary, /workspace\.commitHash\?\.trim\(\) \? workspace\.commitHash\.slice\(0, 12\) : '（无 hash）'/);
+    assert.match(summary, /title=\{workspace\.commitHash\?\.trim\(\) \? `完整 hash：\$\{workspace\.commitHash\}` : undefined\}/);
     assert.match(summary, /workspace\.commitTitle \|\| '（无提交说明）'/);
 
     const wsStart = summary.indexOf('{workspace ? (');
@@ -121,10 +125,10 @@ describe('⑤ 样式对齐已确认 demo', () => {
     const end = css.indexOf('/* ── AI 分析卡的「分析结论」块', start);
     const block = css.slice(start, end > start ? end : start + 2500);
     assert.match(block, /\.gov-summary__workspace \{/);
-    assert.match(block, /\.workspace-field \{[^}]*grid-template-columns: 64px minmax\(0, 1fr\);/);
-    assert.match(block, /\.workspace-path \{[\s\S]*?overflow-wrap: anywhere; word-break: break-all;[\s\S]*?user-select: all;/);
-    assert.match(block, /\.workspace-commit__hash \{[\s\S]*?background: color-mix\(in srgb, var\(--ki-color-primary\) 10%, transparent\);/);
+    assert.match(block, /\.gov-workspace-field \{[^}]*grid-template-columns: 64px minmax\(0, 1fr\);/);
+    assert.match(block, /\.gov-workspace-path \{[\s\S]*?overflow-wrap: anywhere; word-break: break-all;[\s\S]*?user-select: all;/);
+    assert.match(block, /\.gov-workspace-commit__hash \{[\s\S]*?background: color-mix\(in srgb, var\(--ki-color-primary\) 10%, transparent\);/);
     assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b/, '工作区样式不得散落硬编码颜色');
-    assert.match(css, /@media \(max-width: 640px\) \{[\s\S]*?\.workspace-field \{ grid-template-columns: 1fr; gap: 2px; \}[\s\S]*?\.workspace-commit__title \{ flex-basis: 100%; \}/);
+    assert.match(css, /@media \(max-width: 640px\) \{[\s\S]*?\.gov-workspace-field \{ grid-template-columns: 1fr; gap: 2px; \}[\s\S]*?\.gov-workspace-commit__title \{ flex-basis: 100%; \}/);
   });
 });

@@ -32,6 +32,8 @@ import {
   getEventWorkspacePath,
   getEventWorktreePath,
   getEventWorktreesDir,
+  isSafeWorkspaceEventId,
+  listWorkspaceEventIds,
   readEventWorkspace,
   withWorkspaceLock,
 } from '../../src/lib/events/workspace-store.js';
@@ -101,6 +103,7 @@ before(() => {
   git(['init'], repoDir);
   git(['config', 'user.email', 'test@example.com'], repoDir);
   git(['config', 'user.name', 'Test'], repoDir);
+  git(['config', 'commit.gpgsign', 'false'], repoDir);
   fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'src', 'a.ts'), 'export const a = 1;\n');
   git(['add', '.'], repoDir);
@@ -118,6 +121,7 @@ before(() => {
   execFileSync('git', ['clone', remoteDir, otherDir], { encoding: 'utf8' });
   git(['config', 'user.email', 'test@example.com'], otherDir);
   git(['config', 'user.name', 'Test'], otherDir);
+  git(['config', 'commit.gpgsign', 'false'], otherDir);
   git(['checkout', branch], otherDir);
   fs.writeFileSync(path.join(otherDir, 'src', 'b.ts'), 'export const b = 2;\n');
   git(['add', '.'], otherDir);
@@ -355,6 +359,80 @@ describe('③ 续跑校验与清理', () => {
     );
     assert.equal(fs.existsSync(wt), false);
     assert.equal(fs.existsSync(getEventWorkspacePath(scope, ev.id)), false);
+  });
+
+  it('事件 ID / relativeRoot 越界记录被拒绝，孤儿扫描不识别 ..', async () => {
+    assert.equal(isSafeWorkspaceEventId('..'), false);
+    assert.throws(() => getEventWorktreePath(scope, '..'));
+    const eventsDir = getEventsDir(scope);
+    fs.mkdirSync(eventsDir, { recursive: true });
+    const stray = path.join(eventsDir, '...workspace.json');
+    fs.writeFileSync(stray, '{}');
+    assert.equal(listWorkspaceEventIds(scope).includes('..'), false);
+    fs.rmSync(stray, { force: true });
+
+    const ev = await makeEvent('越界记录');
+    fs.writeFileSync(getEventWorkspacePath(scope, ev.id), JSON.stringify({
+      version: 1,
+      eventId: ev.id,
+      origin,
+      branch,
+      sourceRoot: path.join(repoDir, '..', '..'),
+      rootLabel: scope,
+      rootSource: 'scope',
+      repoRoot: repoDir,
+      relativeRoot: '../../',
+      worktreePath: getEventWorktreePath(scope, ev.id),
+      commitHash: baseHash,
+      commitTitle: 'feat: bad',
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    assert.equal(readEventWorkspace(scope, ev.id), null);
+  });
+
+  it('已有分析在跑时禁止切换工作区到新提交', async () => {
+    const ev = await makeEvent('运行中不切换');
+    const prep = await prepareEventWorkspace(scope, ev.id, { config: cfg });
+    const wt = prep.workspace!.worktreePath;
+    await appendCommitRecord(scope, ev.id, {
+      branch, origin, hash: secondHash, description: 'fix: second commit',
+      committedAt: '2026-12-15T11:00:00+08:00',
+    });
+    await expectCode(
+      () => prepareEventWorkspace(scope, ev.id, { config: cfg, draftRunning: true }),
+      'EVENT_WORKSPACE_BUSY',
+    );
+    assert.equal(git(['rev-parse', 'HEAD'], wt), baseHash);
+    assert.equal(readEventWorkspace(scope, ev.id)?.commitHash, baseHash);
+  });
+
+  it('配置根暂不可用 / 未授权时保留已有工作区', async () => {
+    const ev = await makeEvent('保留工作区');
+    const prep = await prepareEventWorkspace(scope, ev.id, { config: cfg });
+    const wt = prep.workspace!.worktreePath;
+    setTargetDir(otherDir);
+    try {
+      await expectCode(
+        () => prepareEventWorkspace(scope, ev.id, { config: cfg }),
+        'EVENT_WORKSPACE_REPO_NOT_FOUND',
+      );
+      assert.equal(fs.existsSync(wt), true);
+      assert.ok(readEventWorkspace(scope, ev.id));
+    } finally {
+      setTargetDir(repoDir);
+    }
+  });
+
+  it('续跑时 commits sidecar 缺失且存在工作区记录 → ANALYSIS_RESUME_UNAVAILABLE', async () => {
+    const ev = await makeEvent('续跑缺提交');
+    const prep = await prepareEventWorkspace(scope, ev.id, { config: cfg });
+    const short = prep.workspace!.commitHash.slice(0, 8);
+    fs.rmSync(getCommitsPath(scope, ev.id), { force: true });
+    await expectCode(
+      () => verifyEventWorkspaceForResume(scope, ev.id, short, { config: cfg }),
+      'ANALYSIS_RESUME_UNAVAILABLE',
+    );
   });
 
   it('cleanupOrphanEventWorkspaces 清掉无主工作树目录与孤儿记录', async () => {

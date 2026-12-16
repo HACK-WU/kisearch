@@ -139,6 +139,11 @@ function isAtlasWritePath(pathname: string): boolean {
   return pathname === `${OPEN_API_ATLAS_PATH}/package`;
 }
 
+/** 是否属于「提交记录写入」路径（同时受 uploadApi 开关与漂移守卫管辖） */
+export function isEventCommitPath(pathname: string): boolean {
+  return pathname === OPEN_API_EVENT_COMMIT_PATH;
+}
+
 /** 是否属于「上传通道」路径（上传开关只拦这里） */
 export function isUploadPath(pathname: string): boolean {
   return pathname === OPEN_API_UPLOAD_PATH || pathname.startsWith(`${OPEN_API_UPLOAD_PATH}/`);
@@ -168,7 +173,7 @@ export async function handleOpenApiRequest(
   //
   // 图集上传/状态同受此开关（2026-11-25）：运维关掉「外部往我这儿写」时，图集不能被漏在外面。
   // 这是**显式**加的判据 —— `isUploadPath` 只匹配 `/open/v1/import` 前缀，加端点时不会自动覆盖。
-  if (!ctx.uploadApi && (isUploadPath(url.pathname) || isAtlasUploadPath(url.pathname) || url.pathname === OPEN_API_EVENT_COMMIT_PATH)) {
+  if (!ctx.uploadApi && (isUploadPath(url.pathname) || isAtlasUploadPath(url.pathname) || isEventCommitPath(url.pathname))) {
     sendOpenApiError(res, 404, 'OPEN_API_NOT_FOUND', 'Not Found');
     return;
   }
@@ -196,7 +201,7 @@ export async function handleOpenApiRequest(
   // 「服务活着、token 有效、上限多少」的通道，拦掉它等于把诊断入口一起关死
   // （`scope-collection.ts` 的注释点名了 `/healthz` 与 ping 这两个端点必须可用）。
   // 图集写入同样罩：图集落在 `<kb>/<scope>/.atlas/`，kbDir 随配置变化，漂移时继续写等于写错库
-  if (isUploadPath(url.pathname) || isAtlasWritePath(url.pathname) || url.pathname === OPEN_API_EVENT_COMMIT_PATH) {
+  if (isUploadPath(url.pathname) || isAtlasWritePath(url.pathname) || isEventCommitPath(url.pathname)) {
     try {
       assertDaemonIdentityCurrent(ctx.config);
     } catch (err) {

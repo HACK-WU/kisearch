@@ -906,8 +906,10 @@ export function EventsPage(): JSX.Element {
 
   /** 当前右栏展示的是哪个事件（用于判断「这次 load 是不是换事件」；不放 state，避免多一次渲染） */
   const shownDetailId = useRef<string | null>(null);
+  const detailSeq = useRef(0);
 
   const loadDetail = useCallback(async (id: string) => {
+    const seq = ++detailSeq.current;
     let d: EventDetail;
     try {
       /*
@@ -921,9 +923,11 @@ export function EventsPage(): JSX.Element {
       const scopeHint = eventsRef.current.find((e) => e.id === id)?.scope;
       d = await getEventDetail(scopeHint ?? requestScope, id);
     } catch (err) {
+      if (seq !== detailSeq.current) return;
       setMessage({ tone: 'err', text: (err as Error).message });
       return;
     }
+    if (seq !== detailSeq.current) return;
     /*
      * refs 失败不连累详情：旧实现两条都成功才写 state，一次 refs 报错就让详情整块停在旧值
      * —— 手动刷新时最需要它的场景（结论 / 阶段都变了）反而什么都不更新。
@@ -937,6 +941,7 @@ export function EventsPage(): JSX.Element {
     } catch (err) {
       refsError = err;
     }
+    if (seq !== detailSeq.current) return;
     /*
      * 换事件时若 refs 读不到，**宁可清空也不能挂着上一个事件的文档**：
      * 详情已换成 B、列表还是 A 的，「参考文档」里点开就是别人的文档。

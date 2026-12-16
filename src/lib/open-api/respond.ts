@@ -62,3 +62,19 @@ export function sendOpenApiError(
 ): void {
   sendJson(res, status, { ok: false, code, error, ...extra }, headers);
 }
+
+/** 写锁忙（与各写入口同口径）：统一 409 + STORAGE_FAILED + 重试 hint，避免各路由复制漂移 */
+export function sendScopeOperationBusyError(res: http.ServerResponse, err: unknown): void {
+  sendOpenApiError(res, 409, 'OPEN_API_STORAGE_FAILED', (err as Error).message, {
+    hint: '等当前任务结束后重试',
+  });
+}
+
+/** 只读库写拒绝（各路由可自定义文案与 hint，状态码与 code 保持同源） */
+export function sendScopeReadonlyError(
+  res: http.ServerResponse,
+  message: string,
+  hint: string,
+): void {
+  sendOpenApiError(res, 403, 'OPEN_API_SCOPE_READONLY', message, { hint });
+}

@@ -280,7 +280,7 @@ ki-client commit add --scope <scope> --event '#N'
 | `event-report` | 它负责事件本身：建事件、查重、文档三分法、收口；本 skill 只负责事件附属的提交记录与 Issue。没有事件号 / 需要收口 → 交回用户走事件流程，不自动创建 |
 | `agents-md-init` | 没有依赖：本 skill 是手动触发，**不往 AGENTS.md 写自动触发行**，也不需要修改 `agents-md-init` |
 | `ki-client` | 提交记录上报的首选通道 `ki-client commit add`（自动采集 git、SSH origin 归一、同 hash 幂等）；Issue 与兜底仍走 MCP |
-| `ki-memories` | 不写项目记忆；提交记录与 Issue 不进 AI 分析上下文 |
+| `ki-memories` | 不写项目记忆；事件有提交记录时，AI 分析 / 追问 / 沉淀会按工作区模式读取提交与 Issue 证据 |
 
 ---
 

@@ -75,6 +75,7 @@ before(() => {
   git(['init'], repoDir);
   git(['config', 'user.email', 't@example.com'], repoDir);
   git(['config', 'user.name', 'Test'], repoDir);
+  git(['config', 'commit.gpgsign', 'false'], repoDir);
   fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(repoDir, 'src', 'a.ts'), 'export const a = 1;\n');
   git(['add', '.'], repoDir);

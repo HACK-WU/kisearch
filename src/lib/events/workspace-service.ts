@@ -36,14 +36,17 @@ import {
   type GitWorktreeResult,
 } from '../git-worktree.js';
 import { readCommitsDoc } from './commits-store.js';
-import { findEventIn, readAllEvents } from './store.js';
+import { findEventIn, getEventPath, readAllEvents } from './store.js';
 import {
+  getEventWorkspacePath,
   getEventWorktreePath,
   getEventWorktreesDir,
+  isSafeWorkspaceEventId,
   readEventWorkspace,
   writeEventWorkspace,
   removeEventWorkspaceFile,
   listWorkspaceEventIds,
+  resolveWorkspaceMappedRoot,
   withWorkspaceLock,
 } from './workspace-store.js';
 import { validateTargetRootDir } from './analysis-fs-tools.js';
@@ -65,6 +68,12 @@ const CLEANUP_LOCK_RETRY_INTERVAL_MS = 50;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function workspaceStepTitle(action: 'created' | 'reused' | 'updated'): string {
+  if (action === 'created') return '准备工作区：创建工作树';
+  if (action === 'updated') return '准备工作区：更新到最新提交';
+  return '准备工作区：复用已有工作区';
 }
 
 function wsError(code: ConstructorParameters<typeof GovernanceError>[0], message: string, details?: Record<string, unknown>): GovernanceError {
@@ -166,7 +175,7 @@ function findRecordRoot(roots: readonly ResolvedCodeRoot[], record: EventWorkspa
 }
 
 function validateRunRoot(workspace: EventWorkspaceRecord): string {
-  const workRoot = path.join(workspace.worktreePath, workspace.relativeRoot);
+  const workRoot = resolveWorkspaceMappedRoot(workspace);
   const checked = validateTargetRootDir(workRoot);
   if (!checked.ok) {
     throw wsError(
@@ -263,25 +272,21 @@ async function cleanupWorkspaceStorage(
   return { removed, ...(warnings.length > 0 ? { warning: warnings.join('；') } : {}) };
 }
 
-async function inspectUsableRecord(
-  scope: string,
-  eventId: string,
-  record: EventWorkspaceRecord,
-  roots: readonly ResolvedCodeRoot[],
-): Promise<{ usable: boolean; runtimeRoot?: string }> {
-  if (!findRecordRoot(roots, record)) return { usable: false };
+async function inspectUsableRecord(record: EventWorkspaceRecord): Promise<boolean> {
   const inspected = await inspectWorktree(record.worktreePath);
   if (!inspected.ok) {
     if (inspected.code === 'GIT_UNAVAILABLE') {
       throw wsError('EVENT_WORKSPACE_GIT_UNAVAILABLE', '未找到可用的 git 可执行文件，无法校验工作区');
     }
-    return { usable: false };
+    return false;
   }
-  if (inspected.value.headCommit !== record.commitHash || !inspected.value.clean) return { usable: false };
-  const workRoot = path.join(record.worktreePath, record.relativeRoot);
-  const checked = validateTargetRootDir(workRoot);
-  if (!checked.ok) return { usable: false };
-  return { usable: true, runtimeRoot: checked.realRoot };
+  if (inspected.value.headCommit !== record.commitHash || !inspected.value.clean) return false;
+  try {
+    validateRunRoot(record);
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 const prepQueues = new Map<string, Promise<void>>();
@@ -302,6 +307,7 @@ async function runWorkspaceQueue<T>(key: string, fn: () => Promise<T>): Promise<
 }
 
 function eventExists(scope: string, eventId: string): boolean {
+  if (isSafeWorkspaceEventId(eventId)) return fs.existsSync(getEventPath(scope, eventId));
   return findEventIn(readAllEvents(scope), eventId) !== null;
 }
 
@@ -313,6 +319,8 @@ export async function prepareEventWorkspace(
     promptConfig?: PromptConfig;
     authScopes?: readonly string[] | null;
     deps?: WorkspaceServiceDeps;
+    /** 已有分析在跑时禁止切换共享工作树提交（由调用方按活动运行态传入） */
+    draftRunning?: boolean;
   },
 ): Promise<WorkspacePrepareResult> {
   const doc = readCommitsDoc(scope, eventId);
@@ -336,11 +344,17 @@ export async function prepareEventWorkspace(
         const existing = readEventWorkspace(scope, eventId);
 
         if (existing) {
+          const rootMatched = findRecordRoot(roots, existing) !== null;
+          if (!rootMatched) {
+            throw wsError(
+              'EVENT_WORKSPACE_REPO_NOT_FOUND',
+              `工作区记录的配置代码根当前不可用或未授权（${existing.rootLabel}），已保留已有工作区`,
+              { rootLabel: existing.rootLabel },
+            );
+          }
           const matchesEvent = existing.origin === anchor.origin && existing.branch === anchor.branch;
-          const inspected = matchesEvent
-            ? await inspectUsableRecord(scope, eventId, existing, roots)
-            : { usable: false };
-          if (inspected.usable) {
+          const usable = matchesEvent ? await inspectUsableRecord(existing) : false;
+          if (usable) {
             const sameCommit = existing.commitHash === anchor.hash
               || (anchor.hash.length < 40 && existing.commitHash.startsWith(anchor.hash));
             if (sameCommit) {
@@ -349,6 +363,9 @@ export async function prepareEventWorkspace(
                 throw wsError('EVENT_NOT_FOUND', `事件 ${eventId} 不存在`);
               }
               return { mode: 'workspace' as const, workspace: existing, action: 'reused' as const };
+            }
+            if (opts?.draftRunning) {
+              throw wsError('EVENT_WORKSPACE_BUSY', '该事件正在分析中，工作区暂不切换提交，请稍后重试');
             }
             // 同路径更新：先验证新锚点（失败不动旧记录 / 旧工作区）
             const verified = await verifyAnchorInRepo(existing.repoRoot, anchor.origin, anchor.branch, anchor.hash);
@@ -438,9 +455,8 @@ export async function prepareEventWorkspace(
           createdAt: now,
           updatedAt: now,
         };
-        let runtimeRoot: string;
         try {
-          runtimeRoot = validateRunRoot(record);
+          validateRunRoot(record);
         } catch (err) {
           await cleanupWorkspaceStorage(scope, eventId, matched.repoRoot);
           throw wsError('EVENT_WORKSPACE_CREATE_FAILED', (err as Error).message);
@@ -455,7 +471,6 @@ export async function prepareEventWorkspace(
           await cleanupWorkspaceStorage(scope, eventId, matched.repoRoot);
           throw wsError('EVENT_NOT_FOUND', `事件 ${eventId} 不存在`);
         }
-        void runtimeRoot;
         writeEventWorkspace(scope, record);
         return { mode: 'workspace' as const, workspace: record, action: 'created' as const };
       });
@@ -463,6 +478,11 @@ export async function prepareEventWorkspace(
       const code = (err as { code?: string }).code;
       if (code === 'SCOPE_OPERATION_BUSY') {
         throw wsError('EVENT_WORKSPACE_BUSY', '该事件的工作区正在准备中，请稍后重试');
+      }
+      if (code !== 'EVENT_NOT_FOUND' && !eventExists(scope, eventId)) {
+        try {
+          await removeEventWorkspace(scope, eventId);
+        } catch { /* 保留原始错误 */ }
       }
       throw err;
     }
@@ -473,14 +493,26 @@ export async function verifyEventWorkspaceForResume(
   scope: string,
   eventId: string,
   draftCommit: string | null,
-  opts?: { config?: KiConfig; promptConfig?: PromptConfig; deps?: WorkspaceServiceDeps },
+  opts?: {
+    config?: KiConfig;
+    promptConfig?: PromptConfig;
+    authScopes?: readonly string[] | null;
+    deps?: WorkspaceServiceDeps;
+  },
 ): Promise<WorkspacePrepareResult> {
+  const record = readEventWorkspace(scope, eventId);
   const doc = readCommitsDoc(scope, eventId);
-  if (!doc || doc.commits.length === 0) return { mode: 'legacy', workspace: null };
+  if (!doc || doc.commits.length === 0) {
+    if (record) throw wsError('ANALYSIS_RESUME_UNAVAILABLE', RESUME_UNAVAILABLE_MESSAGE);
+    return { mode: 'legacy', workspace: null };
+  }
   const config = opts?.config ?? opts?.deps?.loadConfigFn?.() ?? loadConfig();
   const promptConfig = resolvePromptConfig(config, opts?.promptConfig);
-  const record = readEventWorkspace(scope, eventId);
   if (!record || !draftCommit || !record.commitHash.startsWith(draftCommit)) {
+    throw wsError('ANALYSIS_RESUME_UNAVAILABLE', RESUME_UNAVAILABLE_MESSAGE);
+  }
+  const roots = resolveRoots(config, scope, promptConfig, opts?.authScopes);
+  if (!findRecordRoot(roots, record)) {
     throw wsError('ANALYSIS_RESUME_UNAVAILABLE', RESUME_UNAVAILABLE_MESSAGE);
   }
   const inspected = await inspectWorktree(record.worktreePath);
@@ -526,12 +558,28 @@ export async function removeEventWorkspace(
   }
 }
 
+async function pruneConfiguredRepos(
+  config: KiConfig,
+  scope: string,
+  promptConfig: PromptConfig,
+  seen: Set<string>,
+): Promise<void> {
+  const roots = resolveRoots(config, scope, promptConfig, undefined);
+  for (const root of roots) {
+    const probe = await probeGitRepo(root.realRoot);
+    if (!probe.ok || seen.has(probe.value.repoRoot)) continue;
+    seen.add(probe.value.repoRoot);
+    await pruneWorktrees(probe.value.repoRoot).catch(() => undefined);
+  }
+}
+
 export async function cleanupOrphanEventWorkspaces(opts?: { config?: KiConfig }): Promise<{
   removedRecords: number;
   removedDirs: number;
   warnings: string[];
 }> {
   const config = opts?.config ?? loadConfig();
+  const promptConfig = resolvePromptConfig(config);
   const warnings: string[] = [];
   let removedRecords = 0;
   let removedDirs = 0;
@@ -542,44 +590,49 @@ export async function cleanupOrphanEventWorkspaces(opts?: { config?: KiConfig })
     warnings.push(`枚举 scope 失败：${(err as Error).message}`);
     return { removedRecords, removedDirs, warnings };
   }
+  const prunedRepos = new Set<string>();
   for (const scope of scopes) {
-    let events: ReturnType<typeof readAllEvents> = [];
-    try {
-      events = readAllEvents(scope);
-    } catch {
-      continue;
-    }
-    const eventIds = new Set(events.map((e) => e.id));
-    const validRecordIds = new Set<string>();
-    for (const id of listWorkspaceEventIds(scope)) {
-      const record = readEventWorkspace(scope, id);
-      if (record && eventIds.has(id)) {
-        validRecordIds.add(id);
-        continue;
-      }
-      const out = await removeEventWorkspace(scope, id);
-      removedRecords += 1;
-      if (out.warning) warnings.push(`[${scope}/${id}] ${out.warning}`);
-    }
+    const recordedIds = listWorkspaceEventIds(scope);
     const worktreesDir = getEventWorktreesDir(scope);
-    let names: string[];
+    let names: string[] = [];
     try {
       names = fs.readdirSync(worktreesDir);
     } catch {
-      continue;
+      names = [];
     }
-    for (const name of names) {
-      if (validRecordIds.has(name)) continue;
-      const full = path.join(worktreesDir, name);
+    const candidates = new Set<string>([
+      ...recordedIds,
+      ...names.filter((name) => isSafeWorkspaceEventId(name)),
+    ]);
+    let scopeRemovedDirs = 0;
+    for (const id of candidates) {
       try {
-        const stat = lstatSafe(full);
-        if (!stat) continue;
-        if (!stat.isDirectory() || stat.isSymbolicLink()) fs.rmSync(full, { force: true });
-        else fs.rmSync(full, { recursive: true, force: true });
-        removedDirs += 1;
+        await withWorkspaceLock(scope, id, 'event-workspace-orphan-sweep', async () => {
+          if (eventExists(scope, id)) return;
+          const record = readEventWorkspace(scope, id);
+          const worktreePath = getEventWorktreePath(scope, id);
+          const dirExists = lstatSafe(worktreePath) !== null;
+          if (!record && !dirExists) return;
+          const recordPath = getEventWorkspacePath(scope, id);
+          const hadRecord = fs.existsSync(recordPath);
+          const out = await cleanupWorkspaceStorage(scope, id, record?.repoRoot ?? null);
+          if (out.warning) warnings.push(`[${scope}/${id}] ${out.warning}`);
+          if (hadRecord && !fs.existsSync(recordPath)) removedRecords += 1;
+          if (out.removed) {
+            removedDirs += 1;
+            scopeRemovedDirs += 1;
+          }
+        });
       } catch (err) {
-        warnings.push(`[${scope}/${name}] 清理孤儿工作区失败：${(err as Error).message}`);
+        const code = (err as { code?: string }).code;
+        if (code === 'SCOPE_OPERATION_BUSY') continue;
+        warnings.push(`[${scope}/${id}] 清理孤儿工作区失败：${(err as Error).message}`);
       }
+    }
+    if (scopeRemovedDirs > 0) {
+      await pruneConfiguredRepos(config, scope, promptConfig, prunedRepos).catch((err: unknown) => {
+        warnings.push(`[${scope}] prune 配置仓库失败：${(err as Error).message}`);
+      });
     }
   }
   return { removedRecords, removedDirs, warnings };

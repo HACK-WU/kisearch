@@ -113,6 +113,7 @@ export function AskBlock(props: AskBlockProps): JSX.Element {
   /** 流式过程中先收下，落库后再交给 state */
   const proposalRef = useRef<AskProposalEvent | null>(null);
   const seqRef = useRef(0);
+  useEffect(() => () => { seqRef.current += 1; }, []);
   /**
    * 本轮是否被用户主动停止（2026-11-24）。
    *

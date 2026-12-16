@@ -18,8 +18,9 @@ import {
   type PromptConfig,
 } from '../chat/prompt-config.js';
 import { GovernanceError } from '../governance-errors.js';
-import type { AnalysisCodeRoot } from './analysis-fs-tools.js';
+import { validateTargetRootDir, type AnalysisCodeRoot } from './analysis-fs-tools.js';
 import type { EventWorkspaceRecord } from './types.js';
+import { resolveWorkspaceMappedRoot } from './workspace-store.js';
 
 export interface EventRootContext {
   /** 已替换工作树路径的有效根（保留原顺序 / 元数据） */
@@ -30,6 +31,14 @@ export interface EventRootContext {
   primaryRealRoot: string;
   /** null = legacy */
   workspace: EventWorkspaceRecord | null;
+}
+
+function toFsRoots(roots: readonly ResolvedCodeRoot[]): AnalysisCodeRoot[] {
+  return roots.map((r) => ({
+    label: r.label,
+    realRoot: r.realRoot,
+    primary: r.primary,
+  }));
 }
 
 export function resolveEventRootContext(args: {
@@ -48,11 +57,7 @@ export function resolveEventRootContext(args: {
   });
 
   if (!args.workspace) {
-    const fsRoots: AnalysisCodeRoot[] = base.roots.map((r) => ({
-      label: r.label,
-      realRoot: r.realRoot,
-      primary: r.primary,
-    }));
+    const fsRoots = toFsRoots(base.roots);
     const primary = base.roots.find((r) => r.primary) ?? base.roots[0];
     return { resolved: base, fsRoots, primaryRealRoot: primary?.realRoot ?? '', workspace: null };
   }
@@ -63,9 +68,18 @@ export function resolveEventRootContext(args: {
   const roots: ResolvedCodeRoot[] = base.roots.map((root) => {
     if (path.resolve(root.realRoot) !== sourceRoot) return root;
     matched = true;
+    const mappedPath = resolveWorkspaceMappedRoot(ws);
+    const mapped = validateTargetRootDir(mappedPath);
+    if (!mapped.ok) {
+      throw new GovernanceError(
+        'EVENT_WORKSPACE_CREATE_FAILED',
+        `工作区映射目录不可用：${mapped.error}`,
+        { path: mappedPath },
+      );
+    }
     return {
       ...root,
-      realRoot: path.join(ws.worktreePath, ws.relativeRoot),
+      realRoot: mapped.realRoot,
     };
   });
   if (!matched) {
@@ -75,11 +89,7 @@ export function resolveEventRootContext(args: {
     );
   }
   const resolved: CodeRootsResolution = { ...base, roots };
-  const fsRoots: AnalysisCodeRoot[] = roots.map((r) => ({
-    label: r.label,
-    realRoot: r.realRoot,
-    primary: r.primary,
-  }));
+  const fsRoots = toFsRoots(roots);
   const primaryRoot = roots.find((r) => r.primary) ?? roots[0];
   return {
     resolved,
