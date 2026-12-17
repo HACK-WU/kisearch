@@ -5,7 +5,7 @@ import type { EventSummaryCardProps } from './types';
  * 事件概要卡（含事件描述内联编辑）。
  *
  * 检查点：A-05/B-01~B-09/C-01~C-15。
- * - 动作区顺序固定：`[置顶｜取消置顶] [AI 分析] [重新打开｜流转] [删除事件]`（C-05，
+ * - 动作区顺序固定：`[置顶｜取消置顶] [AI 沉淀] [AI 分析] [重新打开｜流转｜继续事件] [删除事件]`（C-05，
  *   2026-11-19 在最左追加置顶开关：它是「列表偏好」，比其它动作优先级低、破坏性也低，
  *   放最左既不打乱主操作的位置，也不会让「删除事件」离「流转」更远）。
  * - 描述并入本卡（C-06），编辑态由父级 `descEdit` 承载（C-12：输入不丢焦点）。
@@ -16,9 +16,9 @@ import type { EventSummaryCardProps } from './types';
  */
 export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
-    event, typeName, stageName, memberCount, refCount, closed, pinned, canWrite, busy, delConfirm,
+    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, canWrite, busy, delConfirm,
     descEdit, expectEdit, stageSlot, workspace, showAnalyzeGuide, sinkStatus,
-    onAnalyze, onSink, onTogglePin, onReopen, onDelete, onTransition,
+    onAnalyze, onSink, onTogglePin, onReopen, onContinue, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
   } = props;
@@ -147,8 +147,8 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             <button
               type="button"
               className="gov-btn gov-btn--sm gov-btn--ai"
-              disabled={busy || !canWrite}
-              title={readOnlyTitle ?? 'AI 沉淀：先填写补充提示词（可留空）并确认，再把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）'}
+              disabled={busy || !canWrite || terminated === true}
+              title={terminated === true ? '事件已终止：AI 沉淀不可用' : (readOnlyTitle ?? 'AI 沉淀：先填写补充提示词（可留空）并确认，再把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）')}
               onClick={onSink}
             >
               <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -161,8 +161,8 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
           <button
             type="button"
             className="gov-btn gov-btn--sm gov-btn--ai"
-            disabled={busy || !canWrite}
-            title={readOnlyTitle ?? '基于事件描述与类型，分析并定位相关代码位置'}
+            disabled={busy || !canWrite || terminated === true}
+            title={terminated === true ? '事件已终止：AI 分析不可用' : (readOnlyTitle ?? '基于事件描述与类型，分析并定位相关代码位置')}
             onClick={onAnalyze}
           >
             <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -172,7 +172,11 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             AI 分析
           </button>
           </span>
-          {closed ? (
+          {terminated === true ? (
+            <button type="button" className="gov-btn gov-btn--sm gov-btn--primary" disabled={busy || !canWrite} title={readOnlyTitle ?? '继续事件：恢复为未收口，停留在原阶段'} onClick={onContinue}>
+              继续事件
+            </button>
+          ) : closed ? (
             <button type="button" className="gov-btn gov-btn--sm" disabled={busy || !canWrite} title={readOnlyTitle ?? '重新打开事件：回到首阶段；未指定的文档按新阶段调整可见性'} onClick={onReopen}>
               重新打开
             </button>
@@ -210,6 +214,18 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
           <span>{typeName}</span>
           <span className="gov-summary__dot">·</span>
           <span>当前「{stageName}」</span>
+          {terminated === true ? (
+            <>
+              <span className="gov-summary__dot">·</span>
+              <span
+                className="gov-summary__sink gov-summary__sink--terminated"
+                title="事件已终止：不触发 AI 沉淀，阶段与文档可见性保持不变；可点「继续事件」或删除"
+              >
+                <span className="gov-summary__sink-dot" aria-hidden="true" />
+                已终止
+              </span>
+            </>
+          ) : null}
           {sinkRunning || sinkReady || sinkFailed ? (
             <>
               <span className="gov-summary__dot">·</span>

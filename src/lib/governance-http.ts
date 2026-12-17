@@ -59,6 +59,7 @@ import {
 import { listTypes, createType, updateType, deleteType } from './events/type-service.js';
 import {
   listEvents, createEventWithBinding, updateEvent, transitionEvent, deleteEvent, reopenEvent, setEventPinned,
+  terminateEvent, continueEvent,
   type CreateEventOutcome,
 } from './events/event-service.js';
 // 列表响应形状的唯一组装点（返回类型绑契约 DTO，见 event-view.ts 头注释）
@@ -2164,6 +2165,20 @@ export async function handleGovernanceRoutes(
         const b = await body();
         const scope = scopeFromBody(b);
         const outcome = await reopenEvent(scope, id);
+        return sendJson(res, 200, { ok: true, scope, ...outcome });
+      }
+
+      if (id && segs[2] === 'terminate' && method === 'POST') {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const outcome = await terminateEvent(scope, id);
+        return sendJson(res, 200, { ok: true, scope, ...outcome });
+      }
+
+      if (id && segs[2] === 'continue' && method === 'POST') {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const outcome = await continueEvent(scope, id);
         return sendJson(res, 200, { ok: true, scope, ...outcome });
       }
 

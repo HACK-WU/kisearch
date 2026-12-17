@@ -24,7 +24,7 @@ import { getKbDir } from '../scope.js';
 import { readJson, writeJson } from '../store.js';
 import { moveToTrash } from '../trash-service.js';
 import {
-  readAllEvents, isEventClosed, isEventPinned, writeEvent, removeEventFile, mustFindEvent,
+  readAllEvents, isEventClosed, isEventTerminated, isEventPinned, writeEvent, removeEventFile, mustFindEvent,
   allocateShortId, newEventId,
 } from './store.js';
 import { appendStageLog, removeStageLog } from './stage-log.js';
@@ -1318,6 +1318,101 @@ function sanitizeSnapshotForEventDeletion(rel: Relation): Relation {
   return next;
 }
 
+export interface TerminateOutcome {
+  event: EventRecord;
+  hint: string;
+}
+
+/**
+ * 终止事件（REQ-20261217-004）：事件未收口时允许终止。
+ *
+ * 语义：写 `closedAt = now` 与 `terminatedAt = now`，**不改 `stageKey`**、**不动文档可见性**、
+ * **不调用 `notifyEventClosed`**（AI 沉淀自动触发的唯一挂点，故终止不会触发沉淀）。
+ * 写入 `closedAt` 后，删除事件的权限、列表筛选与收口锁（挂/删文档、流转、移动）
+ * 自动按「已收口」生效。
+ */
+export async function terminateEvent(scope: string, eventRef: string): Promise<TerminateOutcome> {
+  return withScopeWriteLock(scope, 'event-terminate', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    if (isEventClosed(event)) {
+      throw new GovernanceError(
+        'EVENT_NOT_TERMINATABLE',
+        isEventTerminated(event)
+          ? `事件「#${event.shortId} ${event.title}」已终止，无需重复终止；如需恢复请用「继续事件」`
+          : `事件「#${event.shortId} ${event.title}」已收口，不能再终止`,
+        { closedAt: event.closedAt },
+      );
+    }
+    const now = Date.now();
+    const next: EventRecord = {
+      ...event,
+      closedAt: now,
+      terminatedAt: now,
+      revision: event.revision + 1,
+      updatedAt: now,
+    };
+    writeEvent(scope, next);
+    appendStageLog(scope, {
+      eventId: next.id,
+      fromKey: event.stageKey,
+      toKey: event.stageKey,
+      at: now,
+      by: 'user',
+      note: '终止事件',
+      status: 'committed',
+    });
+    return {
+      event: next,
+      hint: `事件「#${next.shortId} ${next.title}」已终止；未触发 AI 沉淀，可随时点「继续事件」或删除该事件`,
+    };
+  });
+}
+
+export interface ContinueOutcome {
+  event: EventRecord;
+  hint: string;
+}
+
+/**
+ * 继续事件（REQ-20261217-004）：已终止事件恢复为未收口，**留在原阶段**。
+ *
+ * 只清 `closedAt` / `terminatedAt`，阶段与文档可见性不变；不触发任何钩子。
+ * 继续后再正常流转到末位「已关闭」时才走既有自动沉淀入口。
+ */
+export async function continueEvent(scope: string, eventRef: string): Promise<ContinueOutcome> {
+  return withScopeWriteLock(scope, 'event-continue', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    if (!isEventTerminated(event)) {
+      throw new GovernanceError(
+        'EVENT_NOT_TERMINATED',
+        `事件「#${event.shortId} ${event.title}」未处于「已终止」状态，无需继续`,
+      );
+    }
+    const now = Date.now();
+    const next: EventRecord = {
+      ...event,
+      closedAt: null,
+      terminatedAt: null,
+      revision: event.revision + 1,
+      updatedAt: now,
+    };
+    writeEvent(scope, next);
+    appendStageLog(scope, {
+      eventId: next.id,
+      fromKey: event.stageKey,
+      toKey: event.stageKey,
+      at: now,
+      by: 'user',
+      note: '继续事件',
+      status: 'committed',
+    });
+    return {
+      event: next,
+      hint: `事件「#${next.shortId} ${next.title}」已继续，停留在原阶段`,
+    };
+  });
+}
+
 export interface ReopenOutcome {
   event: EventRecord;
   membersRestored: 0;
@@ -1338,6 +1433,13 @@ export interface ReopenOutcome {
 export async function reopenEvent(scope: string, eventRef: string): Promise<ReopenOutcome> {
   return withScopeWriteLock(scope, 'event-reopen', async () => {
     const event = mustFindEvent(scope, eventRef);
+    if (isEventTerminated(event)) {
+      throw new GovernanceError(
+        'EVENT_TERMINATED',
+        `事件「#${event.shortId} ${event.title}」已终止，请用「继续事件」恢复（会留在原阶段），不要用「重新打开」`,
+        { closedAt: event.closedAt, terminatedAt: event.terminatedAt },
+      );
+    }
     if (!isEventClosed(event)) {
       throw new GovernanceError('STAGE_UNCHANGED', `事件「#${event.shortId}」尚未收口，无需重新打开`);
     }

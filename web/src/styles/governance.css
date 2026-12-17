@@ -719,6 +719,10 @@
 /* 标题 + 副标题两行（demo .modal__head 的 title / sub 组合） */
 .gov-modal__head--stack { display: block; }
 .gov-modal__head--stack .gov-hint { margin-top: 3px; font-weight: 400; }
+/* 左标题 + 右操作按钮（流转弹窗右上「终止事件」） */
+.gov-modal__head--row { align-items: flex-start; }
+.gov-modal__head--row .gov-hint { margin-top: 3px; font-weight: 400; }
+.gov-modal__list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
 .gov-modal__body {
   padding: var(--ki-space-5);
   display: grid;
@@ -2619,6 +2623,7 @@
 .gov-summary__sink { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: var(--ki-font-size-xs); font-weight: 600; color: var(--ki-color-primary); background: var(--ki-color-primary-soft); }
 .gov-summary__sink--failed { color: var(--ki-color-danger); background: var(--ki-color-danger-soft); }
 .gov-summary__sink--done { color: var(--ki-color-text-muted); background: var(--ki-color-bg-subtle); }
+.gov-summary__sink--terminated { color: var(--ki-color-danger-ink); background: var(--ki-color-danger-soft); }
 .gov-summary__sink-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .gov-summary__dot { color: var(--ki-color-border-strong); }
 /* 描述块：与上方阶段线/提示条用虚线隔开，标题行右侧收「编辑」 */

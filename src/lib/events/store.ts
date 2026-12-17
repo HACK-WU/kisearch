@@ -94,6 +94,16 @@ export function isEventClosed(event: EventRecord): boolean {
 }
 
 /**
+ * 事件是否已「终止事件」（REQ-20261217-004）：`terminatedAt` 非空。
+ *
+ * 与 `isEventClosed` 的关系：终止同时写 `closedAt`（故已终止 ⇒ 已收口），
+ * 但已收口不一定是终止（可能是正常走到末位「已关闭」）。需要区分两者时用本函数。
+ */
+export function isEventTerminated(event: Pick<EventRecord, 'terminatedAt'>): boolean {
+  return event.terminatedAt !== null && event.terminatedAt !== undefined;
+}
+
+/**
  * 统计 scope 下未收口事件数（`isEventClosed` 为 false 的条数）。
  *
  * ★ 与 `readAllEvents` 的关键差别：**不接受静默降级**。

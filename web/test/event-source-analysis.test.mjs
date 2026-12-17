@@ -77,7 +77,7 @@ describe('S-05 · AiAnalyzeModal 辅助逻辑与前端守卫', () => {
     assert.equal(formatAnalysisMs(120), '120ms');
   });
 
-  it('概要卡：「AI 分析」按钮仅受 write 权限禁用（已收口事件放行），含描述区；详情页保留代码位置区', () => {
+  it('概要卡：「AI 分析」按钮受 write 权限与已终止禁用（正常已收口事件放行），含描述区；详情页保留代码位置区', () => {
     // 2026-12-08：「AI 沉淀」与「AI 分析」同为 gov-btn--ai，按 onClick 锚点取分析按钮块
     const analyzeClick = summaryCardSrc.indexOf('onClick={onAnalyze}');
     const aiBtnStart = summaryCardSrc.lastIndexOf('gov-btn--ai"', analyzeClick);
@@ -86,7 +86,7 @@ describe('S-05 · AiAnalyzeModal 辅助逻辑与前端守卫', () => {
     const sinkClick = summaryCardSrc.indexOf('onClick={onSink}');
     assert.ok(sinkClick > 0 && sinkClick < analyzeClick, '「AI 沉淀」应排在「AI 分析」之前');
     assert.match(summaryCardSrc.slice(summaryCardSrc.lastIndexOf('gov-btn--ai"', sinkClick), sinkClick), /gov-btn--ai/, '沉淀按钮复用 AI 分析的按钮样式');
-    assert.match(aiBtnBlock, /disabled=\{busy \|\| !canWrite\}/, 'AI 分析按钮必须受 canWrite 门禁');
+    assert.match(aiBtnBlock, /disabled=\{busy \|\| !canWrite \|\| terminated === true\}/, 'AI 分析按钮必须受 canWrite 与已终止门禁（REQ-20261217-004：终止后 AI 分析不可用）');
     assert.match(aiBtnBlock, /AI 分析/);
     assert.match(summaryCardSrc, /事件描述/, '概要卡需包含事件描述区块（C-06：描述并入概要卡）');
     assert.match(eventsSrc, /代码位置/, '详情页需保留代码位置区（批 2 再并入分析卡）');

@@ -81,6 +81,8 @@ export interface EventSummaryCardProps {
   memberCount: number;
   refCount: number;
   closed: boolean;
+  /** 已终止（REQ-20261217-004）：closed 为真但非正常收口 */
+  terminated?: boolean;
   /** 当前事件的沉淀状态（由 EventSinkCard 回传；running/queued 时概要卡显示「AI 沉淀中」） */
   sinkStatus?: { status: SinkStatus; mode: 'manual' | 'auto' } | null;
   /** 已置顶（pinnedAt 有值）：决定按钮文案与 aria-pressed（2026-11-19） */
@@ -106,6 +108,8 @@ export interface EventSummaryCardProps {
   /** 置顶 / 取消置顶（2026-11-19）：置顶项不受列表筛选与排序影响 */
   onTogglePin: () => void;
   onReopen: () => void;
+  /** 继续事件（REQ-20261217-004）：已终止事件恢复为未收口，留在原阶段 */
+  onContinue?: () => void;
   onDelete: () => void;
   onTransition: () => void;
   onDescEdit: () => void;

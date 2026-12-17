@@ -92,6 +92,8 @@ export interface SinkCardViewProps {
   loading?: boolean;
   errorText?: string | null;
   closed: boolean;
+  /** 已终止（REQ-20261217-004）：不触发自动沉淀，提示文案如实说明 */
+  terminated?: boolean;
   canWrite: boolean;
   busy?: boolean;
   /** 启动请求在途（顶栏刚点下、产物还没回来）：无产物时显示「正在启动沉淀…」 */
@@ -207,6 +209,7 @@ export function SinkCardView({
   loading = false,
   errorText = null,
   closed,
+  terminated = false,
   canWrite,
   busy = false,
   starting = false,
@@ -346,9 +349,11 @@ export function SinkCardView({
         <p className="ki-sink-card__hint">
           {starting
             ? '正在启动沉淀…'
-            : closed
-              ? '事件已收口，自动沉淀会在后台生成一篇永久 wiki。'
-              : '事件收口后会自动沉淀结论。'}
+            : terminated
+              ? '事件已终止，不触发 AI 沉淀。'
+              : closed
+                ? '事件已收口，自动沉淀会在后台生成一篇永久 wiki。'
+                : '事件收口后会自动沉淀结论。'}
         </p>
       ) : null}
 
@@ -463,6 +468,8 @@ export interface EventSinkCardProps {
   scope: string;
   eventId: string;
   closed: boolean;
+  /** 已终止（REQ-20261217-004）：跳过收口后的自动沉淀探测 */
+  terminated?: boolean;
   canWrite: boolean;
   /** 递增触发一次沉淀（顶栏「AI 沉淀」驱动；与 AI 分析的 startSignal 同款） */
   startSignal?: number;
@@ -487,6 +494,7 @@ export function EventSinkCard({
   scope,
   eventId,
   closed,
+  terminated = false,
   canWrite,
   startSignal = 0,
   extraPrompt = '',
@@ -633,6 +641,8 @@ export function EventSinkCard({
     const becameClosed = prevClosedRef.current === false && closed === true;
     prevClosedRef.current = closed;
     if (!becameClosed) return undefined;
+    // 已终止事件不会触发自动沉淀（REQ-20261217-004）：跳过探测，避免空探 30s
+    if (terminated) return undefined;
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const tick = (): void => {
@@ -645,7 +655,7 @@ export function EventSinkCard({
     };
     timer = setTimeout(tick, PROBE_INTERVAL_MS);
     return () => { if (timer) clearTimeout(timer); };
-  }, [closed, load]);
+  }, [closed, load, terminated]);
 
   const cancel = useCallback(async (): Promise<void> => {
     setBusy(true);
@@ -691,6 +701,7 @@ export function EventSinkCard({
       loading={loading}
       errorText={errorText}
       closed={closed}
+      terminated={terminated}
       canWrite={canWrite}
       busy={busy}
       starting={busy || startPending}

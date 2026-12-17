@@ -161,6 +161,8 @@ export async function migrateClosingStage(
 
     for (const event of readAllEvents(scope)) {
       if (event.closedAt === null) continue; // 未收口：停在哪个阶段都是对的，不动
+      // 已终止事件（REQ-20261217-004）：阶段是终止前的原阶段，不得吸附到末位
+      if (event.terminatedAt !== null && event.terminatedAt !== undefined) continue;
       const type = byId.get(event.typeId);
       if (!type) {
         eventSkipped.push({ id: event.id, shortId: event.shortId, reason: `类型「${event.typeId}」不存在` });

@@ -65,9 +65,11 @@ export function registerEventGetTool(server: McpServer): void {
             '成员/参考文档里的图片不在本工具返回：先用 ki_get_module_info 读出该文档，其返回体的 images 给出清单与 ref',
             'refs 的 visibility 指「被引文档自身」的档位（它可能绑在另一个未收口事件上而收窄），不是引用关系本身的可见性',
             '已确认位置与候选的 file 是相对 analysis.targetDir 的路径，两者一起才定位得到代码',
-            detail.event.closed
-              ? '事件已收口：不再接受流转（需在页面重新打开）；要追加文档请另建事件'
-              : '推进阶段用 ki_event_edit stage；挂证据用 ki_event_edit references（不改文档可见性），不要用 ki_event_edit members 挂分析材料',
+            detail.event.terminated
+              ? '事件已终止：不再接受流转；如需恢复请用「继续事件」（留在原阶段，不触发 AI 沉淀）'
+              : detail.event.closed
+                ? '事件已收口：不再接受流转（需在页面重新打开）；要追加文档请另建事件'
+                : '推进阶段用 ki_event_edit stage；挂证据用 ki_event_edit references（不改文档可见性），不要用 ki_event_edit members 挂分析材料',
           ].join('；'),
         };
 

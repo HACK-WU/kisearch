@@ -15,7 +15,7 @@
  * 代码位置同理，`file` 是相对 `analysis.targetDir` 的路径，两者一起才定位得到。
  */
 
-import { isEventClosed, mustFindEvent } from './store.js';
+import { isEventClosed, isEventTerminated, mustFindEvent } from './store.js';
 import { getType } from './type-service.js';
 import { collectMembers, type MemberDoc } from './members.js';
 import { docTimes, listRefs, type ListRefsResult } from './refs-service.js';
@@ -338,6 +338,8 @@ export function getEventDetail(scope: string, options: EventDetailOptions): Even
       expectedEffect: event.expectedEffect ?? null,
       closed: isEventClosed(event),
       closedAt: event.closedAt,
+      terminated: isEventTerminated(event),
+      terminatedAt: event.terminatedAt ?? null,
       pinnedAt: event.pinnedAt ?? null,
       revision: event.revision,
       createdAt: event.createdAt,
