@@ -180,6 +180,14 @@ export interface EventCommitCardProps {
   /** 事件级唯一分支名；展示在地址后（旧 daemon 未返回时由页面回退首条记录的 branch） */
   branch: string;
   commits: EventCommitRow[];
+  /** 可写账号才显示「清空全部」与行内「删除」（只读账号无入口） */
+  canWrite: boolean;
+  /** 页面 run() 期间禁用删除 / 清空，避免重复提交 */
+  busy?: boolean;
+  /** 删除单条提交记录（页面行内二次确认后调用） */
+  onDelete: (commitId: string) => void;
+  /** 清空该事件全部提交记录（卡头弹框确认后调用） */
+  onClear: () => void;
 }
 
 export type EventIssueStatus = EventIssueItem['status'];

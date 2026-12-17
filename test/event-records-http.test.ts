@@ -41,6 +41,22 @@ async function deleteIssueHttp(eventId: string, issueId: string): Promise<{ stat
   return { status: res.status, body: await res.json() as Record<string, any> };
 }
 
+async function deleteCommitHttp(eventId: string, commitId: string): Promise<{ status: number; body: Record<string, any> }> {
+  const res = await fetch(
+    `${base}/api/governance/events/${encodeURIComponent(eventId)}/commits/${encodeURIComponent(commitId)}?scope=${encodeURIComponent(scope)}`,
+    { method: 'DELETE' },
+  );
+  return { status: res.status, body: await res.json() as Record<string, any> };
+}
+
+async function clearCommitsHttp(eventId: string): Promise<{ status: number; body: Record<string, any> }> {
+  const res = await fetch(
+    `${base}/api/governance/events/${encodeURIComponent(eventId)}/commits?scope=${encodeURIComponent(scope)}`,
+    { method: 'DELETE' },
+  );
+  return { status: res.status, body: await res.json() as Record<string, any> };
+}
+
 before(async () => {
   registerTestScope(scope);
   initScope(scope);
@@ -67,6 +83,15 @@ describe('① 路由权限登记', () => {
     const m = matchRoute('DELETE', '/governance/events/evt_1/issues/iss_1');
     assert.equal(m.kind, 'permission');
     assert.equal(m.capability, 'knowledge.write');
+  });
+
+  it('DELETE /governance/events/:id/commits/:commitId 与 /commits → permission + knowledge.write', () => {
+    const one = matchRoute('DELETE', '/governance/events/evt_1/commits/cmt_1');
+    assert.equal(one.kind, 'permission');
+    assert.equal(one.capability, 'knowledge.write');
+    const all = matchRoute('DELETE', '/governance/events/evt_1/commits');
+    assert.equal(all.kind, 'permission');
+    assert.equal(all.capability, 'knowledge.write');
   });
 });
 
@@ -176,5 +201,144 @@ describe('③ DELETE Issue', () => {
       const restored = setScopeReadonlyInConfigFile(scope, false);
       assert.equal(restored.ok, true);
     }
+  });
+});
+
+describe('④ DELETE 提交记录（单条 / 清空全部）', () => {
+  it('删除单条成功 → 详情少一条；再删 / 不存在 → 404 EVENT_COMMIT_NOT_FOUND；事件不存在 → 404 EVENT_NOT_FOUND', async () => {
+    const ev = await createEvent(scope, { title: 'HTTP 提交删除', typeId: 'et_1' });
+    const a = await appendCommitRecord(scope, ev.id, {
+      branch: 'feat/x', origin: 'https://git.example.com/a.git',
+      hash: 'aaaaaa1111112222222222222222222222222222', description: 'A',
+    });
+    const b = await appendCommitRecord(scope, ev.id, {
+      branch: 'feat/x', origin: 'https://git.example.com/a.git',
+      hash: 'bbbbbb2222223333333333333333333333333333', description: 'B',
+    });
+
+    const ok = await deleteCommitHttp(ev.id, a.record.id);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.ok, true);
+    assert.equal(ok.body.deletedId, a.record.id);
+    assert.equal(ok.body.remaining, 1);
+
+    const { body } = await getDetail(ev.id);
+    assert.deepEqual(body.commits.items.map((x: any) => x.id), [b.record.id]);
+
+    const again = await deleteCommitHttp(ev.id, a.record.id);
+    assert.equal(again.status, 404);
+    assert.equal(again.body.code, 'EVENT_COMMIT_NOT_FOUND');
+
+    const missingEvent = await deleteCommitHttp('evt_missing', 'cmt_1');
+    assert.equal(missingEvent.status, 404);
+    assert.equal(missingEvent.body.code, 'EVENT_NOT_FOUND');
+  });
+
+  it('清空全部 → 详情为空数组；重复清空幂等 cleared:0；事件不存在 → 404', async () => {
+    const ev = await createEvent(scope, { title: 'HTTP 提交清空', typeId: 'et_1' });
+    await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://git.example.com/a.git',
+      hash: 'cccccc1111112222222222222222222222222222', description: 'C',
+    });
+    await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://git.example.com/a.git',
+      hash: 'dddddd2222223333333333333333333333333333', description: 'D',
+    });
+
+    const out = await clearCommitsHttp(ev.id);
+    assert.equal(out.status, 200);
+    assert.equal(out.body.ok, true);
+    assert.equal(out.body.cleared, 2);
+    assert.equal(out.body.remaining, 0);
+
+    const { body } = await getDetail(ev.id);
+    assert.deepEqual(body.commits.items, []);
+    // 保留事件级 origin / branch 外壳
+    assert.equal(body.commits.origin, 'https://git.example.com/a.git');
+    assert.equal(body.commits.branch, 'b');
+
+    const again = await clearCommitsHttp(ev.id);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.cleared, 0);
+
+    const missingEvent = await clearCommitsHttp('evt_missing');
+    assert.equal(missingEvent.status, 404);
+    assert.equal(missingEvent.body.code, 'EVENT_NOT_FOUND');
+  });
+
+  it('只读库 → 409 SCOPE_READONLY（写锁门禁）', async () => {
+    const ev = await createEvent(scope, { title: 'HTTP 提交只读库', typeId: 'et_1' });
+    const c = await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://git.example.com/a.git',
+      hash: 'eeeeee1111112222222222222222222222222222', description: 'E',
+    });
+
+    const toggled = setScopeReadonlyInConfigFile(scope, true);
+    assert.equal(toggled.ok, true);
+    try {
+      const one = await deleteCommitHttp(ev.id, c.record.id);
+      assert.equal(one.status, 409);
+      assert.equal(one.body.code, 'SCOPE_READONLY');
+      const all = await clearCommitsHttp(ev.id);
+      assert.equal(all.status, 409);
+      assert.equal(all.body.code, 'SCOPE_READONLY');
+    } finally {
+      const restored = setScopeReadonlyInConfigFile(scope, false);
+      assert.equal(restored.ok, true);
+    }
+  });
+});
+
+describe('⑤ 提交记录删除 × AI 链路占用工作区（409 守卫）', () => {
+  it('追问运行中（.ask.running.json 未过期）：清空 / 删最后一条 → 409；删非最后一条不受阻', async () => {
+    const { writeAskRunning, clearAskRunning } = await import('../src/lib/events/analysis-ask-store.js');
+    const ev = await createEvent(scope, { title: 'HTTP 提交删除-追问运行中', typeId: 'et_1' });
+    const a = await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://git.example.com/a.git',
+      hash: 'aaaaaa1111112222222222222222222222222223', description: 'A',
+    });
+    const b = await appendCommitRecord(scope, ev.id, {
+      branch: 'b', origin: 'https://git.example.com/a.git',
+      hash: 'bbbbbb2222223333333333333333333333333334', description: 'B',
+    });
+    const now = Date.now();
+    writeAskRunning(scope, ev.id, {
+      version: 1,
+      id: 'ask_running_1',
+      eventId: ev.id,
+      question: '为什么？',
+      runId: 'run_1',
+      startedAt: now,
+      updatedAt: now,
+      answer: '',
+      steps: [],
+    });
+    try {
+      // 删非最后一条（还有剩余）→ 不清空工作区，不受 409 限制
+      const mid = await deleteCommitHttp(ev.id, a.record.id);
+      assert.equal(mid.status, 200);
+      assert.equal(mid.body.remaining, 1);
+
+      // 删最后一条 → 409 ANALYSIS_ALREADY_RUNNING
+      const last = await deleteCommitHttp(ev.id, b.record.id);
+      assert.equal(last.status, 409);
+      assert.equal(last.body.code, 'ANALYSIS_ALREADY_RUNNING');
+
+      // 清空（仍有 1 条）→ 409 ANALYSIS_ALREADY_RUNNING
+      const clear = await clearCommitsHttp(ev.id);
+      assert.equal(clear.status, 409);
+      assert.equal(clear.body.code, 'ANALYSIS_ALREADY_RUNNING');
+
+      // 数据未被破坏
+      const { body } = await getDetail(ev.id);
+      assert.deepEqual(body.commits.items.map((x: any) => x.id), [b.record.id]);
+    } finally {
+      clearAskRunning(scope, ev.id);
+    }
+
+    // 清理运行态后可正常清空
+    const clearOk = await clearCommitsHttp(ev.id);
+    assert.equal(clearOk.status, 200);
+    assert.equal(clearOk.body.cleared, 1);
   });
 });

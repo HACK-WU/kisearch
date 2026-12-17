@@ -3,7 +3,7 @@
  *
  * 运行：env -u NODE_OPTIONS -u BASH_ENV npx jiti test/governance-routes.test.ts
  *
- * 这个文件存在的唯一理由：**49 条路由 + 4 个工具分散在 5 处登记**，漏任何一处都
+ * 这个文件存在的唯一理由：**54 条路由 + 4 个工具分散在 5 处登记**，漏任何一处都
  * 不会编译报错，只会静默坏掉：
  *
  *   - 漏 `route-permissions.ts`  → matchRoute 判 unknown → 404（前端只看到"接口不存在"）
@@ -42,7 +42,7 @@ import { resumeFilePath } from '../src/lib/events/analysis-resume.js';
 
 const ROOT = process.cwd();
 
-/** 49 条治理路由：`[method, path, 期望能力]`。改路由必须同步改这张表（表就是契约） */
+/** 54 条治理路由：`[method, path, 期望能力]`。改路由必须同步改这张表（表就是契约） */
 const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['GET', '/governance/lifecycle/list', 'knowledge.read'],
   ['POST', '/governance/lifecycle/apply', 'knowledge.write'],
@@ -80,6 +80,9 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['DELETE', '/governance/events/evt_1/members', 'knowledge.write'],
   // Issue 删除（REQ-20261215-003）：页面行内二次确认 → DELETE /events/:id/issues/:issueId
   ['DELETE', '/governance/events/evt_1/issues/iss_1', 'knowledge.write'],
+  // 提交记录删除（REQ-20261215-003 · v6）：单条 + 清空全部 → DELETE /events/:id/commits[/:commitId]
+  ['DELETE', '/governance/events/evt_1/commits/cmt_1', 'knowledge.write'],
+  ['DELETE', '/governance/events/evt_1/commits', 'knowledge.write'],
   ['POST', '/governance/events/evt_1/analyze', 'knowledge.write'],
   ['GET', '/governance/events/evt_1/analysis', 'knowledge.read'],
   ['POST', '/governance/events/evt_1/analysis/confirm', 'knowledge.write'],
@@ -112,7 +115,7 @@ const WRITE_TOOLS = ['ki_event_edit', 'ki_event_record'];
 const FORBIDDEN_CREATE_TOOLS = ['ki_event_create', 'ki_lifecycle_create', 'ki_event_type_create', 'ki_event_delete', 'ki_event_type_write'];
 
 describe('① 路由权限登记（漏一条就是 404）', () => {
-  it('52 条全部命中 permission 且能力正确', () => {
+  it('54 条全部命中 permission 且能力正确', () => {
     const problems: string[] = [];
     for (const [method, p, capability] of ROUTES) {
       const match = matchRoute(method, p);
@@ -127,8 +130,8 @@ describe('① 路由权限登记（漏一条就是 404）', () => {
     assert.deepEqual(problems, [], `以下路由登记有误：\n${problems.join('\n')}`);
   });
 
-  it('表里正好 52 条（新增/删除路由必须同步这张表）', () => {
-    assert.equal(ROUTES.length, 52);
+  it('表里正好 54 条（新增/删除路由必须同步这张表）', () => {
+    assert.equal(ROUTES.length, 54);
   });
 
   it('未登记的治理子路径仍被判 unknown（防"多登记"造成越权面扩大）', () => {

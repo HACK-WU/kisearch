@@ -17,7 +17,7 @@ import { initScope } from '../../src/lib/store.js';
 import { getKbDir } from '../../src/lib/scope.js';
 import { createEvent, deleteEvent, transitionEvent } from '../../src/lib/events/event-service.js';
 import { getEventsDir, mustFindEvent } from '../../src/lib/events/store.js';
-import { appendCommitRecord, readCommitsDoc, getCommitsPath } from '../../src/lib/events/commits-store.js';
+import { appendCommitRecord, clearCommitRecords, deleteCommitRecord, readCommitsDoc, getCommitsPath } from '../../src/lib/events/commits-store.js';
 import { reportIssue, updateIssue, deleteIssue, readIssuesDoc, getIssuesPath } from '../../src/lib/events/issues-store.js';
 import { getEventDetail, loadEventDetail } from '../../src/lib/events/event-detail.js';
 import { buildLightEventContext } from '../../src/lib/events/analysis-runner.js';
@@ -232,6 +232,52 @@ describe('① 提交记录（appendCommitRecord）', () => {
       () => appendCommitRecord(scope, ev.id, { branch: 'b', origin: 'https://a', hash: 'abcdef123456' }),
       'EVENT_COMMIT_LIMIT_EXCEEDED',
     );
+  });
+
+  it('删除单条：按 id 移除该条；再删 / 不存在 → EVENT_COMMIT_NOT_FOUND；不 bump revision', async () => {
+    const ev = await createEvent(scope, { title: '提交记录删除', typeId: 'et_1' });
+    const a = await appendCommitRecord(scope, ev.id, { branch: 'b', origin: 'https://a', hash: 'aaaaaa111111', description: 'A' });
+    const b = await appendCommitRecord(scope, ev.id, { branch: 'b', origin: 'https://a', hash: 'bbbbbb222222', description: 'B' });
+    const before = mustFindEvent(scope, ev.id);
+
+    const out = await deleteCommitRecord(scope, ev.id, a.record.id);
+    assert.equal(out.deletedId, a.record.id);
+    assert.equal(out.remaining, 1);
+    assert.deepEqual(readCommitsDoc(scope, ev.id)?.commits.map((c) => c.id), [b.record.id]);
+    // 保留事件级 origin / branch 外壳
+    assert.equal(readCommitsDoc(scope, ev.id)?.origin, 'https://a');
+    assert.equal(readCommitsDoc(scope, ev.id)?.branch, 'b');
+
+    const after = mustFindEvent(scope, ev.id);
+    assert.equal(after.revision, before.revision);
+    assert.equal(after.updatedAt, before.updatedAt);
+
+    await expectCode(() => deleteCommitRecord(scope, ev.id, a.record.id), 'EVENT_COMMIT_NOT_FOUND');
+    await expectCode(() => deleteCommitRecord(scope, ev.id, 'cmt_missing'), 'EVENT_COMMIT_NOT_FOUND');
+    await expectCode(() => deleteCommitRecord(scope, 'evt_missing', 'cmt_1'), 'EVENT_NOT_FOUND');
+  });
+
+  it('清空全部：commits 归空且保留外壳；空列表 / 无文件幂等 cleared:0', async () => {
+    const ev = await createEvent(scope, { title: '提交记录清空', typeId: 'et_1' });
+    await appendCommitRecord(scope, ev.id, { branch: 'b', origin: 'https://a', hash: 'aaaaaa111111' });
+    await appendCommitRecord(scope, ev.id, { branch: 'b', origin: 'https://a', hash: 'bbbbbb222222' });
+
+    const out = await clearCommitRecords(scope, ev.id);
+    assert.equal(out.cleared, 2);
+    assert.equal(out.remaining, 0);
+    assert.deepEqual(readCommitsDoc(scope, ev.id)?.commits, []);
+    assert.equal(readCommitsDoc(scope, ev.id)?.origin, 'https://a');
+
+    const again = await clearCommitRecords(scope, ev.id);
+    assert.equal(again.cleared, 0);
+    assert.equal(again.remaining, 0);
+
+    const emptyEv = await createEvent(scope, { title: '无记录清空', typeId: 'et_1' });
+    const emptyOut = await clearCommitRecords(scope, emptyEv.id);
+    assert.equal(emptyOut.cleared, 0);
+    assert.equal(readCommitsDoc(scope, emptyEv.id), null);
+
+    await expectCode(() => clearCommitRecords(scope, 'evt_missing'), 'EVENT_NOT_FOUND');
   });
 });
 

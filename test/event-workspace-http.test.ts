@@ -128,3 +128,72 @@ describe('工作区详情契约', () => {
     assert.equal(res.body.workspace, null);
   });
 });
+
+describe('提交记录删除联动工作区（REQ-20261215-003 · v6 口径 B）', () => {
+  async function deleteCommitHttp(eventId: string, commitId: string): Promise<{ status: number; body: Record<string, any> }> {
+    const res = await fetch(
+      `${base}/api/governance/events/${encodeURIComponent(eventId)}/commits/${encodeURIComponent(commitId)}?scope=${encodeURIComponent(scope)}`,
+      { method: 'DELETE' },
+    );
+    return { status: res.status, body: await res.json() as Record<string, any> };
+  }
+
+  async function clearCommitsHttp(eventId: string): Promise<{ status: number; body: Record<string, any> }> {
+    const res = await fetch(
+      `${base}/api/governance/events/${encodeURIComponent(eventId)}/commits?scope=${encodeURIComponent(scope)}`,
+      { method: 'DELETE' },
+    );
+    return { status: res.status, body: await res.json() as Record<string, any> };
+  }
+
+  it('删单条但仍有剩余提交 → 工作区记录保留；删最后一条 → 工作区记录被清理', async () => {
+    const ev = await createEvent(scope, { title: '删到零清理工作区', typeId: 'et_1' });
+    const { appendCommitRecord } = await import('../src/lib/events/commits-store.js');
+    const a = await appendCommitRecord(scope, ev.id, {
+      branch: 'feat/event-workspace', origin: 'https://github.com/team/monitor.git',
+      hash: 'aaaaaa1111112222222222222222222222222222', description: 'A',
+    });
+    const b = await appendCommitRecord(scope, ev.id, {
+      branch: 'feat/event-workspace', origin: 'https://github.com/team/monitor.git',
+      hash: 'bbbbbb2222223333333333333333333333333333', description: 'B',
+    });
+    const record = makeRecord(ev.id);
+    writeEventWorkspace(scope, record);
+
+    const one = await deleteCommitHttp(ev.id, a.record.id);
+    assert.equal(one.status, 200);
+    assert.equal(one.body.remaining, 1);
+    const mid = await getDetail(ev.id);
+    assert.equal(mid.body.workspace?.commitHash, record.commitHash, '仍有剩余提交时不得清理工作区');
+
+    const last = await deleteCommitHttp(ev.id, b.record.id);
+    assert.equal(last.status, 200);
+    assert.equal(last.body.remaining, 0);
+    const after = await getDetail(ev.id);
+    assert.equal(after.body.workspace, null, '删到最后一条后工作区记录应被清理');
+    assert.equal(fs.existsSync(record.worktreePath), false, '工作树目录应被清理');
+  });
+
+  it('清空全部 → 工作区记录被清理；无工作区时清空不受影响', async () => {
+    const ev = await createEvent(scope, { title: '清空清理工作区', typeId: 'et_1' });
+    const { appendCommitRecord } = await import('../src/lib/events/commits-store.js');
+    await appendCommitRecord(scope, ev.id, {
+      branch: 'feat/event-workspace', origin: 'https://github.com/team/monitor.git',
+      hash: 'cccccc1111112222222222222222222222222222', description: 'C',
+    });
+    const record = makeRecord(ev.id);
+    writeEventWorkspace(scope, record);
+
+    const out = await clearCommitsHttp(ev.id);
+    assert.equal(out.status, 200);
+    assert.equal(out.body.cleared, 1);
+    const after = await getDetail(ev.id);
+    assert.equal(after.body.workspace, null);
+    assert.equal(fs.existsSync(record.worktreePath), false);
+
+    const noWs = await createEvent(scope, { title: '无工作区清空', typeId: 'et_1' });
+    const emptyOut = await clearCommitsHttp(noWs.id);
+    assert.equal(emptyOut.status, 200);
+    assert.equal(emptyOut.body.cleared, 0);
+  });
+});

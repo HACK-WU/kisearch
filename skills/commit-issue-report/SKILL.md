@@ -205,6 +205,7 @@ ki_event_record(
 | `CONTRACT_TOO_OLD` | 服务端暂不支持 `ki-client commit add`（或上传接口关闭）：提交记录改走 MCP 2.2 兜底；Issue 不受影响 |
 | `OPEN_API_TOKEN_READONLY` | 用的是只读 Token，不能上报：说明无法写入，换可写 Token；不绕过 |
 | `EVENT_ISSUE_NOT_FOUND` | `issueId` 不存在或已删除；让用户核对 |
+| `EVENT_COMMIT_NOT_FOUND` | `commitId` 不存在或已删除（页面删除提交记录时可能出现）；让用户刷新详情核对 |
 | `EVENT_ISSUE_REJECT_REASON_REQUIRED` | 已拒绝缺少原因：问用户原因后重调 `issue_update` |
 | `SCOPE_READONLY` / `OPEN_API_SCOPE_READONLY` / 无权限 / 工具不可见 | 说明当前会话或库不可写，停止；不重试、不绕过 |
 | 其他错误 | 原样反馈错误信息与错误码；不盲目重试 |

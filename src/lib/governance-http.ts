@@ -28,6 +28,8 @@ import { ASSET_EXTENSIONS, DEFAULT_MAX_FILE_SIZE_BYTES, DEFAULT_MAX_ASSET_SIZE }
 import { isUserAssignableGroup, deriveGroupPath, relationOfPath } from './import-path.js';
 import { readRefs } from './events/refs-store.js';
 import { deleteIssue } from './events/issues-store.js';
+import { clearCommitRecords, deleteCommitRecord } from './events/commits-store.js';
+import { removeEventWorkspace } from './events/workspace-service.js';
 import {
   readGovernance, writeGovernance, validateTrashSettings, validatePresetKind, BUILTIN_PRESETS, TRASH_KEEP_DAYS,
   type GovernanceConfig, type LifecyclePreset,
@@ -69,6 +71,7 @@ import { executeGetModuleInfoLocal } from '../get-module-info.js';
 import {
   cancelSinkRun,
   getSinkDoc,
+  isSinkActive,
   listActiveSinkIds,
   listFinishedSinks,
   recoverSinkScope,
@@ -167,6 +170,39 @@ function buildBindingHint(outcome: CreateEventOutcome): string {
 function isAnalysisRunning(scope: string, eventId: string): boolean {
   return isAnalysisActive(scope, eventId)
     && readNormalizedAnalysisDoc(scope, eventId).draft?.status === 'running';
+}
+
+/**
+ * 该事件此刻是否有任一 AI 后台链路占用工作区（分析 / 追问 / 沉淀）。
+ *
+ * 三者在工作区模式都可能持有事件工作树读源码；删除提交记录（尤其删到 0 条会
+ * 清理工作区）必须先挡住，否则运行中的工具调用会读不到代码。
+ * 与「重置分析」同口径：分析运行中返回 `ANALYSIS_ALREADY_RUNNING`。
+ */
+function isWorkspaceBusy(scope: string, eventId: string): boolean {
+  if (isAnalysisRunning(scope, eventId)) return true;
+  if (readAskRunning(scope, eventId) !== null) return true;
+  if (isSinkActive(scope, eventId)) return true;
+  return false;
+}
+
+/**
+ * 提交记录删除后的工作区清理（口径 B）：仅当事件已无提交记录（回退 legacy）时触发。
+ *
+ * 必须放在 scope 写锁之外、失败只 warn —— 与 `deleteEvent` 一致（#158：
+ * 工作区清理在写锁内等锁会阻塞同库其他写入，且清理失败不改变删除结果）。
+ */
+async function cleanupWorkspaceAfterCommitsEmpty(
+  scope: string,
+  eventId: string,
+  reason: string,
+): Promise<void> {
+  try {
+    const wsOut = await removeEventWorkspace(scope, eventId);
+    if (wsOut.warning) console.warn(`[events] ${reason}后清理工作区失败 (${scope}/${eventId})：${wsOut.warning}`);
+  } catch (err) {
+    console.warn(`[events] ${reason}后清理工作区异常 (${scope}/${eventId})：${(err as Error).message}`);
+  }
 }
 
 export interface GovernanceRouteContext {
@@ -2158,6 +2194,50 @@ export async function handleGovernanceRoutes(
         const scope = scopeFromQuery();
         const out = await deleteIssue(scope, id, segs[3]);
         return sendJson(res, 200, { ok: true, scope, deletedId: out.deletedId });
+      }
+
+      // ─── 提交记录删除（REQ-20261215-003 · v6）───
+      // 单条：DELETE /governance/events/:id/commits/:commitId?scope=...
+      if (id && segs[2] === 'commits' && segs[3] && !segs[4] && method === 'DELETE') {
+        const scope = scopeFromQuery();
+        /*
+         * 删到最后一条会让事件回退 legacy，并触发锁外工作区清理（口径 B）；
+         * AI 后台链路（分析 / 追问 / 沉淀）运行中仍持有该工作树，先删掉会让工具读不到代码。
+         * 判定放进写锁内（guard）：锁外预检到写入之间的并发窗口不会绕过校验。
+         */
+        const out = await deleteCommitRecord(scope, id, segs[3], {
+          guard: ({ eventId, willEmpty }) => {
+            if (willEmpty && isWorkspaceBusy(scope, eventId)) {
+              throw new GovernanceError(
+                'ANALYSIS_ALREADY_RUNNING',
+                'AI 链路（分析 / 追问 / 沉淀）仍在进行中：请先停止或等待完成，再删除该提交记录',
+              );
+            }
+          },
+        });
+        if (out.remaining === 0) {
+          await cleanupWorkspaceAfterCommitsEmpty(scope, out.event.id, '删除提交记录');
+        }
+        return sendJson(res, 200, { ok: true, scope, deletedId: out.deletedId, remaining: out.remaining });
+      }
+
+      // 清空全部：DELETE /governance/events/:id/commits?scope=...
+      if (id && segs[2] === 'commits' && !segs[3] && method === 'DELETE') {
+        const scope = scopeFromQuery();
+        const out = await clearCommitRecords(scope, id, {
+          guard: ({ eventId, willEmpty, currentCount }) => {
+            if (willEmpty && currentCount > 0 && isWorkspaceBusy(scope, eventId)) {
+              throw new GovernanceError(
+                'ANALYSIS_ALREADY_RUNNING',
+                'AI 链路（分析 / 追问 / 沉淀）仍在进行中：请先停止或等待完成，再清空提交记录',
+              );
+            }
+          },
+        });
+        if (out.cleared > 0 && out.remaining === 0) {
+          await cleanupWorkspaceAfterCommitsEmpty(scope, out.event.id, '清空提交记录');
+        }
+        return sendJson(res, 200, { ok: true, scope, cleared: out.cleared, remaining: out.remaining });
       }
 
       // ─── 关联文档（事件成员）───

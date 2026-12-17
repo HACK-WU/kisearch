@@ -306,3 +306,60 @@ describe('⑤ 样式与类型基线', () => {
     assert.match(css, /\.gov-issue-del\.is-confirm/);
   });
 });
+
+describe('⑥ 提交记录删除（REQ-20261215-003 · v6：单条 + 清空全部）', () => {
+  it('API 新增 deleteEventCommit / clearEventCommits，走对应 DELETE 路径', () => {
+    assert.match(api, /export function deleteEventCommit\(/);
+    assert.match(api, /\/api\/governance\/events\/\$\{encodeURIComponent\(eventId\)\}\/commits\/\$\{encodeURIComponent\(commitId\)\}/);
+    assert.match(api, /export function clearEventCommits\(/);
+    assert.match(api, /\/api\/governance\/events\/\$\{encodeURIComponent\(eventId\)\}\/commits\?\$\{new URLSearchParams/);
+  });
+
+  it('EventsPage 接线：canWrite / busy / onDelete / onClear，删除与清空走 run()', () => {
+    assert.match(page, /await deleteEventCommit\(eventScope, active\.id, commitId\)/);
+    assert.match(page, /await clearEventCommits\(eventScope, active\.id\)/);
+    assert.match(page, /canWrite=\{canWrite\}[\s\S]{0,200}onDelete=\{\(commitId\)/);
+    assert.match(page, /onClear=\{\(\) => void run\(/);
+  });
+
+  it('类型扩展：EventCommitCardProps 带 canWrite / busy / onDelete / onClear；branch 仍在前（测试正则窗口）', () => {
+    assert.match(types, /export interface EventCommitCardProps \{[\s\S]{0,260}branch: string;[\s\S]{0,600}canWrite: boolean;/);
+    assert.match(types, /busy\?: boolean;/);
+    assert.match(types, /onDelete: \(commitId: string\) => void;/);
+    assert.match(types, /onClear: \(\) => void;/);
+  });
+
+  it('卡头「清空全部」：仅 canWrite、防折叠冒泡、弹框二次确认（Esc / 遮罩取消）', () => {
+    assert.match(commitCard, /\{canWrite \? \(\s*<button[\s\S]{0,400}清空全部/);
+    assert.match(commitCard, /e\.preventDefault\(\); e\.stopPropagation\(\); setClearConfirm\(true\)/);
+    assert.match(commitCard, /className="gov-btn gov-btn--sm gov-btn--danger-ghost"/);
+    assert.match(commitCard, /disabled=\{Boolean\(busy\)\}/);
+    assert.match(commitCard, /将清空该事件的全部 \{commits\.length\} 条提交记录，且不可恢复/);
+    assert.match(commitCard, /if \(e\.key === 'Escape'\) setClearConfirm\(false\)/);
+    assert.match(commitCard, /setClearConfirm\(false\);\s*onClear\(\);/);
+  });
+
+  it('行内「删除」：仅 canWrite、两段确认（删除 → 确认）、失焦 / Esc 恢复、busy 禁用', () => {
+    assert.match(commitCard, /className=\{`gov-issue-del gov-commit-del\$\{confirmId === commit\.id \? ' is-confirm' : ''\}`\}/);
+    assert.match(commitCard, /if \(confirmId === commit\.id\) \{\s*setConfirmId\(null\);\s*onDelete\(commit\.id\);/);
+    assert.match(commitCard, /\{confirmId === commit\.id \? '确认' : '删除'\}/);
+    assert.match(commitCard, /onBlur=\{\(\) => \{\s*if \(confirmId === commit\.id\) setConfirmId\(null\);/);
+    assert.match(commitCard, /if \(e\.key === 'Escape'\) setConfirmId\(null\)/);
+  });
+
+  it('清空确认弹框在 <details> 之外（折叠态点「清空全部」也能看到），带 dialog 语义', () => {
+    const detailsEnd = commitCard.indexOf('</details>');
+    // 必须匹配真实的 JSX 节点（不能只找类名字符串 —— 注释里也有 gov-modal-mask，会误判通过）
+    const modalNode = commitCard.match(/<div className="gov-modal-mask"/);
+    assert.ok(detailsEnd > 0, '应有 </details> 闭合');
+    assert.ok(modalNode, '应有 <div className="gov-modal-mask"> 弹框节点');
+    assert.ok(modalNode.index > detailsEnd, '弹框必须渲染在 </details> 之后（details 折叠时内部节点不渲染）');
+    assert.match(commitCard, /role="dialog" aria-modal="true" aria-label="清空提交记录"/);
+  });
+
+  it('卡头文案去掉「只读」；删空后整卡消失沿用既有逻辑', () => {
+    assert.match(commitCard, /<span className="gov-dcard__hint">MCP 上报<\/span>/);
+    assert.doesNotMatch(commitCard, /MCP 上报 · 只读/);
+    assert.match(commitCard, /if \(commits\.length === 0\) return null;/);
+  });
+});

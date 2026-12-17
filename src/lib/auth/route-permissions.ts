@@ -213,6 +213,9 @@ const RULES: Rule[] = [
   pattern('PATCH', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
   // Issue 删除（REQ-20261215-003）：页面行内二次确认后的写操作；漏登记 = 404
   pattern('DELETE', /^\/governance\/events\/[^/]+\/issues\/[^/]+$/, 'permission', 'knowledge.write'),
+  // 提交记录删除（REQ-20261215-003 · v6）：单条删除 + 清空全部；漏登记 = 404
+  pattern('DELETE', /^\/governance\/events\/[^/]+\/commits\/[^/]+$/, 'permission', 'knowledge.write'),
+  pattern('DELETE', /^\/governance\/events\/[^/]+\/commits$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/refs\/search$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/stage$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/reopen$/, 'permission', 'knowledge.write'),

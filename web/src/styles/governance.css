@@ -3607,6 +3607,8 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
 .gov-issue-del:hover { color: var(--ki-color-danger-ink); background: var(--ki-color-danger-soft); }
 .gov-issue-del.is-confirm { color: #fff; background: var(--ki-color-danger); border-color: var(--ki-color-danger); }
 .gov-issue-del.is-confirm:hover { color: #fff; background: var(--ki-color-danger-ink); }
+/* 提交记录行内删除（v6）：与 Issue 行内删除同一套范式，只在行内 meta 右侧出现 */
+.gov-commit-del { margin-left: 0; }
 
 .gov-issue-code {
   /* 黑色代码块（浅 / 深主题一致）：在 .gov-issue-code 内覆盖 --ki-code-* 为深色语法配色 */

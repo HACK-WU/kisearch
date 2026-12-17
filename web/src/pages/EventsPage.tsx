@@ -60,7 +60,7 @@ import {
   writeEventsSeenAt, writeEventsUnreadCount,
 } from '@/lib/eventsNotice';
 import {
-  addMembers, addRefs, createEvent, deleteEvent, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
+  addMembers, addRefs, clearEventCommits, createEvent, deleteEvent, deleteEventCommit, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
   getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
   reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, updateEvent, updateEventType,
   REF_LIMIT,
@@ -2591,6 +2591,16 @@ export function EventsPage(): JSX.Element {
                   origin={activeCommits?.origin ?? ''}
                   branch={activeCommits?.branch ?? activeCommits?.items?.[0]?.branch ?? ''}
                   commits={activeCommits?.items ?? []}
+                  canWrite={canWrite}
+                  busy={busy}
+                  onDelete={(commitId) => void run(async () => {
+                    await deleteEventCommit(eventScope, active.id, commitId);
+                    return '已删除该提交记录';
+                  })}
+                  onClear={() => void run(async () => {
+                    const out = await clearEventCommits(eventScope, active.id);
+                    return out.cleared > 0 ? `已清空 ${out.cleared} 条提交记录` : '提交记录已为空';
+                  })}
                 />
                 <EventIssueCard
                   key={`issue:${active.id}`}

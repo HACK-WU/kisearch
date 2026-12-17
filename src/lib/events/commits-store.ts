@@ -109,6 +109,85 @@ function writeCommitsDoc(scope: string, doc: EventCommitsDoc): void {
   walWrite(getCommitsPath(scope, doc.eventId), doc as unknown as Record<string, unknown>);
 }
 
+export interface CommitDeleteResult {
+  deletedId: string;
+  /** 删除后剩余提交条数（0 = 事件已无提交记录；调用方据此决定是否清理工作区） */
+  remaining: number;
+  event: { id: string; shortId: number };
+}
+
+export interface CommitClearResult {
+  /** 本次清掉的条数（空列表清空为 0，幂等成功） */
+  cleared: number;
+  remaining: number;
+  event: { id: string; shortId: number };
+}
+
+/**
+ * 锁内就绪校验（v6）：在写锁内、真正写入前调用。
+ *
+ * 判定（例如「AI 后台链路是否占用工作区」）必须与删除同一临界区，
+ * 否则检查与写入之间的并发窗口（两路同时删到最后一条 / 运行态刚启动）会绕过校验。
+ * 回调抛错即中止删除、不写盘。
+ */
+export type CommitDeleteGuard = (info: { eventId: string; willEmpty: boolean; currentCount: number }) => void;
+
+/**
+ * 删除单条提交记录（REQ-20261215-003 · v6 提交记录可删除）。
+ *
+ * 与 `deleteIssue` 同构：写锁内读 → 按 id 过滤 → 写回；不存在抛 `EVENT_COMMIT_NOT_FOUND`。
+ * 不删除 sidecar 文件（保留 `origin` / `branch` 事件级外壳，后续再上报仍受一致性约束）。
+ */
+export async function deleteCommitRecord(
+  scope: string,
+  eventRef: string,
+  commitId: string,
+  opts?: { guard?: CommitDeleteGuard },
+): Promise<CommitDeleteResult> {
+  return withScopeWriteLock(scope, 'event-update', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    const doc = readCommitsDoc(scope, event.id);
+    const commits = doc?.commits ?? [];
+    if (!doc || !commits.some((c) => c.id === commitId)) {
+      throw new GovernanceError('EVENT_COMMIT_NOT_FOUND', `提交记录「${commitId}」不存在或已删除`);
+    }
+    // 命中即剩 0 条 → 事件回退 legacy（调用方据此决定是否清理工作区）
+    opts?.guard?.({ eventId: event.id, willEmpty: commits.length === 1, currentCount: commits.length });
+    const next = commits.filter((c) => c.id !== commitId);
+    writeCommitsDoc(scope, { ...doc, commits: next, updatedAt: Date.now() });
+    return { deletedId: commitId, remaining: next.length, event: { id: event.id, shortId: event.shortId } };
+  });
+}
+
+/**
+ * 清空事件的全部提交记录（REQ-20261215-003 · v6 提交记录可删除）。
+ *
+ * 幂等：没有记录 / 已为空都返回 `cleared: 0`（不报错）；
+ * 保留 `EventCommitsDoc` 外壳（`origin` / `branch` 不变，`commits: []`）。
+ * sidecar 文件损坏时按空记录清掉（不把坏文件留在盘上继续误导后续读取）。
+ */
+export async function clearCommitRecords(
+  scope: string,
+  eventRef: string,
+  opts?: { guard?: CommitDeleteGuard },
+): Promise<CommitClearResult> {
+  return withScopeWriteLock(scope, 'event-update', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    const doc = readCommitsDoc(scope, event.id);
+    const commits = doc?.commits ?? [];
+    if (!doc || commits.length === 0) {
+      if (!doc && fs.existsSync(getCommitsPath(scope, event.id))) {
+        // 文件存在但读取失败（损坏）→ 清掉，避免坏文件留在盘上
+        removeCommitsFile(scope, event.id);
+      }
+      return { cleared: 0, remaining: 0, event: { id: event.id, shortId: event.shortId } };
+    }
+    opts?.guard?.({ eventId: event.id, willEmpty: true, currentCount: commits.length });
+    writeCommitsDoc(scope, { ...doc, commits: [], updatedAt: Date.now() });
+    return { cleared: commits.length, remaining: 0, event: { id: event.id, shortId: event.shortId } };
+  });
+}
+
 export async function appendCommitRecord(
   scope: string,
   eventRef: string,

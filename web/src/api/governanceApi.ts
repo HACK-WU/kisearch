@@ -1122,6 +1122,29 @@ export function deleteEventIssue(
   );
 }
 
+/** 删除单条提交记录（REQ-20261215-003 · v6）：页面行内二次确认后调用 */
+export function deleteEventCommit(
+  scope: string,
+  eventId: string,
+  commitId: string,
+): Promise<{ ok: true; scope: string; deletedId: string; remaining: number }> {
+  return req(
+    `/api/governance/events/${encodeURIComponent(eventId)}/commits/${encodeURIComponent(commitId)}?${new URLSearchParams({ scope }).toString()}`,
+    { method: 'DELETE' },
+  );
+}
+
+/** 清空事件全部提交记录（REQ-20261215-003 · v6）：卡头弹框确认后调用 */
+export function clearEventCommits(
+  scope: string,
+  eventId: string,
+): Promise<{ ok: true; scope: string; cleared: number; remaining: number }> {
+  return req(
+    `/api/governance/events/${encodeURIComponent(eventId)}/commits?${new URLSearchParams({ scope }).toString()}`,
+    { method: 'DELETE' },
+  );
+}
+
 // ─── 事件源码分析（REQ-20261113-003 · S-03/S-04/S-05）─────
 
 export function startEventAnalysis(

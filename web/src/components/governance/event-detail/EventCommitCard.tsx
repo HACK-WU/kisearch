@@ -1,16 +1,18 @@
 /**
- * [6] 提交记录卡（REQ-20261215-003 · 只读）
+ * [6] 提交记录卡（REQ-20261215-003 · 只读展示 + 可删除）
  *
- * 数据由外部仓库的 AI 通过 MCP 上报（EventsPage 从 detail.commits 透传）。
+ * 数据由外部仓库的 AI 通过 MCP 上报（EventsPage 从 detail.commits 透传，删除走 deleteEventCommit / clearEventCommits）。
  * - 无提交记录时整卡不渲染（对齐 AI 分析 / AI 沉淀「无产物不渲染」）；
  * - 默认折叠（<details> 不带 open）；点卡头展开 / 收起；
  * - 顶部 chip：origin 地址 + 唯一分支名（分支可复制、可点击新标签打开仓库分支页，兼容 GitHub / GitLab）；
  * - 提交按天分组（本地日期），最新日期组与最新提交排在最上面；
  * - 每条以 commit title（首行）置顶，悬停蓝色下划线，点击展开完整提交信息；
  * - title 下方：相对时间 + hash 前 6 位（可复制）+ 代码图标（新标签打开 commit 页）；
- * - 卡内没有任何写入入口。
+ * - 删除入口（v6）：卡头「清空全部」（弹框确认，卡头按钮需阻断冒泡防切换折叠）；
+ *   行内「删除」仅可写账号可见，二次确认（点「删除」→「确认」→ 再点才删；失焦 / Esc 恢复；同一时刻仅一行确认态）；
+ *   清空后整卡随 `commits.length === 0` 消失。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { copyText } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/datasourceSchedule';
 import type { EventCommitCardProps, EventCommitRow } from './types';
@@ -116,9 +118,24 @@ function buildCommitUrl(origin: string, hash: string): string {
 }
 
 export function EventCommitCard(props: EventCommitCardProps) {
-  const { origin, branch, commits } = props;
+  const { origin, branch, commits, canWrite, busy, onDelete, onClear } = props;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  /** 行内删除确认态（同一时刻仅一行） */
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  /** 清空全部二次确认弹框 */
+  const [clearConfirm, setClearConfirm] = useState(false);
+
+  /** 危险动作的默认出口必须安全：Esc = 关闭弹框，不执行清空 */
+  useEffect(() => {
+    if (!clearConfirm) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setClearConfirm(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [clearConfirm]);
+
   if (commits.length === 0) return null;
 
   const branchLabel = branch.trim();
@@ -135,12 +152,28 @@ export function EventCommitCard(props: EventCommitCardProps) {
   };
 
   return (
+    <>
     <details className="gov-dcard gov-dcard--commit">
       <summary className="gov-dcard__head gov-dcard__head--toggle" title="点击展开 / 收起">
         <span className="gov-dcard__icon" aria-hidden="true">{ICON_BRANCH}</span>
         <span className="gov-dcard__title">提交记录</span>
-        <span className="gov-dcard__hint">MCP 上报 · 只读</span>
+        <span className="gov-dcard__hint">MCP 上报</span>
         <span className="gov-dcard__actions">
+          {/*
+            清空全部（v6）：仅可写账号可见；<summary> 内按钮必须阻止默认与冒泡，
+            否则点按钮会同时触发 <details> 的展开 / 收起。
+          */}
+          {canWrite ? (
+            <button
+              type="button"
+              className="gov-btn gov-btn--sm gov-btn--danger-ghost"
+              disabled={Boolean(busy)}
+              title={busy ? '操作进行中…' : '清空该事件全部提交记录（不可恢复）'}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); setClearConfirm(true); }}
+            >
+              清空全部
+            </button>
+          ) : null}
           <span className="gov-dchip gov-dchip--idle">{commits.length} 条</span>
         </span>
         <span className="gov-collapse-chev" aria-hidden="true">▾</span>
@@ -240,6 +273,30 @@ export function EventCommitCard(props: EventCommitCardProps) {
                           ) : null}
                         </span>
                       ) : null}
+                      {canWrite ? (
+                        <button
+                          type="button"
+                          className={`gov-issue-del gov-commit-del${confirmId === commit.id ? ' is-confirm' : ''}`}
+                          title={confirmId === commit.id ? '再点一次确认删除' : '删除该提交记录（需二次确认）'}
+                          disabled={Boolean(busy)}
+                          onClick={() => {
+                            if (confirmId === commit.id) {
+                              setConfirmId(null);
+                              onDelete(commit.id);
+                              return;
+                            }
+                            setConfirmId(commit.id);
+                          }}
+                          onBlur={() => {
+                            if (confirmId === commit.id) setConfirmId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setConfirmId(null);
+                          }}
+                        >
+                          {confirmId === commit.id ? '确认' : '删除'}
+                        </button>
+                      ) : null}
                     </div>
                     {commit.description && isExpanded ? (
                       <div className="gov-commit-row__full">{commit.description}</div>
@@ -252,5 +309,46 @@ export function EventCommitCard(props: EventCommitCardProps) {
         ))}
       </div>
     </details>
+
+      {/*
+        清空全部二次确认弹框（v6）：必须放在 <details> 之外 —— 卡片默认折叠时
+        <details> 的非 summary 子节点不渲染，弹框若在内部会导致折叠态点「清空全部」
+        看不到确认框（且受 .gov-dcard overflow:hidden 裁剪风险）。
+        沿用治理页 .gov-modal-mask / .gov-modal（与「重置分析」同款），
+        明示条数与不可恢复；取消 / Esc / 遮罩只关闭弹框。
+      */}
+      {clearConfirm ? (
+        <div className="gov-modal-mask" onClick={(e) => { if (e.target === e.currentTarget) setClearConfirm(false); }}>
+          <div className="gov-modal" role="dialog" aria-modal="true" aria-label="清空提交记录">
+            <div className="gov-modal__head">清空提交记录</div>
+            <div className="gov-modal__body">
+              <p className="gov-error">
+                将清空该事件的全部 {commits.length} 条提交记录，且不可恢复。
+              </p>
+              <p className="gov-hint">
+                清空后提交记录卡会消失；若事件已有 AI 工作区，也会一并清理。
+              </p>
+            </div>
+            <div className="gov-modal__foot">
+              <button type="button" className="gov-btn gov-btn--sm" onClick={() => setClearConfirm(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="gov-btn gov-btn--sm gov-btn--danger"
+                disabled={Boolean(busy)}
+                onClick={() => {
+                  // 先关弹框：请求失败时由父级 run() 给错误提示，不该留一个"已点过"的弹框
+                  setClearConfirm(false);
+                  onClear();
+                }}
+              >
+                确认清空
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
