@@ -216,6 +216,9 @@ const RULES: Rule[] = [
   pattern('POST', /^\/governance\/events\/[^/]+\/refs\/search$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/stage$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/reopen$/, 'permission', 'knowledge.write'),
+  // 终止事件 / 继续事件（REQ-20261217-004）：写操作；漏登记 = 404
+  pattern('POST', /^\/governance\/events\/[^/]+\/terminate$/, 'permission', 'knowledge.write'),
+  pattern('POST', /^\/governance\/events\/[^/]+\/continue$/, 'permission', 'knowledge.write'),
   pattern('GET', /^\/governance\/events\/[^/]+\/refs$/, 'permission', 'knowledge.read'),
   pattern('POST', /^\/governance\/events\/[^/]+\/refs$/, 'permission', 'knowledge.write'),
   // 上传文件并挂为参考文档（REQ-20261118-001）：写操作；漏登记 = 404

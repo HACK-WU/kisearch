@@ -62,6 +62,9 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['DELETE', '/governance/events/evt_1', 'knowledge.write'],
   ['POST', '/governance/events/evt_1/stage', 'knowledge.write'],
   ['POST', '/governance/events/evt_1/reopen', 'knowledge.write'],
+  // 终止 / 继续事件（REQ-20261217-004）
+  ['POST', '/governance/events/evt_1/terminate', 'knowledge.write'],
+  ['POST', '/governance/events/evt_1/continue', 'knowledge.write'],
   // 置顶 / 取消置顶（2026-11-19）：漏登记 → 404「接口不存在」
   ['POST', '/governance/events/evt_1/pin', 'knowledge.write'],
   ['GET', '/governance/events/evt_1/refs', 'knowledge.read'],
@@ -112,7 +115,7 @@ const WRITE_TOOLS = ['ki_event_edit', 'ki_event_record'];
 const FORBIDDEN_CREATE_TOOLS = ['ki_event_create', 'ki_lifecycle_create', 'ki_event_type_create', 'ki_event_delete', 'ki_event_type_write'];
 
 describe('① 路由权限登记（漏一条就是 404）', () => {
-  it('52 条全部命中 permission 且能力正确', () => {
+  it('54 条全部命中 permission 且能力正确', () => {
     const problems: string[] = [];
     for (const [method, p, capability] of ROUTES) {
       const match = matchRoute(method, p);
@@ -127,8 +130,8 @@ describe('① 路由权限登记（漏一条就是 404）', () => {
     assert.deepEqual(problems, [], `以下路由登记有误：\n${problems.join('\n')}`);
   });
 
-  it('表里正好 52 条（新增/删除路由必须同步这张表）', () => {
-    assert.equal(ROUTES.length, 52);
+  it('表里正好 54 条（新增/删除路由必须同步这张表）', () => {
+    assert.equal(ROUTES.length, 54);
   });
 
   it('未登记的治理子路径仍被判 unknown（防"多登记"造成越权面扩大）', () => {

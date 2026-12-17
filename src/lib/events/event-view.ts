@@ -41,6 +41,8 @@ export function toEventListView(item: EventListItemView, scopeOf: string): Event
     stageKey: e.stageKey,
     stageIndex: e.stageIndex,
     closedAt: e.closedAt,
+    // 无条件列出（契约守卫按 `f in view` 判 EventRecord 字段是否漏产）
+    terminatedAt: e.terminatedAt ?? null,
     pinnedAt: e.pinnedAt,
     revision: e.revision,
     createdAt: e.createdAt,

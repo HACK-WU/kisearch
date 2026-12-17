@@ -85,6 +85,7 @@ export function registerEventListTool(server: McpServer): void {
               visibilitySummary: item.visibilitySummary,
               closed: item.event.closedAt !== null,
               ...(item.event.closedAt ? { closedAt: item.event.closedAt } : {}),
+              ...(item.event.terminatedAt ? { terminated: true, terminatedAt: item.event.terminatedAt } : {}),
               // 置顶只是「人看的列表偏好」：这里如实返回供 AI 判断轻重，
               // 但**不影响本工具的筛选**（列表仍严格按 status/type 过滤）。
               ...(item.event.pinnedAt ? { pinnedAt: item.event.pinnedAt } : {}),

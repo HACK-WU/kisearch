@@ -95,6 +95,8 @@ export interface EventListItem {
   stageKey: string;
   stageIndex: number;
   closedAt: number | null;
+  /** 终止时间（REQ-20261217-004）：非空 = 已「终止事件」；与 closedAt 同时写入 */
+  terminatedAt: number | null;
   /** 置顶时间；缺省 = 未置顶（2026-11-19）。置顶项在列表里恒排最前 */
   pinnedAt?: number;
   revision: number;
@@ -803,6 +805,9 @@ export interface EventDetailEventDto {
   expectedEffect: string | null;
   closed: boolean;
   closedAt: number | null;
+  /** 已终止（REQ-20261217-004）：closed 为真但非正常收口（terminatedAt 非空） */
+  terminated: boolean;
+  terminatedAt: number | null;
   /** 置顶时间；null = 未置顶 */
   pinnedAt: number | null;
   revision: number;

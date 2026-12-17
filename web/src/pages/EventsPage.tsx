@@ -60,9 +60,9 @@ import {
   writeEventsSeenAt, writeEventsUnreadCount,
 } from '@/lib/eventsNotice';
 import {
-  addMembers, addRefs, createEvent, deleteEvent, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
+  addMembers, addRefs, continueEvent, createEvent, deleteEvent, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
   getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
-  reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, updateEvent, updateEventType,
+  reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, terminateEvent, updateEvent, updateEventType,
   REF_LIMIT,
   GovernanceApiError,
   type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type ScopeSelector, type SinkStatus, type StagePatch,
@@ -514,6 +514,8 @@ export function EventsPage(): JSX.Element {
     };
   }, [requestScope]);
   const [transOpen, setTransOpen] = useState(false);
+  /** 终止事件二次确认弹窗（REQ-20261217-004）：从流转弹窗右上「终止事件」进入 */
+  const [terminateConfirmOpen, setTerminateConfirmOpen] = useState(false);
   /** 「删除事件」两步确认（会清空阶段日志，不可恢复） */
   const [delConfirm, setDelConfirm] = useState(false);
   /**
@@ -1650,6 +1652,7 @@ export function EventsPage(): JSX.Element {
     // 已收口 = `closedAt` 非空（收口的唯一权威）。只降视觉权重、不禁用：
     // 收口事件仍要能点开复盘，灰底 ≠ 不可操作。
     const isClosed = event.closedAt !== null && event.closedAt !== undefined;
+    const isTerminated = event.terminatedAt !== null && event.terminatedAt !== undefined;
     /*
      * 当前阶段（2026-11-19）：列表里看不出「这条走到哪一步了」，只能点开详情看阶段线。
      * 列表接口本来就下发 `stage`，直接用；类型还没加载到 / 老数据缺字段时按 stageKey
@@ -1749,6 +1752,14 @@ export function EventsPage(): JSX.Element {
                       : `当前阶段「${stageName}」`}
                   >
                     {stageName}
+                  </span>
+                </>
+              ) : null}
+              {isTerminated ? (
+                <>
+                  <span className="gov-ev__sep" aria-hidden="true">·</span>
+                  <span className="gov-badge gov-ev__stage gov-ev__stage--closed" title="事件已终止：不触发 AI 沉淀，可继续事件或删除">
+                    已终止
                   </span>
                 </>
               ) : null}
@@ -1877,6 +1888,7 @@ export function EventsPage(): JSX.Element {
   };
 
   const closed = active?.closedAt !== null && active?.closedAt !== undefined;
+  const terminated = active?.terminatedAt !== null && active?.terminatedAt !== undefined;
   const stageIdx = type && active ? type.stages.findIndex((s) => s.key === active.stageKey) : -1;
   const stageVis = stageIdx >= 0 ? type!.stages[stageIdx].visibility : 'full';
   const memberCount = detail?.members.length ?? active?.memberTotal ?? 0;
@@ -2455,6 +2467,7 @@ export function EventsPage(): JSX.Element {
                   memberCount={memberCount}
                   refCount={refs.length}
                   closed={closed}
+                  terminated={terminated}
                   pinned={isPinnedEvent(active)}
                   sinkStatus={sinkState}
                   canWrite={canWrite}
@@ -2515,6 +2528,10 @@ export function EventsPage(): JSX.Element {
                   })}
                   onReopen={() => void run(async () => {
                     const r = await reopenEvent(eventScope, active.id);
+                    return r.hint;
+                  })}
+                  onContinue={() => void run(async () => {
+                    const r = await continueEvent(eventScope, active.id);
                     return r.hint;
                   })}
                   onDelete={() => {
@@ -2653,6 +2670,7 @@ export function EventsPage(): JSX.Element {
                   scope={eventScope}
                   eventId={active.id}
                   closed={closed}
+                  terminated={terminated}
                   canWrite={canWrite}
                   startSignal={sinkLaunch?.eventId === active.id ? sinkLaunch.signal : 0}
                   extraPrompt={sinkLaunch?.eventId === active.id ? sinkLaunch.extraPrompt : ''}
@@ -2996,6 +3014,7 @@ export function EventsPage(): JSX.Element {
           currentKey={active.stageKey}
           busy={busy}
           onClose={() => setTransOpen(false)}
+          onTerminate={() => { setTransOpen(false); setTerminateConfirmOpen(true); }}
           onConfirm={(stage) => void run(async () => {
             const r = await setEventStage(eventScope, active.id, stage);
             const pending = r.pending.length > 0 ? `；索引重建中（${r.pending.join('/')}）` : '';
@@ -3009,6 +3028,22 @@ export function EventsPage(): JSX.Element {
         />
       ) : null}
 
+
+      {terminateConfirmOpen && active ? (
+        <TerminateConfirmModal
+          event={active}
+          stageName={type?.stages[stageIdx]?.name ?? '未知'}
+          busy={busy}
+          onClose={() => setTerminateConfirmOpen(false)}
+          onConfirm={() => {
+            setTerminateConfirmOpen(false);
+            void run(async () => {
+              const r = await terminateEvent(eventScope, active.id);
+              return r.hint;
+            });
+          }}
+        />
+      ) : null}
 
       {addRefOpen && active ? (
         <DocPickerModal
@@ -3256,6 +3291,8 @@ function TransitionModal(args: {
   busy: boolean;
   onClose: () => void;
   onConfirm: (key: string) => void;
+  /** 终止事件（REQ-20261217-004）：右上角按钮 → 二次确认弹窗 */
+  onTerminate?: () => void;
 }): JSX.Element {
   const curIdx = Math.max(0, args.stages.findIndex((s) => s.key === args.currentKey));
   const defaultTarget = (): string => {
@@ -3270,9 +3307,22 @@ function TransitionModal(args: {
   return (
     <div className="gov-modal-mask" onClick={(e) => { if (e.target === e.currentTarget) args.onClose(); }}>
       <div className="gov-modal">
-        <div className="gov-modal__head gov-modal__head--stack">
-          <div>流转事件</div>
-          <div className="gov-hint">#{args.event.shortId} {args.event.title} · 当前「{args.stages[curIdx]?.name ?? '未知'}」</div>
+        <div className="gov-modal__head gov-modal__head--row">
+          <div>
+            <div>流转事件</div>
+            <div className="gov-hint">#{args.event.shortId} {args.event.title} · 当前「{args.stages[curIdx]?.name ?? '未知'}」</div>
+          </div>
+          {args.onTerminate ? (
+            <button
+              type="button"
+              className="gov-btn gov-btn--sm gov-btn--danger-ghost"
+              disabled={args.busy}
+              title="终止事件：不触发 AI 沉淀，不改阶段与文档可见性"
+              onClick={args.onTerminate}
+            >
+              终止事件
+            </button>
+          ) : null}
         </div>
         <div className="gov-modal__body">
           <div className="gov-field">
@@ -3315,6 +3365,57 @@ function TransitionModal(args: {
   );
 }
 
+
+/**
+ * 终止事件二次确认弹窗（REQ-20261217-004）。
+ * 复用同页 gov-modal 壳与 SinkPromptModal 同款「取消 / 确认」出口；Esc = 取消。
+ */
+function TerminateConfirmModal(args: {
+  event: EventView;
+  stageName: string;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}): JSX.Element {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') args.onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [args]);
+
+  return (
+    <div className="gov-modal-mask" onClick={(e) => { if (e.target === e.currentTarget) args.onClose(); }}>
+      <div className="gov-modal" role="dialog" aria-label={`终止事件 #${args.event.shortId}`}>
+        <div className="gov-modal__head gov-modal__head--stack">
+          <div>终止事件 #{args.event.shortId}「{args.event.title}」</div>
+          <div className="gov-hint">当前「{args.stageName}」</div>
+        </div>
+        <div className="gov-modal__body">
+          <span className="gov-hint">终止后：</span>
+          <ul className="gov-modal__list">
+            <li>标记为「已终止」，停止流转</li>
+            <li>不触发 AI 沉淀（不会生成 wiki）</li>
+            <li>关联文档的检索可见性保持当前阶段不变</li>
+            <li>可随时在概要卡点「继续事件」（留在原阶段）或删除该事件</li>
+          </ul>
+        </div>
+        <div className="gov-modal__foot">
+          <button type="button" className="gov-btn gov-btn--sm" onClick={args.onClose}>取消</button>
+          <button
+            type="button"
+            className="gov-btn gov-btn--sm gov-btn--danger"
+            disabled={args.busy}
+            onClick={args.onConfirm}
+          >
+            确认终止
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** 筛选下拉（demo 的「类型 ▾」「未收口 ▾」）：按钮 + 浮层，不用原生 select */
 function DropdownFilter(args: {

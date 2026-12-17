@@ -241,6 +241,8 @@ export interface EventView {
   stageKey: string;
   stageIndex: number;
   closedAt: number | null;
+  /** 终止时间（REQ-20261217-004）：非空 = 已「终止事件」（与 closedAt 同时写入） */
+  terminatedAt?: number | null;
   /** 置顶时间；有值 = 已置顶（2026-11-19）。缺省与 null 都表示未置顶 */
   pinnedAt?: number | null;
   revision: number;
@@ -532,6 +534,22 @@ export function deleteEvent(
 
 export function reopenEvent(scope: string, event: string): Promise<{ ok: true; hint: string }> {
   return req(`/api/governance/events/${encodeURIComponent(event)}/reopen`, {
+    method: 'POST',
+    body: JSON.stringify({ scope }),
+  });
+}
+
+/** 终止事件（REQ-20261217-004）：不触发 AI 沉淀、不改阶段与文档可见性 */
+export function terminateEvent(scope: string, event: string): Promise<{ ok: true; hint: string }> {
+  return req(`/api/governance/events/${encodeURIComponent(event)}/terminate`, {
+    method: 'POST',
+    body: JSON.stringify({ scope }),
+  });
+}
+
+/** 继续事件（REQ-20261217-004）：已终止事件恢复为未收口，留在原阶段 */
+export function continueEvent(scope: string, event: string): Promise<{ ok: true; hint: string }> {
+  return req(`/api/governance/events/${encodeURIComponent(event)}/continue`, {
     method: 'POST',
     body: JSON.stringify({ scope }),
   });
