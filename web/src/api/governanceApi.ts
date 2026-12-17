@@ -722,6 +722,23 @@ export interface GovernanceCounts extends GovernanceViewMeta {
   trash: number;
   pendingIndex: number;
   /**
+   * 每库读取结果（视图/显式多库才有）。
+   *
+   * 覆盖 `GovernanceViewMeta.buckets` 的通用形状，补上 counts 独有的逐库时间戳：
+   * 事件页多库浏览时要拿**顶栏库自己**的 `eventsMaxUpdatedAt` 对账侧栏红点水位，
+   * 不能用聚合 max（会把别的库动态算进顶栏 scope，见 B-1 修复）。
+   */
+  buckets?: Array<{
+    scope: string;
+    total?: number;
+    error?: string;
+    eventsOpen?: number;
+    eventsClosed?: number;
+    eventsMaxUpdatedAt?: number;
+    docsMaxCreatedAt?: number;
+    docsMaxUpdatedAt?: number;
+  }>;
+  /**
    * 最近一次事件改动的时间戳（2026-11-25）：侧栏「事件」红点的判据之一。
    *
    * 可选 —— 旧 daemon 不返回该字段，此时前端按「没有新动态」处理（宁可少提示，

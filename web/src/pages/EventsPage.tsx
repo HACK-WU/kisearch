@@ -168,10 +168,24 @@ export function EventsPage(): JSX.Element {
   );
   const requestKey = useMemo(() => eventsRangeKey(rangeTarget), [rangeTarget]);
   /**
-   * scope 级本机缓存（基线 / 未读数 / last-event）的 key：
-   * 单库或视图目标 = 实际 scope；显式多库（≥2）= null（不写，避免污染顶栏 scope 的侧栏红点）。
+   * scope 级本机缓存（基线 / last-event）的 key：
+   * 单库或视图目标 = 实际 scope；显式多库（≥2）= null（聚合目标没有单一 scope，
+   * last-event 只在单库记录；红点的 scope 级对账见 `noticeScopeKey`）。
    */
   const cacheScope: string | null = rangeTarget.kind === 'multi' ? null : rangeTarget.scope;
+  /**
+   * 顶栏红点的对账键（B-1 修复，2026-12-17）：scope 级基线 / 水位 / 未读数写哪个键。
+   *
+   * 原门控 `if (cacheScope)` 在多库（cacheScope=null）把顶栏键整个跳过 →
+   * 用户在多库列表里看完全部动态，侧栏红点仍拿**冻结的上次单库值**假亮，
+   * 切回「当前 scope」才被重写熄灭（复现见 `.debug/events-multiscope-red-dot-20261217/`）。
+   * 修法不是放开写聚合值——把其他库的动态算进顶栏红点才是原注释担心的污染——
+   * 而是**只对账顶栏库自己**：多库且顶栏库在集合内时，用该库自己的 buckets 行
+   * 与列表中该库的行更新顶栏键；顶栏库不在集合时不动顶栏键，红点按真实水位如实亮。
+   */
+  const noticeScopeKey: string | null = rangeTarget.kind === 'multi'
+    ? (rangeTarget.scopes.includes(topScope) ? topScope : null)
+    : rangeTarget.scope;
   /** 单库写操作（新建事件 / 类型增删改）的目标库；聚合或多库时为 null */
   const singleWriteScope: string | null =
     rangeTarget.kind === 'multi' || (range.mode === 'follow' && topIsView) ? null : rangeTarget.scope;
@@ -775,16 +789,22 @@ export function EventsPage(): JSX.Element {
          * 基线的 `fallback` 取**推进前**的上次访问时间：升级后第一次进来，
          * 能看到“上次访问以来”的变更；全新浏览器没有该值则退化为当前最新改动。
          */
-        const max = govCounts.eventsMaxUpdatedAt ?? 0;
         /*
-         * 多库（cacheScope=null）不写 scope 级基线 / 未读缓存：
-         * 否则会把其他库的动态算进顶栏 scope 的侧栏红点。
+         * 水位只推进**对账键自己那个库**的 max（B-1 修复 2026-12-17）：
+         *   · 单库/视图（cacheScope 非空）：响应即该库的数据，原逻辑不变；
+         *   · 多库：取 buckets 里顶栏库那一行，**绝不用聚合 max** ——
+         *     把其他库的动态算进顶栏 scope 的侧栏红点才是原注释担心的污染。
+         * 顶栏库不在集合（noticeScopeKey=null）时不对账，红点按真实水位如实亮。
          */
-        if (cacheScope && max > 0) {
-          const priorVisit = readEventsSeenAt(cacheScope);
-          const nextFloor = ensureEventsFloor(cacheScope, priorVisit > 0 ? priorVisit : max);
-          if (nextFloor > 0) setFloor(nextFloor);
-          writeEventsSeenAt(cacheScope, max);
+        const seenMax = cacheScope
+          ? (govCounts.eventsMaxUpdatedAt ?? 0)
+          : (govCounts.buckets?.find((b) => b.scope === topScope)?.eventsMaxUpdatedAt ?? 0);
+        if (noticeScopeKey && seenMax > 0) {
+          const priorVisit = readEventsSeenAt(noticeScopeKey);
+          const nextFloor = ensureEventsFloor(noticeScopeKey, priorVisit > 0 ? priorVisit : seenMax);
+          // floor state 只服务单库口径（多库的行级判定走 scopeFloors / readEventsFloor 现读）
+          if (nextFloor > 0 && cacheScope) setFloor(nextFloor);
+          writeEventsSeenAt(noticeScopeKey, seenMax);
         }
       }
       // 视图判定优先看列表响应（本页自己的请求），counts 仅作兜底
@@ -1152,8 +1172,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenAnalysis, [eventId]: activeAnalysisRunId };
     persistSeenAnalysis(next);
     setSeenAnalysis(next);
-    if (cacheScope) notifyEventsReadChanged(cacheScope);
-  }, [active?.id, activeAnalysisRunId, seenAnalysis, cacheScope]);
+    if (noticeScopeKey) notifyEventsReadChanged(noticeScopeKey);
+  }, [active?.id, activeAnalysisRunId, seenAnalysis, noticeScopeKey]);
 
   /**
    * 追问结果已读（2026-11-23）：点开事件即记为看过，行上「追问完成」随即消失。
@@ -1169,8 +1189,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenAsk, [eventId]: activeAskSeenKey };
     persistSeenAsk(next);
     setSeenAsk(next);
-    if (cacheScope) notifyEventsReadChanged(cacheScope);
-  }, [active?.id, activeAskSeenKey, seenAsk, cacheScope]);
+    if (noticeScopeKey) notifyEventsReadChanged(noticeScopeKey);
+  }, [active?.id, activeAskSeenKey, seenAsk, noticeScopeKey]);
 
   /**
    * 沉淀结果已读（2026-12-09）：点开事件即记为看过，行上「已沉淀 / 沉淀失败」随即消失。
@@ -1186,8 +1206,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenSink, [eventId]: runId };
     persistSeenSink(next);
     setSeenSink(next);
-    if (cacheScope) notifyEventsReadChanged(cacheScope);
-  }, [active?.id, activeSinkDone?.runId, activeSinkDone?.status, seenSink, cacheScope]);
+    if (noticeScopeKey) notifyEventsReadChanged(noticeScopeKey);
+  }, [active?.id, activeSinkDone?.runId, activeSinkDone?.status, seenSink, noticeScopeKey]);
 
   // 切事件先清空概要卡的沉淀 pill；新卡片加载后会重新回传
   useEffect(() => {
@@ -1216,8 +1236,8 @@ export function EventsPage(): JSX.Element {
     const next = { ...seenUpdated, [eventId]: activeUpdatedAt };
     persistSeenUpdated(next);
     setSeenUpdated(next);
-    if (cacheScope) notifyEventsReadChanged(cacheScope);
-  }, [active?.id, activeUpdatedAt, seenUpdated, cacheScope]);
+    if (noticeScopeKey) notifyEventsReadChanged(noticeScopeKey);
+  }, [active?.id, activeUpdatedAt, seenUpdated, noticeScopeKey]);
 
   /**
    * 显式多库（≥2 库）：每库内容未读用**事件所属库自己的 floor**（不拿顶栏 scope 的）。
@@ -1264,11 +1284,28 @@ export function EventsPage(): JSX.Element {
     }
     return { ids, content };
   }, [events, floor, scopeFloors, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, finishedSinks, seenSink, storageOk]);
+  /**
+   * 多库下顶栏库自己的内容未读数（B-1 修复）：只数 `scope===topScope` 的行，
+   * floor 用顶栏库自己的基线（scopeFloors 现读）—— 聚合值绝不写进顶栏键。
+   * 单库/视图返回 null，走原 `unread.content` 口径。
+   */
+  const topScopeContentUnread = useMemo(() => {
+    if (cacheScope || !noticeScopeKey || !storageOk) return null;
+    const fl = readEventsFloor(noticeScopeKey);
+    let c = 0;
+    for (const e of events) {
+      if ((e.scope ?? '') !== noticeScopeKey) continue;
+      if (isContentUnread(e.updatedAt, scopeFloors?.get(noticeScopeKey) ?? fl, seenUpdated[e.id])) c += 1;
+    }
+    return c;
+  }, [cacheScope, noticeScopeKey, storageOk, events, scopeFloors, seenUpdated]);
   useEffect(() => {
-    if (!cacheScope || !storageOk || !listLoaded) return;
-    writeEventsUnreadCount(cacheScope, unread.content);
-    notifyEventsReadChanged(cacheScope);
-  }, [cacheScope, storageOk, listLoaded, unread.content]);
+    if (!noticeScopeKey || !storageOk || !listLoaded) return;
+    const content = cacheScope ? unread.content : topScopeContentUnread;
+    if (content === null) return;
+    writeEventsUnreadCount(noticeScopeKey, content);
+    notifyEventsReadChanged(noticeScopeKey);
+  }, [cacheScope, noticeScopeKey, storageOk, listLoaded, unread.content, topScopeContentUnread]);
 
   /**
    * 全部标记已读：只作用于**当前已加载列表**（>100 截断与筛选之外的不动），
@@ -1305,10 +1342,13 @@ export function EventsPage(): JSX.Element {
     /*
      * 先写 0 再广播：state 更新后的计数 effect 还会再写一次，但侧栏可能在这一帧
      * 就被广播唤醒，读到旧计数会短暂保持亮着。
+     *
+     * 门控用 noticeScopeKey（B-1 修复）：多库下本按钮同样把顶栏库的行标了已读，
+     * 顶栏键也要清零并广播，否则「全部标记已读」后红点仍亮。
      */
-    if (cacheScope) {
-      writeEventsUnreadCount(cacheScope, 0);
-      notifyEventsReadChanged(cacheScope);
+    if (noticeScopeKey) {
+      writeEventsUnreadCount(noticeScopeKey, 0);
+      notifyEventsReadChanged(noticeScopeKey);
     }
     setMessage({ tone: 'ok', text: '已把当前列表标记为已读' });
   };

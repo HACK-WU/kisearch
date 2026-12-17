@@ -7,7 +7,7 @@
  *   1) follow → 原样跟随顶栏（命名视图仍是 single，不分组）；
  *   2) all / custom → 只选具体库；顶栏具体库若在集合内强制排首位；顶栏是视图不插视图组；
  *   3) custom 与可访问列表取交集，全失效退回跟随；
- *   4) 单库/视图才写 scope 级缓存（cacheScope），多库不写（避免污染顶栏 scope 的侧栏红点）；
+ *   4) scope 级缓存只对账「目标库/顶栏库自己」（noticeScopeKey），聚合值不写任何单库键；
  *   5) 多库类型筛选按类型名（typeName），新建事件 / 类型写操作落 singleWriteScope。
  */
 import assert from 'node:assert/strict';
@@ -142,14 +142,18 @@ describe('② EventsPage 接线守卫', () => {
     assert.match(page, /多库分组下的类型筛选选项：按类型名去重/);
   });
 
-  it('多库读请求传 requestScope；scope 级缓存只在 cacheScope 非空时写', () => {
+  it('多库读请求传 requestScope；scope 级缓存只对账目标库/顶栏库自己（B-1）', () => {
     assert.match(page, /listEvents\(requestScope,/);
     assert.match(page, /const scopeHint = eventsRef\.current\.find\(\(e\) => e\.id === id\)\?\.scope;/);
     assert.match(page, /getEventDetail\(scopeHint \?\? requestScope, id\)/);
     assert.match(page, /getEventAnalysis\(eventScope, activeId\)/);
     assert.match(page, /const cacheScope: string \| null = rangeTarget\.kind === 'multi' \? null : rangeTarget\.scope/);
-    assert.match(page, /if \(cacheScope && max > 0\)/);
-    assert.match(page, /if \(cacheScope\) \{\s*writeEventsUnreadCount\(cacheScope, 0\)/);
+    // 红点对账键：多库时=顶栏库（仅当它在所选集合内），单库/视图=目标 scope
+    assert.match(page, /const noticeScopeKey: string \| null = rangeTarget\.kind === 'multi'/);
+    assert.match(page, /if \(noticeScopeKey && seenMax > 0\)/);
+    // 多库水位只取顶栏库自己的 buckets 行，绝不用聚合 max
+    assert.match(page, /b\.scope === topScope\)\?\.eventsMaxUpdatedAt/);
+    assert.match(page, /if \(noticeScopeKey\) \{\s*writeEventsUnreadCount\(noticeScopeKey, 0\)/);
     assert.match(page, /scopeFloors/);
   });
 
