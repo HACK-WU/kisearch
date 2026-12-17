@@ -106,6 +106,7 @@ export function buildTaskListRow(task: TaskRecord): TaskListRowView {
   const extras = [created, modified].filter(Boolean).join(' · ');
   const summary = isNoChangeSummary(task) ? '无变更' : (extras ? `${base} · ${extras}` : base);
   const error = task.error?.trim() || undefined;
+  // REQ-20261217-002：任务列只显示「目录同步」，目录名由结果摘要承载
   const operation = operationLabel(task.operation, task.source);
   const source = sourceLabel(task.source);
   const operatorLabel = task.operator?.label?.trim() || '—';

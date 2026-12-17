@@ -39,8 +39,10 @@ function git(cwd: string, ...args: string[]): string {
   return (r.stdout ?? '').trim();
 }
 
-function tasksOf(scope: string): Array<{ operation: string; state: string }> {
-  return listTaskRecords(cfg).filter((t) => t.scope === scope).map((t) => ({ operation: t.operation, state: t.state }));
+function tasksOf(scope: string): Array<{ operation: string; state: string; params?: { dirName?: string; dirAction?: string } }> {
+  return listTaskRecords(cfg)
+    .filter((t) => t.scope === scope)
+    .map((t) => ({ operation: t.operation, state: t.state, params: t.params }));
 }
 
 before(() => {
@@ -93,6 +95,10 @@ describe('① 成功路径', { skip: GIT ? false : '本机没有 git' }, () => {
     assert.equal(entry?.lastSync?.after, r.after);
     const tasks = tasksOf('mem');
     assert.ok(tasks.some((t) => t.operation === 'dir-sync' && t.state === 'succeeded'), JSON.stringify(tasks));
+    // REQ-20261217-002：台账落目录 basename（不落绝对路径），供任务列表显示「目录同步 · work」
+    const done = tasks.find((t) => t.operation === 'dir-sync' && t.state === 'succeeded');
+    assert.equal(done?.params?.dirName, path.basename(work), '成功任务必须写 params.dirName');
+    assert.equal(done?.params?.dirAction, 'sync', '同步任务必须写 dirAction=sync');
   });
 
   it('再次同步已是最新 → 仍然成功但 changed=false', async () => {

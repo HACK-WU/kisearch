@@ -429,3 +429,38 @@ test('来源 open-api 的任务记录必须可读（新增 TaskSource 值必须�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('dirName 白名单：合法单段名落台账，路径形态/隐藏名/超长静默丢弃（REQ-20261217-002）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-task-dirname-'));
+  const config = { dataDir: root };
+  const reporter = createTaskReporter(config, {
+    id: 'dirname', source: 'web', operation: 'dir-sync', scope: 'default',
+  });
+  try {
+    reporter.update({ state: 'running', params: { dirName: 'langchain-docs' } });
+    assert.equal(getTaskRecord(config, 'dirname')?.params?.dirName, 'langchain-docs', '合法单段名必须被白名单登记');
+
+    // 非法形态逐条覆盖（normalizeParams 是整篇覆盖语义，每次单独写）
+    const rejected = [
+      '/home/user/repos', 'C:\\repos\\docs', 'a/b', '..hidden', '../escape',
+      '.'.repeat(81), 'has\nnewline', '  ',
+    ];
+    for (const dirName of rejected) {
+      reporter.update({ params: { dirName } });
+      assert.equal(getTaskRecord(config, 'dirname')?.params?.dirName, undefined, `必须拒绝：${JSON.stringify(dirName)}`);
+    }
+
+    // 含内部空格是真实目录名常见形态（My Docs），允许
+    reporter.update({ params: { dirName: 'My Docs' } });
+    assert.equal(getTaskRecord(config, 'dirname')?.params?.dirName, 'My Docs');
+
+    // dirAction 枚举白名单：只认 sync / branch，其余丢弃
+    reporter.update({ params: { dirName: 'docs', dirAction: 'branch' } });
+    assert.equal(getTaskRecord(config, 'dirname')?.params?.dirAction, 'branch');
+    reporter.update({ params: { dirName: 'docs', dirAction: 'delete' as never } });
+    assert.equal(getTaskRecord(config, 'dirname')?.params?.dirAction, undefined);
+  } finally {
+    reporter.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

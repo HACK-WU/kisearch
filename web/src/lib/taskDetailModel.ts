@@ -173,6 +173,8 @@ const OPERATION_LABEL: Record<string, string> = {
   'restore-snapshot': '快照还原',
   'datasource-sync': '数据源同步',
   'datasource-add-remote': '添加 Git 数据源',
+  // REQ-20261217-002：目录同步（含 AI 资源的切换分支任务，靠「操作者」列区分）
+  'dir-sync': '目录同步',
 };
 
 /**
@@ -303,7 +305,19 @@ function progressOf(task: TaskRecord): { show: boolean; text: string; percent: n
      */
     const textOf = (): string => {
       switch (task.state) {
-        case 'succeeded': return '已完成（无结果明细）';
+        case 'succeeded': {
+          /**
+           * REQ-20261217-002：目录同步没有文件级 result，成功态给「<目录名> 同步成功」，
+           * 让列表结果摘要与详情「执行结果」一眼看出同步的是哪个目录。
+           * 切换分支复用 dir-sync（dirAction='branch'）不冒充「同步成功」，仍走通用兜底；
+           * 旧记录无 dirName / 无 dirAction 也走兜底（不能显示 `undefined 同步成功`）。
+           */
+          const dirName = task.params?.dirName?.trim();
+          if (task.operation === 'dir-sync' && dirName && task.params?.dirAction !== 'branch') {
+            return `${dirName}目录 同步成功`;
+          }
+          return '已完成（无结果明细）';
+        }
         case 'partial': return '部分完成（无结果明细）';
         case 'failed': return task.phase ? `失败于${phaseLabel(task.phase)}` : '失败';
         case 'cancelled': return '已取消';
@@ -341,7 +355,15 @@ function paramRows(task: TaskRecord, retentionMs?: number): DetailRow[] {
     : SOURCE_LABEL[task.source];
   rows.push({ label: '来源', value: sourceText });
   rows.push({ label: '操作者', value: task.operator?.label?.trim() || '—' });
-  if (params) {
+  /**
+   * REQ-20261217-002：dir-sync 的 params 只有 `dirName`（台账只落目录 basename）。
+   * 下面的 Group/标签/向量/同名策略/疑似重复都是导入语义行，dir-sync 命中 `if (params)`
+   * 会整排误现（如「同名策略 —」），故目录行单独渲染、导入语义行排除 dir-sync。
+   */
+  if (task.operation === 'dir-sync') {
+    rows.push({ label: '目录', value: dash(params?.dirName) });
+  }
+  if (params && task.operation !== 'dir-sync') {
     rows.push({
       label: 'Group',
       // 数据源未指定 group、仓库根下就有文件时，记录值是根保留键 `__root__`。

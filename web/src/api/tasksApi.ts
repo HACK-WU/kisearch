@@ -51,6 +51,13 @@ export interface TaskParamSnapshot {
    * 删除清理候选时要靠它重扫同一目录与导入同源重算；外部目录导入没有。
    */
   uploadId?: string;
+  /**
+   * REQ-20261217-002：目录同步（dir-sync）任务的目录 basename（路径最后一段）。
+   * 后端经白名单校验只落单段名；旧记录 / 取不到有效单段名时缺失，前端降级只显示「目录同步」。
+   */
+  dirName?: string;
+  /** REQ-20261217-002：dir-sync 动作类型（同步 / 切换分支），结果摘要据此区分文案 */
+  dirAction?: 'sync' | 'branch';
 }
 
 /** 结果摘要（REQ-20261019-004 S-01）：结束时写入；旧记录缺失 */

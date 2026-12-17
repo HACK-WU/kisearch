@@ -52,8 +52,10 @@ function currentBranch(cwd: string): string {
   return git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
 }
 
-function tasksOf(scope: string): Array<{ operation: string; state: string }> {
-  return listTaskRecords(cfg).filter((t) => t.scope === scope).map((t) => ({ operation: t.operation, state: t.state }));
+function tasksOf(scope: string): Array<{ operation: string; state: string; params?: { dirName?: string; dirAction?: string } }> {
+  return listTaskRecords(cfg)
+    .filter((t) => t.scope === scope)
+    .map((t) => ({ operation: t.operation, state: t.state, params: t.params }));
 }
 
 before(() => {
@@ -130,6 +132,9 @@ describe('分支切换', { skip: SKIP }, () => {
     assert.equal(currentBranch(work), 'dev');
     assert.equal(head(work), devHead);
     assert.equal(tasksOf('mem').at(-1)?.operation, 'dir-sync');
+    // REQ-20261217-002：切换分支写 dirAction=branch（与同步区分，不冒充「同步成功」）
+    assert.equal(tasksOf('mem').at(-1)?.params?.dirAction, 'branch');
+    assert.equal(tasksOf('mem').at(-1)?.params?.dirName, path.basename(work));
   });
 
   it('② 仅远端有 → 建跟踪分支并切换', async () => {

@@ -81,6 +81,18 @@ export interface TaskParamSnapshot {
    * 仅浏览器上传通道有；外部目录导入（CLI/daemon）为 undefined。
    */
   uploadId?: string;
+  /**
+   * REQ-20261217-002：目录同步（dir-sync）任务的目录 basename（路径最后一段）。
+   * 只落单段目录名、不落绝对路径——任务台账跨用户共享，完整路径会泄漏主机目录结构；
+   * basename 足以区分同库多目录场景下「同步的是哪个目录」。经 `safeDirName` 白名单校验。
+   */
+  dirName?: string;
+  /**
+   * REQ-20261217-002：目录同步任务的动作类型。
+   * 切换分支复用 `dir-sync` operation（不登记新 operation），结果摘要需据此区分
+   * 「<目录名> 同步成功」与「<目录名> 切换成功」，避免把切分支说成同步。
+   */
+  dirAction?: 'sync' | 'branch';
 }
 
 /**
@@ -403,6 +415,24 @@ function countish(value: unknown): number | undefined {
   return Number.isFinite(value) ? Math.max(0, Number(value)) : undefined;
 }
 
+/**
+ * 单段目录名校验（REQ-20261217-002）：只接受 basename，拒绝一切路径形态。
+ * 判据参照 `resource-name.ts` 的单段规则（不含其保留键等业务约束）：
+ * 含 `/` `\` `..`、以 `.` 开头（隐藏目录名无辨识价值且易藏路径）、含控制字符、
+ * 超长（>80，台账 32KB 上限的增量预算）一律返回 undefined（字段不落台账，前端降级显示）。
+ * 与 `resourceGroupName` 的差异：允许名字含内部空格（真实目录名常见 `My Docs`），
+ * 换行/制表符由控制字符判定挡掉。
+ */
+function safeDirName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const name = value.trim();
+  if (!name || name.length > 80) return undefined;
+  if (name.includes('/') || name.includes('\\') || name === '..' || name === '.') return undefined;
+  if (name.startsWith('.')) return undefined;
+  if (/[\u0000-\u001f]/.test(name)) return undefined;
+  return name;
+}
+
 function normalizeParams(input: TaskParamSnapshot | undefined): TaskParamSnapshot | undefined {
   if (!input) return undefined;
   const out: TaskParamSnapshot = {};
@@ -428,6 +458,11 @@ function normalizeParams(input: TaskParamSnapshot | undefined): TaskParamSnapsho
   if (countish(input.chunkOverlap) !== undefined) out.chunkOverlap = countish(input.chunkOverlap);
   // S-04：上传暂存目录 ID（删候选时要靠它重扫同源目录）
   if (typeof input.uploadId === 'string' && UUIDISH_RE.test(input.uploadId)) out.uploadId = input.uploadId;
+  // REQ-20261217-002：dir-sync 的目录 basename（白名单登记，非法/路径形态静默丢弃）
+  const dirName = safeDirName(input.dirName);
+  if (dirName) out.dirName = dirName;
+  // REQ-20261217-002：dir-sync 动作类型（枚举白名单）
+  if (input.dirAction === 'sync' || input.dirAction === 'branch') out.dirAction = input.dirAction;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

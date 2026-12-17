@@ -145,8 +145,14 @@ export async function runDirSync(
     unlockRepo(locks);
     return { ok: false, code: 'TASK_UNAVAILABLE', error: `任务台账不可用：${(err as Error).message}` };
   }
-  // 不把目录写进 params：绝对路径会出现在任务列表里（跨用户可见），且它与本任务的结果无关
-  task.update({ state: 'running', startedAt: (deps.now ?? Date.now)() });
+  // REQ-20261217-002：台账只落目录 basename（不落绝对路径——任务台账跨用户共享，
+  // 完整路径会泄漏主机目录结构；单段名足以区分同库多目录）。
+  // 根路径 / 尾斜杠等取不到有效单段名时不写字段，前端降级为只显示「目录同步」。
+  task.update({
+    state: 'running',
+    startedAt: (deps.now ?? Date.now)(),
+    ...(path.basename(dir) ? { params: { dirName: path.basename(dir), dirAction: 'sync' } } : {}),
+  });
 
   try {
     const ff = fastForwardDir(dir, { ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) });
@@ -251,7 +257,11 @@ export async function runDirBranchSwitch(
     unlockRepo(locks);
     return { ok: false, code: 'TASK_UNAVAILABLE', error: `任务台账不可用：${(err as Error).message}` };
   }
-  task.update({ state: 'running', startedAt: (deps.now ?? Date.now)() });
+  task.update({
+    state: 'running',
+    startedAt: (deps.now ?? Date.now)(),
+    ...(path.basename(dir) ? { params: { dirName: path.basename(dir), dirAction: 'branch' } } : {}),
+  });
 
   try {
     const r = switchGitBranch(dir, branch, { ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) });

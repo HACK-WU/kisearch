@@ -289,3 +289,52 @@ describe('文案映射与回退', () => {
     assert.equal(buildTaskListRow(baseTask({ operation: 'custom-op' })).operationLabel, 'custom-op');
   });
 });
+
+describe('目录同步行：显示名与目录标识（REQ-20261217-002）', () => {
+  it('任务列只显示「目录同步」，不拼目录名', () => {
+    const row = buildTaskListRow(baseTask({
+      operation: 'dir-sync', source: 'scheduler',
+      params: { dirName: 'langchain-docs', dirAction: 'sync' },
+    }));
+    assert.equal(row.operationLabel, '目录同步');
+    assert.equal('operationTitle' in row, false, '任务列不需要悬停提示');
+  });
+
+  it('旧记录无 dirName / 非 dir-sync 任务一律只显示操作中文名', () => {
+    assert.equal(buildTaskListRow(baseTask({ operation: 'dir-sync' })).operationLabel, '目录同步');
+    assert.equal(buildTaskListRow(baseTask({ operation: 'import', params: { dirName: 'work' } })).operationLabel, '上传导入');
+  });
+});
+
+describe('目录同步结果摘要：`<目录名>目录 同步成功`（REQ-20261217-002）', () => {
+  it('成功 + dirName + dirAction=sync → 结果摘要显示 `<目录名>目录 同步成功`', () => {
+    const row = buildTaskListRow(baseTask({
+      operation: 'dir-sync', source: 'scheduler', result: undefined,
+      params: { dirName: 'langchain-docs', dirAction: 'sync' },
+    }));
+    assert.equal(row.resultSummary, 'langchain-docs目录 同步成功');
+    assert.match(row.ariaLabel, /langchain-docs目录 同步成功/);
+  });
+
+  it('切换分支（dirAction=branch）不冒充「同步成功」，走通用兜底', () => {
+    const row = buildTaskListRow(baseTask({
+      operation: 'dir-sync', result: undefined,
+      params: { dirName: 'langchain-docs', dirAction: 'branch' },
+    }));
+    assert.equal(row.resultSummary, '已完成（无结果明细）');
+  });
+
+  it('旧记录无 dirName → 不显示 `undefined目录 同步成功`', () => {
+    const row = buildTaskListRow(baseTask({ operation: 'dir-sync', result: undefined }));
+    assert.equal(row.resultSummary, '已完成（无结果明细）');
+  });
+
+  it('失败态保持失败文案，不被目录名覆盖', () => {
+    const row = buildTaskListRow(baseTask({
+      operation: 'dir-sync', state: 'failed', result: undefined,
+      error: '本地与远端已分叉',
+      params: { dirName: 'langchain-docs', dirAction: 'sync' },
+    }));
+    assert.equal(row.resultSummary, '失败');
+  });
+});

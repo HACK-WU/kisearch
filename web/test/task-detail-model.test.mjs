@@ -26,7 +26,7 @@ const vite = await createServer({
   appType: 'custom',
   logLevel: 'silent',
 });
-const { buildTaskDetail, buildGroupTreeLines, buildPathTree, taskSummaryLine, indexReadinessLabel } = await vite.ssrLoadModule('/src/lib/taskDetailModel.ts');
+const { buildTaskDetail, buildGroupTreeLines, buildPathTree, taskSummaryLine, indexReadinessLabel, operationLabel } = await vite.ssrLoadModule('/src/lib/taskDetailModel.ts');
 
 after(async () => { await vite.close(); });
 
@@ -470,5 +470,48 @@ describe('执行结果概览（与数据源详情同构）', () => {
     assert.equal(view.summary, null);
     assert.deepEqual(view.metrics, []);
     assert.deepEqual(view.resultExtras.map((row) => row.label), ['已提交条目']);
+  });
+});
+
+describe('目录同步详情（REQ-20261217-002）', () => {
+  it('有 dirName → 参数段出「目录」行，导入语义行不出现', () => {
+    const view = buildTaskDetail(baseTask({ operation: 'dir-sync', params: { dirName: 'langchain-docs' } }));
+    assert.equal(view.params.find((row) => row.label === '目录')?.value, 'langchain-docs');
+    for (const label of ['Group', '标签', '向量', '同名策略', '疑似重复']) {
+      assert.equal(view.params.some((row) => row.label === label), false, `dir-sync 不得误现导入语义行「${label}」`);
+    }
+  });
+
+  it('旧记录无 dirName → 「目录」行显示 —，不判为旧记录', () => {
+    const view = buildTaskDetail(baseTask({ operation: 'dir-sync', state: 'succeeded' }));
+    assert.equal(view.params.find((row) => row.label === '目录')?.value, '—');
+    assert.equal(view.legacy, false, 'dir-sync 无 params 是常态，不是台账扩展前的旧记录');
+  });
+
+  it('operationLabel：dir-sync → 目录同步', () => {
+    assert.equal(operationLabel('dir-sync'), '目录同步');
+    assert.equal(operationLabel('dir-sync', 'scheduler'), '目录同步');
+  });
+
+  it('执行结果与列表摘要同口径：成功显示 `<目录名>目录 同步成功`', () => {
+    const view = buildTaskDetail(baseTask({
+      operation: 'dir-sync', state: 'succeeded',
+      params: { dirName: 'langchain-docs', dirAction: 'sync' },
+    }));
+    assert.equal(view.progressText, 'langchain-docs目录 同步成功');
+    assert.equal(taskSummaryLine(baseTask({
+      operation: 'dir-sync', state: 'succeeded',
+      params: { dirName: 'langchain-docs', dirAction: 'sync' },
+    })), 'langchain-docs目录 同步成功');
+  });
+
+  it('切换分支 / 旧记录无 dirName 保持「已完成（无结果明细）」', () => {
+    const branch = buildTaskDetail(baseTask({
+      operation: 'dir-sync', state: 'succeeded',
+      params: { dirName: 'langchain-docs', dirAction: 'branch' },
+    }));
+    assert.equal(branch.progressText, '已完成（无结果明细）');
+    const legacy = buildTaskDetail(baseTask({ operation: 'dir-sync', state: 'succeeded' }));
+    assert.equal(legacy.progressText, '已完成（无结果明细）');
   });
 });
