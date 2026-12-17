@@ -9,6 +9,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { registerTestScope, cleanupTestConfig } from '../test-config.js';
 import { initScope } from '../../src/lib/store.js';
 import { getKbDir } from '../../src/lib/scope.js';
-import type { KiConfig } from '../../src/lib/config.js';
+import { loadConfig, type KiConfig } from '../../src/lib/config.js';
 import { savePromptConfig } from '../../src/lib/chat/prompt-config.js';
 import { createEvent, deleteEvent, transitionEvent } from '../../src/lib/events/event-service.js';
 import { appendCommitRecord, getCommitsPath } from '../../src/lib/events/commits-store.js';
@@ -75,6 +76,20 @@ function setTargetDir(dir: string): void {
 function worktreeCount(repo: string): number {
   const out = execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
   return out.split('\n').filter((l) => l.startsWith('worktree ')).length;
+}
+
+function workspaceLockFile(scopeName: string, eventId: string): string {
+  const hash = crypto.createHash('sha256').update(`${scopeName}\0${eventId}`).digest('hex').slice(0, 24);
+  const key = `\u0000workspace:${hash}`;
+  return path.join(loadConfig().dataDir, '.ki-scope-locks', `${crypto.createHash('sha256').update(key).digest('hex')}.lock`);
+}
+
+async function waitForFile(file: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`等待文件出现超时：${file}`);
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  }
 }
 
 async function makeEvent(title: string, opts?: { branch?: string; origin?: string; hash?: string }): Promise<{ id: string; hash: string }> {
@@ -359,6 +374,22 @@ describe('③ 续跑校验与清理', () => {
     );
     assert.equal(fs.existsSync(wt), false);
     assert.equal(fs.existsSync(getEventWorkspacePath(scope, ev.id)), false);
+  });
+
+  it('复用分支在 prepare 期间事件被删除 → 清理工作区并抛 EVENT_NOT_FOUND', async () => {
+    const ev = await makeEvent('复用被删');
+    const prep = await prepareEventWorkspace(scope, ev.id, { config: cfg });
+    const wt = prep.workspace!.worktreePath;
+    const before = worktreeCount(repoDir);
+
+    const pending = prepareEventWorkspace(scope, ev.id, { config: cfg });
+    await waitForFile(workspaceLockFile(scope, ev.id));
+    removeEventFile(scope, ev.id);
+
+    await expectCode(() => pending, 'EVENT_NOT_FOUND');
+    assert.equal(fs.existsSync(wt), false);
+    assert.equal(fs.existsSync(getEventWorkspacePath(scope, ev.id)), false);
+    assert.equal(worktreeCount(repoDir), before - 1);
   });
 
   it('事件 ID / relativeRoot 越界记录被拒绝，孤儿扫描不识别 ..', async () => {
