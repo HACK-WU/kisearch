@@ -18,7 +18,9 @@ import { copyText } from '@/lib/clipboard';
 import { toast as globalToast } from '@/components/Toast';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
 import { ScheduleFormFields } from '@/components/ScheduleFormFields';
-import { validateScheduleForm, type ScheduleFormState } from '@/lib/datasourceSchedule';
+import {
+  formatDateTime, formatShortTime, validateScheduleForm, type ScheduleFormState,
+} from '@/lib/datasourceSchedule';
 import type { ScopeInfo } from '@/api/mcpClient';
 import {
   getDirAgents, getDirSync, runDirSync, saveDirAgents, saveDirSyncSchedule,
@@ -708,11 +710,28 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
     const dot = meta.syncing
       ? ' ar-sync__dot--busy'
       : (failed ? ' ar-sync__dot--warn' : (schedule?.enabled ? '' : ' ar-sync__dot--idle'));
-    const title = failed ? (meta.lastSync?.error ?? '上次同步失败') : undefined;
+    /**
+     * 定时已开启时的副行：上次同步时间（REQ 2026-12-17，用户要求）。
+     * 只在 enabled 时出现——未开启/手动同步不显示，避免给"没在自动跑"的行
+     * 造成"它在同步"的错觉；从未同步过明说「尚未同步」，不留空白让人以为没加载。
+     * 当天只给时分（与数据源页「下次同步」列同一口径），跨天带月-日。
+     */
+    const lastSyncSub = schedule?.enabled && !meta.syncing
+      ? (meta.lastSync ? `上次 ${formatShortTime(meta.lastSync.at)}` : '尚未同步')
+      : '';
+    const titleParts: string[] = [];
+    if (failed) titleParts.push(meta.lastSync?.error ?? '上次同步失败');
+    if (lastSyncSub && meta.lastSync) titleParts.push(`上次同步 ${formatDateTime(meta.lastSync.at)}`);
+    const title = titleParts.join('；') || undefined;
     return (
       <span className="ar-sync" title={title}>
-        <span className={`ar-sync__dot${dot}`} />
-        <span className="ar-sync__text">{text}</span>
+        <span className="ar-sync__col">
+          <span className="ar-sync__line">
+            <span className={`ar-sync__dot${dot}`} />
+            <span className="ar-sync__text">{text}</span>
+          </span>
+          {lastSyncSub ? <span className="ar-sync__sub">{lastSyncSub}</span> : null}
+        </span>
       </span>
     );
   };

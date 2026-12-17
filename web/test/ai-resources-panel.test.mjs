@@ -126,4 +126,21 @@ describe('AiResourcesPanel · 结构与状态', () => {
     assert.match(panelSrc, /switchDirSyncBranch\(t\.scope, t\.dir, target\)/, '改分支必须先切分支');
     assert.match(panelSrc, /分支已切换至/, '两步提交失败要有明确文案');
   });
+
+  it('定时开启时同步列显示上次同步时间；未开启不显示（2026-12-17）', () => {
+    // 副行条件必须是 schedule?.enabled && !syncing：
+    // 未开启定时的行显示上次时间会造成"它在自动同步"的错觉
+    assert.match(panelSrc, /schedule\?\.enabled && !meta\.syncing/, '上次同步副行只在定时开启且非同步中时出现');
+    assert.match(panelSrc, /上次 \$\{formatShortTime\(meta\.lastSync\.at\)\}/, '副行显示上次同步时间（当天时分、跨天带日期）');
+    assert.match(panelSrc, /尚未同步/, '定时开启但从未同步要明说，不留空白');
+    // tooltip 给完整时刻（复用 datasourceSchedule 的 formatDateTime，不另写格式化）
+    assert.match(panelSrc, /上次同步 \$\{formatDateTime\(meta\.lastSync\.at\)\}/, 'title 应含完整上次同步时间');
+    assert.match(panelSrc, /ar-sync__sub/, '副行需要独立样式类');
+    const css = fs.readFileSync(path.join(webRoot, 'src/styles/ai-resources.css'), 'utf-8');
+    assert.match(css, /\.ar-sync__sub\b/, '样式表缺 .ar-sync__sub');
+    // 同步列加宽到能容纳「上次 14:32」；目录列缩权重（2fr→1.3fr）消除类型列前的大片留白
+    assert.match(css, /grid-template-columns: minmax\(120px, 1fr\) minmax\(120px, 1\.3fr\) 88px 112px/, '列模板未按 2026-12-17 调整');
+    // ★ 每行是独立 grid：fit-content/max-content 会按各行内容算宽，行间列错位（首版翻车）
+    assert.doesNotMatch(css, /\.ar-table__row\s*\{[^}]*fit-content/, '行间独立 grid 禁用 fit-content 列宽');
+  });
 });
