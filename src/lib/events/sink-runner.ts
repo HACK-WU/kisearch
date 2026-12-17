@@ -78,6 +78,33 @@ const SINK_REQUEST_TIMEOUT_MS = 300_000;
 /** 工具响应序列化上限（与对话/分析一致） */
 const SINK_TOOL_RESPONSE_CHARS = 10_000;
 
+/** 补充提示词上限（与 PROMPT_MAX_CHARS / 输入框 maxLength 同口径） */
+export const SINK_EXTRA_PROMPT_MAX_CHARS = 4000;
+
+/**
+ * 把用户补充提示词规范化：去首尾空白并截断到上限；非字符串/空串返回 ''。
+ * 按**码点**截断（`Array.from`）而不是 UTF-16 码元，避免把 emoji / 生僻字的代理对切成半个字符。
+ */
+export function normalizeSinkExtraPrompt(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  const chars = Array.from(text);
+  return chars.length > SINK_EXTRA_PROMPT_MAX_CHARS ? chars.slice(0, SINK_EXTRA_PROMPT_MAX_CHARS).join('') : text;
+}
+
+/**
+ * 本次补充要求块（用户手动启动时填写）。
+ * 追加在配置提示词之后、输出协议之前：与系统提示词**叠加**，不替换、不互斥。
+ */
+function buildExtraPromptBlock(extraPrompt: string): string {
+  if (!extraPrompt) return '';
+  return [
+    '## 本次补充要求（用户填写，与以上系统提示词叠加生效）',
+    extraPrompt,
+    '以上补充要求不替换以上系统提示词；如与「输出协议」冲突，以输出协议为准。',
+  ].join('\n');
+}
+
 /** 输出协议（由代码追加，用户改提示词改不坏） */
 const SINK_OUTPUT_TAIL = [
   '## 输出协议（必须遵守）',
@@ -312,6 +339,8 @@ export interface RunSinkInput {
   deps?: SinkRunnerDeps;
   /** 是否允许读源码（默认 true；无可用代码目录时自动降级为 false） */
   allowFs?: boolean;
+  /** 用户本次填写的补充提示词（可选；空串/缺省 = 不追加块） */
+  extraPrompt?: string;
 }
 
 export interface RunSinkResult {
@@ -510,8 +539,10 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
     })
     : '';
 
+  const extraPromptBlock = buildExtraPromptBlock(normalizeSinkExtraPrompt(input.extraPrompt));
   const systemParts = [
     sinkCfg.prompt.content,
+    extraPromptBlock,
     buildSinkRuntimeEnv({
       writeScope: input.target.writeScope,
       wikiRoot: input.target.wikiRoot,

@@ -46,6 +46,7 @@ import { toast } from '@/components/Toast';
 import { EventSummaryCard } from '@/components/governance/event-detail/EventSummaryCard';
 import { EventAnalysisCard } from '@/components/governance/event-detail/EventAnalysisCard';
 import { EventSinkCard } from '@/components/governance/event-detail/SinkCard';
+import { SinkPromptModal } from '@/components/governance/event-detail/SinkPromptModal';
 import { EventDocsCard } from '@/components/governance/event-detail/EventDocsCard';
 import { EventCommitCard } from '@/components/governance/event-detail/EventCommitCard';
 import { EventIssueCard } from '@/components/governance/event-detail/EventIssueCard';
@@ -384,8 +385,16 @@ export function EventsPage(): JSX.Element {
   const [descDraft, setDescDraft] = useState<string | null>(null);
   /** 递增触发一次 AI 分析（面板用 useRef 比对上次值，挂载时不会误触发） */
   const [startSignal, setStartSignal] = useState(0);
-  /** 递增触发一次 AI 沉淀（顶栏按钮驱动；卡片按「无产物且信号为 0」整卡不渲染） */
-  const [sinkStartSignal, setSinkStartSignal] = useState(0);
+  /**
+   * 顶栏「AI 沉淀」的一次启动请求：**带发起时的事件 id**。
+   *
+   * 不能只存一个递增的 `signal` 加一个 `extraPrompt`：切事件时 `EventSinkCard` 因 key
+   * 变化先挂载，它的 effect 先于父级「归零」effect 执行，会拿旧事件的 signal / 补充提示词
+   * 把新事件误启动。带上 `eventId` 后，卡片只在自己 id 匹配时才消费（结构上杜绝跨事件复用）。
+   */
+  const [sinkLaunch, setSinkLaunch] = useState<{ eventId: string; extraPrompt: string; signal: number } | null>(null);
+  /** 顶栏「AI 沉淀」的确认弹窗（填补充提示词、可留空，确认后才启动） */
+  const [sinkPromptOpen, setSinkPromptOpen] = useState(false);
   /**
    * 正在跑分析的事件 id（2026-11-19 用户要求：列表行要能看出哪条在分析）。
    *
@@ -622,7 +631,9 @@ export function EventsPage(): JSX.Element {
    * 残留信号会让新事件一进来就被启动一次沉淀。
    * 单独一个 effect：上面那个收抽屉的 effect 有「首句必须是 setDocTarget(null)」的既有契约测试钉着。
    */
-  useEffect(() => { setSinkStartSignal(0); }, [requestKey, activeId]);
+  useEffect(() => { setSinkLaunch(null); }, [requestKey, activeId]);
+  /** 弹窗同样随事件切换关闭：否则会把上一个事件的弹窗留在屏上 */
+  useEffect(() => { setSinkPromptOpen(false); }, [requestKey, activeId]);
 
   /**
    * 换库 = 换一批事件（2026-11-19）。事件 id 只在本库内有效，留着上一个库的选中态会有两处后果：
@@ -2478,13 +2489,10 @@ export function EventsPage(): JSX.Element {
                   )}
                   onSink={() => {
                     /*
-                     * 2026-12-09：顶栏即**唯一启动入口**（原先只滚动定位到卡片）。
-                     *
-                     * ★ 不再弹「正在启动沉淀…」（2026-12-09 用户要求）：卡片挂载后会立刻给出
-                     *   **真实结果**反馈（`onNotify` → 「已有沉淀在进行中」/「已开始沉淀」/
-                     *   失败原因），先弹一条"正在启动"只会与它叠成两条、且内容是猜的。
+                     * 2026-12-17：顶栏打开确认弹窗（空白补充提示词、可留空），确认后才启动。
+                     * 不再是「点一下即开始」；取消 / Esc / 遮罩只关闭弹窗。
                      */
-                    setSinkStartSignal((n) => n + 1);
+                    setSinkPromptOpen(true);
                   }}
                   onAnalyze={() => {
                     // G-08：已分析过再点只提示；重跑走卡片内的「重新分析」
@@ -2646,7 +2654,8 @@ export function EventsPage(): JSX.Element {
                   eventId={active.id}
                   closed={closed}
                   canWrite={canWrite}
-                  startSignal={sinkStartSignal}
+                  startSignal={sinkLaunch?.eventId === active.id ? sinkLaunch.signal : 0}
+                  extraPrompt={sinkLaunch?.eventId === active.id ? sinkLaunch.extraPrompt : ''}
                   onSinkStateChange={handleSinkStateChange}
                   onReloadDetail={reloadDetail}
                   onNotify={(text, tone) => setMessage({ tone: tone === 'warn' ? 'err' : 'ok', text })}
@@ -2908,6 +2917,15 @@ export function EventsPage(): JSX.Element {
         </div>
       )}
 
+      {sinkPromptOpen && active ? (
+        <SinkPromptModal
+          onCancel={() => setSinkPromptOpen(false)}
+          onConfirm={(extraPrompt) => {
+            setSinkPromptOpen(false);
+            setSinkLaunch((prev) => ({ eventId: active.id, extraPrompt, signal: (prev?.signal ?? 0) + 1 }));
+          }}
+        />
+      ) : null}
       {addStageOpen && selectedType ? (
         <AddStageModal
           type={selectedType}

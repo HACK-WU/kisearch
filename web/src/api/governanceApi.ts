@@ -1939,13 +1939,18 @@ export async function getEventSink(scope: string, eventId: string): Promise<Sink
 export async function startEventSink(
   scope: string,
   eventId: string,
-  opts?: { forceOverwrite?: boolean },
+  opts?: { forceOverwrite?: boolean; extraPrompt?: string },
 ): Promise<{ reused: boolean; sink: SinkDto }> {
+  const extraPrompt = typeof opts?.extraPrompt === 'string' ? opts.extraPrompt.trim() : '';
   return req<{ ok: true; reused: boolean; sink: SinkDto }>(
     `/api/governance/events/${encodeURIComponent(eventId)}/sink`,
     {
       method: 'POST',
-      body: JSON.stringify({ scope, ...(opts?.forceOverwrite ? { forceOverwrite: true } : {}) }),
+      body: JSON.stringify({
+        scope,
+        ...(opts?.forceOverwrite ? { forceOverwrite: true } : {}),
+        ...(extraPrompt ? { extraPrompt } : {}),
+      }),
     },
   );
 }

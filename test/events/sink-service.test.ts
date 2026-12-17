@@ -25,9 +25,10 @@ import { initScope } from '../../src/lib/store.js';
 import { getKbDir } from '../../src/lib/scope.js';
 import { loadGroupCache, writeGroupCache } from '../../src/lib/group-cache.js';
 import { loadConfig, setScopeWikiSyncInConfigFile, resetConfigCache, type KiConfig } from '../../src/lib/config.js';
-import { createEvent } from '../../src/lib/events/event-service.js';
+import { createEvent, transitionEvent } from '../../src/lib/events/event-service.js';
+import { listTypes } from '../../src/lib/events/type-service.js';
 import { cancelSinkRun, getSinkDoc, listActiveSinkIds, listFinishedSinks, startSinkRun } from '../../src/lib/events/sink-service.js';
-import type { SinkRunnerDeps } from '../../src/lib/events/sink-runner.js';
+import { normalizeSinkExtraPrompt, SINK_EXTRA_PROMPT_MAX_CHARS, type SinkRunnerDeps } from '../../src/lib/events/sink-runner.js';
 import type { ChatTurn, LlmStreamPart, StreamChatOptions } from '../../src/lib/chat/llm-client.js';
 
 /*
@@ -467,5 +468,71 @@ describe('SinkService · L3 骨架迁移', () => {
     const round = doc.steps?.find((s) => s.name === 'round-1');
     assert.equal(round?.calls?.[0]?.name, 'ki_group_list');
     assert.equal(doc.metrics?.toolCalls, 1);
+  });
+});
+
+describe('SinkService · 补充提示词（extraPrompt）', () => {
+  const systemOf = (seen: { messages: ChatTurn[][] }): string =>
+    String(seen.messages[0]?.find((m) => m.role === 'system')?.content ?? '');
+
+  it('传入 extraPrompt → system 消息含补充块，且位于配置提示词之后、输出协议之前', async () => {
+    const ev = await createEvent(scope, { title: '补充提示词注入', typeId: 'et_1' });
+    const seen = { count: 0, tools: [] as number[], messages: [] as ChatTurn[][] };
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([{ type: 'content', text: SINK_OK }], seen)),
+      extraPrompt: '  本次请重点检查登录链路  ',
+    });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    const system = systemOf(seen);
+    assert.match(system, /本次补充要求（用户填写，与以上系统提示词叠加生效）/);
+    assert.match(system, /本次请重点检查登录链路/);
+    assert.equal(system.includes('  本次请重点检查登录链路  '), false, '首尾空白应被 trim');
+    const extraAt = system.indexOf('本次请重点检查登录链路');
+    const tailAt = system.indexOf('## 输出协议（必须遵守）');
+    assert.ok(extraAt > 0 && tailAt > extraAt, '补充块必须位于输出协议之前');
+    assert.ok(system.indexOf('## 运行环境') > extraAt, '补充块应紧跟配置提示词，位于运行环境之前');
+  });
+
+  it('留空 / 纯空白 / 不传 → system 不含补充块，行为与现状一致', async () => {
+    for (const extra of [undefined, '', '   \n\t ']) {
+      const ev = await createEvent(scope, { title: `留空-${String(extra)}`, typeId: 'et_1' });
+      const seen = { count: 0, tools: [] as number[], messages: [] as ChatTurn[][] };
+      await startSinkRun(scope, ev.id, {
+        deps: depsWithStream(scriptedStream([{ type: 'content', text: SINK_OK }], seen)),
+        ...(extra !== undefined ? { extraPrompt: extra } : {}),
+      });
+      const doc = await waitSettled(ev.id);
+      assert.equal(doc.status, 'ready');
+      assert.equal(systemOf(seen).includes('本次补充要求'), false, '留空时不得追加补充块');
+    }
+  });
+
+  it('自动路径（mode=auto，不传 extraPrompt）→ system 不含补充块', async () => {
+    const ev = await createEvent(scope, { title: '自动路径无补充', typeId: 'et_1' });
+    // 自动模式要求事件已收口：把事件推进到最后一个阶段（已关闭）
+    const type = listTypes(scope)[0]!;
+    await transitionEvent(scope, { event: ev.id, stage: type.stages.at(-1)!.name });
+    const seen = { count: 0, tools: [] as number[], messages: [] as ChatTurn[][] };
+    await startSinkRun(scope, ev.id, {
+      mode: 'auto',
+      actor: 'auto',
+      deps: depsWithStream(scriptedStream([{ type: 'content', text: SINK_OK }], seen)),
+    });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(systemOf(seen).includes('本次补充要求'), false, '自动路径不应带补充块');
+  });
+
+  it('normalizeSinkExtraPrompt：去空白、非字符串归空、超长按码点截断不切坏 emoji', () => {
+    assert.equal(normalizeSinkExtraPrompt(undefined), '');
+    assert.equal(normalizeSinkExtraPrompt(123), '');
+    assert.equal(normalizeSinkExtraPrompt('   '), '');
+    assert.equal(normalizeSinkExtraPrompt('  重点  '), '重点');
+    const emoji = '😀'.repeat(SINK_EXTRA_PROMPT_MAX_CHARS + 5);
+    const cut = normalizeSinkExtraPrompt(emoji);
+    assert.equal(Array.from(cut).length, SINK_EXTRA_PROMPT_MAX_CHARS, '按码点截断到上限');
+    assert.equal(cut.includes('\uFFFD'), false, '不得切出半个代理对');
+    assert.equal(/(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/.test(cut), false, '不得出现孤立代理码元');
   });
 });

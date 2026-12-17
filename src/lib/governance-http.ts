@@ -1591,6 +1591,7 @@ export async function handleGovernanceRoutes(
             mode: 'manual',
             forceOverwrite: b.forceOverwrite === true,
             actor: 'user',
+            ...(typeof b.extraPrompt === 'string' ? { extraPrompt: b.extraPrompt } : {}),
           });
           return sendJson(res, started.reused ? 200 : 202, {
             ok: true,

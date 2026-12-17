@@ -148,7 +148,7 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
               type="button"
               className="gov-btn gov-btn--sm gov-btn--ai"
               disabled={busy || !canWrite}
-              title={readOnlyTitle ?? 'AI 沉淀：点一下即开始，把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）'}
+              title={readOnlyTitle ?? 'AI 沉淀：先填写补充提示词（可留空）并确认，再把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）'}
               onClick={onSink}
             >
               <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">

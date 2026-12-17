@@ -30,7 +30,7 @@ import {
 } from './sink-store.js';
 import { resolveSinkTarget } from '../sink-scope.js';
 import { registerActiveSinkRun, unregisterActiveSinkRun } from './sink-run-registry.js';
-import { runSink, type SinkRunnerDeps, type SinkRunTarget } from './sink-runner.js';
+import { normalizeSinkExtraPrompt, runSink, type SinkRunnerDeps, type SinkRunTarget } from './sink-runner.js';
 
 interface ActiveSink {
   runId: string;
@@ -232,11 +232,14 @@ export async function startSinkRun(
     mode?: 'manual' | 'auto';
     forceOverwrite?: boolean;
     actor?: 'user' | 'auto';
+    /** 用户本次填写的补充提示词（可选；不传 = 不追加块） */
+    extraPrompt?: string;
     deps?: SinkRunnerDeps;
   },
 ): Promise<{ doc: SinkDoc; reused: boolean }> {
   const mode = opts?.mode ?? 'manual';
   const actor = opts?.actor ?? (mode === 'auto' ? 'auto' : 'user');
+  const extraPrompt = normalizeSinkExtraPrompt(opts?.extraPrompt);
   const runnerDeps = deps(opts?.deps);
 
   const cfg = (runnerDeps.loadConfigFn ?? loadConfig)();
@@ -341,7 +344,7 @@ export async function startSinkRun(
 
   // 异步执行：调用方（HTTP / 关闭钩子）不等它
   setImmediate(() => {
-    void executeBackground({ scope, eventId: event.id, runId, target, closedAt: event.closedAt ?? null, controller, deps: runnerDeps })
+    void executeBackground({ scope, eventId: event.id, runId, target, closedAt: event.closedAt ?? null, controller, ...(extraPrompt ? { extraPrompt } : {}), deps: runnerDeps })
       .catch((err: unknown) => {
         console.error(`[sink] 后台任务未捕获异常 (${scope}/${event.id}):`, err);
       });
@@ -357,6 +360,8 @@ async function executeBackground(input: {
   target: SinkRunTarget;
   closedAt: number | null;
   controller: AbortController;
+  /** 用户本次填写的补充提示词（可选；不传 = 不追加块） */
+  extraPrompt?: string;
   deps: SinkRunnerDeps;
 }): Promise<void> {
   const { scope, eventId, runId } = input;
@@ -375,6 +380,7 @@ async function executeBackground(input: {
       target: input.target,
       closedAt: input.closedAt,
       controller: input.controller,
+      ...(input.extraPrompt ? { extraPrompt: input.extraPrompt } : {}),
       deps: input.deps,
     });
   } catch (err) {

@@ -466,6 +466,8 @@ export interface EventSinkCardProps {
   canWrite: boolean;
   /** 递增触发一次沉淀（顶栏「AI 沉淀」驱动；与 AI 分析的 startSignal 同款） */
   startSignal?: number;
+  /** 本次启动附带的补充提示词（顶栏弹窗确认后传入；与 startSignal 成对出现） */
+  extraPrompt?: string;
   onNotify?: (text: string, tone?: 'info' | 'warn') => void;
   onOpenDoc?: (item: { group: string; relation: string; scope?: string }) => void;
   /** 删除确认成功后回调：父级要重拉事件详情（成员/参考文档列表） */
@@ -487,6 +489,7 @@ export function EventSinkCard({
   closed,
   canWrite,
   startSignal = 0,
+  extraPrompt = '',
   onNotify,
   onOpenDoc,
   onDeleted,
@@ -498,6 +501,14 @@ export function EventSinkCard({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  /**
+   * 最近一次顶栏弹窗传入的补充提示词。
+   *
+   * 必须留着到「409 覆盖确认」完成：首次启动被后端 409 拦下后，`onConfirmOverwrite`
+   * 会再调一次 `start(true)`——若那时已清掉，就丢了用户刚填的补充要求。
+   * 卡内「重新沉淀」与此无关（`extraPromptRef.current` 只在顶栏信号到达时赋值）。
+   */
+  const extraPromptRef = useRef('');
   const aliveRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 信号基线从 0 起：挂载 / 切事件不会误触发一次沉淀（与 AiAnalyzePanel 同款） */
@@ -572,19 +583,27 @@ export function EventSinkCard({
   const start = useCallback(async (forceOverwrite?: boolean): Promise<void> => {
     genRef.current += 1; // 作废在途的旧读取（挂载时的 load 可能还没回来）
     setBusy(true);
+    const extra = extraPromptRef.current;
     try {
-      const res = await startEventSink(scope, eventId, forceOverwrite ? { forceOverwrite: true } : {});
+      const opts = {
+        ...(forceOverwrite ? { forceOverwrite: true } : {}),
+        ...(extra ? { extraPrompt: extra } : {}),
+      };
+      const res = await startEventSink(scope, eventId, opts);
+      extraPromptRef.current = '';
       setSink(res.sink);
       onNotify?.(res.reused ? '已有沉淀在进行中' : (forceOverwrite ? '已开始重新沉淀' : '已开始沉淀'), 'info');
     } catch (err) {
       /*
        * 已有 ready 产物时后端 409 拒绝直冲：就地二次确认，而不是弹一句红字让人猜。
        * 顶栏「AI 沉淀」与卡内「重新沉淀」因此走同一条确认路径。
+       * 此时不清 `extraPromptRef`：确认覆盖后重试仍要用同一次补充提示词。
        */
       if (err instanceof GovernanceApiError && err.code === 'SINK_FORCE_CONFIRM_REQUIRED') {
         setConfirmOverwrite(true);
         return;
       }
+      extraPromptRef.current = '';
       onNotify?.((err as Error).message, 'warn');
     } finally {
       setBusy(false);
@@ -597,8 +616,9 @@ export function EventSinkCard({
   useEffect(() => {
     if (startSignal === 0 || startSignal === lastSignal.current) return;
     lastSignal.current = startSignal;
+    extraPromptRef.current = extraPrompt.trim();
     void start(false);
-  }, [startSignal, start]);
+  }, [startSignal, extraPrompt, start]);
 
   /**
    * 收口后探测自动沉淀（2026-12-09）：自动沉淀是后端 fire-and-forget 入队，
@@ -676,7 +696,7 @@ export function EventSinkCard({
       starting={busy || startPending}
       confirmOverwrite={confirmOverwrite}
       onRequestOverwrite={() => setConfirmOverwrite(true)}
-      onCancelOverwrite={() => setConfirmOverwrite(false)}
+      onCancelOverwrite={() => { extraPromptRef.current = ''; setConfirmOverwrite(false); }}
       onConfirmOverwrite={() => { setConfirmOverwrite(false); void start(true); }}
       onStart={(force) => { void start(force); }}
       onCancel={() => { void cancel(); }}
