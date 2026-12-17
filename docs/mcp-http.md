@@ -243,7 +243,7 @@ Web 导入页在第一批上传前生成 UUID `uploadId` 并存入浏览器，�
 
 ### `/api/chat/*`（侧边栏 AI 对话）
 
-需在配置文件的 `llm` 段填写 `baseURL` / `model` / `apiKey`（见 [`docs/configuration.md`](./configuration.md#llm)）。**未配置时接口仍可访问**：`GET /api/chat/config` 返回 `200 + enabled:false`，生成类接口返回 `503 CHAT_DISABLED`。会话文件落在 `{chatDir}/{scope}/`，与 `kb/` **完全分离**。
+需在配置文件的 `llm` 段填写 `baseURL` / `model` / `apiKey`（见 [`docs/configuration.md`](./configuration.md#llm)），或在「AI 设置 → AI 资源 → 模型配置」界面填写（界面值单独保存、不写 config.yaml）。**未配置时接口仍可访问**：`GET /api/chat/config` 返回 `200 + enabled:false`，生成类接口返回 `503 CHAT_DISABLED`。会话文件落在 `{chatDir}/{scope}/`，与 `kb/` **完全分离**。
 
 | 路由 | 方法 | 说明 |
 |------|------|------|

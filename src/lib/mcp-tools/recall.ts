@@ -15,7 +15,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import { readPromptConfig, defaultFindConfig, FIND_DEFAULT_TOOL_CALLS, FIND_DEFAULT_TIMEOUT_MS, RECALL_ROUNDS_SAFETY_CAP, RECALL_DEFAULT_TOOL_CHARS } from '../chat/prompt-config.js';
+import { readPromptConfig, resolveEffectiveLlm, defaultFindConfig, FIND_DEFAULT_TOOL_CALLS, FIND_DEFAULT_TIMEOUT_MS, RECALL_ROUNDS_SAFETY_CAP, RECALL_DEFAULT_TOOL_CHARS } from '../chat/prompt-config.js';
 import { resolveLlmStatus, streamChat, type ChatTurn, type LlmStreamPart } from '../chat/llm-client.js';
 import { loadConfig, type KiConfig } from '../config.js';
 import { listAllScopes } from '../scope.js';
@@ -213,6 +213,8 @@ export async function executeRecall(
   const started = nowFn();
   const principalKey = deps.principalKey ?? 'local';
   const config = deps.kiConfig ?? loadConfig();
+  // 本函数两处取模型配置（门禁 status + 运行参数），共用一次读盘快照
+  const promptCfg = readPromptConfig(config).config;
 
   // ── ① 入参校验 ──
   const task = typeof args.task === 'string' ? args.task.trim() : '';
@@ -284,7 +286,7 @@ export async function executeRecall(
   }
 
   // ── ④ 门禁三态：**未过即不可用**（不降级）──
-  const status = resolveLlmStatus(config, config._configPath ?? '');
+  const status = resolveLlmStatus(config, config._configPath ?? '', promptCfg);
   if (!status.enabled) {
     recallLog('error', { principalKey, targets: pre.targets, channel: 'deep', code: RECALL_TOOL_CODES.MODEL_UNAVAILABLE, task });
     return fail(
@@ -404,6 +406,7 @@ export async function executeRecall(
     }),
   };
 
+  const effectiveLlm = resolveEffectiveLlm(config, promptCfg);
   let result;
   try {
     result = await withTimeout(
@@ -423,11 +426,11 @@ export async function executeRecall(
         // 2026-11-25（A 方案）：与页面「AI 查找 · 工具调用次数」同一份配置，缺省 15
         maxToolCalls: recallCfg.maxToolCalls ?? FIND_DEFAULT_TOOL_CALLS,
         llm: {
-          baseURL: config.llm?.baseURL ?? '',
-          apiKey: config.llm?.apiKey ?? '',
-          model: config.llm?.model ?? '',
-          temperature: config.llm?.temperature,
-          maxTokens: config.llm?.maxTokens,
+          baseURL: effectiveLlm?.baseURL ?? '',
+          apiKey: effectiveLlm?.apiKey ?? '',
+          model: effectiveLlm?.model ?? '',
+          temperature: effectiveLlm?.temperature,
+          maxTokens: effectiveLlm?.maxTokens,
           ...(recallCfg.reasoningEffort ? { reasoningEffort: recallCfg.reasoningEffort } : {}),
         },
         stream: deps.stream ?? ((messages, opts) => streamChat(messages as ChatTurn[], opts as never)),

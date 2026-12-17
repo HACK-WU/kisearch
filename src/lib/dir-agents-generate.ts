@@ -35,6 +35,7 @@ import {
 import {
   DEFAULT_DIR_AGENTS_PROMPT,
   readPromptConfig,
+  resolveEffectiveLlm,
   resolveSharedResources,
   resolveSharedTargetDirs,
   type PromptConfig,
@@ -252,7 +253,7 @@ export async function generateDirAgents(args: {
     }
   }
 
-  const llm = args.config.llm;
+  const llm = resolveEffectiveLlm(args.config);
   const streamFn = deps.streamFn ?? streamChat;
   const options: StreamChatOptions = {
     llm: {

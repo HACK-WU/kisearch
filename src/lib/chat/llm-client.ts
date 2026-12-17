@@ -27,6 +27,7 @@ import type { ChatConfigOk, RetrievalMode } from './chat-contract.js';
 import { CHAT_BUDGET } from './chat-contract.js';
 import { ASK_MAX_ROUNDS_DEFAULT, ASK_SESSION_TTL_DEFAULT_MS } from './ask/ask-contract.js';
 import type { KiConfig } from '../config.js';
+import { resolveEffectiveLlm, type PromptConfig } from './prompt-config.js';
 
 // ─────────────────────────────────────────────────────────────
 // 配置状态
@@ -123,9 +124,18 @@ function notReady(reason: string, maxToolRounds = DEFAULT_MAX_TOOL_ROUNDS): LlmS
  * ⚠️ `apiKey` 已在 `config.ts::parseAndExpand` 预解析（支持 `${ENV}`），此处不再重复解析 ——
  *    避免两处解析规则漂移（S01 §3 的"为什么这样写"末条）。
  */
-export function resolveLlmStatus(cfg: unknown, configPath: string): LlmStatus {
+export function resolveLlmStatus(
+  cfg: unknown,
+  configPath: string,
+  promptCfg?: PromptConfig | null,
+): LlmStatus {
   void configPath;
-  const llm = (cfg as KiConfig | undefined)?.llm;
+  // ⚠️ 会读盘：未传 `promptCfg` 时 `resolveEffectiveLlm` 要自己读 prompt-config.json 并全量归一化。
+  //    同一条请求链路里已经读过配置的调用方（tool-loop / compaction / config GET）**必须把它传进来**，
+  //    否则一次消息要重复读盘 2-3 次，且两次之间文件被保存会拿到不一致的 status 与 llm。
+  // 有效 llm = 启用中的界面模型（prompt-config 的 shared.models + activeModelId）→ config.yaml llm 段 → 未配置
+  // （统一入口 `resolveEffectiveLlm`；不要在调用方各写一份合并逻辑）
+  const llm = resolveEffectiveLlm(cfg as KiConfig | undefined, promptCfg);
 
   if (!llm?.baseURL || !llm?.model || !llm?.apiKey) {
     return notReady('未配置模型：请在配置文件的 llm 段填写 baseURL / model / apiKey');

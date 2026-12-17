@@ -36,6 +36,7 @@ import {
   ANALYSIS_WRITE_TOOL_NAMES,
   defaultPromptConfig,
   readPromptConfig,
+  resolveEffectiveLlm,
   type AnalysisConfig,
   type PromptConfig,
 } from '../chat/prompt-config.js';
@@ -743,21 +744,23 @@ export async function askEventAnalysis(
      * 轮次计数 / 工具分发 / 结果打包 / 强制作答撤 tools 由 agent-turn 统一；
      * 追问的领域语义（runId 复查、逐段运行态、过渡语步骤）走钩子。
      */
+    // 复用上面已读的 promptCfg 快照（追问与沉淀/分析同一口径）
+    const effectiveLlm = resolveEffectiveLlm(cfg, promptCfg);
     const loopResult = await runToolRounds({
       messages,
       tools: toolDefs,
       llm: {
-        baseURL: cfg.llm?.baseURL ?? '',
-        apiKey: cfg.llm?.apiKey ?? '',
-        model: cfg.llm?.model ?? '',
-        temperature: cfg.llm?.temperature,
-        maxTokens: cfg.llm?.maxTokens,
+        baseURL: effectiveLlm?.baseURL ?? '',
+        apiKey: effectiveLlm?.apiKey ?? '',
+        model: effectiveLlm?.model ?? '',
+        temperature: effectiveLlm?.temperature,
+        maxTokens: effectiveLlm?.maxTokens,
       },
       signal: controller.signal,
       timeouts: {
-        requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-        firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-        idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+        requestTimeoutMs: effectiveLlm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+        firstByteTimeoutMs: effectiveLlm?.firstByteTimeoutMs ?? 30_000,
+        idleTimeoutMs: effectiveLlm?.idleTimeoutMs ?? 60_000,
       },
       streamFn,
       resolveTool: (name) => entryMap.get(name),

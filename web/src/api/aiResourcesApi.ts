@@ -102,6 +102,66 @@ export async function generateDirAgents(
   }
 }
 
+/* ══════════ 模型配置保存前检查（2026-12-17 · REQ-20261217-001） ══════════ */
+
+export interface ModelCheckFieldError {
+  field: string;
+  message: string;
+}
+
+export interface ModelCheckData {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  elapsedMs: number;
+}
+
+export interface ModelCheckResponse {
+  ok: boolean;
+  data?: ModelCheckData;
+  /** 静态校验失败（HTTP 400）：字段级错误 */
+  fields?: ModelCheckFieldError[];
+  code?: string;
+  error?: string;
+}
+
+/**
+ * 模型配置保存前检查（静态校验 + 一次最小连通性探测）。
+ *
+ * 契约：静态不通过 → 返回 `{ ok:false, fields }`（不抛）；其余 HTTP 错误抛 `AiResourcesApiError`；
+ * 探测失败 → `{ ok:true, data:{ ok:false, code, error } }`（是"结果"不是"请求错误"）。
+ */
+export async function checkModelConfig(payload: Record<string, unknown>): Promise<ModelCheckResponse> {
+  let res: Response;
+  try {
+    res = await fetch('/api/ai-resources/model/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      // 服务端探测本身 10s 超时；这里给 20s 余量，避免请求挂起时抽屉一直停在"检查中"
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new AiResourcesApiError(0, 'MODEL_CHECK_TIMEOUT', '连通性检查超时（20s 未返回），请检查网络或该地址是否可达');
+    }
+    throw err;
+  }
+  let body: ModelCheckResponse | undefined;
+  try {
+    body = (await res.json()) as ModelCheckResponse;
+  } catch {
+    body = undefined;
+  }
+  if (!res.ok) {
+    if (res.status === 400 && Array.isArray(body?.fields)) {
+      return { ok: false, code: body.code, error: body.error ?? '模型配置校验未通过', fields: body.fields };
+    }
+    throw new AiResourcesApiError(res.status, body?.code, body?.error ?? `HTTP ${res.status}`);
+  }
+  return body ?? { ok: false, code: 'MODEL_CHECK_BAD_RESPONSE', error: '检查响应不是合法 JSON' };
+}
+
 /* ══════════ 目录 git 同步（切片 5） ══════════ */
 
 /** 后端 `DataSourceSchedule` 的前端形状（只读展示 + 回传保存） */

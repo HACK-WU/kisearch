@@ -15,6 +15,7 @@
 import type { ChatMessage } from './chat-contract.js';
 import { CHAT_BUDGET } from './chat-contract.js';
 import { ChatDisabledError, resolveLlmStatus, streamChat, type ChatTurn } from './llm-client.js';
+import { readPromptConfig, resolveEffectiveLlm } from './prompt-config.js';
 import { loadConfig } from '../config.js';
 
 /** 摘要输出上限（tokens）——够写 500~800 字摘要，且不反过来撑大上下文 */
@@ -69,11 +70,12 @@ export async function summarizeForCompaction(
   signal?: AbortSignal,
 ): Promise<string> {
   const cfg = loadConfig();
-  const status = resolveLlmStatus(cfg, cfg._configPath ?? '');
+  const promptCfg = readPromptConfig(cfg).config;
+  const status = resolveLlmStatus(cfg, cfg._configPath ?? '', promptCfg);
   if (!status.enabled) {
     throw new ChatDisabledError('未配置模型：无法生成摘要（可用截断式压缩，或先配置 llm 段）');
   }
-  const llm = cfg.llm!;
+  const llm = resolveEffectiveLlm(cfg, promptCfg)!;
   const transcript = buildCompactionTranscript(messages);
 
   const turns: ChatTurn[] = [

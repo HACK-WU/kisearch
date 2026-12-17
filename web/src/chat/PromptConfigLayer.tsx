@@ -23,7 +23,8 @@ import {
   type ReactElement,
 } from 'react';
 
-import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill, SharedConfig, SharedResource } from '@/api/chatContract';
+import type { AnalysisConfig, CodeRootsDto, CodeRootSkipReason, FindConfig, PromptConfig, PromptSkill, SharedConfig, SharedModelEntry, SharedResource } from '@/api/chatContract';
+import { checkModelConfig } from '@/api/aiResourcesApi';
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
 import { Icon } from '@/components/icons';
 import { AiResourcesPanel } from '@/chat/AiResourcesPanel';
@@ -41,6 +42,7 @@ import {
   type SkillEntryView,
 } from '@/chat/promptConfigSections';
 import { clonePromptConfig } from '@/chat/promptConfigClone';
+import { EMPTY_MODEL_FORM, buildModelForm, modelFormFromEntry, type ModelFormState } from '@/chat/modelConfigForm';
 import { collectGroupDependents } from '@/chat/toolGroupDeps';
 import { usePromptConfig } from '@/chat/usePromptConfig';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
@@ -143,6 +145,31 @@ type ModalState =
 
 // 白名单式深拷贝已抽到 `promptConfigClone.ts`（纯函数，有单测机械锁字段搬运）
 const cloneConfig = clonePromptConfig;
+
+/** 上游地址列只展示 host（完整地址挂 title），两行口径一致 */
+function modelURLHost(raw: string | undefined): string {
+  if (!raw) return '—';
+  try {
+    return new URL(raw).host || raw;
+  } catch {
+    return raw;
+  }
+}
+
+/** 模型配置字段错误里的字段 → 界面可读名（2026-12-17 · REQ-20261217-001） */
+const MODEL_FIELD_LABELS: Record<string, string> = {
+  baseURL: '模型地址 baseURL',
+  model: '模型ID',
+  apiKey: 'API 密钥 apiKey',
+  contextChars: '上下文刻度 contextChars',
+  requestTimeoutMs: '单次超时 requestTimeoutMs',
+  maxTokens: '最大输出 maxTokens',
+  temperature: '温度 temperature',
+  supportsTools: '工具调用 supportsTools',
+  supportsImages: '图片输入 supportsImages',
+  maxImagesPerMessage: '图片张数 maxImagesPerMessage',
+  maxImageBytes: '单图大小 maxImageBytes',
+};
 
 /** 新增 skill 的 id：符合服务端 `SKILL_ID_RE`（小写字母/数字开头，允许连字符） */
 const newSkillId = () => `skill-${Date.now().toString(36)}`;
@@ -396,12 +423,22 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const inflightRef = useRef(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drainRef = useRef<() => void>(() => {});
+  /**
+   * 落盘结算回调（成功 / 失败）——「检查通过但保存失败」要能保表单并明示（审查 Q9）。
+   * ★ 必须**随载荷走**：`queuedSettle` 在 `drain` 取走草稿的那一刻转进 `inflightSettle`。
+   *   单槽 + 完成即消费会把「上一次在途保存」的结果结算给模型保存（误判成功后关抽屉）。
+   */
+  const queuedSettleRef = useRef<((ok: boolean) => void) | null>(null);
+  const inflightSettleRef = useRef<((ok: boolean) => void) | null>(null);
 
   const drain = useCallback(async (): Promise<void> => {
     if (inflightRef.current) return;
     const next = queuedRef.current;
     if (!next) return;
     queuedRef.current = null;
+    // 结算回调与载荷绑定：谁被发出去，谁的成败才结算给谁
+    inflightSettleRef.current = queuedSettleRef.current;
+    queuedSettleRef.current = null;
     inflightRef.current = true;
     let ok = false;
     try {
@@ -411,6 +448,9 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
       inflightRef.current = false;
     }
     if (ok) onSaved();
+    const settle = inflightSettleRef.current;
+    inflightSettleRef.current = null;
+    settle?.(ok);
     // 保存期间又攒了新改动 → 接着存
     if (queuedRef.current) void drain();
   }, [save, onSaved]);
@@ -425,15 +465,20 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    *   界面上已禁用控件，这里再兜一次是为了覆盖键盘 / 程序化触发的路径；
    *   真正的强约束仍在后端（`PUT` 按 `knowledge.write` 403）。
    */
-  const commit = useCallback((mutate: (d: PromptConfig) => PromptConfig): void => {
-    if (readOnly) return;
+  const commit = useCallback((
+    mutate: (d: PromptConfig) => PromptConfig,
+    onSettled?: (ok: boolean) => void,
+  ): boolean => {
+    if (readOnly) return false;
     const cur = draftRef.current;
-    if (!cur) return;
+    if (!cur) return false;
     const next = mutate(cur);
     draftRef.current = next;
     setDraft(next);
     queuedRef.current = next;
+    if (onSettled) queuedSettleRef.current = onSettled;
     drainRef.current();
+    return true;
   }, [readOnly]);
 
   /** 文本类输入：草稿即时跟随（不打断打字），落盘防抖 350ms */
@@ -552,6 +597,20 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
    * （= 自己点了保存 / 别的端改了配置）才覆盖草稿。
    */
   const lastSavedTargetDirsRef = useRef<string>('');
+
+  // ── 模型配置（2026-12-17 · REQ-20261217-001）：列表 + 抽屉表单（先检查后落盘）──
+  /** 抽屉：null = 关闭；add = 添加模型；edit = 编辑某条（按 id） */
+  const [modelDrawer, setModelDrawer] = useState<{ mode: 'add' } | { mode: 'edit'; id: string } | null>(null);
+  const [modelForm, setModelForm] = useState<ModelFormState>(EMPTY_MODEL_FORM);
+  const [modelSetActive, setModelSetActive] = useState(false);
+  /** 已设置 apiKey 的条目 id（明文永不回传；GET 给 llmApiKeySetIds，保存后本地维护） */
+  const [modelKeySetIds, setModelKeySetIds] = useState<string[]>([]);
+  const [modelSaving, setModelSaving] = useState(false);
+  const [modelFieldErrors, setModelFieldErrors] = useState<Record<string, string>>({});
+  const [modelFormError, setModelFormError] = useState<string | null>(null);
+  const [modelProbeFail, setModelProbeFail] = useState<{ code?: string; error: string } | null>(null);
+  const [modelClearKey, setModelClearKey] = useState(false);
+  const [modelConfirmDeleteId, setModelConfirmDeleteId] = useState<string | null>(null);
 
   /** 「恢复默认」的目标值 = 部署默认（config.yaml 的 llm.contextChars，缺省 1000K） */
   const ctxDefaultChars = data?.contextCharsDefault ?? DEFAULT_CONTEXT_CHARS;
@@ -692,6 +751,172 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const mutateShared = (mutate: (s: SharedConfig) => SharedConfig, debounced = false): void => {
     const fn = debounced ? commitDebounced : commit;
     fn((d) => ({ ...d, shared: mutate(sharedConfigOf(d)) }));
+  };
+
+  // ── 模型配置（2026-12-17 · REQ-20261217-001）──
+  //    列表默认展示；点 [添加模型] / 点模型ID / 点行内 [编辑] → 打开抽屉表单。
+  //    [是否启用] 开关：同一时刻至多一条（开新的自动关旧的）；缺省 = 部署默认（config.yaml llm 段）。
+  //    抽屉 [检查并保存]：静态校验 + 连通性探测 → 通过才落盘；探测失败**不落盘**（无绕过入口）。
+  const modelList = sharedCfg.models ?? [];
+  const modelsMax = data?.modelsMax ?? 20;
+  // 旧版本可能把 `activeModelId` 写成 null（= 未启用任何条目），与 undefined 同口径处理
+  const activeModelId = sharedCfg.activeModelId ?? undefined;
+  const activeModel = modelList.find((m) => m.id === activeModelId);
+  const modelDefaultAvailable = !!data?.llmDefault
+    && !!(data.llmDefault.baseURL || data.llmDefault.model || data.llmDefault.apiKeySet);
+  const modelStatusText = activeModel
+    ? `已启用：${activeModel.model}`
+    : modelDefaultAvailable
+      ? '部署默认'
+      : '未配置';
+  const modelBadge = modelList.length > 0 ? `${modelList.length} 个模型 · ${modelStatusText}` : modelStatusText;
+
+  const newModelId = (): string => `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+  const openModelAdd = (): void => {
+    if (readOnly) return;
+    setModelForm({ ...EMPTY_MODEL_FORM });
+    setModelSetActive(modelList.length === 0 || !activeModel);
+    setModelFieldErrors({});
+    setModelFormError(null);
+    setModelProbeFail(null);
+    setModelClearKey(false);
+    setModelDrawer({ mode: 'add' });
+  };
+
+  const openModelEdit = (entry: SharedModelEntry): void => {
+    if (readOnly) return;
+    setModelForm(modelFormFromEntry(entry));
+    setModelSetActive(sharedCfg.activeModelId === entry.id);
+    setModelFieldErrors({});
+    setModelFormError(null);
+    setModelProbeFail(null);
+    setModelClearKey(false);
+    setModelDrawer({ mode: 'edit', id: entry.id });
+  };
+
+  const closeModelDrawer = (): void => {
+    if (modelSaving) return;
+    setModelDrawer(null);
+    setModelFieldErrors({});
+    setModelFormError(null);
+    setModelProbeFail(null);
+    setModelClearKey(false);
+  };
+
+  const setModelEnabled = (entryId: string, enabled: boolean): void => {
+    if (readOnly) return;
+    setModelConfirmDeleteId(null);
+    commit((d) => {
+      const base = sharedConfigOf(d);
+      const nextShared: SharedConfig = { ...base, targetDirs: base.targetDirs };
+      if (enabled) nextShared.activeModelId = entryId;
+      else if (nextShared.activeModelId === entryId) delete nextShared.activeModelId;
+      return { ...d, shared: nextShared };
+    });
+  };
+
+  const useDefaultModel = (): void => {
+    if (readOnly) return;
+    setModelConfirmDeleteId(null);
+    commit((d) => {
+      const base = sharedConfigOf(d);
+      const nextShared: SharedConfig = { ...base, targetDirs: base.targetDirs };
+      delete nextShared.activeModelId;
+      return { ...d, shared: nextShared };
+    });
+  };
+
+  const deleteModelEntry = (entryId: string): void => {
+    if (readOnly) return;
+    setModelConfirmDeleteId(null);
+    setModelKeySetIds((ids) => ids.filter((x) => x !== entryId));
+    commit((d) => {
+      const base = sharedConfigOf(d);
+      const list = (base.models ?? []).filter((m) => m.id !== entryId);
+      const nextShared: SharedConfig = { ...base, targetDirs: base.targetDirs };
+      // 删到空也要显式提交 `models: []`：服务端把「键缺省」当作"本次不涉及"（旧标签页兼容），不显式清空就删不掉
+      nextShared.models = list;
+      if (nextShared.activeModelId === entryId) delete nextShared.activeModelId;
+      return { ...d, shared: nextShared };
+    });
+  };
+
+  /** 保存前必过检查（静态校验 + 连通性探测）；探测不通过一律不落盘 —— 无「仍然保存」绕过 */
+  const runModelSave = async (): Promise<void> => {
+    if (readOnly || modelSaving || !modelDrawer) return;
+    setModelFieldErrors({});
+    setModelFormError(null);
+    setModelProbeFail(null);
+    const built = buildModelForm(modelForm);
+    if (Object.keys(built.fields).length > 0) {
+      setModelFieldErrors(built.fields);
+      return;
+    }
+    if (!built.entry) return;
+    // 先定 id：编辑时把 entryId 一起送检查，服务端才能按**该条既有密钥**回落（否则会拿启用中条目的 key 探测）
+    const editingId = modelDrawer.mode === 'edit' ? modelDrawer.id : null;
+    const entryId = editingId ?? newModelId();
+    setModelSaving(true);
+    try {
+      // 清除密钥时不带 entryId：该条保存后用的就是部署密钥，别拿即将作废的旧 key 去探
+      const res = await checkModelConfig(
+        editingId && !modelClearKey ? { ...built.checkPayload, entryId } : built.checkPayload,
+      );
+      if (!res.ok) {
+        const map: Record<string, string> = {};
+        for (const f of res.fields ?? []) map[f.field] = f.message;
+        if (Object.keys(map).length === 0) setModelFormError(res.error ?? '模型配置校验未通过');
+        setModelFieldErrors(map);
+        return;
+      }
+      if (res.data && res.data.ok === false) {
+        setModelProbeFail({ code: res.data.code, error: res.data.error ?? '连通性检查未通过' });
+        return;
+      }
+    } catch (err) {
+      setModelFormError(err instanceof Error ? err.message : '配置检查失败');
+      return;
+    } finally {
+      setModelSaving(false);
+    }
+    const entry: SharedModelEntry = { id: entryId, ...built.entry };
+    const enteredKey = built.entry.apiKey !== undefined;
+    // 清除该条覆盖密钥：条目不落 apiKey，并显式提交 `apiKey: null`（服务端据此跳过按 id 继承）
+    const clearingKey = editingId !== null && modelClearKey;
+    const payloadEntry: SharedModelEntry = clearingKey ? { ...entry, apiKey: null } : entry;
+    setModelSaving(true);
+    const queued = commit((d) => {
+      const base = sharedConfigOf(d);
+      const list = [...(base.models ?? [])];
+      const idx = list.findIndex((m) => m.id === entryId);
+      if (idx >= 0) list[idx] = payloadEntry;
+      else list.push(payloadEntry);
+      const nextShared: SharedConfig = { ...base, targetDirs: base.targetDirs, models: list };
+      if (modelSetActive) nextShared.activeModelId = entryId;
+      else if (nextShared.activeModelId === entryId) delete nextShared.activeModelId;
+      return { ...d, shared: nextShared };
+    }, (ok) => {
+      setModelSaving(false);
+      if (!ok) {
+        // 检查通过但落盘失败：保留表单与已填内容，别让用户以为存上了
+        setModelFormError('检查已通过，但保存失败（权限不足或配置被其它窗口改写）——表单已保留，可重试');
+        return;
+      }
+      setModelKeySetIds((ids) => {
+        const rest = ids.filter((x) => x !== entryId);
+        if (clearingKey) return rest;
+        // 编辑时留空 apiKey = 沿用既有（服务端按 id 继承）；新增时留空 = 无该条密钥（回落部署默认）
+        return enteredKey || (editingId !== null && ids.includes(entryId)) ? [...rest, entryId] : rest;
+      });
+      setModelProbeFail(null);
+      setModelClearKey(false);
+      setModelDrawer(null);
+    });
+    if (!queued) {
+      setModelSaving(false);
+      setModelFormError('未能保存：当前为只读或配置尚未加载');
+    }
   };
 
   /**
@@ -1245,6 +1470,11 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     }
   }, [data]);
 
+  // 「哪些模型条目已设置 apiKey」以服务端下发（llmApiKeySetIds）为初值；保存后本地维护（PUT 响应不回传密钥）
+  useEffect(() => {
+    setModelKeySetIds(data?.llmApiKeySetIds ?? []);
+  }, [data?.llmApiKeySetIds]);
+
   // "已保存"顶部细条：1.2s 自隐
   useEffect(() => {
     if (savedAt == null) return;
@@ -1755,6 +1985,13 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 {formatKUnit(draft.contextChars ?? ctxDefaultChars)}
                 （{(draft.contextChars ?? ctxDefaultChars).toLocaleString('en-US')} 字符）
                 {ctxOverridden ? ` · 默认 ${formatKUnit(ctxDefaultChars)}` : ''}
+                {/**
+                 * 顶层未覆盖但「已启用模型条目」带了上下文刻度时，实际生效值来自条目而非部署默认 ——
+                 * 不说这句，卡片会显示"默认 6.0K"而系统按条目值工作（`contextCharsDefault` 已按部署默认口径修正）。
+                 */}
+                {!ctxOverridden && activeModel?.contextChars !== undefined && (
+                  <> · 实际生效跟随已启用模型「{activeModel.model}」：{formatKUnit(activeModel.contextChars)}</>
+                )}
               </p>
               {/**
                 * 降级 fail-loud：旧版服务端不认识 `contextChars`，会**静默丢弃**（仍返回 200），
@@ -1897,7 +2134,9 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               }}
               onToggle={(name, next, g, anchor) => {
                 // 即时生效（B 方案）：确认后立刻落盘，不再等底部「保存」
-                const apply = (): void => commit((d) => ({ ...d, tools: { ...d.tools, [name]: next } }));
+                const apply = (): void => {
+                  commit((d) => ({ ...d, tools: { ...d.tools, [name]: next } }));
+                };
                 /**
                  * ★ 反向联动（2026-11-11）：关掉被 skill 依赖的工具时一并停用该 skill。
                  *   否则会出现"AI 看到 doc-editing 却调不到 ki_edit_relation"——比不让开更糟。
@@ -2151,6 +2390,373 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                   </ul>
                 ) : null}
               </section>
+            )}
+
+            {/* ④ 模型配置（2026-12-17 · REQ-20261217-001）：列表 + 抽屉表单
+                · 默认显示模型列表；点 [添加模型] / 点模型ID / 点操作列 [编辑] 打开抽屉表单
+                · [是否启用] 开关：同一时刻至多一条（开新的自动关旧的）；缺省 = 部署默认（config.yaml llm 段）
+                · 抽屉 [检查并保存]：静态校验 + 连通性探测 → 通过才落盘（探测失败即阻止保存） */}
+            <section className="ar-card" aria-labelledby="arModelTitle">
+              <div className="ar-card__head">
+                <span className="ar-card__title" id="arModelTitle">④ 模型配置</span>
+                <span className={`ar-card__badge${activeModel ? ' ar-card__badge--ok' : ''}`}>{modelBadge}</span>
+                <span className="ar-card__sp" />
+                <button
+                  type="button"
+                  className="ar-btn ar-btn--ghost"
+                  disabled={readOnly || modelList.length >= modelsMax}
+                  title={modelList.length >= modelsMax ? `最多 ${modelsMax} 个模型，先删除一条` : ''}
+                  onClick={openModelAdd}
+                >
+                  ＋ 添加模型
+                </button>
+              </div>
+              <p className="ar-card__hint">
+                AI 对话 / 分析 / 追问 / 沉淀 / MCP 问答 共用「已启用」的模型；界面改的值单独保存、不写 config.yaml。
+                未启用任何模型时回落 config.yaml 的 llm 段部署默认。
+              </p>
+
+              {modelList.length === 0 && !modelDefaultAvailable ? (
+                <div className="ar-empty">
+                  <p>还没有配置模型</p>
+                  <p style={{ color: 'var(--ki-color-text-subtle)' }}>
+                    添加一个模型（模型ID / 模型地址 / API 密钥）即可在界面启停切换；不配置时沿用 config.yaml 的 llm 段部署默认。
+                  </p>
+                </div>
+              ) : (
+                <div className="ar-table ar-table--model" role="table" aria-label="模型配置列表">
+                  <div className="ar-table__row ar-table__row--head" role="row">
+                    <span role="columnheader">模型ID（点它进入编辑）</span>
+                    <span role="columnheader">上游地址</span>
+                    <span role="columnheader">是否启用</span>
+                    <span role="columnheader" style={{ textAlign: 'right' }}>操作</span>
+                  </div>
+                  {modelList.map((m) => {
+                    const enabled = activeModelId === m.id;
+                    const host = modelURLHost(m.baseURL);
+                    return (
+                      <div className="ar-table__row" role="row" key={m.id}>
+                        <span role="cell">
+                          <button
+                            type="button"
+                            className="ar-model__id"
+                            disabled={readOnly}
+                            title="点击编辑这个模型"
+                            onClick={() => openModelEdit(m)}
+                          >
+                            {m.model}
+                          </button>
+                        </span>
+                        <span role="cell" className="ar-model__host" title={m.baseURL}>{host}</span>
+                        <span role="cell">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`是否启用 ${m.model}`}
+                            className="ki-chat-cfg__sw"
+                            disabled={readOnly}
+                            onClick={() => setModelEnabled(m.id, !enabled)}
+                          />
+                        </span>
+                        <span role="cell" className="ar-ops">
+                          {modelConfirmDeleteId === m.id ? (
+                            <span className="ar-confirm" role="group" aria-label="确认删除模型">
+                              <span className="ar-confirm__text">确认删除？</span>
+                              <button type="button" className="ar-btn ar-btn--mini" disabled={readOnly} onClick={() => deleteModelEntry(m.id)}>
+                                确认
+                              </button>
+                              <button type="button" className="ar-btn ar-btn--mini ar-btn--ghost" onClick={() => setModelConfirmDeleteId(null)}>
+                                取消
+                              </button>
+                            </span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="ar-btn ar-btn--mini ar-btn--ghost"
+                                disabled={readOnly}
+                                title="编辑这个模型的设置"
+                                onClick={() => openModelEdit(m)}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="ar-btn ar-btn--mini ar-btn--ghost"
+                                disabled={readOnly}
+                                onClick={() => setModelConfirmDeleteId(m.id)}
+                              >
+                                删除
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {modelDefaultAvailable && (
+                    <div className="ar-table__row" role="row">
+                      <span role="cell" className="ar-model__idcell">
+                        <span
+                          className="ar-model__id ar-model__id--default"
+                          title={data.llmDefault?.model ? '来自 config.yaml 的 llm 段（只读）' : 'config.yaml 的 llm 段未配置 model'}
+                        >
+                          {data.llmDefault?.model || '未配置 model'}
+                        </span>
+                        <span className="ar-model__tag">部署默认 · 只读</span>
+                      </span>
+                      <span role="cell" className="ar-model__host" title={data.llmDefault?.baseURL ?? ''}>
+                        {modelURLHost(data.llmDefault?.baseURL)}
+                      </span>
+                      <span role="cell">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={activeModelId === undefined}
+                          aria-label="是否启用部署默认模型"
+                          className="ki-chat-cfg__sw"
+                          disabled={readOnly || activeModelId === undefined}
+                          onClick={useDefaultModel}
+                        />
+                      </span>
+                      <span role="cell" className="ar-ops">—</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* 模型配置抽屉：添加 / 编辑（点模型ID 进入） */}
+            {modelDrawer && (
+              <>
+                <div className="ar-scrim" onClick={closeModelDrawer} />
+                <aside className="ar-drawer ar-drawer--model" role="dialog" aria-modal="true" aria-labelledby="arModelDrawerTitle">
+                  <div className="ar-drawer__head">
+                    <span className="ar-drawer__title" id="arModelDrawerTitle">
+                      {modelDrawer.mode === 'add' ? '模型配置 · 添加模型' : '模型配置 · 编辑模型'}
+                    </span>
+                    <span className="ar-drawer__sp" />
+                    <button type="button" className="ar-iconbtn" aria-label="关闭" onClick={closeModelDrawer}>
+                      <Icon name="x" />
+                    </button>
+                  </div>
+                  <div className="ar-drawer__body">
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">模型ID</span>
+                      <input
+                        type="text"
+                        className="ar-input ar-model__input"
+                        aria-label="模型ID"
+                        aria-invalid={modelFieldErrors.model ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="必填，如 deepseek-chat"
+                        value={modelForm.model}
+                        onChange={(e) => setModelForm((f) => ({ ...f, model: e.target.value }))}
+                      />
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">模型地址 baseURL</span>
+                      <input
+                        type="text"
+                        className="ar-input ar-model__input"
+                        aria-label="模型地址 baseURL"
+                        aria-invalid={modelFieldErrors.baseURL ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="必填，如 https://your-host/v1"
+                        value={modelForm.baseURL}
+                        onChange={(e) => setModelForm((f) => ({ ...f, baseURL: e.target.value }))}
+                      />
+                    </label>
+                    <p className="ar-card__hint ar-model__hint">
+                      ! 仅支持 OpenAI 兼容协议：请求发往 <code>{'${baseURL}/chat/completions'}</code>（SSE 流式），不做任何厂商适配。
+                    </p>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">API 密钥 apiKey</span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        className="ar-input ar-model__input"
+                        aria-label="API 密钥 apiKey"
+                        aria-invalid={modelFieldErrors.apiKey ? true : undefined}
+                        disabled={readOnly}
+                        placeholder={
+                          modelDrawer.mode === 'edit' && modelKeySetIds.includes(modelDrawer.id)
+                            ? '已设置（留空表示不修改）'
+                            : data.llmDefault?.apiKeySet
+                              ? '留空沿用 config.yaml 的密钥'
+                              : '未配置（必填；支持 ${ENV_VAR}）'
+                        }
+                        value={modelForm.apiKey}
+                        onChange={(e) => setModelForm((f) => ({ ...f, apiKey: e.target.value }))}
+                      />
+                    </label>
+                    {modelDrawer.mode === 'edit' && modelKeySetIds.includes(modelDrawer.id) && (
+                      <label className="ar-model__check">
+                        <input
+                          type="checkbox"
+                          checked={modelClearKey}
+                          disabled={readOnly || modelSaving}
+                          onChange={(e) => setModelClearKey(e.target.checked)}
+                        />
+                        清除该条密钥（改用 config.yaml 的部署密钥；本次探测也不再使用该条旧密钥）
+                      </label>
+                    )}
+
+                    <p className="ar-model__section">可选（不写即用默认值）</p>
+
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">上下文刻度 contextChars</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        className="ar-input ar-model__input"
+                        aria-label="上下文刻度 contextChars"
+                        aria-invalid={modelFieldErrors.contextChars ? true : undefined}
+                        disabled={readOnly}
+                        placeholder={`默认 ${contextLimitToKText(ctxDefaultChars)}（${formatKUnit(ctxDefaultChars)}）`}
+                        value={modelForm.contextChars}
+                        onChange={(e) => setModelForm((f) => ({ ...f, contextChars: e.target.value }))}
+                      />
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">单次超时 requestTimeoutMs</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="ar-input ar-model__input"
+                        aria-label="单次超时 requestTimeoutMs"
+                        aria-invalid={modelFieldErrors.requestTimeoutMs ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="默认 300000（5 分钟）"
+                        value={modelForm.requestTimeoutMs}
+                        onChange={(e) => setModelForm((f) => ({ ...f, requestTimeoutMs: e.target.value }))}
+                      />
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">最大输出 maxTokens</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="ar-input ar-model__input"
+                        aria-label="最大输出 maxTokens"
+                        aria-invalid={modelFieldErrors.maxTokens ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="默认不传（设小会被截断）"
+                        value={modelForm.maxTokens}
+                        onChange={(e) => setModelForm((f) => ({ ...f, maxTokens: e.target.value }))}
+                      />
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">温度 temperature</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        className="ar-input ar-model__input"
+                        aria-label="温度 temperature"
+                        aria-invalid={modelFieldErrors.temperature ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="默认不传（原样透传上游）"
+                        value={modelForm.temperature}
+                        onChange={(e) => setModelForm((f) => ({ ...f, temperature: e.target.value }))}
+                      />
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">工具调用 supportsTools</span>
+                      <select
+                        className="ar-input ar-model__input"
+                        aria-label="工具调用 supportsTools"
+                        disabled={readOnly}
+                        value={modelForm.supportsTools}
+                        onChange={(e) => setModelForm((f) => ({ ...f, supportsTools: e.target.value as '' | 'true' | 'false' }))}
+                      >
+                        <option value="">跟随默认（{data.llmDefault?.supportsTools === false ? '关' : '开'}）</option>
+                        <option value="true">开（模型支持 function calling）</option>
+                        <option value="false">关（走预检索降级）</option>
+                      </select>
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">图片输入 supportsImages</span>
+                      <select
+                        className="ar-input ar-model__input"
+                        aria-label="图片输入 supportsImages"
+                        disabled={readOnly}
+                        value={modelForm.supportsImages}
+                        onChange={(e) => setModelForm((f) => ({ ...f, supportsImages: e.target.value as '' | 'true' | 'false' }))}
+                      >
+                        <option value="">跟随默认（{data.llmDefault?.supportsImages === true ? '开' : '关'}）</option>
+                        <option value="true">开（模型支持图片输入）</option>
+                        <option value="false">关（禁用「+ 图片」入口）</option>
+                      </select>
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">图片张数 maxImagesPerMessage</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="ar-input ar-model__input"
+                        aria-label="图片张数 maxImagesPerMessage"
+                        aria-invalid={modelFieldErrors.maxImagesPerMessage ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="默认 4"
+                        value={modelForm.maxImagesPerMessage}
+                        onChange={(e) => setModelForm((f) => ({ ...f, maxImagesPerMessage: e.target.value }))}
+                      />
+                    </label>
+                    <label className="ar-model__row">
+                      <span className="ar-model__label">单图大小 maxImageBytes</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        className="ar-input ar-model__input"
+                        aria-label="单图大小 maxImageBytes（MB）"
+                        aria-invalid={modelFieldErrors.maxImageBytes ? true : undefined}
+                        disabled={readOnly}
+                        placeholder="默认 4（MB）"
+                        value={modelForm.maxImageBytes}
+                        onChange={(e) => setModelForm((f) => ({ ...f, maxImageBytes: e.target.value }))}
+                      />
+                    </label>
+
+                    <label className="ar-model__check">
+                      <input
+                        type="checkbox"
+                        disabled={readOnly}
+                        checked={modelSetActive}
+                        onChange={(e) => setModelSetActive(e.target.checked)}
+                      />
+                      <span>保存后设为启用</span>
+                    </label>
+
+                    {modelFormError ? <p className="ki-chat-cfg__warn">{modelFormError}</p> : null}
+                    {Object.keys(modelFieldErrors).length > 0 ? (
+                      <ul className="ki-chat-cfg__warnlist">
+                        {Object.entries(modelFieldErrors).map(([field, msg]) => (
+                          <li key={field}>{MODEL_FIELD_LABELS[field] ?? field}：{msg}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {modelProbeFail ? (
+                      <div className="ar-model__fail" role="alert">
+                        <span>连通性检查未通过，未保存：{modelProbeFail.error}</span>
+                        <span className="ar-card__sp" />
+                        <button type="button" className="ar-btn ar-btn--ghost" disabled={modelSaving} onClick={() => setModelProbeFail(null)}>
+                          知道了
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="ar-drawer__foot">
+                    <span className="ar-card__sp" />
+                    <button type="button" className="ar-btn ar-btn--ghost" disabled={modelSaving} onClick={closeModelDrawer}>
+                      取消
+                    </button>
+                    <button type="button" className="ar-btn ar-btn--primary" disabled={readOnly || modelSaving} onClick={() => { void runModelSave(); }}>
+                      {modelSaving ? '检查中…' : '检查并保存'}
+                    </button>
+                  </div>
+                </aside>
+              </>
             )}
               </>
             )}

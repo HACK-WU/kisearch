@@ -40,7 +40,7 @@ const CAPABILITIES: ReadonlyArray<{ key: CapabilitySection; label: string; state
   // 放在最后：它不是某条能力的配置，而是跨能力的"库 ↔ 目录 ↔ 关联库"对应关系。
   // 图标用 `layers` 而非 `folder`：这里不止一个目录（库 / 目录 / 关联三层映射），
   // 文件夹会把它读成"点开是目录树"，与 `icons.tsx` 对 folder 的既有告警同一条理由。
-  { key: 'shared', label: 'AI 资源', state: '代码目录 · 关联知识库', icon: 'layers' },
+  { key: 'shared', label: 'AI 资源', state: '代码目录 · 关联知识库 · 模型配置', icon: 'layers' },
 ];
 
 /**

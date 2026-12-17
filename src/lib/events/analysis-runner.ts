@@ -33,6 +33,7 @@ import {
   defaultPromptConfig,
   readPromptConfig,
   resolveAnalysisTargetDir,
+  resolveEffectiveLlm,
   resolveSharedTargetDirs,
   type AnalysisConfig,
   type PromptSkill,
@@ -1828,7 +1829,10 @@ async function executeAnalysisBackground(input: {
   const elapsedBaseMs = resume?.elapsedMs ?? 0;
   const streamFn = deps?.streamChatFn ?? streamChat;
 
-  const reasoningEffort = analysisCfg.reasoningEffort ?? cfg.llm?.reasoningEffort;
+  // 有效 llm 上提到这里（原来在 2053 行才取）：reasoningEffort 与 baseURL/model 等必须同源，
+  // 否则界面模型一旦能覆盖思考级别，后台链路会静默分裂成两套取值。读盘次数不变（只是提前）。
+  const effectiveLlm = resolveEffectiveLlm(cfg);
+  const reasoningEffort = analysisCfg.reasoningEffort ?? effectiveLlm?.reasoningEffort;
 
   // 2026-11-18：文件数不再设限；`filesRead` 仍记账（统计用 + 命中集合去重）
   const fsCtx: FsSandboxContext = {
@@ -2050,11 +2054,11 @@ async function executeAnalysisBackground(input: {
   const isCanceledByUser = (): boolean => activeRuns.get(thisRunKey)?.canceledByUser === true;
 
   const llmOpts = {
-    baseURL: cfg.llm?.baseURL ?? '',
-    apiKey: cfg.llm?.apiKey ?? '',
-    model: cfg.llm?.model ?? '',
-    temperature: cfg.llm?.temperature,
-    maxTokens: cfg.llm?.maxTokens,
+    baseURL: effectiveLlm?.baseURL ?? '',
+    apiKey: effectiveLlm?.apiKey ?? '',
+    model: effectiveLlm?.model ?? '',
+    temperature: effectiveLlm?.temperature,
+    maxTokens: effectiveLlm?.maxTokens,
     reasoningEffort,
   };
 
@@ -2087,9 +2091,9 @@ async function executeAnalysisBackground(input: {
       llm: llmOpts,
       signal: controller.signal,
       timeouts: {
-        requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-        firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-        idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+        requestTimeoutMs: effectiveLlm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+        firstByteTimeoutMs: effectiveLlm?.firstByteTimeoutMs ?? 30_000,
+        idleTimeoutMs: effectiveLlm?.idleTimeoutMs ?? 60_000,
       },
       streamFn,
       resolveTool: (name) => entryMap.get(name),
@@ -2300,9 +2304,9 @@ async function executeAnalysisBackground(input: {
         for await (const part of streamFn(messages, {
           // 不带工具：这一步只要格式，不要它再出去跑一轮侦察
           signal: controller.signal,
-          requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
-          firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-          idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+          requestTimeoutMs: effectiveLlm?.requestTimeoutMs ?? ANALYSIS_REQUEST_TIMEOUT_MS,
+          firstByteTimeoutMs: effectiveLlm?.firstByteTimeoutMs ?? 30_000,
+          idleTimeoutMs: effectiveLlm?.idleTimeoutMs ?? 60_000,
           llm: llmOpts,
         })) {
           if (part.type === 'content') retryText += part.text;

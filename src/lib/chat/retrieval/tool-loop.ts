@@ -69,7 +69,7 @@ import { loadConfig, type KiConfig } from '../../config.js';
 import { isRootGroup } from '../../import-path.js';
 import { newMessageId } from '../chat-store.js';
 import { buildSystemMessages } from './retrieval-skill.js';
-import { findEnabledSkill, promptSnapshotBlocks, readPromptConfig, resolveSharedResources, resolveSharedTargetDirs, type PromptConfig } from '../prompt-config.js';
+import { findEnabledSkill, promptSnapshotBlocks, readPromptConfig, resolveEffectiveLlm, resolveSharedResources, resolveSharedTargetDirs, type PromptConfig } from '../prompt-config.js';
 import { applyBudgetDefault, applyReadWindowDefault, enabledChatToolEntries, type ChatMcpToolEntry, type ChatToolArgs } from '../mcp-tool-registry.js';
 import { applyFsReadWindow, CODE_TOOL_NAMES, isCodeTool, renderCodeReadBlock, resolveChatCodeRoots } from '../code-tools.js';
 import type { ChatCodeRootsResult, ChatScopeResolver } from '../code-tools-types.js';
@@ -217,9 +217,11 @@ interface LoopRuntime {
 
 function resolveRuntime(): LoopRuntime {
   const cfg = loadConfig();
-  const status = resolveLlmStatus(cfg, cfg._configPath ?? '');
-  const llm = cfg.llm;
+  // 读盘一次，status 与有效 llm 共用同一份快照（分两次读会在保存瞬间取到不一致的配置）
   const promptConfig = readPromptConfig(cfg).config;
+  const status = resolveLlmStatus(cfg, cfg._configPath ?? '', promptConfig);
+  // 有效 llm（统一入口）：界面覆盖 → config.yaml llm 段 → 未配置
+  const llm = resolveEffectiveLlm(cfg, promptConfig);
   return {
     baseURL: llm?.baseURL ?? '',
     apiKey: llm?.apiKey ?? '',

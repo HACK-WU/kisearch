@@ -70,6 +70,11 @@ export const clonePromptConfig = (c: PromptConfig): PromptConfig => ({
     ? {
         shared: {
           targetDirs: { byScope: { ...c.shared.targetDirs.byScope } },
+          // 2026-12-17：模型列表（REQ-20261217-001）——漏搬 = 改别的配置保存时把模型配置清空
+          ...(c.shared.models !== undefined
+            ? { models: c.shared.models.map((m) => ({ ...m })) }
+            : {}),
+          ...(c.shared.activeModelId !== undefined ? { activeModelId: c.shared.activeModelId } : {}),
           ...(c.shared.resources !== undefined
             ? {
                 resources: Object.fromEntries(

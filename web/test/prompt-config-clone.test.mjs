@@ -152,6 +152,31 @@ describe('clonePromptConfig · 白名单字段搬运', () => {
     assert.ok(!('shared' in draft));
   });
 
+  it('shared.models（模型列表）必须被搬运且逐条深拷，改草稿不污染基线', () => {
+    // 2026-12-17 · REQ-20261217-001：漏搬 = 改别的配置保存时把模型配置清空。
+    const src = {
+      ...base(),
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'm1', model: 'm', baseURL: 'https://h/v1', requestTimeoutMs: 60000, supportsImages: true }],
+        activeModelId: 'm1',
+      },
+    };
+    const draft = clonePromptConfig(src);
+    assert.deepEqual(draft.shared.models, src.shared.models);
+    assert.equal(draft.shared.activeModelId, 'm1');
+    draft.shared.models[0].model = 'changed';
+    draft.shared.models.push({ id: 'm2', model: 'x', baseURL: 'https://x/v1' });
+    assert.equal(src.shared.models[0].model, 'm', '条目必须深拷一层');
+    assert.equal(src.shared.models.length, 1);
+  });
+
+  it('shared.models / activeModelId 缺省时不凭空造出该键', () => {
+    const draft = clonePromptConfig({ ...base(), shared: { targetDirs: { byScope: {} } } });
+    assert.equal('models' in draft.shared, false);
+    assert.equal('activeModelId' in draft.shared, false);
+  });
+
   /**
    * 2026-12-02（REQ-20261201-002）：知识库关联边表。
    *

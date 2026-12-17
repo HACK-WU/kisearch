@@ -35,6 +35,7 @@ import {
   defaultFindConfig,
   FIND_DEFAULT_TOOL_CALLS,
   readPromptConfig,
+  resolveEffectiveLlm,
   type FindConfig,
 } from '../chat/prompt-config.js';
 import { findEnabledSkill } from '../chat/prompt-config.js';
@@ -175,6 +176,8 @@ async function runDeepFindSharedCore(
     else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
   }
   const hardTimeoutMs = deps.hardTimeoutMs ?? FIND_HARD_TIMEOUT_MS;
+  // 复用本函数开头已读的 promptCfg 快照，避免同一次查找重复读盘
+  const effectiveLlm = resolveEffectiveLlm(cfg, promptCfg);
   const hardTimer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -202,13 +205,14 @@ async function runDeepFindSharedCore(
       ...(deps.tokenScopes !== undefined ? { tokenScopes: deps.tokenScopes } : {}),
       kiConfig: cfg,
       llm: {
-        baseURL: cfg.llm?.baseURL ?? '',
-        apiKey: cfg.llm?.apiKey ?? '',
-        model: cfg.llm?.model ?? '',
-        temperature: cfg.llm?.temperature,
-        maxTokens: cfg.llm?.maxTokens,
-        ...(findCfg.reasoningEffort ?? cfg.llm?.reasoningEffort
-          ? { reasoningEffort: findCfg.reasoningEffort ?? cfg.llm?.reasoningEffort }
+        baseURL: effectiveLlm?.baseURL ?? '',
+        apiKey: effectiveLlm?.apiKey ?? '',
+        model: effectiveLlm?.model ?? '',
+        temperature: effectiveLlm?.temperature,
+        maxTokens: effectiveLlm?.maxTokens,
+        // 与 sink / analysis 同一取源：有效 llm（不是 cfg.llm），避免三处各读各的
+        ...(findCfg.reasoningEffort ?? effectiveLlm?.reasoningEffort
+          ? { reasoningEffort: findCfg.reasoningEffort ?? effectiveLlm?.reasoningEffort }
           : {}),
       },
       ...(deps.llm?.stream ? { stream: deps.llm.stream as never } : {}),

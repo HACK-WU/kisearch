@@ -649,7 +649,7 @@ function expandPath(input: string, baseDir: string): string {
  *   - 未配置 / 空字符串
  *   - `${VAR}` 引用但对应环境变量未设置
  */
-function resolveApiKey(raw: unknown): string | undefined {
+export function resolveApiKey(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;

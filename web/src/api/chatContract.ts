@@ -577,9 +577,49 @@ export interface AnalysisConfig {
  *
  * 代码目录与关联知识库对**所有** AI 能力生效，因此与各能力域并列、而不是挂在 `analysis` 下。
  */
+/**
+ * 「AI 资源」模型配置条目（`shared.models[]`，2026-12-17 · REQ-20261217-001）。
+ * 列表可多条，`shared.activeModelId` 指向「启用中」的一条；缺省 → config.yaml 的 `llm` 段。
+ * `apiKey` 永不回传（GET 脱敏；保存时按 `id` 沿用既有密钥）。
+ */
+export interface SharedModelEntry {
+  id: string;
+  /** 模型ID（API 的 model 字段；也是列表显示名 —— 名称默认与模型ID一致） */
+  model: string;
+  baseURL: string;
+  /** 写入方向：`null` = 显式清除该条覆盖密钥（读取方向服务端永不回传，见 :583 注释） */
+  apiKey?: string | null;
+  contextChars?: number;
+  requestTimeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number;
+  supportsTools?: boolean;
+  supportsImages?: boolean;
+  maxImagesPerMessage?: number;
+  maxImageBytes?: number;
+}
+
+/** 脱敏的 llm 配置视图（服务端 `toLlmConfigView`；永不含 apiKey 明文） */
+export interface LlmConfigView {
+  baseURL?: string;
+  model?: string;
+  requestTimeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number;
+  supportsTools?: boolean;
+  supportsImages?: boolean;
+  maxImagesPerMessage?: number;
+  maxImageBytes?: number;
+  apiKeySet: boolean;
+}
+
 export interface SharedConfig {
   /** 可读代码目录（按 scope 映射；2026-12-14 起无默认目录兜底） */
   targetDirs: AnalysisTargetConfig;
+  /** 模型配置列表（2026-12-17）；缺省 = 没有界面模型 */
+  models?: SharedModelEntry[];
+  /** 启用中的模型条目 id（缺省 = 回落 config.yaml 的 llm 段） */
+  activeModelId?: string;
   /**
    * 关联资源目录（R3）：一个库可挂多个参考目录；
    * `name` 同时是知识库 group 名（描述落 `<name>/KIAGENTS.md`）与 fs_* 的 root 标签。
@@ -865,6 +905,13 @@ export interface PromptConfigOk {
   analysisReasoningEffort?: string;
   analysisReasoningEffortOverridden?: boolean;
   datasourceDirs?: Record<string, { type: 'directory' | 'git'; dir: string }>;
+  // ── 模型配置（2026-12-17 · REQ-20261217-001）：可选，旧版 daemon 不返回 ──
+  /** 部署默认（config.yaml `llm` 段，脱敏；`apiKeySet` 表示是否已设置） */
+  llmDefault?: LlmConfigView;
+  /** 已设置 API 密钥的模型条目 id 列表（明文不回传） */
+  llmApiKeySetIds?: string[];
+  /** 模型条数上界（服务端 `SHARED_MODELS_MAX` 下发；缺省按 20 兜底） */
+  modelsMax?: number;
   // ── AI 查找（REQ-20261116-005）：全部可选，旧版 daemon 不返回 ──
   /** 查找专属工具分组（只有知识库只读四件套，不含 fs_*） */
   findToolGroups?: AnalysisToolGroup[];

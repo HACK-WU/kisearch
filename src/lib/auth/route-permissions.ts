@@ -157,6 +157,9 @@ const RULES: Rule[] = [
   modelRoute('POST', /^\/doc\/fix-diagram$/, 'knowledge.write'),
   // AI 生成/修改目录描述（R2，2026-12-14）：会烧模型额度，与图表修复同级；只产草稿不写库
   modelRoute('POST', /^\/ai-resources\/agents\/generate$/, 'knowledge.write'),
+  // 模型配置保存前检查（2026-12-17 · REQ-20261217-001）：不写库但会调用上游模型；
+  // 权限与保存 prompt-config 同档（ops.write），只读角色不可调用
+  modelRoute('POST', /^\/ai-resources\/model\/check$/, 'ops.write'),
   // 图集（REQ-20261120-003 S-06）：分片上传与卸载都属写入；scope 判定在 handler 内按 body/query 做
   exact('POST', '/atlas/package', 'permission', 'knowledge.write'),
   exact('DELETE', '/atlas/package', 'permission', 'knowledge.write'),

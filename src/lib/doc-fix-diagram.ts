@@ -18,6 +18,7 @@ import {
   type LlmStreamPart,
   type StreamChatOptions,
 } from './chat/llm-client.js';
+import { resolveEffectiveLlm } from './chat/prompt-config.js';
 import type { KiConfig } from './config.js';
 
 export type DiagramFixKind = 'mermaid' | 'plantuml' | 'echarts';
@@ -219,7 +220,7 @@ export async function fixDiagramSource(
     };
   }
 
-  const llm = cfg.llm;
+  const llm = resolveEffectiveLlm(cfg);
   const streamFn = deps.streamFn ?? streamChat;
   try {
     const output = await collectContent(streamFn(buildDiagramFixMessages(input), {

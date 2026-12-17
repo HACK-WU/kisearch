@@ -27,7 +27,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { atomicWriteConfig, resolveDefaultChatDir, type KiConfig } from '../config.js';
+import { atomicWriteConfig, resolveApiKey, resolveDefaultChatDir, type KiConfig, type LlmConfig } from '../config.js';
 import { REASONING_EFFORT_MAX_CHARS, REASONING_EFFORT_RESERVED } from '../config-schema.js';
 // validateScope：库名字符集校验（`../lib/scope.ts`）。关联边的 from/to 必须是合法库名，
 // 否则会进 system 提示并被模型当作 scope 传下去 → 直接吃"不存在"错误。
@@ -630,9 +630,46 @@ export const SHARED_RESOURCES_PER_SCOPE_MAX = 10;
  * 会把 `shared` 丢掉。因此 `savePromptConfig` **双写** `analysis.targetDirs` / `analysis.scopeLinks`
  * 作为镜像，让旧版本回滚后仍能读到同一份值。镜像不是第二事实源 —— 它由 `shared` 单向派生。
  */
+/**
+ * 「AI 资源」模型配置条目（`shared.models[]`，2026-12-17 · REQ-20261217-001）。
+ *
+ * **只覆盖模型本体字段**：思考级别（`reasoningEffort` / `reasoningEfforts`）**不进本条目** ——
+ * 它由「AI 资源」域按能力单独配置，且三条后台链路的取源已统一到 `resolveEffectiveLlm`；
+ * 一旦往本条目加该字段，必须同步改全部装配点（有锚点测试挡着，见 model-config-override）。
+ *
+ * 列表可多条，由 `shared.activeModelId` 指定「启用中」的那条（同一时刻至多一条生效）；
+ * 未指定 → 回落 `config.yaml` 的 `llm` 段（部署默认）→ 内置默认。
+ * `apiKey` 支持 `${ENV_VAR}`；GET 响应永远脱敏（不回传明文）。
+ */
+export interface SharedModelEntry {
+  /** 稳定主键（前端生成；「启用中」指向它、编辑后按它沿用既有 apiKey） */
+  id: string;
+  /** 模型ID（API 的 `model` 字段；也是列表显示名 —— 名称默认与模型ID一致） */
+  model: string;
+  /** 模型地址（OpenAI 兼容） */
+  baseURL: string;
+  /** API 密钥（缺省 = 沿用部署默认的密钥 / 该条既有密钥） */
+  apiKey?: string;
+  contextChars?: number;
+  requestTimeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number;
+  supportsTools?: boolean;
+  supportsImages?: boolean;
+  maxImagesPerMessage?: number;
+  maxImageBytes?: number;
+}
+
+/** 模型列表条数上限（与关联资源同量级：够用即可，防止配置膨胀） */
+export const SHARED_MODELS_MAX = 20;
+
 export interface SharedConfig {
   /** 可读代码目录（按 scope 映射）；语义与旧 `analysis.targetDirs` 完全一致 */
   targetDirs: AnalysisTargetConfig;
+  /** 模型配置列表（2026-12-17 · REQ-20261217-001）；缺省 = 没有界面模型 */
+  models?: SharedModelEntry[];
+  /** 启用中的模型条目 id（缺省 = 回落 config.yaml 的 llm 段） */
+  activeModelId?: string;
   /**
    * **关联资源目录**（2026-12-14 · R3）：一个库除主目录外可再挂多个「参考目录」，
    * 每个带一个资源名（= 知识库 group 名，描述落 `<资源名>/KIAGENTS.md`）。
@@ -1193,6 +1230,71 @@ export function resolveSharedResources(
   return cfg?.shared?.resources ?? {};
 }
 
+/** 取**共用**的模型列表（唯一读取口径；`models` 是新域，无旧键可回落） */
+export function resolveSharedModels(cfg: PromptConfig | undefined): readonly SharedModelEntry[] {
+  return cfg?.shared?.models ?? [];
+}
+
+/** 按 id 在模型列表里找条目 */
+export function resolveActiveModel(
+  models: readonly SharedModelEntry[] | undefined,
+  activeModelId: string | undefined,
+): SharedModelEntry | undefined {
+  if (!activeModelId) return undefined;
+  return (models ?? []).find((m) => m.id === activeModelId);
+}
+
+/** 取**启用中**的模型条目（`shared.activeModelId` 指向的；缺省/失效 = undefined → 回落部署默认） */
+export function resolveActiveModelEntry(cfg: PromptConfig | undefined): SharedModelEntry | undefined {
+  return resolveActiveModel(cfg?.shared?.models, cfg?.shared?.activeModelId);
+}
+
+/**
+ * 「有效 LLM 配置」唯一解析入口（2026-12-17 · REQ-20261217-001）。
+ *
+ * 优先级：`shared.models` 中 `activeModelId` 指向的**启用中条目** → `config.yaml` 的 `llm` 段（部署默认）
+ * → 未配置（返回 undefined 或必填空，由 `resolveLlmStatus` 判未就绪）。
+ * 启用中条目未写的可选字段（含 apiKey）回落部署默认。
+ *
+ * 消费方一律用它，不要直接读 `config.llm` —— 否则界面改了但该链路仍用旧值。
+ *
+ * @param promptCfg 已读出的对话配置；传 `null` = 明确不读盘；省略 = 内部读盘
+ *                  （裸 `config` 既无 `chatDir` 也无 `dataDir` 时不读，避免单测里试探不存在的路径）
+ */
+export function resolveEffectiveLlm(
+  config: KiConfig | undefined,
+  promptCfg?: PromptConfig | null,
+): LlmConfig | undefined {
+  const base = config?.llm;
+  let shared: SharedConfig | undefined;
+  if (promptCfg !== undefined) {
+    shared = promptCfg === null ? undefined : promptCfg.shared;
+  } else if (config && (config.chatDir || config.dataDir)) {
+    try {
+      shared = readPromptConfig(config).config.shared;
+    } catch {
+      shared = undefined;
+    }
+  }
+  const entry = resolveActiveModel(shared?.models, shared?.activeModelId);
+  if (!base && !entry) return undefined;
+  const out: LlmConfig = { ...(base ?? { baseURL: '', model: '', apiKey: '' }) };
+  if (!entry) return out;
+  out.model = entry.model;
+  out.baseURL = entry.baseURL;
+  // 条目 apiKey 支持 `${ENV_VAR}`（与 config.yaml 同款解析）；未写 = 沿用部署默认的 apiKey（base spread）
+  if (entry.apiKey !== undefined) out.apiKey = resolveApiKey(entry.apiKey) ?? '';
+  if (entry.contextChars !== undefined) out.contextChars = entry.contextChars;
+  if (entry.requestTimeoutMs !== undefined) out.requestTimeoutMs = entry.requestTimeoutMs;
+  if (entry.maxTokens !== undefined) out.maxTokens = entry.maxTokens;
+  if (entry.temperature !== undefined) out.temperature = entry.temperature;
+  if (entry.supportsTools !== undefined) out.supportsTools = entry.supportsTools;
+  if (entry.supportsImages !== undefined) out.supportsImages = entry.supportsImages;
+  if (entry.maxImagesPerMessage !== undefined) out.maxImagesPerMessage = entry.maxImagesPerMessage;
+  if (entry.maxImageBytes !== undefined) out.maxImageBytes = entry.maxImageBytes;
+  return out;
+}
+
 /**
  * 按 scope 解析可读代码目录（**只认精确映射**）。
  *
@@ -1459,6 +1561,11 @@ export interface NormalizePromptConfigOptions {
    * 场景：升级前用户已建了中文名 skill —— 若保存时一刀切拒收，他改描述 / 开关都会被 400 卡死
    * （整体替换语义会把那条旧名一起提交）。放行既有名、只拦「新增 / 改名」，是唯一不死锁的口径。
    */
+  /**
+   * 磁盘上既有的模型条目 id 集合（保存路径传入）：本次**没提交 `models` 键**时，
+   * `activeModelId` 指向盘上既有条目同样算合法（整表随后原样沿用）。
+   */
+  existingModelIds?: ReadonlySet<string>;
   existingSkillNames?: ReadonlySet<string>;
   /**
    * `true` = **读取路径**：skill 与其依赖工具不一致时**就地停用该 skill**并写 `softNotes`，不报 issue。
@@ -1923,6 +2030,10 @@ interface SharedFieldsParse {
    * 与其它能力提示词同口径：上限 `CAPABILITY_PROMPT_MAX_CHARS`，只影响生成，不影响已保存的描述。
    */
   prompt?: CapabilityPrompt;
+  /** 模型配置列表（仅 `shared` 域，2026-12-17） */
+  models?: SharedModelEntry[];
+  /** 启用中的模型条目 id（仅 `shared` 域） */
+  activeModelId?: string;
 }
 
 /**
@@ -1940,6 +2051,7 @@ function parseSharedFields(
   at: 'analysis' | 'shared',
   failField: (fieldPath: string, message: string) => void,
   noteField: (fieldPath: string, message: string) => void,
+  existingModelIds?: ReadonlySet<string>,
 ): SharedFieldsParse {
   const out: SharedFieldsParse = {};
 
@@ -2158,6 +2270,102 @@ function parseSharedFields(
     }
   }
 
+  // models / activeModelId（仅 `shared` 域：模型配置列表，2026-12-17 · REQ-20261217-001）
+  //
+  // 条目 = { id, model（模型ID）, baseURL, apiKey?, 可选 8 项 }；
+  // 「启用中」= activeModelId 指向条目的 id；缺省/失效 → 回落 config.yaml 的 llm 段。
+  if (at === 'shared' && obj.models !== undefined) {
+    const rawModels = obj.models;
+    if (!Array.isArray(rawModels)) {
+      failField('shared.models', '应为数组 [{ id, model, baseURL, apiKey?, … }]');
+    } else if (rawModels.length > SHARED_MODELS_MAX) {
+      failField('shared.models', `模型最多 ${SHARED_MODELS_MAX} 个，实际 ${rawModels.length}`);
+    } else {
+      const INT_KEYS = ['contextChars', 'requestTimeoutMs', 'maxTokens', 'maxImagesPerMessage', 'maxImageBytes'] as const;
+      const BOOL_KEYS = ['supportsTools', 'supportsImages'] as const;
+      const KNOWN_KEYS = new Set<string>([
+        'id', 'model', 'baseURL', 'apiKey', 'temperature',
+        ...INT_KEYS, ...BOOL_KEYS,
+      ]);
+      const entries: SharedModelEntry[] = [];
+      const seenIds = new Set<string>();
+      for (let i = 0; i < rawModels.length; i += 1) {
+        const item = rawModels[i];
+        const fp = `shared.models[${i}]`;
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          failField(fp, '应为对象 { id, model, baseURL, apiKey?, … }');
+          continue;
+        }
+        const rec = item as Record<string, unknown>;
+        for (const key of Object.keys(rec)) {
+          if (!KNOWN_KEYS.has(key)) {
+            failField(`${fp}.${key}`, '未知字段（支持 id / model / baseURL / apiKey / contextChars / requestTimeoutMs / maxTokens / temperature / supportsTools / supportsImages / maxImagesPerMessage / maxImageBytes）');
+          }
+        }
+        const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+        if (!id) { failField(`${fp}.id`, '应为非空字符串'); continue; }
+        if (seenIds.has(id)) { failField(`${fp}.id`, `模型 id 重复：${id}`); continue; }
+        const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+        const baseURL = typeof rec.baseURL === 'string' ? rec.baseURL.trim() : '';
+        if (!model) failField(`${fp}.model`, '模型ID不能为空');
+        if (!baseURL) failField(`${fp}.baseURL`, '模型地址不能为空');
+        if (!model || !baseURL) continue;
+        const entry: SharedModelEntry = { id, model, baseURL };
+        if (rec.apiKey === null) {
+          // 显式清除该条覆盖密钥（与 `activeModelId` 的 null 归一口径一致）：条目不落 apiKey，
+          // 并由 `savePromptConfig` 跳过「按 id 继承」，否则盘上旧密钥会被补回来。
+        } else if (rec.apiKey !== undefined) {
+          const apiKey = typeof rec.apiKey === 'string' ? rec.apiKey.trim() : '';
+          if (!apiKey) failField(`${fp}.apiKey`, '应为非空字符串；不填该键 = 沿用该条既有密钥，要清除请显式传 null');
+          else entry.apiKey = apiKey;
+        }
+        if (rec.temperature !== undefined) {
+          const v = rec.temperature;
+          if (typeof v !== 'number' || !Number.isFinite(v)) failField(`${fp}.temperature`, '应为数字');
+          else entry.temperature = v;
+        }
+        for (const key of INT_KEYS) {
+          if (rec[key] === undefined) continue;
+          const v = rec[key];
+          if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) failField(`${fp}.${key}`, '应为正整数');
+          // 界面模型的 contextChars 与对话域共用同一硬上界，否则条目能绕过护栏把占比分母撑爆
+          else if (key === 'contextChars' && v > CONTEXT_CHARS_MAX) {
+            failField(`${fp}.${key}`, `不得超过 ${CONTEXT_CHARS_MAX}（与对话上下文上限同源，分母过大会让占比与预警失去意义）`);
+          } else entry[key] = v;
+        }
+        for (const key of BOOL_KEYS) {
+          if (rec[key] === undefined) continue;
+          const v = rec[key];
+          if (typeof v !== 'boolean') failField(`${fp}.${key}`, '应为布尔值（true / false）');
+          else entry[key] = v;
+        }
+        seenIds.add(id);
+        entries.push(entry);
+      }
+      out.models = entries;
+    }
+  }
+  if (at === 'shared' && obj.activeModelId !== undefined) {
+    const rawActive = obj.activeModelId;
+    if (rawActive !== null) {
+      if (typeof rawActive !== 'string') {
+        failField('shared.activeModelId', '应为字符串（模型 id）');
+      } else {
+        const id = rawActive.trim();
+        if (id) out.activeModelId = id;
+      }
+    }
+  }
+  if (out.activeModelId !== undefined
+    && !(out.models ?? []).some((m) => m.id === out.activeModelId)
+    // 本次没提交 `models` 时，盘上既有条目同样是合法目标（保存路径随后会整表沿用磁盘现值）——
+    // 否则「只切启用项」的写法会被自己报「指向不存在的模型」，与"键缺省 = 不涉及"自相矛盾。
+    && !(out.models === undefined && existingModelIds?.has(out.activeModelId))) {
+    // 指向不存在的模型：严格通道报 400；软通道忽略（= 回落部署默认）
+    failField('shared.activeModelId', `指向不存在的模型：${out.activeModelId}`);
+    delete out.activeModelId;
+  }
+
   return out;
 }
 
@@ -2189,11 +2397,13 @@ function normalizeSharedSection(
     failField('shared', '应为对象 { targetDirs, scopeLinks? }');
     return out;
   }
-  const parsed = parseSharedFields(raw as Record<string, unknown>, 'shared', failField, noteField);
+  const parsed = parseSharedFields(raw as Record<string, unknown>, 'shared', failField, noteField, opts?.existingModelIds);
   if (parsed.targetDirs) out.targetDirs = parsed.targetDirs;
   if (parsed.scopeLinks) out.scopeLinks = parsed.scopeLinks;
   if (parsed.resources) out.resources = parsed.resources;
   if (parsed.prompt) out.prompt = parsed.prompt;
+  if (parsed.models !== undefined && parsed.models.length > 0) out.models = parsed.models;
+  if (parsed.activeModelId !== undefined) out.activeModelId = parsed.activeModelId;
   return out;
 }
 
@@ -2823,6 +3033,7 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
     existingAnalysisSkillNames: new Set((existing.analysis?.skills ?? []).map((s) => s.name)),
     existingAnalysisEffort: existing.analysis?.reasoningEffort,
     existingFindSkillNames: new Set((existing.find?.skills ?? []).map((s) => s.name)),
+    existingModelIds: new Set((existing.shared?.models ?? []).map((m) => m.id)),
     existingFindEffort: existing.find?.reasoningEffort,
     ...(existing.find ? { existingFind: existing.find } : {}),
     ...(existing.sink ? { existingSink: existing.sink } : {}),
@@ -2879,6 +3090,53 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
     && (rawAnalysis.targetDirs !== undefined || rawAnalysis.scopeLinks !== undefined);
   if (rawInput.shared === undefined && !legacySubmitted && existing.shared) {
     next.shared = existing.shared;
+  }
+  /**
+   * 模型列表的同源兼容（2026-12-17）：不认识 `shared.models` 的旧标签页整份 PUT 时**不带该键**，
+   * 直接按归一化结果落盘会把用户配好的模型静默清空（与上面 `analysisPrompt` 同一类丢失）。
+   * 判据：**本次没提交 `models` 键** = 不涉及 ⇒ 沿用磁盘现值；显式 `models: []` 才是清空（前端删到空列表走这条）。
+   * 注意要覆盖两条门：① 提交 `shared` 但不带 `models`；② 完全不提交 `shared`、只提交旧 `analysis.targetDirs`
+   * （上面 :3070 那条 `rawInput.shared === undefined && !legacySubmitted` 挡不住 ② —— 旧前端正是这么写的）。
+   */
+  const rawShared = (rawInput.shared !== null && typeof rawInput.shared === 'object' && !Array.isArray(rawInput.shared))
+    ? (rawInput.shared as Record<string, unknown>)
+    : undefined;
+  const existingModels = existing.shared?.models ?? [];
+  if (rawShared?.models === undefined && existingModels.length > 0) {
+    const inherited: SharedConfig = {
+      ...next.shared,
+      targetDirs: next.shared?.targetDirs ?? { byScope: {} },
+      models: existingModels,
+    };
+    const existingActive = existing.shared?.activeModelId;
+    if (rawShared?.activeModelId === undefined && existingActive !== undefined
+      && existingModels.some((m) => m.id === existingActive)) {
+      inherited.activeModelId = existingActive;
+    }
+    next.shared = inherited;
+  }
+  // 条目显式 `apiKey: null` = 清除该条覆盖密钥（解析端已不落该字段）：下面按 id 继承时必须跳过，
+  // 否则盘上旧密钥会被原样补回 —— 表现为「清除密钥」点了没效果。
+  const clearedKeyIds = new Set<string>(
+    (Array.isArray(rawShared?.models) ? (rawShared.models as unknown[]) : [])
+      .filter((m): m is Record<string, unknown> => m !== null && typeof m === 'object'
+        && (m as Record<string, unknown>).apiKey === null)
+      .map((m) => (typeof m.id === 'string' ? m.id.trim() : ''))
+      .filter((id) => id.length > 0),
+  );
+  // 模型列表的 apiKey 永不回传（GET 已脱敏）→ 前端回传的条目不含 apiKey：
+  // 按条目 id 沿用该条既有覆盖密钥（改别的字段不会把密钥清掉）；删除条目 / 换新 id 即不再继承。
+  if (next.shared?.models?.length) {
+    const prevById = new Map((existing.shared?.models ?? []).map((m) => [m.id, m]));
+    let changed = false;
+    const merged = next.shared.models.map((m) => {
+      if (m.apiKey !== undefined || clearedKeyIds.has(m.id)) return m;
+      const prevKey = prevById.get(m.id)?.apiKey;
+      if (prevKey === undefined) return m;
+      changed = true;
+      return { ...m, apiKey: prevKey };
+    });
+    if (changed) next.shared = { ...next.shared, models: merged };
   }
   if (next.shared && next.analysis) {
     // 镜像要**完整对齐**（含"用户清空了全部关联"这种情况）：只覆盖不删除会留下陈旧边，

@@ -40,6 +40,7 @@ import {
   generateDirAgents,
 } from './dir-agents-generate.js';
 import { readPromptConfig, resolveSharedResources, resolveSharedTargetDirs } from './chat/prompt-config.js';
+import { checkModelConfig, resolveProbeApiKey } from './chat/model-check.js';
 import {
   ALL_SCOPES,
   LOCAL_ADMIN_OWNER_ID,
@@ -2056,6 +2057,38 @@ export async function handleApiRequest(
       const removed = removeDirSyncEntry(scope, dir);
       refreshDirSyncScheduler();
       sendJson(res, 200, { ok: true, removed });
+      return;
+    }
+    /*
+     * 模型配置保存前检查（2026-12-17 · REQ-20261217-001）：静态校验 + 一次最小连通性探测。
+     * 不写任何配置；权限在 route-permissions 登记为 ops.write（modelRoute，消耗一次上游额度）。
+     * 静态不通过 → 400 + fields；探测失败 → 200 `{ ok:true, data:{ ok:false, code, error } }`。
+     */
+    if (p === '/ai-resources/model/check' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      // 探测用的回落密钥必须是**该条目保存后实际会用的那把**（条目既有密钥 → config.yaml 密钥），
+      // 不能用「启用中条目」的密钥：编辑非启用条目 / 新增条目时会拿错 key，探测结论与保存结果不符。
+      const entryId = typeof (body as Record<string, unknown> | null)?.entryId === 'string'
+        ? (body as Record<string, unknown>).entryId as string
+        : '';
+      const probeLlm = {
+        ...(requestConfig.llm ?? { baseURL: '', model: '', apiKey: '' }),
+        apiKey: resolveProbeApiKey(entryId, readPromptConfig(requestConfig).config.shared?.models, requestConfig.llm),
+      };
+      const result = await checkModelConfig(body, { effectiveLlm: probeLlm });
+      if (!result.ok) {
+        // 限流是"请求太频繁"，与配置非法（400）区分开，便于前端与运维判断
+        const status = result.code === 'MODEL_CHECK_THROTTLED' ? 429 : 400;
+        // 节流分支没有 fields（判别联合未收窄前直接取会编译不过）
+        sendJson(res, status, {
+          ok: false,
+          code: result.code,
+          error: result.error,
+          ...('fields' in result ? { fields: result.fields } : {}),
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: result.data });
       return;
     }
     if (p === '/doc/move' && req.method === 'POST') {

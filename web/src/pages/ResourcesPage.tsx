@@ -721,7 +721,8 @@ function LlmSection(): JSX.Element {
             </div>
           </div>
           <p className="res-kv__foot">
-            apiKey 不在页面展示；要改配置请编辑上面的文件后保存，可调项见配置文档。
+            apiKey 不在页面展示；要改配置请到「AI 设置 → AI 资源 → 模型配置」修改（保存时自动检查），
+            或编辑上面的文件后保存，可调项见配置文档。
           </p>
           {/* 已配置时也直接展开示例（用户 2026-10-28：不要折叠） */}
           <h3 className="res-subhead">完整配置示例（含可选字段）</h3>

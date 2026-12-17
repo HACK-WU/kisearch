@@ -519,6 +519,8 @@ export interface ChatConfigOk {
    *
    * 为什么不写死 1000K：运维可在 `config.yaml` 把默认设成别的值，此时"恢复默认"应回到
    * 那个值而不是 1000K（REQ-20261014-001）。
+   * ★ 本字段是**部署默认**（`config.yaml` ?? 内置），不含界面「已启用模型条目」的覆盖值 ——
+   *   生效值另有 `contextChars` 字段，两者不可混用。
    * 旧 daemon 不返回本字段 → 前端回退用 `contextChars`（等价）。
    */
   contextCharsDefault?: number;

@@ -377,3 +377,191 @@ describe('GET /prompt-config?scope=视图 · authScopes 收紧', () => {
     }
   });
 });
+
+describe('模型配置列表 shared.models（2026-12-17 · REQ-20261217-001）', () => {
+  it('PUT shared.models + activeModelId → 落盘含 apiKey；响应与 GET 均脱敏（无 apiKey 明文）+ llmApiKeySetIds', async () => {
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [
+          { id: 'm1', model: 'deepseek-v4', baseURL: 'https://ov.example/v1', apiKey: 'sk-secret-123', supportsImages: true },
+          { id: 'm2', model: 'qwen-max', baseURL: 'https://q.example/v1' },
+        ],
+        activeModelId: 'm1',
+      },
+    });
+    assert.equal(put.status, 200);
+    assert.ok(!put.text.includes('sk-secret-123'), 'PUT 响应不得回显 apiKey');
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: Array<Record<string, unknown>>; activeModelId?: string } };
+    assert.equal(onDisk.shared?.models?.find((m) => m.id === 'm1')?.apiKey, 'sk-secret-123');
+    assert.equal(onDisk.shared?.activeModelId, 'm1');
+
+    const got = await api('GET', '/api/chat/prompt-config');
+    assert.ok(!got.text.includes('sk-secret-123'), 'GET 响应不得回显 apiKey');
+    const cfg = got.json?.config as { shared?: { models?: Array<Record<string, unknown>>; activeModelId?: string } };
+    assert.equal(cfg.shared?.models?.length, 2);
+    assert.equal('apiKey' in (cfg.shared?.models?.[0] ?? {}), false, 'GET 脱敏：条目不回传 apiKey');
+    assert.equal(cfg.shared?.activeModelId, 'm1');
+    assert.deepEqual(got.json?.llmApiKeySetIds, ['m1']);
+  });
+
+  it('脱敏后回传（条目不带 apiKey）→ 按 id 保留既有密钥；新条目无密钥', async () => {
+    const got = await api('GET', '/api/chat/prompt-config');
+    const cfg = got.json?.config as { shared: { targetDirs: unknown; models: Array<Record<string, unknown>>; activeModelId?: string } };
+    const models = cfg.shared.models.map((m) => (m.id === 'm1' ? { ...m, model: 'deepseek-v4-renamed' } : m));
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { ...cfg.shared, models: [...models, { id: 'm3', model: 'glm', baseURL: 'https://g.example/v1' }] },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: Array<Record<string, unknown>> } };
+    const m1 = onDisk.shared?.models?.find((m) => m.id === 'm1');
+    assert.equal(m1?.apiKey, 'sk-secret-123', '缺省 apiKey 必须沿用既有值（按 id）');
+    assert.equal(m1?.model, 'deepseek-v4-renamed');
+    assert.equal(onDisk.shared?.models?.find((m) => m.id === 'm3')?.apiKey, undefined);
+  });
+
+  it('删除启用中条目 → activeModelId 清空；llmApiKeySetIds 不再含它', async () => {
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { targetDirs: { byScope: {} }, models: [{ id: 'm2', model: 'qwen-max', baseURL: 'https://q.example/v1' }] },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: unknown[]; activeModelId?: string } };
+    assert.equal(onDisk.shared?.activeModelId, undefined);
+    assert.equal(onDisk.shared?.models?.length, 1);
+    const got = await api('GET', '/api/chat/prompt-config');
+    assert.deepEqual(got.json?.llmApiKeySetIds, []);
+  });
+
+  it('旧标签页兼容：提交 shared 但不带 models 键 → 沿用磁盘模型（不清空）', async () => {
+    // 自带 seed：不依赖上一条用例留下的磁盘状态（对调顺序也得成立）
+    const seed = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'm8', model: 'glm-8', baseURL: 'https://g.example/v1', apiKey: 'sk-m8' }],
+        activeModelId: 'm8',
+      },
+    });
+    assert.equal(seed.status, 200);
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { targetDirs: { byScope: {} } },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: Array<Record<string, unknown>>; activeModelId?: string } };
+    assert.equal(onDisk.shared?.models?.length, 1, '键缺省 = 本次不涉及，模型列表必须原样保留');
+    assert.equal(onDisk.shared?.models?.[0]?.apiKey, 'sk-m8', '继承来的条目不得丢密钥');
+    assert.equal(onDisk.shared?.activeModelId, 'm8', '启用项须一并沿用');
+  });
+
+  it('显式清空：提交 models: [] → 落盘不再含模型列表', async () => {
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { targetDirs: { byScope: {} }, models: [] },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: unknown[]; activeModelId?: string } };
+    assert.equal(onDisk.shared?.models, undefined, '删到空要能真删掉（显式空数组 = 清空）');
+    assert.equal(onDisk.shared?.activeModelId, undefined);
+  });
+
+  it('提交 models 但不带 activeModelId → 不复原磁盘启用项（「切回部署默认」不得静默失效）', async () => {
+    const seed = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'm7', model: 'glm-7', baseURL: 'https://g.example/v1' }],
+        activeModelId: 'm7',
+      },
+    });
+    assert.equal(seed.status, 200);
+    // ④ 卡片点「部署默认」开关 = 提交完整 models、删掉 activeModelId 键
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { targetDirs: { byScope: {} }, models: [{ id: 'm7', model: 'glm-7', baseURL: 'https://g.example/v1' }] },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: unknown[]; activeModelId?: string } };
+    assert.equal(onDisk.shared?.activeModelId, undefined, '本次提交了 models ⇒ 启用项按本次输入走，不得从磁盘复原');
+    assert.equal(onDisk.shared?.models?.length, 1);
+  });
+
+  it('条目 apiKey: null = 显式清除（不被按 id 继承补回）', async () => {
+    const seed = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'm5', model: 'glm-5', baseURL: 'https://g.example/v1', apiKey: 'sk-m5' }],
+      },
+    });
+    assert.equal(seed.status, 200);
+    // GET 脱敏后回传（不含 apiKey）+ 显式 null = 清除
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'm5', model: 'glm-5', baseURL: 'https://g.example/v1', apiKey: null }],
+      },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: Array<Record<string, unknown>> } };
+    assert.equal('apiKey' in (onDisk.shared?.models?.[0] ?? {}), false, 'null 必须真清除，不能被继承补回');
+    const got = await api('GET', '/api/chat/prompt-config');
+    assert.deepEqual(got.json?.llmApiKeySetIds, []);
+  });
+
+  it('只提交 activeModelId（不带 models 键）→ 指向盘上存在条目不得报 400（审查 Q4）', async () => {
+    const seed = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [
+          { id: 'm3', model: 'glm-3', baseURL: 'https://g.example/v1' },
+          { id: 'm4', model: 'glm-4', baseURL: 'https://g.example/v1' },
+        ],
+        activeModelId: 'm3',
+      },
+    });
+    assert.equal(seed.status, 200);
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { targetDirs: { byScope: {} }, activeModelId: 'm4' },
+    });
+    assert.equal(put.status, 200, put.text);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: unknown[]; activeModelId?: string } };
+    assert.equal(onDisk.shared?.activeModelId, 'm4');
+    assert.equal(onDisk.shared?.models?.length, 2, '整表须原样沿用');
+  });
+
+  it('models[*].contextChars 超上界 → 400（与对话域同一护栏，审查 Q5）', async () => {
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'm6', model: 'glm-6', baseURL: 'https://g.example/v1', contextChars: 1_000_000_000 }],
+      },
+    });
+    assert.equal(put.status, 400);
+    assert.ok(put.text.includes('contextChars'), put.text);
+  });
+
+  it('旧前端只提交 analysis 旧键、完全不提交 shared → 模型列表与启用项仍保留', async () => {
+    const seed = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      shared: { targetDirs: { byScope: {} }, models: [{ id: 'm9', model: 'glm-9', baseURL: 'https://g.example/v1' }], activeModelId: 'm9' },
+    });
+    assert.equal(seed.status, 200);
+    // 2026-11 之前的前端把代码目录 / 关联库写在 `analysis.*`，整份 PUT 时根本不带 `shared` 键
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      analysis: { targetDirs: { byScope: {} }, scopeLinks: [] },
+    });
+    assert.equal(put.status, 200);
+    const onDisk = JSON.parse(fs.readFileSync(configFile(), 'utf-8')) as { shared?: { models?: unknown[]; activeModelId?: string } };
+    assert.equal(onDisk.shared?.models?.length, 1, 'legacy 通道同样不得清空模型（auto-review Q2）');
+    assert.equal(onDisk.shared?.activeModelId, 'm9', '启用项须一并沿用');
+  });
+});

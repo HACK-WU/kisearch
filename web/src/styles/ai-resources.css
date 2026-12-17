@@ -309,6 +309,8 @@
   box-shadow: 0 10px 32px rgba(26, 58, 41, .12), 0 1px 4px rgba(26, 58, 41, .06);
   display: flex; flex-direction: column;
 }
+/* 模型抽屉字段多、且协议提示需整行不折行，单独放宽（不动资源抽屉） */
+.ar-drawer--model { width: min(560px, 100vw); }
 .ar-drawer__head {
   display: flex; align-items: center; gap: 10px;
   padding: 16px 18px; border-bottom: 1px solid var(--ki-color-border);
@@ -498,3 +500,43 @@
 .ar-plan-repo__input { flex: 1 1 auto; min-width: 0; }
 .ar-plan-repo__hint { margin: -2px 0 0 64px; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); }
 .ar-plan-repo__hint--warn { color: var(--ki-color-danger-ink); }
+
+/* ④ 模型配置（2026-12-17 · REQ-20261217-001） */
+.ar-model__row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ar-model__label { flex: 0 0 220px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
+.ar-model__input { flex: 1 1 280px; min-width: 0; }
+.ar-model__hint { margin: -4px 0 0; font-size: var(--ki-font-size-xs); }
+.ar-model__section { margin: 6px 0 0; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); }
+.ar-model__check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
+/* ④ 模型配置列表（4 列布局，覆盖默认 6 列表格栅格） */
+.ar-table--model .ar-table__row {
+  grid-template-columns: minmax(160px, 1.5fr) minmax(160px, 1.5fr) 96px 160px;
+}
+.ar-model__id {
+  justify-self: start; max-width: 100%;
+  font-family: var(--ki-font-mono); font-size: var(--ki-font-size-sm); font-weight: 600;
+  color: var(--ki-color-primary); background: transparent; border: 0; padding: 0;
+  cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ar-model__id:hover:not(:disabled) { text-decoration: underline; }
+.ar-model__id:disabled { cursor: default; color: var(--ki-color-text); }
+.ar-model__id--default { cursor: default; color: var(--ki-color-text); font-weight: 600; }
+.ar-model__id--default:hover { text-decoration: none; }
+.ar-model__idcell {
+  display: flex; align-items: baseline; gap: 6px; min-width: 0;
+}
+.ar-model__tag {
+  flex: none; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-muted);
+  border: 1px solid var(--ki-color-border); border-radius: 999px; padding: 0 6px; white-space: nowrap;
+}
+.ar-model__host {
+  font-family: var(--ki-font-mono); font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ar-model__fail {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: var(--ki-font-size-sm); color: var(--ki-color-danger-ink);
+}
+@media (max-width: 640px) {
+  .ar-model__label { flex-basis: 100%; }
+}

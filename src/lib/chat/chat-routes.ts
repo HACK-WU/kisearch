@@ -103,6 +103,7 @@ import {
   ANALYSIS_TOOL_GROUPS,
   CAPABILITY_PROMPT_MAX_CHARS,
   CONTEXT_CHARS_MAX,
+  SHARED_MODELS_MAX,
   FIND_DEFAULT_TOOL_CALLS,
   FIND_MAX_TOOL_CALLS,
   FIND_DEFAULT_TIMEOUT_MS,
@@ -126,6 +127,7 @@ import {
   findEnabledSkill,
   readPromptConfig,
   savePromptConfig,
+  resolveEffectiveLlm,
   resolveSharedResources,
   resolveSharedTargetDirs,
   type PromptConfig,
@@ -625,27 +627,35 @@ function snapshotConfig(ctx: ChatRouteContext): KiConfig {
 /**
  * API-01 `GET /api/chat/config`
  *
- * `contextChars` 返回的是**生效值**（REQ-20261014-001 v2 起为三级优先链）：
- *   ① 对话配置层的**用户覆盖值**（`prompt-config.json` 的 `contextChars`）
- *   ② `config.yaml` 的 `llm.contextChars`（**部署默认**）
- *   ③ 内置 `CHAT_BUDGET.defaultContextChars`（1000K）
+ * `contextChars` 返回的是**生效值**（2026-12-17 起为四级优先链）：
+ *   ① 对话配置层的**顶层覆盖值**（`prompt-config.json` 的 `contextChars`）
+ *   ② 界面「已启用」模型条目的覆盖值（`prompt-config.json` 的 `shared.models` + `activeModelId`）
+ *   ③ `config.yaml` 的 `llm.contextChars`（**部署默认**）
+ *   ④ 内置 `CHAT_BUDGET.defaultContextChars`（1000K）
  *
- * 同时透出 `contextCharsDefault`（②或③）与 `contextCharsOverridden`，让「恢复默认」
- * 有明确目标值 —— 运维把默认设成 500K 时，恢复默认就该回到 500K，而不是写死 1000K。
+ * 同时透出 `contextCharsDefault`（**只含 ③/④ = 部署默认**，不含 ② 界面模型条目）与
+ * `contextCharsOverridden`，让「恢复默认」有明确目标值 —— 运维把默认设成 500K 时，恢复默认
+ * 就该回到 500K，而不是写死 1000K。
+ *
+ * ★ `contextCharsDefault` 不能用 `status.contextChars`：那是**生效值**，已折入启用中的界面模型条目，
+ *   拿它当"默认"会让「恢复默认」的目标值随条目漂移（字段名也就名不副实）。
  */
 export async function handleConfigGet(res: ServerResponse, ctx: ChatRouteContext): Promise<void> {
   const cfg = snapshotConfig(ctx);
   const configPath = ctx.configPath ?? cfg._configPath ?? '~/.ki/config.yaml';
-  const status: LlmStatus = resolveLlmStatus(cfg, configPath);
-  const ok = toChatConfigOk(status, configPath) as unknown as Record<string, unknown>;
   // 读失败 / 字段非法时 readPromptConfig 回退默认 → 视为"未覆盖"，属可接受降级
   const { config: promptCfg } = readPromptConfig(cfg);
+  // 同一份快照喂 status 与下面的生效值计算（分两次读盘会在保存瞬间错位）
+  const status: LlmStatus = resolveLlmStatus(cfg, configPath, promptCfg);
+  const ok = toChatConfigOk(status, configPath) as unknown as Record<string, unknown>;
   const fallback = status.contextChars;
+  // 部署默认 = ③ config.yaml ?? ④ 内置（与 status.contextChars 的区别正在于不含 ② 界面条目）
+  const deploymentDefault = cfg.llm?.contextChars ?? CHAT_BUDGET.defaultContextChars;
   // ★ **未就绪时仍返回 200 + ok:true**（配置缺失是可预期的产品状态）
   sendOk(res, 200, {
     ...ok,
     contextChars: promptCfg.contextChars ?? fallback,
-    contextCharsDefault: fallback,
+    contextCharsDefault: deploymentDefault,
     contextCharsOverridden: promptCfg.contextChars !== undefined,
   });
 }
@@ -728,6 +738,47 @@ export async function handleConfigAck(req: IncomingMessage, res: ServerResponse)
  * 为什么读失败仍返回 200：本接口在生成链路之外（界面读取），回退默认 + 明示 issue
  * 比直接 500 更有用 —— 用户还能进界面看到问题并改回来。
  */
+/**
+ * 脱敏的 llm 配置视图（2026-12-17 · REQ-20261217-001）：**不含 apiKey 明文**，
+ * 只以 `apiKeySet` 表示是否已设置（REQ-04）。
+ */
+interface LlmConfigViewDto {
+  baseURL?: string;
+  model?: string;
+  requestTimeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number;
+  supportsTools?: boolean;
+  supportsImages?: boolean;
+  maxImagesPerMessage?: number;
+  maxImageBytes?: number;
+  apiKeySet: boolean;
+}
+
+function toLlmConfigView(src: {
+  baseURL?: string; model?: string; apiKey?: string;
+  requestTimeoutMs?: number; maxTokens?: number; temperature?: number;
+  supportsTools?: boolean; supportsImages?: boolean;
+  maxImagesPerMessage?: number; maxImageBytes?: number;
+} | undefined): LlmConfigViewDto | undefined {
+  if (!src) return undefined;
+  const { apiKey, ...rest } = src;
+  return { ...rest, apiKeySet: typeof apiKey === 'string' && apiKey.trim().length > 0 };
+}
+
+/** 返回给前端的 config 副本：剥掉 `shared.models[*].apiKey` 明文（按条目脱敏，不删条目） */
+function redactPromptConfigModels(config: PromptConfig): PromptConfig {
+  const models = config.shared?.models;
+  if (!models || models.length === 0) return config;
+  const shared = { ...config.shared! };
+  shared.models = models.map((m) => {
+    if (m.apiKey === undefined) return m;
+    const { apiKey: _apiKey, ...rest } = m;
+    return rest;
+  });
+  return { ...config, shared };
+}
+
 export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: ChatRouteContext): Promise<void> {
   const cfg = snapshotConfig(ctx);
   const { config, issue } = readPromptConfig(cfg);
@@ -741,9 +792,10 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
   // 上下文上限的**部署默认**（config.yaml 的 llm.contextChars，缺省回落内置 1000K）：
   // 前端只写覆盖值、不改 config.yaml，故「恢复默认」需要一个明确的目标值 ——
   // 运维把默认设成 500K 时，恢复默认就该回到 500K（REQ-20261014-001）
-  const status = resolveLlmStatus(cfg, ctx.configPath ?? cfg._configPath ?? '~/.ki/config.yaml');
+  // 复用上面已读的 prompt-config 快照：分两次读会在保存瞬间让 status 与 config 取自不同版本
+  const status = resolveLlmStatus(cfg, ctx.configPath ?? cfg._configPath ?? '~/.ki/config.yaml', config);
   sendOk(res, 200, {
-    config: config as unknown as Record<string, unknown>,
+    config: redactPromptConfigModels(config) as unknown as Record<string, unknown>,
     defaults: defaultPromptConfig() as unknown as Record<string, unknown>,
     limits: {
       promptMaxChars: PROMPT_MAX_CHARS,
@@ -755,6 +807,7 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
       maxSkills: MAX_SKILLS,
       // 上下文上限的硬上界（字符数）—— 与 `normalizePromptConfig` 的校验同源
       contextCharsMax: CONTEXT_CHARS_MAX,
+      modelsMax: SHARED_MODELS_MAX,
       // ── 工具预算（REQ-20261015-001）：前端不硬编码任何数字，一律读这里 ──
       toolResponseCharsMin: CHAT_BUDGET.toolResponseCharsMin,
       toolResponseCharsMax: CHAT_BUDGET.toolResponseCharsMax,
@@ -786,8 +839,8 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
       // 2026-11-25（A 方案）：原「AI 预取」独立域的轮次 / 字符上下界随域一并删除 ——
       // 页面「AI 查找」与 MCP ki_recall 共用 find 域，工具次数仍读上面三项。
     },
-    /** 上下文上限的部署默认（「恢复默认」的目标值；不写死 1000K） */
-    contextCharsDefault: status.contextChars,
+    /** 上下文上限的部署默认（「恢复默认」的目标值；不写死 1000K，也**不含**界面模型条目的覆盖值） */
+    contextCharsDefault: cfg.llm?.contextChars ?? CHAT_BUDGET.defaultContextChars,
     // ── 思考级别（REQ-20261016-001）：清单 / 部署默认档 / 生效值 / 是否覆盖 ──
     // ⚠️ 清单**未配置 = 字段缺失**（`undefined`），与"显式空清单 `[]`"语义不同（设计 §5 决策 4）
     reasoningEffortOptions: cfg.llm?.reasoningEfforts,
@@ -812,6 +865,13 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
     findReasoningEffort: config.find?.reasoningEffort ?? cfg.llm?.reasoningEffort,
     findReasoningEffortOverridden: config.find?.reasoningEffort !== undefined,
     datasourceDirs: collectAuthorizedDatasourceDirs(cfg, ctx.authScopes),
+    // ── 模型配置（2026-12-17 · REQ-20261217-001）──
+    /** 部署默认（config.yaml `llm` 段，脱敏）—— 列表「部署默认」行与占位提示用 */
+    llmDefault: toLlmConfigView(cfg.llm),
+    /** 已设置 API 密钥的模型条目 id 列表（明文永不回传） */
+    llmApiKeySetIds: (config.shared?.models ?? [])
+      .filter((m) => typeof m.apiKey === 'string' && m.apiKey.trim().length > 0)
+      .map((m) => m.id),
     issue,
   });
 }
@@ -938,7 +998,8 @@ export async function handlePromptConfigPut(
     }
     throw new ChatApiError(500, CHAT_ERROR_CODES.CHAT_WRITE_FAILED, `对话配置写入失败：${(err as Error).message}`);
   }
-  sendOk(res, 200, { config: saved as unknown as Record<string, unknown> });
+  // 回给前端的 config 必须脱敏：`shared.models[*].apiKey` 永不回显（REQ-20261217-001 · REQ-04）
+  sendOk(res, 200, { config: redactPromptConfigModels(saved) as unknown as Record<string, unknown> });
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1796,7 +1857,7 @@ function sniffUserImageMime(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/we
 
 /** 图片相关的生效开关与上限（配置缺省时给需求默认值） */
 function imagePolicy(): { supported: boolean; maxBytes: number; maxCount: number } {
-  const llm = loadConfig().llm;
+  const llm = resolveEffectiveLlm(loadConfig());
   return {
     supported: llm?.supportsImages === true,
     maxBytes: llm?.maxImageBytes ?? CHAT_BUDGET.maxImageBytes,

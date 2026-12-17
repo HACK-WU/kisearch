@@ -22,6 +22,7 @@ import {
   isSinkToolOn,
   readPromptConfig,
   resolveAnalysisTargetDir,
+  resolveEffectiveLlm,
   resolveSharedTargetDirs,
   type AnalysisConfig,
   type SinkConfig,
@@ -535,13 +536,15 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
     { role: 'user', content: userBlocks.join('\n\n') },
   ];
 
+  // 复用上面已读的 promptCfg 快照（不传会再读盘 + 全量归一化一次）
+  const effectiveLlm = resolveEffectiveLlm(cfg, promptCfg);
   const llmOpts = {
-    baseURL: cfg.llm?.baseURL ?? '',
-    apiKey: cfg.llm?.apiKey ?? '',
-    model: cfg.llm?.model ?? '',
-    temperature: cfg.llm?.temperature,
-    maxTokens: cfg.llm?.maxTokens,
-    reasoningEffort: analysisCfg.reasoningEffort ?? cfg.llm?.reasoningEffort,
+    baseURL: effectiveLlm?.baseURL ?? '',
+    apiKey: effectiveLlm?.apiKey ?? '',
+    model: effectiveLlm?.model ?? '',
+    temperature: effectiveLlm?.temperature,
+    maxTokens: effectiveLlm?.maxTokens,
+    reasoningEffort: analysisCfg.reasoningEffort ?? effectiveLlm?.reasoningEffort,
   };
 
   let tokens = 0;
@@ -602,9 +605,9 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       llm: llmOpts,
       signal: input.controller.signal,
       timeouts: {
-        requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS,
-        firstByteTimeoutMs: cfg.llm?.firstByteTimeoutMs ?? 30_000,
-        idleTimeoutMs: cfg.llm?.idleTimeoutMs ?? 60_000,
+        requestTimeoutMs: effectiveLlm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS,
+        firstByteTimeoutMs: effectiveLlm?.firstByteTimeoutMs ?? 30_000,
+        idleTimeoutMs: effectiveLlm?.idleTimeoutMs ?? 60_000,
       },
       streamFn,
       resolveTool: (name) => entryMap.get(name),
@@ -742,7 +745,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       const retryStarted = nowFn();
       const retry = await streamTurn({
         messages, tools: [], llm: llmOpts, signal: input.controller.signal,
-        timeouts: { requestTimeoutMs: cfg.llm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
+        timeouts: { requestTimeoutMs: effectiveLlm?.requestTimeoutMs ?? SINK_REQUEST_TIMEOUT_MS },
         streamFn,
       });
       tokens += retry.promptTokens + retry.completionTokens;

@@ -316,3 +316,28 @@ describe('⑨ 边界事实锁定：手写非法 contextChars 会让**整个**对
     assert.equal(await effectiveChars(), DEPLOY_DEFAULT, '生效值随之退回部署默认');
   });
 });
+
+// ═══════════════════════════════════════════════════════════
+// 界面模型条目也能带 contextChars（REQ-20261217-001）——「默认值」不得被它带跑
+// ═══════════════════════════════════════════════════════════
+describe('⑤ 生效值折入界面条目时，contextCharsDefault 仍是部署默认', () => {
+  it('⑤a 启用中的条目 contextChars=3000 → 生效 3000、默认仍 6000（两个端点同口径）', async () => {
+    fs.writeFileSync(PROMPT_CFG_FILE, JSON.stringify({
+      shared: {
+        targetDirs: { byScope: {} },
+        models: [{ id: 'mm', model: 'ov-model', baseURL: 'https://ov.example/v1', apiKey: 'sk-ov', contextChars: 3000 }],
+        activeModelId: 'mm',
+      },
+    }, null, 2));
+    try {
+      const r = await api('GET', '/api/chat/config', 'open');
+      assert.equal(r.json.contextChars, 3000, '生效值 = 启用中条目的覆盖值');
+      assert.equal(r.json.contextCharsDefault, DEPLOY_DEFAULT, '★ 默认值不得折入界面条目');
+      const p = await api('GET', '/api/chat/prompt-config', 'open');
+      assert.equal(p.json.contextCharsDefault, DEPLOY_DEFAULT, '对话配置层同口径');
+      assert.equal(p.json.llmDefault?.contextChars, DEPLOY_DEFAULT, 'llmDefault 取 config.yaml 原值');
+    } finally {
+      fs.rmSync(PROMPT_CFG_FILE, { force: true });
+    }
+  });
+});
