@@ -50,6 +50,7 @@ import {
   type ChatEvent,
   type ChatImageRef,
   type ChatMessage,
+  type ChatEventRef,
   type ChatProgressStep,
   type ChatRef,
   type ContextCharsParts,
@@ -95,6 +96,7 @@ import {
   deleteConversationImage,
 } from './chat-store.js';
 import { projectNextContextChars, runToolLoop } from './retrieval/tool-loop.js';
+import { EventRefInvalidError, parseEventRefs, resolveEventRefs } from './event-refs.js';
 import { summarizeForCompaction } from './compaction.js';
 import { resolveAiResources } from '../ai-resources.js';
 import { canUseTool } from '../auth/tool-permissions.js';
@@ -1772,6 +1774,42 @@ export function parseRefs(body: { refs?: unknown }): ChatRef[] | undefined {
 }
 
 /**
+ * 解析并校验请求体的 `eventRefs`（用户手动引用的事件，REQ-20261217-003 · S-01）。
+ * 导出仅为测试可直测（纯函数）；实际错误映射见 `parseEventRefsOrThrow`。
+ */
+export function parseEventRefsBody(body: { eventRefs?: unknown }): ChatEventRef[] | undefined {
+  try {
+    return parseEventRefs(body);
+  } catch (err) {
+    if (err instanceof EventRefInvalidError) {
+      throw new ChatApiError(400, CHAT_ERROR_CODES.MESSAGE_INVALID, err.message);
+    }
+    throw err;
+  }
+}
+
+/** 校验并解析事件引用（存在 / 范围 / 授权），失败映射 400 MESSAGE_INVALID */
+function parseAndResolveEventRefs(
+  body: { eventRefs?: unknown },
+  sessionScope: string,
+  authScopes: readonly string[] | null | undefined,
+  config: KiConfig,
+): ChatEventRef[] | undefined {
+  const raw = parseEventRefsBody(body);
+  if (!raw || raw.length === 0) return undefined;
+  try {
+    // 解析仅做校验（补齐字段不改变身份）；实际快照在 tool-loop 内按解析结果生成
+    resolveEventRefs(sessionScope, raw, { sessionScope, config, ...(authScopes !== undefined ? { authScopes } : {}) });
+  } catch (err) {
+    if (err instanceof EventRefInvalidError) {
+      throw new ChatApiError(400, CHAT_ERROR_CODES.MESSAGE_INVALID, err.message);
+    }
+    throw err;
+  }
+  return raw;
+}
+
+/**
  * 解析并校验请求体的 `skills`（用户用 `/` 斜杠点名的 skill id，2026-11-12）。
  *
  * 口径（与 `parseRefs` 同款，缺省不报错）：
@@ -2036,10 +2074,17 @@ export async function handleConversationMessages(req: IncomingMessage, res: Serv
   const hit = await resolveConversationInScopes(ctx, id, `/conversations/${id}/messages`, res);
   if (!hit) return;
 
-  const body = (await readJsonBody(req)) as { text?: unknown; refs?: unknown; skills?: unknown };
+  const body = (await readJsonBody(req)) as { text?: unknown; refs?: unknown; skills?: unknown; eventRefs?: unknown };
   const text = requireMessageText(body);
   // 用户手动引用的文档片段（可选）：形状 / 条数 / 长度校验见 parseRefs
   const refs = parseRefs(body);
+  // 用户手动引用的事件（可选）：形状 / 条数 / 范围 / 授权校验（REQ-20261217-003）
+  const cfgForRefs = snapshotConfig(ctx);
+  const eventRefs = parseAndResolveEventRefs(body, hit.scope, ctx.authScopes, cfgForRefs);
+  // 文档引用 + 事件引用合计不得超过 CHAT_REF_MAX_COUNT（fail-loud）
+  if (refs && eventRefs && refs.length + eventRefs.length > CHAT_REF_MAX_COUNT) {
+    throw new ChatApiError(400, CHAT_ERROR_CODES.MESSAGE_INVALID, `一次提问的引用（文档 + 事件）合计不得超过 ${CHAT_REF_MAX_COUNT} 条`);
+  }
   // `/` 斜杠点名的 skill（可选）：形状校验在此，可用性在 runGeneration 前置判（2026-11-12）
   const skillIds = parseSkillIds(body);
   // 本轮上传的图片（可选）：张数 / 存在性 / 去重在此校验（REQ-20261123-006）
@@ -2056,6 +2101,7 @@ export async function handleConversationMessages(req: IncomingMessage, res: Serv
     userText: text,
     mode: 'append-user',
     refs,
+    ...(eventRefs !== undefined ? { eventRefs } : {}),
     skillIds,
     ...(images.length > 0 ? { images } : {}),
     capabilities: ctx.capabilities,
@@ -2166,6 +2212,11 @@ interface GenerationSpec {
    */
   refs?: ChatRef[];
   /**
+   * 用户手动引用的事件（REQ-20261217-003）。
+   * 仅 `append-user` 分支消费；`regenerate` / `edit` 从落盘的 user 消息里读回（与 `refs` 同口径）。
+   */
+  eventRefs?: ChatEventRef[];
+  /**
    * `/` 斜杠点名的 skill id（2026-11-12）。
    *
    * · `append-user` / `edit`：由请求体给出，**不可用即 400**（fail-loud，不落消息）；
@@ -2240,6 +2291,8 @@ async function runGeneration(
       at: new Date().toISOString(),
       // 引用随 user 消息落盘 → 刷新 / 切会话后仍可回显（需求 R11）
       ...(spec.refs && spec.refs.length > 0 ? { refs: spec.refs } : {}),
+      // 事件引用随 user 消息落盘（REQ-20261217-003）→ 刷新后回显；快照不落盘（每轮服务端生成）
+      ...(spec.eventRefs && spec.eventRefs.length > 0 ? { eventRefs: spec.eventRefs } : {}),
       // `/` 点名随消息落盘 → 重新生成 / 编辑重发能复用同一轮语义（2026-11-12）
       ...(effectiveSkillIds.length > 0 ? { skills: effectiveSkillIds } : {}),
       // 图片元数据随消息落盘：刷新后回显缩略图、重新生成时复用原图（Q-A）
@@ -2358,6 +2411,9 @@ async function runGeneration(
     // （否则「重新生成」会静默丢掉用户此前指定过的上下文）
     const effectiveRefs =
       spec.refs && spec.refs.length > 0 ? spec.refs : convAfterPrep.messages.at(-1)?.refs;
+    // 事件引用：append-user 用请求传入的；regenerate / edit 从落盘的末条 user 读回（与 refs 同口径）
+    const effectiveEventRefs =
+      spec.eventRefs && spec.eventRefs.length > 0 ? spec.eventRefs : convAfterPrep.messages.at(-1)?.eventRefs;
     /*
      * S-02 / 2026-11-30：页面「AI 对话」每轮注入项目规则。
      * 为什么不能套 MCP 的「默认关 + 10 分钟」：服务端每轮重建 system prompt，
@@ -2417,6 +2473,7 @@ async function runGeneration(
       userText,
       convSystemPrompt,
       refs: effectiveRefs,
+      ...(effectiveEventRefs && effectiveEventRefs.length > 0 ? { eventRefs: effectiveEventRefs } : {}),
       // `/` 点名（2026-11-12）：只影响本轮 system 组，不落 loadedSkillIds
       ...(forcedSkillIds.length > 0 ? { forcedSkillIds } : {}),
       signal: ac.signal,

@@ -105,6 +105,8 @@ export interface EventSummaryCardProps {
   onAnalyze: () => void;
   /** 「AI 沉淀」入口（REQ-20261208-001）：与 AI 分析同级、排在其左侧 */
   onSink?: () => void;
+  /** 「在对话中讨论」入口（REQ-20261217-003）：AI 组尾部；跳 /chat 预置该事件引用 */
+  onDiscuss?: () => void;
   /** 置顶 / 取消置顶（2026-11-19）：置顶项不受列表筛选与排序影响 */
   onTogglePin: () => void;
   onReopen: () => void;

@@ -19,6 +19,7 @@ import { resolveLifecycle, validateLifecycleInput, type LifecycleKind } from './
 import { withScopeWriteLock } from './scope-write-lock.js';
 import { readGovernance, getGroupDefault, type GovernanceConfig } from './governance-store.js';
 import { readAllEvents, findEventIn, isEventClosed } from './events/store.js';
+import { isChatEventBypassActive } from './events/event-chat-bypass.js';
 import type { EventRecord, Visibility } from './events/types.js';
 import type { GovernanceErrorCode } from './governance-errors.js';
 import type { Relation } from './scoring.js';
@@ -164,7 +165,7 @@ export function precheckLifecycle(args: PrecheckArgs): PrecheckOutput {
       details: { available },
     };
   }
-  if (isEventClosed(event)) {
+  if (isEventClosed(event) && !isChatEventBypassActive(scope, event.id)) {
     return {
       ok: false,
       code: 'EVENT_CLOSED',

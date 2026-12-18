@@ -33,6 +33,7 @@ import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShar
 import { ROOT_GROUP_KEY, isRootGroup } from './lib/import-path.js';
 import { precheckLifecycle, applyLifecyclePlan, type LifecycleSummary } from './lib/relation-lifecycle.js';
 import { readAllEvents, findEventIn, isEventClosed } from './lib/events/store.js';
+import { isChatEventBypassActive } from './lib/events/event-chat-bypass.js';
 import { listTypes } from './lib/events/type-service.js';
 import type { Visibility } from './lib/events/types.js';
 import { readGovernance } from './lib/governance-store.js';
@@ -1663,7 +1664,7 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
           details: { eventId: lifecycleSummary.eventId },
         };
       }
-      if (isEventClosed(boundEvent)) {
+      if (isEventClosed(boundEvent) && !isChatEventBypassActive(scope, boundEvent.id)) {
         return {
           ok: false,
           code: 'EVENT_CLOSED',

@@ -18,6 +18,7 @@ import type {
   AgentAskGroup,
   ChatConfigOk,
   ChatEvent,
+  ChatEventRef,
   ChatImageRef,
   ChatRef,
   ConversationFile,
@@ -479,12 +480,14 @@ export async function* streamMessage(
   refs?: readonly ChatRef[],
   skills?: readonly string[],
   images?: readonly string[],
+  eventRefs?: readonly ChatEventRef[],
 ): AsyncGenerator<ChatEvent> {
-  const body: { text: string; refs?: readonly ChatRef[]; skills?: readonly string[]; images?: readonly string[] } = { text };
+  const body: { text: string; refs?: readonly ChatRef[]; skills?: readonly string[]; images?: readonly string[]; eventRefs?: readonly ChatEventRef[] } = { text };
   // 空引用 / 空点名 / 空图片不写字段：后端对「缺省」与「空数组」等价处理，少写一个键就少一处歧义
   if (refs && refs.length > 0) body.refs = refs;
   if (skills && skills.length > 0) body.skills = skills;
   if (images && images.length > 0) body.images = images;
+  if (eventRefs && eventRefs.length > 0) body.eventRefs = eventRefs;
   yield* postSse(`${CHAT_API_BASE}/conversations/${encodeURIComponent(convId)}/messages`, body, signal);
 }
 

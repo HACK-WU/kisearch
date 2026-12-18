@@ -36,6 +36,7 @@ import {
   type GovFailedMember,
 } from '@/lib/governanceView';
 import { useAuth } from '@/lib/authContext';
+import { useChatStore } from '@/chat/chatStoreContext';
 import { aiSettingsHref } from '@/lib/aiSettingsUrl';
 import { FindRefPanel } from '@/components/governance/FindRefPanel';
 import { getFindStatus, getFindSummary, saveFindSummary } from '@/api/governanceApi';
@@ -664,6 +665,11 @@ export function EventsPage(): JSX.Element {
    * 任务现场调提示词不必再绕到顶栏 —— 这是本需求的 R7。
    */
   const navigate = useNavigate();
+  /**
+   * 「在对话中讨论」（REQ-20261217-003）：预置该事件引用（一次性，不持久化）→ 打开对话 →
+   * 跳到 /chat（已在 /chat 时只更新 store）。只读账号也可用（只读对话）。
+   */
+  const chatStore = useChatStore();
   const openAiSettings = useCallback((cap: 'analysis' | 'find'): void => {
     // 路径与 `from` 口径统一在 lib/aiSettingsUrl（与顶栏 toggle 共用同一份白名单）
     navigate(aiSettingsHref({ cap, from: `${window.location.pathname}${window.location.search}` }));
@@ -2500,6 +2506,15 @@ export function EventsPage(): JSX.Element {
                 </div>
                     </>
                   )}
+                  onDiscuss={active ? () => {
+                    const evScope = active.scope ?? eventScope;
+                    chatStore.dispatch({
+                      type: 'setEventRefs',
+                      eventRefs: [{ scope: evScope, eventId: active.id, shortId: `#${active.shortId}`, title: active.title }],
+                    });
+                    chatStore.dispatch({ type: 'setOpen', open: true });
+                    if (!window.location.pathname.startsWith('/chat')) navigate('/chat');
+                  } : undefined}
                   onSink={() => {
                     /*
                      * 2026-12-17：顶栏打开确认弹窗（空白补充提示词、可留空），确认后才启动。

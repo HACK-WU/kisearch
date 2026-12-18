@@ -18,7 +18,7 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
     event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, canWrite, busy, delConfirm,
     descEdit, expectEdit, stageSlot, workspace, showAnalyzeGuide, sinkStatus,
-    onAnalyze, onSink, onTogglePin, onReopen, onContinue, onDelete, onTransition,
+    onAnalyze, onSink, onDiscuss, onTogglePin, onReopen, onContinue, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
   } = props;
@@ -171,6 +171,19 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             </svg>
             AI 分析
           </button>
+          {onDiscuss ? (
+            <button
+              type="button"
+              className="gov-btn gov-btn--sm gov-btn--ai"
+              title="打开 AI 对话页并预置引用本事件（可让 AI 了解事件上下文并操作关联 / 参考 / 沉淀文档）"
+              onClick={onDiscuss}
+            >
+              <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M2.4 2.6h11.2c.5 0 .9.4.9.9v6.6c0 .5-.4.9-.9.9H8.6L5.2 13.4v-2.4H2.4c-.5 0-.9-.4-.9-.9V3.5c0-.5.4-.9.9-.9Zm2.3 2.6v1.2h6.6V5.2H4.7Zm0 2.4v1.2h4.4V7.6H4.7Z" />
+              </svg>
+              在对话中讨论
+            </button>
+          ) : null}
           </span>
           {terminated === true ? (
             <button type="button" className="gov-btn gov-btn--sm gov-btn--primary" disabled={busy || !canWrite} title={readOnlyTitle ?? '继续事件：恢复为未收口，停留在原阶段'} onClick={onContinue}>

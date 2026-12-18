@@ -53,7 +53,7 @@
  * @see .plans/2026-10-08-chat-mcp-tools-batch2/plan.md
  */
 
-import { CHAT_BUDGET, CHAT_PROGRESS_QUERY_MAX, type ChatEvent, type ChatRef, type ContextCharsParts, type ConversationFile, type SourceRef } from '../chat-contract.js';
+import { CHAT_BUDGET, CHAT_PROGRESS_QUERY_MAX, type ChatEvent, type ChatEventRef, type ChatRef, type ContextCharsParts, type ConversationFile, type SourceRef } from '../chat-contract.js';
 import type { SearchResult } from '../../../search.js';
 import {
   streamChat,
@@ -84,6 +84,10 @@ import { readConversationImage } from '../chat-store.js';
 import { serializeToolResponse } from './tool-response.js';
 // 取图结果的分流（REQ-20261123-008 B2）：字节在序列化**之前**抽走，正文只留摘要
 import { isToolImageResult, toImageParts, toToolImageSummary, demoteOlderImages } from './tool-image.js';
+import { resolveEventRefs, resolveEventTurnCodeRoots, type ResolvedEventRef } from '../event-refs.js';
+import { loadEventContextSnapshots, renderEventRefsBlock, type EventContextSnapshot } from '../event-snapshot.js';
+import { createEventScopedToolEntries, type EventToolContext } from '../event-tools.js';
+import { registerChatEventBypassRun, unregisterChatEventBypassRun } from '../../events/event-chat-bypass.js';
 
 export interface ToolLoopInput {
   scope: string;
@@ -106,6 +110,14 @@ export interface ToolLoopInput {
    *   详见 `renderRefsBlock` 的注释。
    */
   refs?: readonly ChatRef[];
+  /**
+   * 用户手动引用的**事件**（REQ-20261217-003；可选）。
+   *
+   * 生效：服务端按事件身份生成有界快照块（附本轮 user 末尾、文档引用块之后），
+   * 仅当 `eventRefs` 非空时追加事件作用域工具面；引用事件轮次复用事件分析的代码根 / 工作区。
+   * 未引用时所有既有路径逐字节不变。
+   */
+  eventRefs?: readonly ChatEventRef[];
   /**
    * 本轮用 `/` 斜杠**点名**的 skill id（2026-11-12；可选）。
    *
@@ -631,6 +643,7 @@ function buildUpstreamMessages(
   runtime: LoopRuntime,
   userImageParts: readonly ChatContentPart[] = [],
   missingImages = 0,
+  eventBlock: string | null = null,
 ): ChatTurn[] {
   const msgs: ChatTurn[] = [];
   const codeBlock = codeBlockFor(input, runtime);
@@ -695,7 +708,7 @@ function buildUpstreamMessages(
   // ★ 历史证据回放（REQ-20261015-001 · S-02）：此前轮次的工具返回与引用原文以**有界文本块**
   //   附在本轮 user 末尾（引用块之后）。构造失败降级为无证据（见 safeReplayItems）。
   const replayItems = safeReplayItems(input);
-  const userContent = withEvidenceBlock(withRefsBlock(input.userText, input.refs), replayItems);
+  const userContent = withEvidenceBlock(withEventRefsBlock(withRefsBlock(input.userText, input.refs), eventBlock), replayItems);
   // 本轮图片 + 读不到的提示（图被清理时不能装作没这回事）
   const userImagesText = missingImages > 0
     ? `\n[其中 ${missingImages} 张图片未能读取（可能已被清理），无法看到其内容]`
@@ -806,6 +819,19 @@ function withRefsBlock(userText: string, refs: readonly ChatRef[] | undefined): 
   return block === null ? userText : `${userText}\n\n---\n${block}`;
 }
 
+/**
+ * 事件快照块拼在本轮 user 末尾（文档引用块之后、历史证据块之前）。
+ * 空值：无事件引用时原样返回（既有行为零变化）。
+ */
+function withEventRefsBlock(userText: string, eventBlock: string | null | undefined): string {
+  return eventBlock ? `${userText}\n\n---\n${eventBlock}` : userText;
+}
+
+/** 本轮引用块总长度（文档引用块 + 事件快照块）——进 `context` 的 refs 分量（user 的子集） */
+function refsBlockChars(input: ToolLoopInput, eventBlock: string | null | undefined): number {
+  return (renderRefsBlock(input.refs)?.length ?? 0) + (eventBlock?.length ?? 0);
+}
+
 
 /** 判断 signal 是否已中止 */
 function isAborted(signal?: AbortSignal): boolean {
@@ -857,14 +883,97 @@ export async function* runToolLoop(input: ToolLoopInput): AsyncGenerator<ChatEve
   // ★ meta 必须是首帧（CHAT_EVENT_ORDER_RULES）
   yield { type: 'meta', conversationId: input.conv.id, messageId, model: runtime.model || 'unknown' };
 
-  // 上游不可用（未配置模型）或模型不支持工具：**不静默按普通对话作答**（N17）——
-  // 纯聊天 + degraded 明示，保证事件序完整且用户知情（批次 2 决策 D2）。
-  if (!runtime.enabled || !runtime.supportsTools) {
-    yield* pureChatPath(input, runtime, messageId, !runtime.enabled ? 'retrieval-unavailable' : 'tools-unsupported');
-    return;
-  }
+  // 事件引用（REQ-20261217-003）：解析 + 快照 + 事件代码根（无 eventRefs 时为 null，零开销）
+  const eventTurn = await prepareEventTurn(input, runtime);
+  try {
+    // 上游不可用（未配置模型）或模型不支持工具：**不静默按普通对话作答**（N17）——
+    // 纯聊天 + degraded 明示，保证事件序完整且用户知情（批次 2 决策 D2）。
+    if (!runtime.enabled || !runtime.supportsTools) {
+      yield* pureChatPath(input, runtime, messageId, !runtime.enabled ? 'retrieval-unavailable' : 'tools-unsupported', eventTurn);
+      return;
+    }
 
-  yield* toolLoopPath(input, runtime, messageId);
+    yield* toolLoopPath(input, runtime, messageId, eventTurn);
+  } finally {
+    // 工具循环结束 / 中止 / 异常：注销旁路令牌（旁路立即失效）
+    if (eventTurn) unregisterChatEventBypassRun(eventTurn.bypassRunId);
+  }
+}
+
+export interface EventTurnContext {
+  resolved: ResolvedEventRef[];
+  snapshots: EventContextSnapshot[];
+  block: string | null;
+  /** 事件分析同一套代码根（事件工作区）；空则不覆盖会话默认根 */
+  codeRoots?: ChatCodeRootsResult;
+  /** 本轮事件工具上下文（含旁路 runId 与已读正文集合；工具循环结束 finally 注销 runId） */
+  toolContexts: EventToolContext[];
+  /** 本轮工具会话的旁路令牌（登记 / 注销用） */
+  bypassRunId: string;
+}
+
+/**
+ * 准备本轮事件上下文：解析事件引用 → 事件代码根（仅工具路径且模型可用时）→ 快照块。
+ * 任一步失败都降级为「无事件块 / 无事件代码根」，不中断对话。
+ */
+async function prepareEventTurn(input: ToolLoopInput, runtime: LoopRuntime): Promise<EventTurnContext | null> {
+  if (!input.eventRefs || input.eventRefs.length === 0) return null;
+  let resolved: ResolvedEventRef[];
+  try {
+    resolved = resolveEventRefs(input.scope, input.eventRefs, {
+      sessionScope: input.scope,
+      authScopes: input.authScopes === undefined ? null : input.authScopes,
+      config: runtime.config,
+    });
+  } catch (err) {
+    console.warn(`[chat] 本轮事件引用解析失败（已忽略事件上下文）：${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+  if (resolved.length === 0) return null;
+  const notes = new Map<string, string>();
+  let codeRoots: ChatCodeRootsResult | undefined;
+  if (runtime.enabled && runtime.supportsTools) {
+    try {
+      const turnRoots = await resolveEventTurnCodeRoots(resolved, {
+        config: runtime.config,
+        promptConfig: runtime.promptConfig,
+        authScopes: input.authScopes === undefined ? null : input.authScopes,
+      });
+      if (turnRoots) {
+        for (const [k, v] of turnRoots.notes) notes.set(k, v);
+        if (turnRoots.codeRoots.roots.length > 0) {
+          codeRoots = turnRoots.codeRoots;
+        } else {
+          for (const ref of resolved) {
+            const key = `${ref.scope}\u0000${ref.eventId}`;
+            if (!notes.has(key)) notes.set(key, '事件库未配置可读代码根，已回退会话默认代码根');
+          }
+        }
+      }
+    } catch (err) {
+      for (const ref of resolved) {
+        notes.set(`${ref.scope}\u0000${ref.eventId}`, `事件代码根解析失败，已回退会话默认代码根（${err instanceof Error ? err.message : String(err)}）`);
+      }
+    }
+  }
+  const snapshots = loadEventContextSnapshots(resolved, notes);
+  const block = renderEventRefsBlock(snapshots);
+  const bypassRunId = `chat_evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const readByRun = new Set<string>();
+  const toolContexts: EventToolContext[] = resolved.map((r) => {
+    registerChatEventBypassRun(bypassRunId, r.scope, r.eventId);
+    return {
+      scope: r.scope,
+      eventId: r.eventId,
+      shortId: r.shortId,
+      title: r.title,
+      closed: r.closed,
+      bypassRunId,
+      readByRun,
+      authScopes: input.authScopes === undefined ? null : input.authScopes,
+    };
+  });
+  return { resolved, snapshots, block, toolContexts, bypassRunId, ...(codeRoots ? { codeRoots } : {}) };
 }
 
 /** 工具循环主路径（llm 就绪且支持 tools） */
@@ -872,10 +981,14 @@ async function* toolLoopPath(
   input: ToolLoopInput,
   runtime: LoopRuntime,
   messageId: string,
+  eventTurn: EventTurnContext | null = null,
 ): AsyncGenerator<ChatEvent> {
+  // 事件代码根（事件分析同一套根 / 工作区）优先于会话默认根；空则不覆盖
+  const effectiveInput: ToolLoopInput = eventTurn?.codeRoots ? { ...input, codeRoots: eventTurn.codeRoots } : input;
   // 本轮用户图先读好字节（buildUpstreamMessages 是纯同步的，见其上方注释）
-  const userImages = await resolveUserImageParts(input);
-  const messages = buildUpstreamMessages(input, runtime, userImages.parts, userImages.missing);
+  const userImages = await resolveUserImageParts(effectiveInput);
+  const eventBlock = eventTurn?.block ?? null;
+  const messages = buildUpstreamMessages(effectiveInput, runtime, userImages.parts, userImages.missing, eventBlock);
   /**
    * 本次生成已消耗的图片张数（REQ-20261123-008 · B4）。
    *
@@ -894,12 +1007,12 @@ async function* toolLoopPath(
   // ★ 入参优先（S-01）：`ki_ask` 传有限值；缺省沿用 runtime（对话链路 = Infinity）
   const maxRounds = input.maxToolRounds ?? runtime.maxToolRounds;
   /** 当轮引用附录块的长度（明细展示用；已包含在 user 分量里） */
-  const refsChars = renderRefsBlock(input.refs)?.length ?? 0;
+  const refsChars = refsBlockChars(effectiveInput, eventBlock);
   // ★ 启用工具面（注册表 ∩ 配置层开关）；空集 = 用户全关 → 不带 tools（纯聊天，
   //   属用户显式配置、非故障，不发 degraded）
   const capabilities = input.capabilities;
   const toolFace = input.toolFace ?? 'chat';
-  const codeRoots = codeRootsFor(input, runtime);
+  const codeRoots = codeRootsFor(effectiveInput, runtime);
   /**
    * 模型自选 scope 的解析器：**每轮建一次**（与 `codeRoots` 同范式）。
    *
@@ -913,12 +1026,17 @@ async function* toolLoopPath(
   const baseEntries = input.allowCodeTools === true
     ? enabledChatToolEntries(runtime.promptConfig.tools, { forceCodeTools: true })
     : runtime.toolEntries;
-  const toolEntries = selectToolEntries(baseEntries, {
+  const baseToolEntries = selectToolEntries(baseEntries, {
     capabilities,
     toolFace,
     codeRoots,
     ...(input.allowCodeTools !== undefined ? { allowCodeTools: input.allowCodeTools } : {}),
   });
+  // 事件作用域工具（REQ-20261217-003）：仅本轮 eventRefs 非空时追加；未引用事件时为 0 条
+  const eventToolEntries = eventTurn && eventTurn.toolContexts.length > 0
+    ? createEventScopedToolEntries(eventTurn.toolContexts, { ...(capabilities ? { capabilities } : {}) })
+    : [];
+  const toolEntries = [...baseToolEntries, ...eventToolEntries];
   /** 执行查表用**过滤后的工具面**（堵构造式调用：未暴露的工具一律按未知工具拒绝） */
   const entryByName = new Map(toolEntries.map((entry) => [entry.name, entry]));
   const toolDefs = toolEntries.map((e) => e.def);
@@ -1192,11 +1310,12 @@ async function* toolLoopPath(
       let runError: string | null = null;
       try {
         result = await awaitWithAbort(
-          () => entry.run(input.scope, parsed!, {
+          () => entry.run(effectiveInput.scope, parsed!, {
             codeRoots: codeRoots.roots,
             signal: input.signal,
             ...(scopeResolver ? { scopeResolver } : {}),
             ...(input.authScopes !== undefined ? { authScopes: input.authScopes } : {}),
+            ...(eventTurn && eventTurn.toolContexts.length > 0 ? { eventContexts: eventTurn.toolContexts } : {}),
             // 写工具的 `member` 授权校验用；读工具忽略本字段
             authScopes: input.authScopes,
           }),
@@ -1305,6 +1424,7 @@ async function* pureChatPath(
   runtime: LoopRuntime,
   messageId: string,
   reason: 'tools-unsupported' | 'retrieval-unavailable',
+  eventTurn: EventTurnContext | null = null,
 ): AsyncGenerator<ChatEvent> {
   let usage: { promptTokens: number; completionTokens: number; reasoningTokens?: number } | undefined;
   let finishReason = 'stop';
@@ -1327,7 +1447,8 @@ async function* pureChatPath(
    *   相对「图丢了」可接受。
    */
   const userImages = await resolveUserImageParts(input);
-  const messages = buildUpstreamMessages(input, runtime, userImages.parts, userImages.missing);
+  const eventBlock = eventTurn?.block ?? null;
+  const messages = buildUpstreamMessages(input, runtime, userImages.parts, userImages.missing, eventBlock);
   // 系统提示插在既有 system 块之后、历史消息之前（无 system 块时置顶）
   let sysCount = 0;
   while (sysCount < messages.length && messages[sysCount].role === 'system') sysCount += 1;
@@ -1340,7 +1461,7 @@ async function* pureChatPath(
   });
 
   // 降级路径同样给出上下文用量（含刚注入的 system 提示；只调一次上游，故仅一次）
-  yield { type: 'context', ...computeContextChars(messages, renderRefsBlock(input.refs)?.length ?? 0) };
+  yield { type: 'context', ...computeContextChars(messages, refsBlockChars(input, eventBlock)) };
 
   if (runtime.enabled && runtime.baseURL && runtime.apiKey && runtime.model) {
     try {

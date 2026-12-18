@@ -90,7 +90,7 @@ describe('契约对齐 · SSE 事件协议', () => {
 });
 
 describe('契约对齐 · 数据模型', () => {
-  for (const name of ['SourceRef', 'ChatRef', 'ChatToolResponse', 'ChatProgressStep', 'ChatMessage', 'ConversationFile', 'ConversationSummary', 'ChatConfigOk']) {
+  for (const name of ['SourceRef', 'ChatRef', 'ChatEventRef', 'ChatToolResponse', 'ChatProgressStep', 'ChatMessage', 'ConversationFile', 'ConversationSummary', 'ChatConfigOk']) {
     it(`${name} 字段集合两侧一致`, () => {
       assert.deepEqual(extractInterfaceFields(read(FRONT), name), extractInterfaceFields(read(BACK), name));
     });
@@ -140,8 +140,11 @@ describe('契约对齐 · 数据模型', () => {
     }
   });
 
-  it('CHAT_REF_* 上限常量两侧一致（REQ-20261009-002）', () => {
-    for (const name of ['CHAT_REF_MAX_COUNT', 'CHAT_REF_TEXT_MAX', 'CHAT_REF_TOTAL_MAX']) {
+  it('CHAT_REF_* / CHAT_EVENT_* 上限常量两侧一致（REQ-20261009-002 / REQ-20261217-003）', () => {
+    for (const name of [
+      'CHAT_REF_MAX_COUNT', 'CHAT_REF_TEXT_MAX', 'CHAT_REF_TOTAL_MAX',
+      'CHAT_EVENT_REF_MAX_COUNT', 'CHAT_EVENT_SNAPSHOT_MAX_CHARS', 'CHAT_EVENT_SNAPSHOTS_TOTAL_MAX_CHARS',
+    ]) {
       const b = extractConstNumber(read(BACK), name);
       const f = extractConstNumber(read(FRONT), name);
       assert.equal(f, b, `${name} 两侧不一致（front=${f} back=${b}）`);

@@ -134,6 +134,8 @@ export const GOVERNANCE_CODE_NUMBERS = {
   EVENT_NOT_TERMINATED: 1144,
   /** 事件已终止：不能走「重新打开」（会回退到首阶段），请用「继续事件」（REQ-20261217-004） */
   EVENT_TERMINATED: 1145,
+  /** 事件作用域工具入参 eventId 未命中本轮引用事件 / 多事件缺 eventId（REQ-20261217-003） */
+  EVENT_CHAT_SCOPE_INVALID: 1146,
 
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
@@ -364,6 +366,10 @@ export const GOVERNANCE_CODE_NUMBERS = {
   SINK_LLM_UNAVAILABLE: 1651,
   /** 尚未确认知识库内容外发 */
   SINK_DISCLOSURE_REQUIRED: 1652,
+  /** 聊天事件工具新建沉淀 wiki 时目标已有同名文档或该事件已有沉淀 wiki（REQ-20261217-003） */
+  SINK_WIKI_EXISTS: 1653,
+  /** 聊天事件工具自主删除被 provenance 护栏拦截（未读正文 / 手写 wiki / 理由缺证据 / 超量）（REQ-20261217-003） */
+  SINK_DELETE_REQUIRES_EVIDENCE: 1654,
 } as const;
 
 export type GovernanceErrorCode = keyof typeof GOVERNANCE_CODE_NUMBERS;
@@ -492,6 +498,8 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   SINK_RUN_NOT_ACTIVE: 409,
   SINK_LLM_UNAVAILABLE: 503,
   SINK_DISCLOSURE_REQUIRED: 403,
+  SINK_WIKI_EXISTS: 409,
+  SINK_DELETE_REQUIRES_EVIDENCE: 400,
 };
 
 /**

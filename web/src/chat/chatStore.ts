@@ -18,7 +18,7 @@
  * @see design/S03_前端对话面板与流式对话_DESIGN.md §9.3 · S05 §9.2
  */
 
-import type { ChatMessage, ChatRef, ChatToolArgsDisplay, ChatToolResponse, ContextCharsParts, ConversationCompaction, SourceRef } from '@/api/chatContract';
+import type { ChatEventRef, ChatMessage, ChatRef, ChatToolArgsDisplay, ChatToolResponse, ContextCharsParts, ConversationCompaction, SourceRef } from '@/api/chatContract';
 
 /** 生成期间的动态反馈条目（按时间序，供 R11a 展示） */
 export type ProgressStep =
@@ -135,6 +135,11 @@ export interface ChatUiState {
    */
   pendingRefs: ChatRef[];
   /**
+   * 待发事件引用（REQ-20261217-003）：与 `pendingRefs` 同生命周期 —— 单轮有效、发送即清空、
+   * 切 scope / 切会话清空、失败回填（消息未落盘时）。事件引用无正文，服务端每轮生成快照。
+   */
+  pendingEventRefs: ChatEventRef[];
+  /**
    * 生成中累积态 —— **按会话分桶**（REQ-20261202-004，2026-12-02 用户拍板）。
    *
    * ★ 为什么不再是一个槽位：原设计「同一时刻只有一条流」，切会话必须 abort 在途流
@@ -249,6 +254,7 @@ export const INITIAL_CHAT_STATE: ChatUiState = {
   notice: null,
   lastStreamedIds: [],
   pendingRefs: [],
+  pendingEventRefs: [],
   compaction: null,
 };
 
@@ -259,6 +265,8 @@ export type ChatAction =
   | { type: 'setMessages'; messages: ChatMessage[] }
   /** 整体替换待发送引用（加入 / 删除 / 清空共用：UI 侧算好新数组，reducer 保持纯净） */
   | { type: 'setRefs'; refs: ChatRef[] }
+  /** 整体替换待发送事件引用（REQ-20261217-003；与 setRefs 同口径） */
+  | { type: 'setEventRefs'; eventRefs: ChatEventRef[] }
   /** 会话压缩记录（服务端 `conversation.compaction` 的缓存；`null` = 未压缩 / 已撤销） */
   | { type: 'setCompaction'; compaction: ConversationCompaction | null }
   /**
@@ -329,6 +337,8 @@ export function chatReducer(state: ChatUiState, action: ChatAction): ChatUiState
       };
     case 'setRefs':
       return { ...state, pendingRefs: action.refs };
+    case 'setEventRefs':
+      return { ...state, pendingEventRefs: action.eventRefs };
     case 'setCompaction':
       return { ...state, compaction: action.compaction };
     case 'reset':

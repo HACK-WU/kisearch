@@ -110,6 +110,8 @@ const READ_MCP_TOOLS = new Set<string>([
   'ki_event_type_list',
   /** 单事件详情（纯读本地文件：事件 / 分片 / 日志 / 草稿），无 embedding，落 write 串行会被导入阻塞 */
   'ki_event_get',
+  /** 对话事件作用域只读工具（REQ-20261217-003）：纯本地读，与 get_module_info 同性质 */
+  'event_doc_read',
   'ki_group_list',
   'ki_search',
   /** AI 规则只读列表（S-04）：只读规则文件，不碰 KB 引擎，可与其他读并行 */

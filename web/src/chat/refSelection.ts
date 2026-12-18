@@ -9,9 +9,11 @@
  * 前端漏拦 = 操作看似合法但发送必失败）。
  */
 import {
+  CHAT_EVENT_REF_MAX_COUNT,
   CHAT_REF_MAX_COUNT,
   CHAT_REF_TEXT_MAX,
   CHAT_REF_TOTAL_MAX,
+  type ChatEventRef,
   type ChatRef,
 } from '@/api/chatContract';
 
@@ -83,8 +85,14 @@ export function buildRefCandidate(raw: string, drawer: Element | null): RefCandi
  *      用文本比对会让"同一篇加两次"绕过守卫；
  *   ② 文案说明"原文 M 字 / 截断至 N 字"，避免用户以为点一下就引用了全文。
  */
-export function checkRefAdd(refs: readonly ChatRef[], candidate: RefCandidate): RefAddResult {
-  if (refs.length >= CHAT_REF_MAX_COUNT) {
+export function checkRefAdd(
+  refs: readonly ChatRef[],
+  candidate: RefCandidate,
+  eventRefs: readonly ChatEventRef[] = [],
+): RefAddResult {
+  // 文档引用 + 事件引用共用 CHAT_REF_MAX_COUNT（REQ-20261217-003 · S-04）：只数 refs 会让
+  // 2 个事件 + 5 条文档通过前端、发送时被后端 400 打回
+  if (refs.length + eventRefs.length >= CHAT_REF_MAX_COUNT) {
     return {
       ok: false,
       reason: 'max-count',
@@ -137,5 +145,62 @@ export function checkRefAdd(refs: readonly ChatRef[], candidate: RefCandidate): 
     message: candidate.text.length > CHAT_REF_TEXT_MAX
       ? `已加入引用（超长已截断至 ${CHAT_REF_TEXT_MAX} 字）：${candidate.doc}`
       : `已加入引用：${candidate.doc}（${text.length} 字）`,
+  };
+}
+
+/**
+ * 文档引用 + 事件引用的合计条数（REQ-20261217-003）：两者共用 `CHAT_REF_MAX_COUNT` 上限。
+ */
+export function refTotalCount(refs: readonly ChatRef[], eventRefs: readonly ChatEventRef[]): number {
+  return refs.length + eventRefs.length;
+}
+
+export type EventRefGuardReason = 'max-count' | 'event-max' | 'duplicate';
+
+export type EventRefAddResult =
+  | { ok: true; ref: ChatEventRef; message: string }
+  | { ok: false; reason: EventRefGuardReason; message: string };
+
+function eventRefKey(r: Pick<ChatEventRef, 'scope' | 'eventId'>): string {
+  return `${r.scope}\u0000${r.eventId}`;
+}
+
+/**
+ * 事件引用守卫（与 `checkRefAdd` 同口径的判定 / 文案，单一来源）：
+ *   条数（文档 + 事件合计 ≤ CHAT_REF_MAX_COUNT）→ 事件条数（≤ CHAT_EVENT_REF_MAX_COUNT）→ 去重（scope + eventId）。
+ */
+export function checkEventRefAdd(
+  refs: readonly ChatRef[],
+  eventRefs: readonly ChatEventRef[],
+  candidate: ChatEventRef,
+): EventRefAddResult {
+  if (refTotalCount(refs, eventRefs) >= CHAT_REF_MAX_COUNT) {
+    return {
+      ok: false,
+      reason: 'max-count',
+      message: `一次提问最多引用 ${CHAT_REF_MAX_COUNT} 段内容，请先移除一条`,
+    };
+  }
+  if (eventRefs.length >= CHAT_EVENT_REF_MAX_COUNT) {
+    return {
+      ok: false,
+      reason: 'event-max',
+      message: `一次提问最多引用 ${CHAT_EVENT_REF_MAX_COUNT} 个事件，请先移除一个`,
+    };
+  }
+  const key = eventRefKey(candidate);
+  if (eventRefs.some((r) => eventRefKey(r) === key)) {
+    return { ok: false, reason: 'duplicate', message: `该事件已在引用中：${candidate.shortId ? `${candidate.shortId} ` : ''}${candidate.title ?? candidate.eventId}` };
+  }
+  const ref: ChatEventRef = {
+    scope: candidate.scope,
+    eventId: candidate.eventId,
+    ...(candidate.shortId ? { shortId: candidate.shortId } : {}),
+    ...(candidate.title ? { title: candidate.title } : {}),
+  };
+  return {
+    ok: true,
+    ref,
+    message: `已加入事件引用：${ref.shortId ? `${ref.shortId} ` : ''}${ref.title ?? ref.eventId}`,
   };
 }

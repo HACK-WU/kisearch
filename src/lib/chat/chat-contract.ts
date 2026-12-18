@@ -100,6 +100,36 @@ export const CHAT_REF_TEXT_MAX = 2000;
 export const CHAT_REF_TOTAL_MAX = 6000;
 
 /**
+ * 用户手动引用的**事件**（REQ-20261217-003 · S-01）。
+ *
+ * ⚠️ 与 `ChatRef` 的分工（并行字段，互不嵌套）：
+ *   `ChatRef` = 文档片段 / 整篇引用（带用户文本，参与 6000 字预算）；
+ *   `ChatEventRef` = 事件身份（无正文；服务端每轮生成有界事件上下文快照）。
+ *
+ * · 上送：请求体 `eventRefs` 数组；落盘：user 消息的 `eventRefs`
+ * · 生效：`tool-loop` 把事件快照块附在本轮 user 末尾（文档引用块之后），
+ *   且仅当本轮 `eventRefs` 非空时追加事件作用域工具面
+ * · 单轮有效、发送即清空；与文档引用合计共用 `CHAT_REF_MAX_COUNT` 条上限
+ */
+export interface ChatEventRef {
+  /** 事件实际所在库（物理库名；视图会话下是成员库） */
+  scope: string;
+  /** 事件 id（`evt_…`） */
+  eventId: string;
+  /** 展示用短号（如 `#12`）；可缺省，缺省时由服务端 / 前端补齐 */
+  shortId?: string;
+  /** 展示用标题；可缺省 */
+  title?: string;
+}
+
+/** 单次提问可引用的事件个数上限（与文档引用合计共用 `CHAT_REF_MAX_COUNT`） */
+export const CHAT_EVENT_REF_MAX_COUNT = 2;
+/** 单个事件上下文快照的字符上限（超出截断并给 note） */
+export const CHAT_EVENT_SNAPSHOT_MAX_CHARS = 8000;
+/** 全部事件上下文快照的合计字符上限（超出后续事件整体省略并给 note） */
+export const CHAT_EVENT_SNAPSHOTS_TOTAL_MAX_CHARS = 12000;
+
+/**
  * 单次提问可**点名**的 skill 个数上限（2026-11-12）。
  *
  * 上限只防"请求体塞几百个 id"这类畸形输入 —— 真实场景是用户在草稿里写 1~3 个 `/名称`。
@@ -244,6 +274,11 @@ export interface ChatMessage {
    * 仅 user 消息写入；assistant 的检索来源仍在 `sources` —— 两者语义不同，不得互相替代。
    */
   refs?: ChatRef[];
+  /**
+   * 用户在本轮提问时**手动引用**的事件（REQ-20261217-003）。
+   * 仅 user 消息写入；与 `refs` 并列（事件身份，无正文）。快照由服务端每轮生成、不落盘、不历史重放。
+   */
+  eventRefs?: ChatEventRef[];
   /**
    * 用户在本轮提问里**上传的图片**（REQ-20261123-006）。仅 user 消息写入。
    *

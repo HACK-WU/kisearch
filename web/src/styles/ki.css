@@ -9844,6 +9844,14 @@ select.ki-chat-cfg__ta--select {
   color: var(--ki-color-primary); font-size: 10px; line-height: 14px;
 }
 
+/* ── 事件引用（REQ-20261217-003）：chip 与文档 chip 同行，主色略区分（左侧细竖条），
+   已发送回显复用 .ki-chat-refs__item；选择器复用 gov-modal* 壳，不新增模态样式 ── */
+.ki-chat-refbar__chip--event {
+  border-style: dashed;
+  border-color: var(--ki-color-primary);
+  background: color-mix(in srgb, var(--ki-color-primary) 6%, transparent);
+}
+
 /* ─── 会话图片（REQ-20261123-006）──────────────────────────
  * 待发缩略图行（composer）与已发送气泡内的图。
  * 两处都用 `object-fit: cover` 固定尺寸：用户上传的截图长宽比差异极大，

@@ -57,6 +57,15 @@ export interface PlanSinkDispositionsArgs {
   confirmDelete: boolean;
   /** 本次 run 真正读过正文的文档键（`scope\0group\0name`） */
   readByRun: ReadonlySet<string>;
+  /**
+   * 豁免「手写 wiki 原稿」判定（REQ-20261217-003 · S-03）。
+   *
+   * 背景：`wiki-sync.ts` 自 f8dc219 起写回**不生成 frontmatter**（写回内容 = KB 正文原文），
+   * 而 `detectHandWrittenWiki` 仍以「无 ki frontmatter」判手写 → 所有 AI 沉淀 wiki 都会被判成手写稿。
+   * `sink-chat-ops.chatDeleteSinkDoc` 只对本事件 `SinkDoc.wiki` / `changes` 登记的文档传此标志
+   * （该集合由 AI 自己写出，非用户手写稿）；沉淀 runner / 页面确认路径**不传**，行为不变。
+   */
+  exemptHandWrittenFor?: readonly string[];
   now?: number;
 }
 
@@ -104,6 +113,25 @@ function detectHandWrittenWiki(scope: string, group: string, name: string): bool
     const front = end >= 0 ? head.slice(3, end) : head.slice(3);
     // ki 写回的文件必然带 scope/name 之类的结构化字段；一个都没有就当手写
     return !/^\s*(scope|id|group|name|createdAt|updatedAt)\s*:/m.test(front);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * wiki 文件是否已被用户手改（与 KB 正文不一致）。
+ *
+ * 仅用于 `exemptHandWrittenFor` 豁免路径：AI 写出的沉淀 wiki 与 KB 正文一致（wiki-sync 写回原文、
+ * 不生成 frontmatter），若 .md 被手工改过则内容不等 → 仍按手写稿强制处理。
+ */
+function wikiFileDiffersFromKb(scope: string, group: string, name: string): boolean {
+  const target = resolveWikiDocPath(scope, group, name);
+  if (!target.root || !target.file) return true;
+  try {
+    const file = fs.readFileSync(target.file, 'utf-8');
+    const kb = readJson<Record<string, string>>(getLocalKbDir(scope, group))?.[name];
+    if (typeof kb !== 'string') return true;
+    return file !== kb;
   } catch {
     return true;
   }
@@ -206,6 +234,11 @@ export function planSinkDispositions(args: PlanSinkDispositionsArgs): PlanSinkDi
     if (reasonLacksEvidence(candidate.reason, snap.visibility)) {
       warnings.push(`「${candidate.name}」的理由只有「搜不到/不可检索」，hidden 不等于过时`);
     }
+    const exemptHandWritten = args.exemptHandWrittenFor !== undefined
+      && args.exemptHandWrittenFor.includes(dispositionKeyOf(candidate));
+    const wikiEditedByHand = exemptHandWritten
+      ? wikiFileDiffersFromKb(candidate.scope, candidate.group, candidate.name)
+      : false;
     items.push({
       scope: candidate.scope,
       group: candidate.group,
@@ -217,7 +250,9 @@ export function planSinkDispositions(args: PlanSinkDispositionsArgs): PlanSinkDi
       visibility: snap.visibility,
       isImported: false,
       referencedByOtherEvent: false,
-      isHandWrittenWiki: snap.isHandWrittenWiki,
+      isHandWrittenWiki: exemptHandWritten
+        ? wikiEditedByHand
+        : snap.isHandWrittenWiki,
     });
   }
 

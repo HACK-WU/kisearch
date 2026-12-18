@@ -75,6 +75,16 @@ export const INTERNAL_ONLY_TOOL_NAMES: readonly string[] = [
   'fs_grep',
   'fs_find',
   'fs_ls',
+  // 对话事件作用域工具（REQ-20261217-003）：仅 eventRefs 非空的对话轮次追加，不进 /mcp
+  'event_doc_read',
+  'event_members_add',
+  'event_members_remove',
+  'event_member_visibility',
+  'event_refs_add',
+  'event_refs_remove',
+  'event_doc_write',
+  'event_sink_write',
+  'event_sink_delete',
 ];
 
 /**

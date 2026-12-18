@@ -55,11 +55,12 @@ import {
   uploadConversationImage,
   conversationImageUrl,
 } from '@/api/chatApi';
-import { CHAT_REF_MAX_COUNT, CHAT_REF_TOTAL_MAX, type ChatConfigOk, type ChatImageRef, type ChatMessage, type ChatProgressStep, type ChatRef, type ChatToolArgsDisplay, type ContextCharsParts, type ConversationSummary, type PromptSkill, type SourceRef } from '@/api/chatContract';
+import { CHAT_EVENT_REF_MAX_COUNT, CHAT_REF_MAX_COUNT, CHAT_REF_TOTAL_MAX, type ChatConfigOk, type ChatEventRef, type ChatImageRef, type ChatMessage, type ChatProgressStep, type ChatRef, type ChatToolArgsDisplay, type ContextCharsParts, type ConversationSummary, type PromptSkill, type SourceRef } from '@/api/chatContract';
 import { ComposerMirror } from './ComposerMirror';
 import { SkillSlashMenu } from './SkillSlashMenu';
 import { applySkillToken, filterSkills, hasSlashToken, parseSkillTokenIds, slashTriggerAt, splitSkillSegments } from './skillSlash';
-import { buildRefCandidate, checkRefAdd, drawerOfSelection, refDocBudget, type RefAddResult } from './refSelection';
+import { buildRefCandidate, checkEventRefAdd, checkRefAdd, drawerOfSelection, refDocBudget, refTotalCount, type RefAddResult, type EventRefAddResult } from './refSelection';
+import { EventPickerModal } from './EventPickerModal';
 // 根散文件的 group 是保留键（`__root__`）：路径段位置整段省略，不留空槽
 import { groupPathSegment } from '../lib/rootGroup';
 import {
@@ -346,6 +347,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   const [cfgOpen, setCfgOpen] = useState(false);
   /** 引用选择器开合（纯瞬时 UI 态，REQ-20261009-002 需求 B） */
   const [refPickerOpen, setRefPickerOpen] = useState(false);
+  /** 事件选择器（REQ-20261217-003）：与文档引用选择器并列，关文件选择器时互不影响 */
+  const [eventPickerOpen, setEventPickerOpen] = useState(false);
   /** 「+ 整篇」读取正文中（纯瞬时 UI 态；读取失败要能在原地看到原因，不静默） */
   const [docRefBusy, setDocRefBusy] = useState(false);
   /**
@@ -430,7 +433,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     const candidate = buildRefCandidate(raw, drawer);
     if (!candidate) return { ok: false, reason: drawer ? 'no-doc' : 'not-in-drawer', message: '' };
     const cur = store.getState().pendingRefs;
-    const result = checkRefAdd(cur, candidate);
+    const result = checkRefAdd(cur, candidate, store.getState().pendingEventRefs);
     if (!result.ok) {
       if (result.message) setRefToast(result.message);
       return result;
@@ -612,6 +615,10 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
         if (prevId) store.dispatch({ type: 'streamDrop', convId: prevId });
       }
       store.dispatch({ type: 'setActiveConv', convId: null });
+      // 事件引用只在**切 scope** 清空（REQ-20261217-003）：首次挂载不清 —— 从事件页
+      // 「在对话中讨论」预置的 pendingEventRefs 需在 /chat 新挂载的 page 实例上存活；
+      // 同 scope 下 dock 与 page 共享同一 store，也不应被挂载清空。
+      store.dispatch({ type: 'setEventRefs', eventRefs: [] });
     }
     setReadyScope(null);
     setOpeningConv(false);
@@ -670,6 +677,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       // 用户主动切会话 → 引用清空（需求 R10：引用属当前对话框）。
       // 与「首次发送惰性建会话」区分：后者不清（见 chatStore.setActiveConv 处的说明）
       store.dispatch({ type: 'setRefs', refs: [] });
+      store.dispatch({ type: 'setEventRefs', eventRefs: [] });
+      setEventPickerOpen(false);
       // `/` 候选浮层随会话切换收起（草稿不清，但浮层挂在新会话上是幽灵）
       setSlash(null);
       setOpeningConv(true);
@@ -1662,6 +1671,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   const handleAddRef = (ref: ChatRef): void => {
     // 守卫复用同一实现（chat/refSelection.ts）：三条入口（划选 / Ctrl+L / 选择器）口径一致
     const cur = store.getState().pendingRefs;
+    const curEventRefs = store.getState().pendingEventRefs;
     // 整篇引用（kind='doc'）必须把类型透传给守卫：去重按文档身份、文案按「原文 N 字」——
     // 丢掉这两个字段会被当成普通片段处理（重复加同一篇会绕过去重）。
     const result = checkRefAdd(cur, {
@@ -1670,7 +1680,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       text: ref.text,
       ...(ref.kind === 'doc' ? { kind: 'doc' as const } : {}),
       ...(ref.totalChars !== undefined ? { totalChars: ref.totalChars } : {}),
-    });
+    }, curEventRefs);
     if (!result.ok) {
       // 保持选择器路径的**既有行为**：条数达上限与重复时静默（按钮已禁用 / 已去重），
       // 只有"合计超限"给提示 —— 改成两类都提示会让同一次操作出现两种反馈口径。
@@ -1703,8 +1713,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       return;
     }
     const group = drawer?.getAttribute('data-ki-doc-group') ?? '';
-    // 上限 / 重复先在本地拦掉，省一次正文请求（文案与守卫同一份口径）
-    if (cur.length >= CHAT_REF_MAX_COUNT) {
+    // 上限 / 重复先在本地拦掉，省一次正文请求（文案与守卫同一份口径；文档 + 事件合计）
+    if (refTotalCount(cur, store.getState().pendingEventRefs) >= CHAT_REF_MAX_COUNT) {
       setRefToast(`一次提问最多引用 ${CHAT_REF_MAX_COUNT} 段内容，请先移除一条`);
       return;
     }
@@ -1750,6 +1760,37 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   /** 移除一条待发送引用（需求 B：已加入的引用必须可单独删除） */
   const handleRemoveRef = (index: number): void => {
     store.dispatch({ type: 'setRefs', refs: store.getState().pendingRefs.filter((_, i) => i !== index) });
+  };
+
+  /** 加入一批事件引用（REQ-20261217-003）：逐个走 `checkEventRefAdd` 守卫（总数 / 事件数 / 去重） */
+  const handleAddEventRefs = (incoming: readonly ChatEventRef[]): void => {
+    const curRefs = store.getState().pendingRefs;
+    let curEvents = [...store.getState().pendingEventRefs];
+    let lastMsg = '';
+    let rejected = false;
+    for (const candidate of incoming) {
+      const result: EventRefAddResult = checkEventRefAdd(curRefs, curEvents, candidate);
+      if (result.ok) {
+        curEvents = [...curEvents, result.ref];
+        lastMsg = result.message;
+      } else {
+        rejected = true;
+        lastMsg = result.message;
+      }
+    }
+    if (curEvents.length !== store.getState().pendingEventRefs.length) {
+      store.dispatch({ type: 'setEventRefs', eventRefs: curEvents });
+    }
+    if (lastMsg) {
+      setRefToast(lastMsg);
+      window.setTimeout(() => setRefToast(''), 3000);
+    }
+    void rejected;
+  };
+
+  /** 移除一条待发送事件引用 */
+  const handleRemoveEventRef = (index: number): void => {
+    store.dispatch({ type: 'setEventRefs', eventRefs: store.getState().pendingEventRefs.filter((_, i) => i !== index) });
   };
 
   /**
@@ -1817,6 +1858,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     const reqScope = scope;
     // 引用快照：本轮用「点发送那一刻」的引用（异步等待期间用户可能仍在增删）
     const reqRefs = store.getState().pendingRefs;
+    const reqEventRefs = store.getState().pendingEventRefs;
     // 图片同样快照（发送期间用户可能仍在增删）；发送成功后清空待发区
     const reqImages = pendingImages;
     setSendError(null);
@@ -1829,6 +1871,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     //   都不回填 —— 消息已带 refs 落盘，重试走「重新生成」即可由后端从落盘消息读回
     //   （`chat-routes` 的 regenerate 分支），回填反而会造出重复携带。
     if (reqRefs.length > 0) store.dispatch({ type: 'setRefs', refs: [] });
+    if (reqEventRefs.length > 0) store.dispatch({ type: 'setEventRefs', eventRefs: [] });
     // 划选态一并退出：否则清空后鼠标在正文里划一下（`mouseup` 监听常驻）又会加回一条，
     // 用户看到的就是"引用清不干净"。轻提示同样清掉，免得挂在空引用区上方。
     setRefArmed(false);
@@ -1836,6 +1879,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     // 选择器若开着也收起：它头部显示「已引用 N/5 段」（`currentRefs={state.pendingRefs}`），
     // 清空后数字突变而用户刚加的 chip 却没了，容易被当成"加失败"。与 refArmed 同源处理。
     setRefPickerOpen(false);
+    setEventPickerOpen(false);
     setAtBottom(true); // 新提问必须把视图带回底部（用户此前往上翻过历史时也要跟随）
     /**
      * 回填引用：**只给"消息未落盘"的两条失败分支用**（被拒 / 抛错）。
@@ -1848,6 +1892,12 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       if (reqRefs.length === 0) return;
       if (store.getState().pendingRefs.length > 0) return;
       store.dispatch({ type: 'setRefs', refs: reqRefs });
+    };
+    /** 事件引用回填：与 restoreRefs 同口径（用户新加了事件引用则保留用户的） */
+    const restoreEventRefs = (): void => {
+      if (reqEventRefs.length === 0) return;
+      if (store.getState().pendingEventRefs.length > 0) return;
+      store.dispatch({ type: 'setEventRefs', eventRefs: reqEventRefs });
     };
     void (async () => {
       try {
@@ -1873,6 +1923,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           reqRefs,
           skillIds,
           reqImages.length > 0 ? reqImages : undefined,
+          reqEventRefs.length > 0 ? reqEventRefs : undefined,
         );
         // ★ 只有收到 `done`（服务端确已落盘）才"以服务端为准"重取：
         //   error / aborted / 中断路径下服务端可能没有新内容 → 重取会把刚渲染的回答**覆盖成旧的**
@@ -1884,6 +1935,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           //   此时待发区是唯一的载体，不回填就真丢了。落盘后被中止 / 上游失败**不回填** ——
           //   消息已带 refs 落盘，重试走「重新生成」由后端读回，回填会重复携带。
           restoreRefs();
+          restoreEventRefs();
         }
         void refreshConversations();
       } catch (err) {
@@ -1894,6 +1946,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           if (reqImages.length > 0) setPendingImages((cur) => (cur.length > 0 ? cur : reqImages));
           // 引用同口径：抛错 = 消息**未落盘**（fetch 未成 / 连接失败），必须还给用户
           restoreRefs();
+          restoreEventRefs();
         }
       } finally {
         if (operationSeqRef.current === operation) {
@@ -2581,10 +2634,10 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                       setRefPickerOpen(true);
                     }
                   }}
-                  disabled={!(config?.enabled ?? false) || state.pendingRefs.length >= CHAT_REF_MAX_COUNT}
+                  disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
                   aria-label={
-                    state.pendingRefs.length >= CHAT_REF_MAX_COUNT
-                      ? `加入引用（已达上限 ${CHAT_REF_MAX_COUNT} 段，请先移除一条）`
+                    refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
+                      ? `加入引用（已达上限 ${CHAT_REF_MAX_COUNT} 条，请先移除一条）`
                       : refArmed
                         ? '退出引用模式'
                         : '加入引用（也可选中文档内容后按 Ctrl+L）'
@@ -2598,7 +2651,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                       达上限分支不可省：按钮 disabled 时用户只能靠卡片知道"为什么点不了"
                       （旧的原生 title 有该分支，卡片化时若丢掉就是信息回归） */}
                   <span className="ki-chat-refbar__pop-note">
-                    {state.pendingRefs.length >= CHAT_REF_MAX_COUNT
+                    {refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
                       ? '已达引用上限，请先移除一条再继续。'
                       : refArmed
                         ? '回到文档正文里划选要引用的内容；再点一次按钮即退出引用模式。'
@@ -2612,10 +2665,40 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                 type="button"
                 className="ki-chat-refbar__add"
                 onClick={addWholeDoc}
-                disabled={!(config?.enabled ?? false) || docRefBusy || state.pendingRefs.length >= CHAT_REF_MAX_COUNT}
+                disabled={!(config?.enabled ?? false) || docRefBusy || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
                 aria-label="引用整篇文档（当前打开的文档；超长会按预算截断）"
                 title="把当前打开的文档整篇加入引用；没有打开的文档时会打开选择器"
               >{docRefBusy ? '读取中…' : '+ 整篇'}</button>
+              {/* 事件引用（REQ-20261217-003）：chip 与文档 chip 同行；点击移除；不用 RefPreview（避免与文档引用的 2 处断言冲突） */}
+              {state.pendingEventRefs.map((r, i) => (
+                <button
+                  key={`${r.scope}/${r.eventId}/${i}`}
+                  type="button"
+                  className="ki-chat-refbar__chip ki-chat-refbar__chip--event"
+                  onClick={() => handleRemoveEventRef(i)}
+                  title={`${r.scope} → ${r.shortId ?? ''} ${r.title ?? r.eventId}`}
+                  aria-label={`移除事件引用 ${i + 1}：${r.shortId ?? ''} ${r.title ?? r.eventId}`}
+                >
+                  <span className="ki-chat-refbar__no">{i + 1}</span>
+                  <span className="ki-chat-refbar__doc">事件 · {r.shortId ?? r.eventId} {r.title ?? ''}</span>
+                  <span className="ki-chat-refbar__x" aria-hidden="true">✕</span>
+                </button>
+              ))}
+              {/* 事件入口：选择当前库（视图含成员库）的事件加入引用 */}
+              <button
+                type="button"
+                className="ki-chat-refbar__add"
+                onClick={() => setEventPickerOpen(true)}
+                disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT || state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT}
+                aria-label={
+                  refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
+                    ? `加入事件引用（引用已达上限 ${CHAT_REF_MAX_COUNT} 条，请先移除一条）`
+                    : state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT
+                      ? `加入事件引用（事件引用已达上限 ${CHAT_EVENT_REF_MAX_COUNT} 个）`
+                      : '加入事件引用（选择当前库的事件）'
+                }
+                title="引用当前库（视图含成员库）的事件，让 AI 了解事件上下文并操作其关联/参考/沉淀文档"
+              >+ 事件</button>
               {/* 图片入口（REQ-20261123-006）：也可以直接 Ctrl+V 粘贴截图 */}
               <button
                 type="button"
@@ -3128,6 +3211,17 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       {/* 引用选择器（需求 B）：**复用「添加链接」的文档选择模态（ReaderLinkComposer mode="ref"）**
           ——用户拍板不另起炉灶；portal 到 body，双栏选择器放不进 380px 面板。
           initialDoc 取当前正在读的原文，用户不必再从树里找一遍 */}
+      {eventPickerOpen ? createPortal(
+        <EventPickerModal
+          scope={scope}
+          currentRefs={state.pendingRefs}
+          currentEventRefs={state.pendingEventRefs}
+          onAdd={handleAddEventRefs}
+          onClose={() => setEventPickerOpen(false)}
+        />,
+        document.body,
+      ) : null}
+
       {refPickerOpen ? (
         <ReaderLinkComposer
           mode="ref"
@@ -3361,6 +3455,18 @@ function MessageBubble({
                   ) : null}
                   {/* 已发送的引用是只读回显：卡片不带底部动作提示（没有可点的动作） */}
                   <RefPreview item={r} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {/* 本轮提问引用的事件（REQ-20261217-003）：只读回显；与文档引用并排展示 */}
+          {message.eventRefs && message.eventRefs.length > 0 ? (
+            <ul className="ki-chat-refs" aria-label={`本轮引用了 ${message.eventRefs.length} 个事件`}>
+              {message.eventRefs.map((r, i) => (
+                <li key={`${r.scope}/${r.eventId}/${i}`} className="ki-chat-refs__item" tabIndex={0}>
+                  <span className="ki-chat-refs__no">{i + 1}</span>
+                  <span className="ki-chat-refs__doc">事件 · {r.shortId ?? r.eventId} {r.title ?? ''}</span>
+                  <span className="ki-chat-refs__group">{r.scope}</span>
                 </li>
               ))}
             </ul>

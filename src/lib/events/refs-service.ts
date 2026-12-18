@@ -28,6 +28,7 @@ import { collectMembers } from './members.js';
 import { resolveVisibilityBatch, resolveVisibilityOfRelation, applyVisibility } from '../visibility-index.js';
 import { GovernanceError } from '../governance-errors.js';
 import { isSinkBypassActive } from './sink-run-registry.js';
+import { isChatEventBypassActive } from './event-chat-bypass.js';
 import type { EventRefDoc, Visibility } from './types.js';
 import { docSearchKey, searchDocsInScope } from '../doc-search.js';
 
@@ -644,7 +645,7 @@ export function addRefs(scope: string, eventRef: string, input: AddRefsInput): {
    * ——「重新打开」会改变整个事件的阶段语义，代价远大于"加一篇文档"。
    * 这与 `bindMembersLocked` 的 `EVENT_CLOSED` 是同一道闸，两个入口必须同口径。
    */
-  if (isEventClosed(event)) {
+  if (isEventClosed(event) && !isChatEventBypassActive(scope, event.id)) {
     throw new GovernanceError(
       'EVENT_CLOSED',
       `事件「#${event.shortId} ${event.title}」已收口，不能再添加参考文档；如需继续请先「重新打开」`,
@@ -786,7 +787,7 @@ export async function removeRef(
    * 会让复盘时看到的证据链与当时不一致；需要调整先「重新打开」。
    */
   // AI 沉淀的可写窗口（REQ-20261208-001 · S-04）：双条件旁路，见 `isSinkBypassActive`
-  if (isEventClosed(event) && !isSinkBypassActive(scope, event.id)) {
+  if (isEventClosed(event) && !isSinkBypassActive(scope, event.id) && !isChatEventBypassActive(scope, event.id)) {
     throw new GovernanceError(
       'EVENT_CLOSED',
       `事件「#${event.shortId} ${event.title}」已收口，不能再移除参考文档；如需修改请先「重新打开」`,

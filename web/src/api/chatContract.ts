@@ -68,6 +68,28 @@ export const CHAT_REF_TEXT_MAX = 2000;
 /** 全部引用文本合计上限（字符，与后端一致） */
 export const CHAT_REF_TOTAL_MAX = 6000;
 
+/**
+ * 用户手动引用的事件（REQ-20261217-003；与后端 `ChatEventRef` 手工同源）。
+ * 与 `ChatRef` 并列（事件身份，无正文）；服务端每轮生成有界事件上下文快照。
+ */
+export interface ChatEventRef {
+  /** 事件实际所在库（物理库名；视图会话下是成员库） */
+  scope: string;
+  /** 事件 id（`evt_…`） */
+  eventId: string;
+  /** 展示用短号（如 `#12`）；可缺省，缺省时由服务端 / 前端补齐 */
+  shortId?: string;
+  /** 展示用标题；可缺省 */
+  title?: string;
+}
+
+/** 单次提问可引用的事件个数上限（与文档引用合计共用 `CHAT_REF_MAX_COUNT`） */
+export const CHAT_EVENT_REF_MAX_COUNT = 2;
+/** 单个事件上下文快照的字符上限（超出截断并给 note） */
+export const CHAT_EVENT_SNAPSHOT_MAX_CHARS = 8000;
+/** 全部事件上下文快照的合计字符上限（超出后续事件整体省略并给 note） */
+export const CHAT_EVENT_SNAPSHOTS_TOTAL_MAX_CHARS = 12000;
+
 /** 单次提问可 `/` 点名的 skill 个数上限（与后端 `CHAT_SKILLS_MAX` 手工同源） */
 export const CHAT_SKILLS_MAX = 5;
 
@@ -147,6 +169,8 @@ export interface ChatMessage {
   progress?: ChatProgressStep[];
   /** 用户本轮提问手动引用的文档片段（仅 user 消息；与 assistant 的 `sources` 语义不同） */
   refs?: ChatRef[];
+  /** 用户本轮提问手动引用的事件（仅 user 消息；与 `refs` 并列，事件身份无正文） */
+  eventRefs?: ChatEventRef[];
   /**
    * 用户本轮上传的图片（仅 user 消息，REQ-20261123-006）。
    *

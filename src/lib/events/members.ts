@@ -15,6 +15,7 @@
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { GovernanceError } from '../governance-errors.js';
 import { isSinkBypassActive } from './sink-run-registry.js';
+import { isChatEventBypassActive } from './event-chat-bypass.js';
 import {
   loadGroupCache, writeGroupCache, writeGroupCacheBatch,
   readAllGroupCaches, type GroupCacheDoc,
@@ -193,7 +194,7 @@ export async function bindMembersLocked(
   event: EventRecord,
   input: BindMembersInput,
 ): Promise<BindMembersOutcome> {
-  if (isEventClosed(event)) {
+  if (isEventClosed(event) && !isChatEventBypassActive(scope, event.id)) {
     throw new GovernanceError(
       'EVENT_CLOSED',
       `事件「#${event.shortId} ${event.title}」已收口，不能新增关联文档；如需继续请先「重新打开」`,
@@ -385,7 +386,7 @@ export async function unbindMember(
      * 而普通用户路径必须继续被拦。旁路条件见 `isSinkBypassActive`（actor + 活跃 runId 双条件），
      * 它只在该事件某次沉淀的调用栈内成立。
      */
-    if (isEventClosed(event) && !isSinkBypassActive(scope, event.id)) {
+    if (isEventClosed(event) && !isSinkBypassActive(scope, event.id) && !isChatEventBypassActive(scope, event.id)) {
       throw new GovernanceError(
         'EVENT_CLOSED',
         `事件「#${event.shortId} ${event.title}」已收口，不能再移除关联文档；如需修改请先「重新打开」`,
@@ -466,7 +467,7 @@ export async function setMemberVisibility(
 ): Promise<SetMemberVisibilityOutcome> {
   return withScopeWriteLock(scope, 'event-update', async () => {
     const event = mustFindEvent(scope, eventRef);
-    if (isEventClosed(event)) {
+    if (isEventClosed(event) && !isChatEventBypassActive(scope, event.id)) {
       throw new GovernanceError(
         'EVENT_CLOSED',
         `事件「#${event.shortId} ${event.title}」已收口，不能再改文档可见性；如需修改请先「重新打开」`,

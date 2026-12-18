@@ -59,6 +59,11 @@ export interface ChatToolRunContext {
    * （视图「全有或全无」与 `all` 通配是最容易漏的两条）。
    */
   readonly scopeResolver?: ChatScopeResolver;
+  /**
+   * 本轮引用事件的事件工具上下文（REQ-20261217-003 · S-02）。
+   * 仅当本轮 `eventRefs` 非空时由 tool-loop 注入；缺省不注入（旧调用 / 单测行为不变）。
+   */
+  readonly eventContexts?: readonly import('./event-tools.js').EventToolContext[];
 }
 
 /** 与 `recall/tool-runner.ts::ScopeResolver` 同形（独立声明避免 chat→recall 的类型耦合） */

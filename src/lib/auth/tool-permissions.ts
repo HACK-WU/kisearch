@@ -81,6 +81,20 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, Capability>> = {
    * 解除是人工动作，只在 Web「分类」页存在，因此这里没有对应的 unblock 能力。
    */
   ki_doc_block: 'knowledge.write',
+  /**
+   * 对话事件作用域工具（REQ-20261217-003 · S-02）：仅当本轮 eventRefs 非空时
+   * 追加到对话工具面；不登记 CHAT_MCP_TOOLS / MCP_TOOL_GROUPS，也不注册 /mcp。
+   * 读工具 1 个（knowledge.read），写工具 8 个（knowledge.write）。
+   */
+  event_doc_read: 'knowledge.read',
+  event_members_add: 'knowledge.write',
+  event_members_remove: 'knowledge.write',
+  event_member_visibility: 'knowledge.write',
+  event_refs_add: 'knowledge.write',
+  event_refs_remove: 'knowledge.write',
+  event_doc_write: 'knowledge.write',
+  event_sink_write: 'knowledge.write',
+  event_sink_delete: 'knowledge.write',
 };
 
 export const ALL_TOOL_NAMES: readonly string[] = Object.keys(TOOL_CAPABILITIES);

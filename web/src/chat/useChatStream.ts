@@ -20,7 +20,7 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { getConversation, streamEditMessage, streamMessage, streamRegenerate } from '@/api/chatApi';
 import { DEGRADED_LABELS } from '@/api/chatContract';
-import type { ChatEvent, ChatImageRef, ChatRef, ChatToolArgsDisplay, ChatToolResponse } from '@/api/chatContract';
+import type { ChatEvent, ChatEventRef, ChatImageRef, ChatRef, ChatToolArgsDisplay, ChatToolResponse } from '@/api/chatContract';
 import type { ChatStore, DegradedMark, ProgressStep } from './chatStore';
 
 export interface ChatStreamApi {
@@ -32,7 +32,7 @@ export interface ChatStreamApi {
    *
    * @param skills `/` 斜杠点名的 skill id（2026-11-12；缺省 / 空数组不写进请求体）
    */
-  send(convId: string, text: string, refs?: readonly ChatRef[], skills?: readonly string[], images?: readonly ChatImageRef[]): Promise<boolean>;
+  send(convId: string, text: string, refs?: readonly ChatRef[], skills?: readonly string[], images?: readonly ChatImageRef[], eventRefs?: readonly ChatEventRef[]): Promise<boolean>;
   /** 重新生成（API-11，不新增 user 消息）；返回语义同 `send` */
   regenerate(convId: string): Promise<boolean>;
   /**
@@ -328,6 +328,7 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
         refs?: readonly ChatRef[],
         skills?: readonly string[],
         images?: readonly ChatImageRef[],
+        eventRefs?: readonly ChatEventRef[],
       ): Promise<boolean> {
         const placeholder = tempId();
         // 乐观显示 user 消息（不落盘乐观，只做 UI 立即反馈；失败的可重试入口在错误槽）
@@ -340,6 +341,7 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
             {
               id: `local-user-${placeholder}`, role: 'user', content: text, at: new Date().toISOString(),
               ...(refs && refs.length > 0 ? { refs: [...refs] } : {}),
+              ...(eventRefs && eventRefs.length > 0 ? { eventRefs: [...eventRefs] } : {}),
               ...(images && images.length > 0 ? { images: [...images] } : {}),
             },
           ],
@@ -347,7 +349,7 @@ export function useChatStream(store: ChatStore): ChatStreamApi {
         return run(
           convId,
           placeholder,
-          (signal) => streamMessage(convId, text, signal, refs, skills, images?.map((i) => i.id)),
+          (signal) => streamMessage(convId, text, signal, refs, skills, images?.map((i) => i.id), eventRefs),
           undefined,
           undefined,
           `local-user-${placeholder}`,
