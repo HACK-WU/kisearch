@@ -290,15 +290,23 @@ describe('侧栏接线（AppShell）', () => {
 describe('事件页接线（EventsPage）', () => {
   it('loadList 仍记录「上次进页面时间」，但不再把内容当已读', () => {
     const loadAt = eventsPageSrc.indexOf('const loadList = useCallback');
-    const writeAt = eventsPageSrc.indexOf('writeEventsSeenAt(noticeScopeKey, seenMax)');
+    const writeAt = eventsPageSrc.indexOf('writeEventsSeenAt(noticeKeyNow, seenMax)');
     assert.ok(loadAt > 0 && writeAt > loadAt, '「上次进页面时间」必须在 loadList 内推进（自己的写操作走后 run(fn) → loadList）');
     assert.ok(
-      eventsPageSrc.includes('ensureEventsFloor(noticeScopeKey, priorVisit > 0 ? priorVisit : seenMax)'),
+      eventsPageSrc.includes('ensureEventsFloor(noticeKeyNow, priorVisit > 0 ? priorVisit : seenMax)'),
       '首次访问基线必须用「推进前的上次访问时间」兜底，否则升级后看不到上次访问以来的变更',
     );
     assert.ok(
-      eventsPageSrc.includes('if (noticeScopeKey && seenMax > 0)'),
-      'scope 级水位只对账 noticeScopeKey（B-1：单库/视图=目标库，多库=顶栏库且仅当其在所选集合内）；聚合值不得写任何单库键（会污染顶栏 scope 的侧栏红点）',
+      eventsPageSrc.includes('if (noticeKeyNow && seenMax > 0)'),
+      'scope 级水位只对账 noticeKeyNow（B-1：单库/视图=目标库；多库具体库=顶栏库且仅当其在所选集合内；多库+顶栏命名视图=仅 viewReconcilePlan 成立时对账视图名）；聚合值不得写任何单库键（会污染顶栏 scope 的侧栏红点）',
+    );
+    assert.ok(
+      eventsPageSrc.includes('viewReconcilePlan(topViewMembersRef.current, rangeTarget.scopes, viewCounts)'),
+      '多库+顶栏命名视图：必须先取视图自身 counts 并由 viewReconcilePlan 确认「未选视图成员无事件、无截断、无 error」才允许对账',
+    );
+    assert.ok(
+      eventsPageSrc.includes('viewReconciled: noticeViewPlan !== null,'),
+      'noticeScopeKeyFor 必须收到视图对账是否成立（不成立时不动视图键）',
     );
   });
 

@@ -27,8 +27,9 @@ import { useScopeValue } from '@/lib/scopeContext';
 import { useIsViewName, useScopeList } from '@/lib/hooks';
 import { ScopeRangePicker } from '@/components/ScopeRangePicker';
 import {
-  deriveEventsRangeTarget, eventsRangeBadge, eventsRangeKey, readEventsRange, writeEventsRange,
-  type EventsRangeTarget, type EventsScopeRange,
+  accessibleViewMembers, countViewContentUnread, deriveEventsRangeTarget, eventsRangeBadge, eventsRangeKey,
+  noticeScopeKeyFor, readEventsRange, viewReconcilePlan, writeEventsRange,
+  type EventsRangeTarget, type EventsScopeRange, type ViewReconcilePlan,
 } from '@/lib/eventsRange';
 import { docLatestTime } from '@/lib/browseFilters';
 import {
@@ -156,6 +157,16 @@ export function EventsPage(): JSX.Element {
     [scopeListQuery.data],
   );
   const topIsView = useIsViewName(topScope);
+  /** 顶栏命名视图的可访问成员（仅顶栏是视图时非空；缺失/未授权成员不参与对账） */
+  const topViewMembers = useMemo<string[]>(
+    () => (topIsView
+      ? accessibleViewMembers(
+          scopeListQuery.data?.views?.find((v) => v.view === topScope)?.members ?? [],
+          concreteScopes,
+        )
+      : []),
+    [topIsView, topScope, scopeListQuery.data, concreteScopes],
+  );
   /** 页内展示范围（持久化到本机，刷新 / 重进保留上次选择） */
   const [range, setRange] = useState<EventsScopeRange>(() => readEventsRange() ?? { mode: 'follow' });
   const rangeTarget = useMemo<EventsRangeTarget>(
@@ -176,18 +187,67 @@ export function EventsPage(): JSX.Element {
    */
   const cacheScope: string | null = rangeTarget.kind === 'multi' ? null : rangeTarget.scope;
   /**
-   * 顶栏红点的对账键（B-1 修复，2026-12-17）：scope 级基线 / 水位 / 未读数写哪个键。
+   * 多库 + 顶栏命名视图是否需要对账视图键（B-1 修复，2026-12-18）。
+   *
+   * 顶栏是视图时 `topScope`（视图名）不在 `rangeTarget.scopes`（只含具体库）里，
+   * 9d2be5e 的判据恒为 null（`.debug/events-view-multiscope-red-dot-20261218/`）。
+   * 判定口径：侧栏红点对顶栏视图读的是视图**聚合** eventsMaxUpdatedAt 与视图键；
+   * 多库只加载所选库的事件，若未选中的视图成员还有事件，既算不出其内容未读、
+   * 也不能把视图水位推进到聚合 max（会误灭红点）。因此由 `viewReconcilePlan`
+   * 要求：所选集合含视图可访问成员，且**所有含事件的视图成员都被选中**
+   * （未选成员 counts buckets 确认无事件、无 error、无截断），才按视图自身口径对账；
+   * 否则完全不写视图键，红点按真实水位如实亮（宁可不灭，不误灭）。
+   */
+  const noticeViewCandidate = rangeTarget.kind === 'multi'
+    && topIsView
+    && topViewMembers.some((m) => rangeTarget.scopes.includes(m));
+  /** 顶栏视图成员名单的稳定 key（避免 scopeList refetch 产生新数组导致 loadList 无谓重跑） */
+  const topViewMembersKey = useMemo(() => topViewMembers.join('\u0000'), [topViewMembers]);
+  /** loadList 经 ref 读取视图成员（避免把数组身份放进依赖导致重跑） */
+  const topViewMembersRef = useRef<string[]>([]);
+  topViewMembersRef.current = topViewMembers;
+  /**
+   * 视图对账结果（`loadList` 拉到视图 counts 后写入；带 view+requestKey 防旧范围串用）：
+   * null = 本次不对账视图键（或尚未加载完）。
+   */
+  const [viewReconcile, setViewReconcile] = useState<{
+    view: string;
+    requestKey: string;
+    plan: ViewReconcilePlan;
+  } | null>(null);
+  const activeViewReconcile = viewReconcile
+    && viewReconcile.view === topScope
+    && viewReconcile.requestKey === requestKey
+    ? viewReconcile
+    : null;
+  const noticeViewPlan = noticeViewCandidate ? (activeViewReconcile?.plan ?? null) : null;
+  /**
+   * 顶栏红点的对账键（B-1 修复，2026-12-17；2026-12-18 补顶栏命名视图）：
+   * scope 级基线 / 水位 / 未读数写哪个键。
    *
    * 原门控 `if (cacheScope)` 在多库（cacheScope=null）把顶栏键整个跳过 →
    * 用户在多库列表里看完全部动态，侧栏红点仍拿**冻结的上次单库值**假亮，
    * 切回「当前 scope」才被重写熄灭（复现见 `.debug/events-multiscope-red-dot-20261217/`）。
    * 修法不是放开写聚合值——把其他库的动态算进顶栏红点才是原注释担心的污染——
-   * 而是**只对账顶栏库自己**：多库且顶栏库在集合内时，用该库自己的 buckets 行
-   * 与列表中该库的行更新顶栏键；顶栏库不在集合时不动顶栏键，红点按真实水位如实亮。
+   * 而是**只对账顶栏 scope 自己**：
+   *   · 单库 / 视图目标 = 目标 scope 本身（原逻辑不变）；
+   *   · 多库 + 顶栏是**具体库**：顶栏库在所选集合内时对账它自己；
+   *   · 多库 + 顶栏是**命名视图**：仅当 `viewReconcilePlan` 成立（未选视图成员无事件）
+   *     时对账视图名，水位/未读数按视图成员聚合；否则 null（不动视图键）。
+   * 对账键为 null 时不动顶栏键，红点按真实水位如实亮。
    */
-  const noticeScopeKey: string | null = rangeTarget.kind === 'multi'
-    ? (rangeTarget.scopes.includes(topScope) ? topScope : null)
-    : rangeTarget.scope;
+  const noticeScopeKey: string | null = noticeScopeKeyFor({
+    multi: rangeTarget.kind === 'multi',
+    targetScope: rangeTarget.kind === 'multi' ? null : rangeTarget.scope,
+    pickedScopes: rangeTarget.kind === 'multi' ? rangeTarget.scopes : [],
+    topScope,
+    topIsView,
+    viewReconciled: noticeViewPlan !== null,
+  });
+  /** 多库 + 顶栏视图对账时，参与未读统计的视图成员集合（否则 null） */
+  const noticeMemberSet = useMemo<Set<string> | null>(() => (
+    noticeViewPlan && noticeScopeKey === topScope ? new Set(noticeViewPlan.members) : null
+  ), [noticeViewPlan, noticeScopeKey, topScope]);
   /** 单库写操作（新建事件 / 类型增删改）的目标库；聚合或多库时为 null */
   const singleWriteScope: string | null =
     rangeTarget.kind === 'multi' || (range.mode === 'follow' && topIsView) ? null : rangeTarget.scope;
@@ -773,7 +833,7 @@ export function EventsPage(): JSX.Element {
     const seq = ++listSeq.current;
     setListLoading(true);
     try {
-      const [list, typeList, govCounts] = await Promise.all([
+      const [list, typeList, govCounts, viewCounts] = await Promise.all([
         /*
          * `includePinned: true`（2026-11-19）：置顶事件不受「类型 / 状态」筛选影响。
          * 只开给事件页 —— MCP 与脚本走同一函数，它们要的是严格筛出来的集合。
@@ -789,6 +849,12 @@ export function EventsPage(): JSX.Element {
         }),
         listEventTypes(requestScope),
         getGovernanceCounts(requestScope).catch(() => null),
+        /*
+         * 多库 + 顶栏命名视图：额外取一次视图自身 counts（与侧栏红点同源口径），
+         * 用于校验「未选中的视图成员没有任何事件」并拿视图聚合 eventsMaxUpdatedAt。
+         * 其余情形不请求（null 占位保持 Promise.all 下标稳定）。
+         */
+        noticeViewCandidate ? getGovernanceCounts(topScope).catch(() => null) : Promise.resolve(null),
       ]);
       // 晚到的响应直接丢弃：更新的请求已经在路上（或已经回来）
       if (seq !== listSeq.current) return;
@@ -796,6 +862,11 @@ export function EventsPage(): JSX.Element {
       setEvents(list.events);
       setListLoaded(true);
       setTypes(typeList.types);
+      // 多库 + 顶栏命名视图：按视图自身口径判定能否对账（未选成员有事件 → 不对账）
+      const planNow: ViewReconcilePlan | null = noticeViewCandidate
+        ? viewReconcilePlan(topViewMembersRef.current, rangeTarget.scopes, viewCounts)
+        : null;
+      setViewReconcile(planNow ? { view: topScope, requestKey, plan: planNow } : null);
       if (govCounts) {
         setCounts({ open: govCounts.eventsOpen, closed: govCounts.eventsClosed });
         /*
@@ -809,21 +880,33 @@ export function EventsPage(): JSX.Element {
          * 能看到“上次访问以来”的变更；全新浏览器没有该值则退化为当前最新改动。
          */
         /*
-         * 水位只推进**对账键自己那个库**的 max（B-1 修复 2026-12-17）：
+         * 水位只推进**对账键自己那个库/视图**的 max（B-1 修复 2026-12-17；2026-12-18 补顶栏视图）：
          *   · 单库/视图（cacheScope 非空）：响应即该库的数据，原逻辑不变；
-         *   · 多库：取 buckets 里顶栏库那一行，**绝不用聚合 max** ——
-         *     把其他库的动态算进顶栏 scope 的侧栏红点才是原注释担心的污染。
-         * 顶栏库不在集合（noticeScopeKey=null）时不对账，红点按真实水位如实亮。
+         *   · 多库 + 顶栏具体库：取 buckets 里顶栏库那一行，**绝不用聚合 max** ——
+         *     把其他库的动态算进顶栏 scope 的侧栏红点才是原注释担心的污染；
+         *   · 多库 + 顶栏命名视图：仅当 `planNow` 成立（未选视图成员无事件）时，
+         *     用视图自身 counts 的聚合 eventsMaxUpdatedAt（与侧栏判据同源）；
+         *     否则不对账视图键，红点按真实水位如实亮（宁可不灭，不误灭）。
          */
+        const noticeKeyNow = noticeScopeKeyFor({
+          multi: rangeTarget.kind === 'multi',
+          targetScope: rangeTarget.kind === 'multi' ? null : rangeTarget.scope,
+          pickedScopes: rangeTarget.kind === 'multi' ? rangeTarget.scopes : [],
+          topScope,
+          topIsView,
+          viewReconciled: planNow !== null,
+        });
         const seenMax = cacheScope
           ? (govCounts.eventsMaxUpdatedAt ?? 0)
-          : (govCounts.buckets?.find((b) => b.scope === topScope)?.eventsMaxUpdatedAt ?? 0);
-        if (noticeScopeKey && seenMax > 0) {
-          const priorVisit = readEventsSeenAt(noticeScopeKey);
-          const nextFloor = ensureEventsFloor(noticeScopeKey, priorVisit > 0 ? priorVisit : seenMax);
+          : (planNow
+            ? planNow.seenMax
+            : (govCounts.buckets?.find((b) => b.scope === topScope)?.eventsMaxUpdatedAt ?? 0));
+        if (noticeKeyNow && seenMax > 0) {
+          const priorVisit = readEventsSeenAt(noticeKeyNow);
+          const nextFloor = ensureEventsFloor(noticeKeyNow, priorVisit > 0 ? priorVisit : seenMax);
           // floor state 只服务单库口径（多库的行级判定走 scopeFloors / readEventsFloor 现读）
           if (nextFloor > 0 && cacheScope) setFloor(nextFloor);
-          writeEventsSeenAt(noticeScopeKey, seenMax);
+          writeEventsSeenAt(noticeKeyNow, seenMax);
         }
       }
       // 视图判定优先看列表响应（本页自己的请求），counts 仅作兜底
@@ -871,7 +954,11 @@ export function EventsPage(): JSX.Element {
       // 只有「最后一次请求」能收掉转圈，否则中途的过期响应会提前把 loading 关掉
       if (seq === listSeq.current) setListLoading(false);
     }
-  }, [requestScope, requestKey, cacheScope, isGrouped, status, keyword, typeFilter, matchDeepLink, findEventKey]);
+  }, [
+    requestScope, requestKey, cacheScope, isGrouped, status, keyword, typeFilter, matchDeepLink, findEventKey,
+    // B-2（2026-12-18）：多库集合不变时切换顶栏 scope（视图 ↔ 成员库）也要重跑水位对账
+    noticeViewCandidate, topScope, topIsView, topViewMembersKey,
+  ]);
 
   useEffect(() => { void loadList(); }, [loadList]);
 
@@ -1304,20 +1391,30 @@ export function EventsPage(): JSX.Element {
     return { ids, content };
   }, [events, floor, scopeFloors, seenUpdated, finishedRuns, seenAnalysis, finishedAsks, seenAsk, finishedSinks, seenSink, storageOk]);
   /**
-   * 多库下顶栏库自己的内容未读数（B-1 修复）：只数 `scope===topScope` 的行，
-   * floor 用顶栏库自己的基线（scopeFloors 现读）—— 聚合值绝不写进顶栏键。
-   * 单库/视图返回 null，走原 `unread.content` 口径。
+   * 多库下顶栏 scope 自己的内容未读数（B-1 修复；2026-12-18 补顶栏命名视图）：
+   *   · 顶栏是具体库：只数 `scope===topScope` 的行，floor 用顶栏库自己的基线；
+   *   · 顶栏是命名视图（`noticeMemberSet` 非空 = `viewReconcilePlan` 成立）：只数属于
+   *     参与对账的视图成员的行，每行基线取 `max(视图 floor, 成员库自己的 floor)`
+   *     （`viewRowFloor` / `countViewContentUnread`）：
+   *       - 只在视图下用过的用户，成员库 floor=0，必须兜到视图 floor（否则
+   *         `isContentUnread(updatedAt, 0)` 恒 false → 未读数被误写成 0、红点误灭）；
+   *       - 中途切单库看过该库时，成员 floor 更大，取较大值保留已读确认。
+   * 聚合值绝不写进顶栏键。单库/视图返回 null，走原 `unread.content` 口径。
    */
   const topScopeContentUnread = useMemo(() => {
     if (cacheScope || !noticeScopeKey || !storageOk) return null;
     const fl = readEventsFloor(noticeScopeKey);
+    if (noticeMemberSet) {
+      return countViewContentUnread(events, noticeMemberSet, fl, scopeFloors, seenUpdated, isContentUnread);
+    }
     let c = 0;
     for (const e of events) {
-      if ((e.scope ?? '') !== noticeScopeKey) continue;
-      if (isContentUnread(e.updatedAt, scopeFloors?.get(noticeScopeKey) ?? fl, seenUpdated[e.id])) c += 1;
+      const sc = e.scope ?? '';
+      if (sc !== noticeScopeKey) continue;
+      if (isContentUnread(e.updatedAt, scopeFloors?.get(sc) ?? fl, seenUpdated[e.id])) c += 1;
     }
     return c;
-  }, [cacheScope, noticeScopeKey, storageOk, events, scopeFloors, seenUpdated]);
+  }, [cacheScope, noticeScopeKey, noticeMemberSet, storageOk, events, scopeFloors, seenUpdated]);
   useEffect(() => {
     if (!noticeScopeKey || !storageOk || !listLoaded) return;
     const content = cacheScope ? unread.content : topScopeContentUnread;

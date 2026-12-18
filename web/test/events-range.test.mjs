@@ -7,7 +7,7 @@
  *   1) follow → 原样跟随顶栏（命名视图仍是 single，不分组）；
  *   2) all / custom → 只选具体库；顶栏具体库若在集合内强制排首位；顶栏是视图不插视图组；
  *   3) custom 与可访问列表取交集，全失效退回跟随；
- *   4) scope 级缓存只对账「目标库/顶栏库自己」（noticeScopeKey），聚合值不写任何单库键；
+ *   4) scope 级缓存只对账「目标库 / 顶栏库 / 顶栏命名视图自己」（noticeScopeKey），聚合值不写任何单库键；
  *   5) 多库类型筛选按类型名（typeName），新建事件 / 类型写操作落 singleWriteScope。
  */
 import assert from 'node:assert/strict';
@@ -26,10 +26,15 @@ const vite = await createServer({
   logLevel: 'silent',
 });
 const {
+  accessibleViewMembers,
+  countViewContentUnread,
   deriveEventsRangeTarget,
   eventsRangeBadge,
   eventsRangeKey,
+  noticeScopeKeyFor,
   readEventsRange,
+  viewReconcilePlan,
+  viewRowFloor,
   writeEventsRange,
   EVENTS_RANGE_STORAGE_KEY,
 } = await vite.ssrLoadModule('/src/lib/eventsRange.ts');
@@ -128,6 +133,143 @@ describe('① 目标派生 deriveEventsRangeTarget', () => {
   });
 });
 
+describe('①.5 顶栏命名视图的多库红点对账（B-1 修复 2026-12-18）', () => {
+  const VIEW_MEMBERS = ['kisearch-memory', 'kisearch-xperts', 'gone-member'];
+
+  it('accessibleViewMembers：只保留可访问的具体库，缺失成员不参与，重复名去重', () => {
+    assert.deepEqual(
+      accessibleViewMembers(VIEW_MEMBERS, ['kisearch-memory', 'kisearch-xperts', 'kisearch']),
+      ['kisearch-memory', 'kisearch-xperts'],
+    );
+    assert.deepEqual(
+      accessibleViewMembers(['a', 'a', 'b'], ['a', 'b']),
+      ['a', 'b'],
+      '视图 members 允许重复（--members a,a）→ 去重',
+    );
+    assert.deepEqual(accessibleViewMembers([], ['a']), []);
+    assert.deepEqual(accessibleViewMembers(null, ['a']), []);
+  });
+
+  it('viewReconcilePlan：未选视图成员有事件 / 截断 / error / 缺 buckets → null（不对账，宁可不灭不误灭）', () => {
+    const members = ['kisearch-memory', 'kisearch-xperts'];
+    const allClean = {
+      eventsMaxUpdatedAt: 2000,
+      buckets: [
+        { scope: 'kisearch-memory', eventsMaxUpdatedAt: 2000, eventsOpen: 68, eventsClosed: 57 },
+        { scope: 'kisearch-xperts', eventsMaxUpdatedAt: 0, eventsOpen: 0, eventsClosed: 0 },
+      ],
+    };
+    // 截图场景：多选 [kisearch-memory, kisearch]，未选成员 kisearch-xperts 无事件 → 可对账
+    assert.deepEqual(
+      viewReconcilePlan(members, ['kisearch-memory', 'kisearch'], allClean),
+      { seenMax: 2000, members: ['kisearch-memory'] },
+      '未选视图成员无事件且 counts 完整 → 按视图聚合 max 对账',
+    );
+    // 未选成员有事件（更新过）→ 不能把视图水位推到 2000（会误灭）
+    assert.equal(
+      viewReconcilePlan(members, ['kisearch-memory', 'kisearch'], {
+        eventsMaxUpdatedAt: 3000,
+        buckets: [
+          { scope: 'kisearch-memory', eventsMaxUpdatedAt: 2000, eventsOpen: 1, eventsClosed: 0 },
+          { scope: 'kisearch-xperts', eventsMaxUpdatedAt: 3000, eventsOpen: 1, eventsClosed: 0 },
+        ],
+      }),
+      null,
+      '未选成员有新动态 → 不对账，红点照常亮',
+    );
+    // 未选成员有未收口事件（即便时间戳为 0）→ 不对账
+    assert.equal(
+      viewReconcilePlan(members, ['kisearch-memory'], {
+        eventsMaxUpdatedAt: 2000,
+        buckets: [
+          { scope: 'kisearch-memory', eventsMaxUpdatedAt: 2000 },
+          { scope: 'kisearch-xperts', eventsMaxUpdatedAt: 0, eventsOpen: 3, eventsClosed: 0 },
+        ],
+      }),
+      null,
+      '未选成员有未收口事件 → 不对账',
+    );
+    // 未选成员 buckets 有 error → 不对账
+    assert.equal(
+      viewReconcilePlan(members, ['kisearch-memory'], {
+        eventsMaxUpdatedAt: 2000,
+        buckets: [
+          { scope: 'kisearch-memory', eventsMaxUpdatedAt: 2000 },
+          { scope: 'kisearch-xperts', error: 'boom' },
+        ],
+      }),
+      null,
+      '未选成员读取失败 → 无法确认其无事件 → 不对账',
+    );
+    // 截断 / skipped → 聚合口径不完整 → 不对账
+    assert.equal(viewReconcilePlan(members, ['kisearch-memory'], { ...allClean, truncated: true }), null);
+    assert.equal(viewReconcilePlan(members, ['kisearch-memory'], { ...allClean, skipped: [{ scope: 'x', reason: 'r' }] }), null);
+    // 无成员被选中 / buckets 缺失 / 聚合 max 缺失或 0 / viewMembers 空 → null
+    assert.equal(viewReconcilePlan(members, ['kisearch'], allClean), null);
+    assert.equal(viewReconcilePlan(members, ['kisearch-memory'], null), null);
+    assert.equal(viewReconcilePlan(members, ['kisearch-memory'], { eventsMaxUpdatedAt: 0, buckets: allClean.buckets }), null);
+    assert.equal(viewReconcilePlan([], ['kisearch-memory'], allClean), null);
+    // 全选视图成员 → 可对账且成员为全部
+    assert.deepEqual(
+      viewReconcilePlan(members, ['kisearch-memory', 'kisearch-xperts'], allClean),
+      { seenMax: 2000, members: ['kisearch-memory', 'kisearch-xperts'] },
+    );
+  });
+
+  it('viewRowFloor / countViewContentUnread：成员库 floor=0 时兜到视图 floor，不得把未读数误写成 0', () => {
+    assert.equal(viewRowFloor(1000, 0), 1000, '只用过视图的用户：成员 floor=0 → 用视图 floor');
+    assert.equal(viewRowFloor(1000, 1500), 1500, '单库看过该库 → 成员 floor 更大 → 取较大值');
+    assert.equal(viewRowFloor(0, 0), 0);
+    const events = [
+      { id: 'e1', scope: 'm1', updatedAt: 1500 },
+      { id: 'e2', scope: 'm1', updatedAt: 900 },
+      { id: 'e3', scope: 'other', updatedAt: 5000 },
+    ];
+    const memberSet = new Set(['m1']);
+    const isUnread = (updatedAt, floor, seen) => {
+      const base = floor > 0 ? floor : 0;
+      if (base <= 0) return false;
+      const s = typeof seen === 'number' && seen > 0 ? seen : base;
+      return updatedAt > s;
+    };
+    assert.equal(
+      countViewContentUnread(events, memberSet, 1000, new Map([['m1', 0]]), {}, isUnread),
+      1,
+      '成员 floor=0 时用视图 floor=1000：e1(1500) 未读、e2(900) 已读',
+    );
+    assert.equal(
+      countViewContentUnread(events, memberSet, 1000, new Map([['m1', 1600]]), {}, isUnread),
+      0,
+      '成员 floor 更大（单库看过 m1 到 1600）→ 两条都已读',
+    );
+  });
+
+  it('noticeScopeKeyFor：单库/视图=目标；多库具体库在集合内=该库；多库视图须 viewReconciled 才=视图名', () => {
+    assert.equal(
+      noticeScopeKeyFor({ multi: false, targetScope: 'kisearch-docs', pickedScopes: [], topScope: 'kisearch-docs', topIsView: true, viewReconciled: false }),
+      'kisearch-docs',
+    );
+    assert.equal(
+      noticeScopeKeyFor({ multi: true, targetScope: null, pickedScopes: ['default', 'wiki'], topScope: 'default', topIsView: false }),
+      'default',
+    );
+    assert.equal(
+      noticeScopeKeyFor({ multi: true, targetScope: null, pickedScopes: ['wiki', 'archive'], topScope: 'default', topIsView: false }),
+      null,
+    );
+    assert.equal(
+      noticeScopeKeyFor({ multi: true, targetScope: null, pickedScopes: ['kisearch-memory', 'kisearch'], topScope: 'kisearch-docs', topIsView: true, viewReconciled: true }),
+      'kisearch-docs',
+      '多库 + 视图 count 对账成立 → 视图名',
+    );
+    assert.equal(
+      noticeScopeKeyFor({ multi: true, targetScope: null, pickedScopes: ['kisearch-memory', 'kisearch'], topScope: 'kisearch-docs', topIsView: true, viewReconciled: false }),
+      null,
+      '多库 + 视图 count 对账不成立（未选成员有事件 / 未加载完）→ 不动视图键',
+    );
+  });
+});
+
 describe('② EventsPage 接线守卫', () => {
   it('页头接入 ScopeRangePicker；多库按库分组、顶栏 scope 恒显示', () => {
     assert.match(page, /<ScopeRangePicker[\s\S]{0,420}?onChange=\{handleRangeChange\}/);
@@ -142,19 +284,38 @@ describe('② EventsPage 接线守卫', () => {
     assert.match(page, /多库分组下的类型筛选选项：按类型名去重/);
   });
 
-  it('多库读请求传 requestScope；scope 级缓存只对账目标库/顶栏库自己（B-1）', () => {
+  it('多库读请求传 requestScope；scope 级缓存只对账目标库/顶栏库/顶栏视图（B-1）', () => {
     assert.match(page, /listEvents\(requestScope,/);
     assert.match(page, /const scopeHint = eventsRef\.current\.find\(\(e\) => e\.id === id\)\?\.scope;/);
     assert.match(page, /getEventDetail\(scopeHint \?\? requestScope, id\)/);
     assert.match(page, /getEventAnalysis\(eventScope, activeId\)/);
     assert.match(page, /const cacheScope: string \| null = rangeTarget\.kind === 'multi' \? null : rangeTarget\.scope/);
-    // 红点对账键：多库时=顶栏库（仅当它在所选集合内），单库/视图=目标 scope
-    assert.match(page, /const noticeScopeKey: string \| null = rangeTarget\.kind === 'multi'/);
-    assert.match(page, /if \(noticeScopeKey && seenMax > 0\)/);
-    // 多库水位只取顶栏库自己的 buckets 行，绝不用聚合 max
+    // 红点对账键走纯函数（单库/视图=目标；多库具体库在集合内=该库；多库+视图须 viewReconciled）
+    assert.match(page, /const noticeScopeKey: string \| null = noticeScopeKeyFor\(\{/);
+    assert.match(page, /viewReconciled: noticeViewPlan !== null,/);
+    assert.match(page, /if \(noticeKeyNow && seenMax > 0\)/);
+    // 多库水位：具体库取顶栏库自己的 buckets 行；顶栏视图取 viewReconcilePlan 的聚合 max（绝不用多库聚合）
     assert.match(page, /b\.scope === topScope\)\?\.eventsMaxUpdatedAt/);
+    assert.match(page, /const planNow: ViewReconcilePlan \| null = noticeViewCandidate/);
+    assert.match(page, /viewReconcilePlan\(topViewMembersRef\.current, rangeTarget\.scopes, viewCounts\)/);
+    assert.match(page, /getGovernanceCounts\(topScope\)\.catch\(\(\) => null\)/);
+    assert.match(page, /planNow\s*\n\s*\? planNow\.seenMax/);
+    assert.match(page, /const noticeMemberSet = useMemo<Set<string> \| null>\(/);
+    assert.match(page, /countViewContentUnread\(events, noticeMemberSet, fl, scopeFloors, seenUpdated, isContentUnread\)/);
     assert.match(page, /if \(noticeScopeKey\) \{\s*writeEventsUnreadCount\(noticeScopeKey, 0\)/);
     assert.match(page, /scopeFloors/);
+    // B-2：多库集合不变时切换顶栏 scope（视图 ↔ 成员库）也要重跑水位对账 → 这些必须在 loadList 依赖里
+    const m = page.match(/const loadList = useCallback\(async \(\) => \{[\s\S]*?\}, \[([^\]]*)\]\);/);
+    assert.ok(m, '未能定位 loadList 的依赖数组');
+    const deps = m[1]
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const dep of ['noticeViewCandidate', 'topScope', 'topIsView', 'topViewMembersKey']) {
+      assert.ok(deps.includes(dep), `loadList 依赖应包含 ${dep}，实际=${deps.join(',')}`);
+    }
   });
 
   it('新建事件 / 类型写操作落 singleWriteScope，聚合下禁用', () => {

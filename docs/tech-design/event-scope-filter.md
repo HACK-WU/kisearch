@@ -174,9 +174,14 @@ function scopeParams(s: ScopeSelector): URLSearchParams {
 - `follow`（顶栏单库或视图）、`custom` 单选：`cacheScope` = 实际单库/顶栏名，行为与现状一致（基线、未读数、last-event 都写在该 key）。自定义单选操作的是所选库的 key，不影响顶栏 scope 的侧栏缓存。
 - `multi`（≥2 库，含 `all`）：`cacheScope = null`
   - 不写 `events-seen-at` / `floor` / `events:unread` / `last-event`，不推进任何 scope 的基线，避免把多库动态污染顶栏 scope 的侧栏红点；
+  - **例外（B-1 修复，2026-12-17 / 2026-12-18）**：多库选择虽令 `cacheScope=null`，但侧栏红点按顶栏 scope 判（见 §2 红点三路），故引入 `noticeScopeKey` 作为 scope 级写入/广播门控（取代 `cacheScope`）：
+    - 单库 / 视图目标（`follow` 或 custom 单选）= 目标 scope 本身（原逻辑不变）；
+    - 多库 + 顶栏是**具体库**：顶栏库在所选集合内时对账它自己（水位取其 buckets 行），否则不对账；
+    - 多库 + 顶栏是**命名视图**：额外取 `/counts?scope=<视图>`，仅当 `viewReconcilePlan` 成立（所选集合含视图可访问成员；该视图全部**含事件的**成员都被选中，即未选成员 buckets 确认无事件、无 error、未截断）时对账视图名，水位用视图聚合 `eventsMaxUpdatedAt`（与侧栏同源），未读数只数参与对账的视图成员行；否则完全不动视图键（红点按真实水位如实亮，宁可不灭不误灭）；
+    - 视图成员行的内容未读基线取 `max(视图 floor, 成员库 floor)`（`viewRowFloor`），避免只用过视图的用户（成员 floor=0）把未读数误写成 0。
   - 行内未读：分析/追问/沉淀仍走全局 `seen*`；内容未读用**事件所属库自己的 floor**（`readEventsFloor(e.scope)`，0 则不算未读）；
   - 点开事件照常更新 `seen*`；侧栏红点保持顶栏 scope 口径，切回跟随顶栏后由现有逻辑自然对齐。
-- `notifyEventsReadChanged(cacheScope)`：`cacheScope=null` 时跳过。
+- `notifyEventsReadChanged(noticeScopeKey)`：`noticeScopeKey=null` 时跳过。
 
 ## 4. 状态与边界
 
@@ -212,7 +217,7 @@ function scopeParams(s: ScopeSelector): URLSearchParams {
 |---|---|---|---|
 | 1 | 多库下类型筛选 | 按**类型名**跨库（`typeName`；同名的跨库合并，无此类型的库仅可能留置顶） | 沿用现有视图：下拉列 `库 · 类型`，选中即只筛该一个库（会只剩该库分组，和 demo 的「统一生效」不符） |
 | 2 | 多库列表截断 | 每库各取 `limit=100`，不做全局截断；`hasMore` 任一库超限即提示；首版不做多库翻页 | 沿用现有全局前 100 截断（热点库可能把其他库挤空） |
-| 3 | 未读 / 侧栏口径 | 只有单库/视图目标读写 scope 级缓存；多库（≥2）不写基线/未读缓存，只更新逐条已读（`seen*`）；行内内容未读按事件所属库 floor | 按顶栏 scope 统一记录（会污染顶栏 scope 的侧栏红点/基线） |
+| 3 | 未读 / 侧栏口径 | 只有单库/视图目标读写 scope 级缓存；多库（≥2）不写基线/未读缓存，只更新逐条已读（`seen*`）；行内内容未读按事件所属库 floor；**2026-12-17/18 修订**：经 `noticeScopeKey` 对该 scope 自身对账（多库含顶栏具体库 / 顶栏视图且未选成员无事件时），见 §3.5 | 按顶栏 scope 统一记录（会污染顶栏 scope 的侧栏红点/基线） |
 | 4 | 顶栏为视图 / 顶栏 scope 置顶 | 顶栏是具体库时：在所选集合内恒置顶，0 条也显示组头+空提示；顶栏是视图时：全部/多选按具体库集合分组，不插视图组 | 也可不支持「顶栏是视图时切多选」（仅允许切回单库），但实现更绕 |
 | 5 | 选择器每库条数 | 用 `ScopeInfo.openEvents` 显示「未收口 N」，缺失则省略（不请求额外接口） | 去掉选择器里的条数（demo 的「N 条」拿不到全量总数） |
 
