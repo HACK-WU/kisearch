@@ -105,23 +105,35 @@ function buildExtraPromptBlock(extraPrompt: string): string {
   ].join('\n');
 }
 
-/** 输出协议（由代码追加，用户改提示词改不坏） */
-const SINK_OUTPUT_TAIL = [
-  '## 输出协议（必须遵守）',
-  '最后只输出一个 JSON 对象，不要 Markdown 围栏、不要解释文字。字段：',
-  '```json',
-  '{',
-  '  "decision": "sink | skip",',
-  '  "confidence": 0.0,',
-  '  "reason": "一句话说明为什么值得/不值得沉淀",',
-  '  "summary": "事件结论摘要（供卡片与 wiki 首段）",',
-  '  "wiki": { "group": "事件沉淀/故障", "name": "登录超时", "written": true },',
-  '  "changes": [{ "scope": "kisearch-wiki", "group": "事件沉淀/故障", "name": "登录超时", "action": "create", "reason": "事件结论" }],',
-  '  "pendingDeletions": [{ "scope": "kisearch", "group": "部署运维", "name": "旧版手册", "reason": "已被新结论取代" }]',
-  '}',
-  '```',
-  'decision=sink 时 `wiki.written` 必须为 true（确实写成功）；decision=skip 时 changes 不得含 create/update。',
-].join('\n');
+/**
+ * 输出协议（由代码追加，用户改提示词改不坏）。
+ *
+ * 示例里的 scope 必须填本次**真实落点**（`target.writeScope`）：写死不存在的库名
+ * （原示例 `kisearch-wiki`）时，模型会照抄进 `changes[].scope`，卡片按该 scope 建树，
+ * 点文档就报「知识库尚未导入」。
+ */
+export function buildSinkOutputTail(writeScope: string): string {
+  // scope 只允许字母/数字/连字符/下划线（与 validateScope 同口径）；异常字符回退占位符，避免示例 JSON 破形
+  const trimmed = writeScope.trim();
+  const scopeExample = /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : '<本次写入库>';
+  return [
+    '## 输出协议（必须遵守）',
+    '最后只输出一个 JSON 对象，不要 Markdown 围栏、不要解释文字。字段：',
+    '```json',
+    '{',
+    '  "decision": "sink | skip",',
+    '  "confidence": 0.0,',
+    '  "reason": "一句话说明为什么值得/不值得沉淀",',
+    '  "summary": "事件结论摘要（供卡片与 wiki 首段）",',
+    '  "wiki": { "group": "事件沉淀/故障", "name": "登录超时", "written": true },',
+    `  "changes": [{ "scope": "${scopeExample}", "group": "事件沉淀/故障", "name": "登录超时", "action": "create", "reason": "事件结论" }],`,
+    `  "pendingDeletions": [{ "scope": "${scopeExample}", "group": "部署运维", "name": "旧版手册", "reason": "已被新结论取代" }]`,
+    '}',
+    '```',
+    `\`scope\` 必须填真实库名：本次沉淀写入库是 \`${scopeExample}\`，create/update 的 scope 一律填它；删除其它库的文档时填那篇文档实际所在的库名，禁止照抄示例或编造库名。`,
+    'decision=sink 时 `wiki.written` 必须为 true（确实写成功）；decision=skip 时 changes 不得含 create/update。',
+  ].join('\n');
+}
 
 /** 输出协议解析结果（未校验的原始形状） */
 export interface SinkOutput {
@@ -259,8 +271,17 @@ function buildSinkSemanticRetryInstruction(attempt: number, reason: string): str
  * 两条硬规则**不静默修正**：
  *   · `decision=sink` 但没写成功 → 产物不成立，直接失败（否则卡片说「已沉淀」而 wiki 是空的）；
  *   · `decision=skip` 却发生了 create/update → 说明模型自相矛盾，写库不可信。
+ *
+ * scope 归一（传入 `writeScope` 时）：写工具固定绑定 sink 目标库，create/update 的
+ * `changes[].scope` 一律归到 `writeScope`；delete/unlink 可能跨库，保留模型给出的真实库名，
+ * 但若给了 `allowedScopes` 且该库名不在其中（模型编造的假库），同样归到 `writeScope`
+ * （假库名会导致卡片按假库建树、点文档报「知识库尚未导入」）。空 scope 的 delete/unlink
+ * 保留空串，不猜落点（真实删除工具要求显式给出 scope）。
  */
-export function validateSinkOutput(raw: unknown): SinkOutput {
+export function validateSinkOutput(
+  raw: unknown,
+  opts?: { writeScope?: string; allowedScopes?: readonly string[] },
+): SinkOutput {
   if (!raw || typeof raw !== 'object') {
     throw new GovernanceError('SINK_OUTPUT_INVALID', '输出不是对象');
   }
@@ -269,6 +290,8 @@ export function validateSinkOutput(raw: unknown): SinkOutput {
   if (decision !== 'sink' && decision !== 'skip') {
     throw new GovernanceError('SINK_OUTPUT_INVALID', `decision 只能是 sink / skip，实际：${decision || '(空)'}`);
   }
+  const writeScope = asString(opts?.writeScope);
+  const allowed = opts?.allowedScopes && opts.allowedScopes.length > 0 ? new Set(opts.allowedScopes) : null;
 
   const wikiRaw = o.wiki && typeof o.wiki === 'object' ? o.wiki as Record<string, unknown> : null;
   const wiki = wikiRaw
@@ -287,11 +310,19 @@ export function validateSinkOutput(raw: unknown): SinkOutput {
       const c = item as Record<string, unknown>;
       const action = asString(c.action);
       if (!['create', 'update', 'unlink', 'delete'].includes(action)) continue;
+      const rawScope = asString(c.scope);
+      const actionTyped = action as SinkChange['action'];
+      const isWriteAction = actionTyped === 'create' || actionTyped === 'update';
+      let scope = rawScope;
+      if (writeScope) {
+        if (isWriteAction) scope = writeScope;
+        else if (rawScope && allowed && !allowed.has(rawScope)) scope = writeScope;
+      }
       out.push({
-        scope: asString(c.scope),
+        scope,
         group: asString(c.group),
         name: asString(c.name),
-        action: action as SinkChange['action'],
+        action: actionTyped,
         reason: asString(c.reason),
       });
     }
@@ -553,7 +584,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
     evidenceBlock ? EVENT_EVIDENCE_DATA_GUARD : '',
     // 目录说明（R2）：只有真挂了 fsCtx 才有内容
     codeRootsBlock,
-    SINK_OUTPUT_TAIL,
+    buildSinkOutputTail(input.target.writeScope),
   ].filter(Boolean);
 
   const userBlocks = [
@@ -724,7 +755,13 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
 
     const parseOutput = (text: string): { ok: true; output: SinkOutput } | { ok: false; error: Error } => {
       try {
-        return { ok: true, output: validateSinkOutput(extractSinkJson(text)) };
+        return {
+          ok: true,
+          output: validateSinkOutput(extractSinkJson(text), {
+            writeScope: input.target.writeScope,
+            allowedScopes: readScopes,
+          }),
+        };
       } catch (err) {
         return { ok: false, error: err as Error };
       }

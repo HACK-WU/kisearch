@@ -28,7 +28,13 @@ import { loadConfig, setScopeWikiSyncInConfigFile, resetConfigCache, type KiConf
 import { createEvent, transitionEvent } from '../../src/lib/events/event-service.js';
 import { listTypes } from '../../src/lib/events/type-service.js';
 import { cancelSinkRun, getSinkDoc, listActiveSinkIds, listFinishedSinks, startSinkRun } from '../../src/lib/events/sink-service.js';
-import { normalizeSinkExtraPrompt, SINK_EXTRA_PROMPT_MAX_CHARS, type SinkRunnerDeps } from '../../src/lib/events/sink-runner.js';
+import {
+  normalizeSinkExtraPrompt,
+  SINK_EXTRA_PROMPT_MAX_CHARS,
+  buildSinkOutputTail,
+  validateSinkOutput,
+  type SinkRunnerDeps,
+} from '../../src/lib/events/sink-runner.js';
 import type { ChatTurn, LlmStreamPart, StreamChatOptions } from '../../src/lib/chat/llm-client.js';
 
 /*
@@ -534,5 +540,92 @@ describe('SinkService · 补充提示词（extraPrompt）', () => {
     assert.equal(Array.from(cut).length, SINK_EXTRA_PROMPT_MAX_CHARS, '按码点截断到上限');
     assert.equal(cut.includes('\uFFFD'), false, '不得切出半个代理对');
     assert.equal(/(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/.test(cut), false, '不得出现孤立代理码元');
+  });
+});
+
+describe('SinkService · changes[].scope 归一（假库名修复）', () => {
+  it('validateSinkOutput：create/update 的 scope 一律归到 writeScope；delete/unlink 保留真实库名，不在 allowedScopes 的假库归到 writeScope', () => {
+    const out = validateSinkOutput({
+      decision: 'sink',
+      reason: 'r',
+      summary: 's',
+      wiki: { group: 'g', name: 'n', written: true },
+      changes: [
+        { scope: 'kisearch-wiki', group: 'g', name: 'n', action: 'create', reason: '假库名照抄示例' },
+        { scope: '', group: 'g', name: 'n2', action: 'update', reason: '空 scope' },
+        { scope: 'kisearch', group: 'g', name: 'n3', action: 'delete', reason: '跨库删除' },
+        { scope: 'kisearch', group: 'g', name: 'n4', action: 'unlink', reason: '跨库解绑' },
+        { scope: 'kisearch-wiki', group: 'g', name: 'n5', action: 'delete', reason: '模型给假库名' },
+        { scope: '', group: 'g', name: 'n6', action: 'unlink', reason: '空 scope 不猜落点' },
+      ],
+    }, { writeScope: 'kisearch-memory', allowedScopes: ['kisearch-memory', 'kisearch'] });
+    assert.deepEqual(out.changes.map((c) => [c.name, c.scope]), [
+      ['n', 'kisearch-memory'],
+      ['n2', 'kisearch-memory'],
+      ['n3', 'kisearch'],
+      ['n4', 'kisearch'],
+      ['n5', 'kisearch-memory'],
+      ['n6', ''],
+    ]);
+  });
+
+  it('validateSinkOutput：不传 writeScope 时保持原样（兼容既有调用）', () => {
+    const out = validateSinkOutput({
+      decision: 'sink',
+      reason: 'r',
+      summary: 's',
+      wiki: { group: 'g', name: 'n', written: true },
+      changes: [{ scope: 'kisearch-wiki', group: 'g', name: 'n', action: 'create', reason: 'r' }],
+      pendingDeletions: [],
+    });
+    assert.equal(out.changes[0]!.scope, 'kisearch-wiki');
+  });
+
+  it('输出协议示例使用本次 writeScope，不再出现硬编码的 kisearch-wiki', () => {
+    const tail = buildSinkOutputTail('kisearch-memory');
+    assert.match(tail, /"scope": "kisearch-memory"/);
+    assert.doesNotMatch(tail, /kisearch-wiki/);
+    assert.match(tail, /本次沉淀写入库是 `kisearch-memory`/);
+    // 非法字符回退占位符，避免示例 JSON 破形
+    assert.match(buildSinkOutputTail('bad"scope`'), /<本次写入库>/);
+    assert.doesNotMatch(buildSinkOutputTail('bad"scope`'), /bad"scope/);
+  });
+
+  it('全流程：模型输出假 scope → 落盘 changes[0].scope 等于 targetScope', async () => {
+    const ev = await createEvent(scope, { title: '假 scope 归一', typeId: 'et_1' });
+    const fakeScopeOk = JSON.stringify({
+      decision: 'sink',
+      confidence: 0.8,
+      reason: '有可复用根因',
+      summary: '登录超时的根因是 token 缺失未兜底',
+      wiki: { group: '事件沉淀/故障', name: '登录超时', written: true },
+      changes: [{ scope: 'kisearch-wiki', group: '事件沉淀/故障', name: '登录超时', action: 'create', reason: '照抄示例' }],
+      pendingDeletions: [],
+    });
+    await startSinkRun(scope, ev.id, { deps: depsWith([fakeScopeOk]) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready');
+    assert.equal(doc.targetScope, scope);
+    assert.equal(doc.changes[0]!.scope, scope, 'create 的 scope 必须归到 targetScope');
+  });
+
+  it('全流程（{原库}-wiki 分支）：落点库不是事件库时，假 scope 也归到 targetScope', async () => {
+    const ev = await createEvent(noWikiScope, { title: '假 scope 归一-自动建库', typeId: 'et_1' });
+    const fakeScopeOk = JSON.stringify({
+      decision: 'sink',
+      confidence: 0.8,
+      reason: '有可复用根因',
+      summary: '登录超时的根因是 token 缺失未兜底',
+      wiki: { group: '事件沉淀/故障', name: '登录超时', written: true },
+      changes: [{ scope: 'kisearch-wiki', group: '事件沉淀/故障', name: '登录超时', action: 'create', reason: '照抄示例' }],
+      pendingDeletions: [],
+    });
+    const started = await startSinkRun(noWikiScope, ev.id, { deps: depsWith([fakeScopeOk]) });
+    const expectedTarget = `${noWikiScope}-wiki`;
+    assert.equal(started.doc.targetScope, expectedTarget);
+    seedWikiDoc(started.doc.targetScope);
+    const doc = await waitSettled(ev.id, 4000, noWikiScope);
+    assert.equal(doc.status, 'ready');
+    assert.equal(doc.changes[0]!.scope, expectedTarget, '自动建库分支也要归到 targetScope');
   });
 });
