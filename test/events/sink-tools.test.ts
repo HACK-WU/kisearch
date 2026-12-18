@@ -47,9 +47,10 @@ function seedDoc(group: string, name: string, opts?: { isImported?: boolean }): 
   const map = fs.existsSync(json) ? JSON.parse(fs.readFileSync(json, 'utf-8')) as Record<string, string> : {};
   map[name] = `正文-${name}`;
   fs.writeFileSync(json, JSON.stringify(map), 'utf-8');
+  // wiki 回写文件与 KB 正文一致（#126 起写回 = 原文，不生成 frontmatter）
   const file = path.join(wikiDir, group, `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `---\nscope: ${scope}\nname: ${name}\n---\n正文\n`, 'utf-8');
+  fs.writeFileSync(file, `正文-${name}`, 'utf-8');
 }
 
 function seedSink(eventId: string): void {

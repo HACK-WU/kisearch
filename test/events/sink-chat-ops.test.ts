@@ -55,7 +55,7 @@ function seedDoc(group: string, name: string, opts?: { isImported?: boolean }): 
   fs.writeFileSync(json, JSON.stringify(map), 'utf-8');
   const file = path.join(wikiDir, group, `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `---\nscope: ${scope}\ngroup: ${group}\nname: ${name}\n---\n正文-${name}\n`, 'utf-8');
+  fs.writeFileSync(file, `正文-${name}`, 'utf-8');
 }
 
 function seedSink(eventId: string, wiki: { group: string; name: string } | null, changes: SinkDoc['changes'] = []): void {
@@ -214,12 +214,12 @@ describe('chatDeleteSinkDoc · 自主删除与护栏', () => {
     }), (e: unknown) => (e as { code?: string }).code === 'SINK_DELETE_REQUIRES_EVIDENCE');
   });
 
-  it('手写 wiki 原稿 → SINK_DELETE_REQUIRES_EVIDENCE', async () => {
+  it('手写 wiki 原稿（内容与知识库正文不一致）→ SINK_DELETE_REQUIRES_EVIDENCE', async () => {
     const eventId = await makeEvent('手写稿');
     seedDoc('事件沉淀', '手写沉淀');
-    // 覆盖为手写（无 frontmatter）
+    // 覆盖为手写内容（与 KB 正文不一致）
     const file = path.join(wikiDir, '事件沉淀', '手写沉淀.md');
-    fs.writeFileSync(file, '# 手写笔记\n没有 frontmatter\n', 'utf-8');
+    fs.writeFileSync(file, '# 手写笔记\n用户自己改过的内容\n', 'utf-8');
     seedSink(eventId, { group: '事件沉淀', name: '手写沉淀' });
     const key = `${scope}\u0000事件沉淀\u0000手写沉淀`;
     await assert.rejects(() => chatDeleteSinkDoc({

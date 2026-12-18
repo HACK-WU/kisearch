@@ -14,10 +14,10 @@
  * 既避免循环依赖，也让候选链路能在离线环境完整验证。
  */
 
-import fs from 'node:fs';
 import { readAllGroupCaches, loadGroupCache, writeGroupCache } from '../group-cache.js';
-import { readAllEvents, findEventIn, isEventClosed, mustFindEvent, getEventsDir } from './store.js';
+import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './store.js';
 import { addRefDocs, readRefs, refKey, removeRefDoc } from './refs-store.js';
+import { isReferencedByOtherEvent } from './doc-references.js';
 import { listAllScopes } from '../scope.js';
 import { isScopeAccessAllowed } from '../scope-access.js';
 import { loadConfig } from '../config.js';
@@ -857,14 +857,7 @@ export async function removeRef(
  * 该文档是否还被**其他**事件引用（成员或参考）。
  *
  * 供 `removeRef` 判断「移除这条引用后文档是否成了孤立文档」。
- *
- * ★ 必须**跨库**扫 refs（REQ-20261207-001）：
- *   refs 条目落在**事件所在库**（`{事件库}/.events/{eventId}.refs.json`），
- *   而被引文档可能在另一个库（`sourceScope`）。只扫 `srcScope` 会漏掉
- *   「B 库的事件引用 A 库的文档」这类跨库引用 → 误判成孤立文档 → 释放 override
- *   → 把 B 库那个事件正用着的文档改成可检索。
- *
- *   成员侧不用跨库：`Relation.eventId` 写在文档自己的分片里，且绑定要求文档与事件同库。
+ * 判据统一收敛在 `doc-references.ts`（跨库扫 refs + 成员绑定检查，失败按「仍被使用」处理）。
  */
 function isDocUsedByOtherEvents(
   scope: string,
@@ -872,40 +865,7 @@ function isDocUsedByOtherEvents(
   group: string,
   name: string,
 ): boolean {
-  /* ① 作为别的事件的成员：分片里 eventId 指向别的事件 */
-  const rel = loadGroupCache(scope, group)?.hot_relations.find((r) => r.text === name);
-  if (rel?.eventId && rel.eventId !== selfEventId) return true;
-
-  /* ② 作为别的事件的参考：跨**所有库**扫 refs 文件 */
-  let scopes: string[];
-  try {
-    /* 事件库必然在列；listAllScopes 读配置失败时至少还能查自己的库 */
-    scopes = [...new Set([scope, ...listAllScopes()])];
-  } catch {
-    scopes = [scope];
-  }
-  for (const s of scopes) {
-    try {
-      const dir = getEventsDir(s);
-      if (!fs.existsSync(dir)) continue;
-      for (const file of fs.readdirSync(dir)) {
-        if (!file.endsWith('.refs.json')) continue;
-        const eventId = file.replace(/\.refs\.json$/, '');
-        if (s === scope && eventId === selfEventId) continue;
-        /* 跨库引用带 sourceScope；缺省 = 引用所在库 */
-        if (readRefs(s, eventId).some(
-          (r) => r.group === group && r.name === name && (r.sourceScope ?? s) === scope,
-        )) return true;
-      }
-    } catch {
-      /*
-       * 某个库读不到按「仍被使用」处理：宁可保留指定（文档继续不可检索），
-       * 也不要在拿不准时把别人的文档改成可检索。
-       */
-      return true;
-    }
-  }
-  return false;
+  return isReferencedByOtherEvent(scope, group, name, { eventId: selfEventId });
 }
 
 /**

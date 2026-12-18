@@ -338,14 +338,17 @@ describe('shouldRenderSinkCard · 整卡显隐（2026-12-09）', () => {
 });
 
 describe('toPendingDeleteViews · 护栏映射', () => {
-  it('isImported → readOnly；referencedByOtherEvent → referencedOnly', () => {
+  it('isImported → readOnly；referencedByOtherEvent → referencedOnly；isHandWrittenWiki → handEdited', () => {
     const views = toPendingDeleteViews([
       { scope: 's', group: 'g', name: 'a', action: 'delete', reason: 'r', isImported: true },
       { scope: 's', group: 'g', name: 'b', action: 'delete', reason: 'r', referencedByOtherEvent: true },
       { scope: 's', group: 'g', name: 'c', action: 'delete', reason: 'r' },
+      { scope: 's', group: 'g', name: 'd', action: 'delete', reason: 'r', isHandWrittenWiki: true },
     ]);
     assert.equal(views[0].readOnly, true);
     assert.equal(views[1].referencedOnly, true);
     assert.equal(views[2].readOnly, false, '无标记时映射为 false（不是缺字段）');
+    assert.equal(views[2].handEdited, false, '无标记时映射为 false');
+    assert.equal(views[3].handEdited, true, 'wiki 文件与 KB 正文不一致 → 标注给用户');
   });
 });

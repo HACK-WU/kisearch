@@ -8,12 +8,13 @@
  * ═══ 三道护栏（任一不满足就转人工确认，绝不自动删）═══
  *   1. **数据源文档不删**（`isImported`）：正文由外部托管，删了下次同步又回来；
  *   2. **被其他事件引用的不删**（D8）：只解绑本事件引用，其他事件的定义保留；
- *   3. **provenance**：本次 run 没读过正文 / 是手写 wiki 原稿 / 一次超过 20 篇
+ *   3. **provenance**：本次 run 没读过正文 / wiki 文件被手改（与 KB 正文不一致）/ 一次超过 20 篇
  *      —— 即使全局关了「删除确认」也强制人工确认。
  *
  * ═══ 为什么执行前要重算 ═══
  * 从 AI 提议到用户点确认，中间可能过了几分钟：文档被改（旧理由失效）、被别的库引用、
- * 被删。执行前逐篇重算 `contentHash` 与引用状态，变了就不按旧理由删（`SINK_TOKEN_STALE`）。
+ * wiki 文件被手改、被删。执行前逐篇重算 `contentHash`、手写状态与引用状态，变了就不按旧理由删
+ * （`SINK_TOKEN_STALE`）。
  */
 
 import fs from 'node:fs';
@@ -31,7 +32,7 @@ import { deleteDocument } from '../doc-delete.js';
 import { readRefs } from './refs-store.js';
 import { removeRef } from './refs-service.js';
 import { unbindMember } from './members.js';
-import { getEventsDir } from './store.js';
+import { isReferencedByOtherEvent } from './doc-references.js';
 import { runWithSinkBypass } from './sink-run-registry.js';
 import {
   AUTO_DELETE_MAX_ITEMS,
@@ -57,15 +58,6 @@ export interface PlanSinkDispositionsArgs {
   confirmDelete: boolean;
   /** 本次 run 真正读过正文的文档键（`scope\0group\0name`） */
   readByRun: ReadonlySet<string>;
-  /**
-   * 豁免「手写 wiki 原稿」判定（REQ-20261217-003 · S-03）。
-   *
-   * 背景：`wiki-sync.ts` 自 f8dc219 起写回**不生成 frontmatter**（写回内容 = KB 正文原文），
-   * 而 `detectHandWrittenWiki` 仍以「无 ki frontmatter」判手写 → 所有 AI 沉淀 wiki 都会被判成手写稿。
-   * `sink-chat-ops.chatDeleteSinkDoc` 只对本事件 `SinkDoc.wiki` / `changes` 登记的文档传此标志
-   * （该集合由 AI 自己写出，非用户手写稿）；沉淀 runner / 页面确认路径**不传**，行为不变。
-   */
-  exemptHandWrittenFor?: readonly string[];
   now?: number;
 }
 
@@ -98,40 +90,32 @@ export function dispositionKeyOf(candidate: Pick<DispositionCandidate, 'scope' |
 }
 
 /**
- * 「手写 wiki 原稿」判定：文件存在但没有 ki frontmatter。
+ * 旧版写回头部的形状（#126 之前 `generateMarkdown` 生成的三行 + 更早的 keywords）。
+ * 只在「剥掉该头部后正文与 KB 完全一致」时才视作 ki 写回，不凭头部本身下结论。
+ */
+const LEGACY_WIKI_HEADER = /^---\r?\n(?:groupPath: .*\r?\n)(?:relation: .*\r?\n)(?:exportedAt: .*\r?\n)(?:keywords: .*\r?\n)?---\r?\n/;
+
+/**
+ * 「手写 wiki 原稿」判定：wiki 文件内容与 KB 正文不一致。
  *
- * 判定不了（未配置 wiki 根 / 文件不可读 / relation 名非法）一律按**手写**处理 ——
+ * 判据不依赖 frontmatter（#126 起写回不再生成，且 2026-12-04 已否决用 front-matter 自述归属）：
+ * ki 写回的文件 == KB 正文原文；用户手改过则不一致 → 按手写处理。兼容 #126 之前
+ * 带 `groupPath/relation/exportedAt` 头部的存量文件（剥头后正文一致即算 ki 写回）。
+ *
+ * 判定不了（未配置 wiki 根 / 文件不可读 / 文档不存在）一律按**手写**处理 ——
  * 误判成「ki 管理」会直接删掉用户手写的文档，方向不可逆。
  */
 function detectHandWrittenWiki(scope: string, group: string, name: string): boolean {
   const target = resolveWikiDocPath(scope, group, name);
   if (!target.root || !target.file) return true;
   try {
-    const head = fs.readFileSync(target.file, 'utf-8').slice(0, 600);
-    if (!head.startsWith('---')) return true;
-    const end = head.indexOf('\n---', 3);
-    const front = end >= 0 ? head.slice(3, end) : head.slice(3);
-    // ki 写回的文件必然带 scope/name 之类的结构化字段；一个都没有就当手写
-    return !/^\s*(scope|id|group|name|createdAt|updatedAt)\s*:/m.test(front);
-  } catch {
-    return true;
-  }
-}
-
-/**
- * wiki 文件是否已被用户手改（与 KB 正文不一致）。
- *
- * 仅用于 `exemptHandWrittenFor` 豁免路径：AI 写出的沉淀 wiki 与 KB 正文一致（wiki-sync 写回原文、
- * 不生成 frontmatter），若 .md 被手工改过则内容不等 → 仍按手写稿强制处理。
- */
-function wikiFileDiffersFromKb(scope: string, group: string, name: string): boolean {
-  const target = resolveWikiDocPath(scope, group, name);
-  if (!target.root || !target.file) return true;
-  try {
     const file = fs.readFileSync(target.file, 'utf-8');
     const kb = readJson<Record<string, string>>(getLocalKbDir(scope, group))?.[name];
     if (typeof kb !== 'string') return true;
-    return file !== kb;
+    if (file === kb) return false;
+    const legacy = LEGACY_WIKI_HEADER.exec(file);
+    if (legacy && file.slice(legacy[0].length) === kb) return false;
+    return true;
   } catch {
     return true;
   }
@@ -156,28 +140,6 @@ function snapshotDoc(scope: string, group: string, name: string): DocSnapshot {
     visibility: vis.mode === 'hidden' ? 'hidden' : 'full',
     isHandWrittenWiki: detectHandWrittenWiki(scope, group, name),
   };
-}
-
-/**
- * 该文档是否还被**其他**事件引用。
- *
- * 与 `deletion-plan` 的同名判据同源（那里是局部函数）：扫 `events/*.refs.json`，
- * 跳过本事件，按 `group/name` + 来源库匹配。只用于「不删只解绑」的判定，
- * 读不到当没有（不阻断）。
- */
-function referencedByOtherEvent(eventId: string, docScope: string, group: string, name: string): boolean {
-  try {
-    for (const file of fs.readdirSync(getEventsDir(docScope))) {
-      if (!file.endsWith('.refs.json')) continue;
-      const otherId = file.replace(/\.refs\.json$/, '');
-      if (otherId === eventId) continue;
-      const list = readRefs(docScope, otherId);
-      if (list.some((r) => r.group === group && r.name === name && (r.sourceScope ?? docScope) === docScope)) {
-        return true;
-      }
-    }
-  } catch { /* 读不到当没有 */ }
-  return false;
 }
 
 /** 「理由只有搜不到/不可检索」的启发式：命中即软警告 + 强制确认 */
@@ -213,7 +175,10 @@ export function planSinkDispositions(args: PlanSinkDispositionsArgs): PlanSinkDi
       });
       continue;
     }
-    if (referencedByOtherEvent(args.eventId, candidate.scope, candidate.group, candidate.name)) {
+    if (isReferencedByOtherEvent(candidate.scope, candidate.group, candidate.name, {
+      eventId: args.eventId,
+      eventScope: args.eventScope,
+    })) {
       unlinkables.push(candidate);
       continue;
     }
@@ -234,11 +199,9 @@ export function planSinkDispositions(args: PlanSinkDispositionsArgs): PlanSinkDi
     if (reasonLacksEvidence(candidate.reason, snap.visibility)) {
       warnings.push(`「${candidate.name}」的理由只有「搜不到/不可检索」，hidden 不等于过时`);
     }
-    const exemptHandWritten = args.exemptHandWrittenFor !== undefined
-      && args.exemptHandWrittenFor.includes(dispositionKeyOf(candidate));
-    const wikiEditedByHand = exemptHandWritten
-      ? wikiFileDiffersFromKb(candidate.scope, candidate.group, candidate.name)
-      : false;
+    if (snap.isHandWrittenWiki) {
+      warnings.push(`「${candidate.name}」的 wiki 文件与知识库正文不一致（可能已被手改），需人工确认`);
+    }
     items.push({
       scope: candidate.scope,
       group: candidate.group,
@@ -250,9 +213,7 @@ export function planSinkDispositions(args: PlanSinkDispositionsArgs): PlanSinkDi
       visibility: snap.visibility,
       isImported: false,
       referencedByOtherEvent: false,
-      isHandWrittenWiki: exemptHandWritten
-        ? wikiEditedByHand
-        : snap.isHandWrittenWiki,
+      isHandWrittenWiki: snap.isHandWrittenWiki,
     });
   }
 
@@ -319,7 +280,11 @@ export async function executeSinkDispositions(args: {
       report.failed.push({ key, code: 'SINK_DATA_SOURCE_READONLY', message: '已变成数据源文档，拒绝删除' });
       continue;
     }
-    if (referencedByOtherEvent(args.eventId, item.scope, item.group, item.name)) {
+    if (item.isHandWrittenWiki !== true && snap.isHandWrittenWiki) {
+      report.failed.push({ key, code: 'SINK_TOKEN_STALE', message: 'wiki 源文件已被手改（与知识库正文不一致），请刷新后重新确认' });
+      continue;
+    }
+    if (isReferencedByOtherEvent(item.scope, item.group, item.name, { eventId: args.eventId })) {
       report.failed.push({ key, code: 'SINK_CROSS_EVENT_UNLINK_ONLY', message: '新增了其他事件的引用，已跳过（应只解绑）' });
       continue;
     }

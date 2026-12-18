@@ -122,6 +122,7 @@ export function toPendingDeleteViews(items: readonly SinkDispositionDto[]): Pend
     reason: item.reason,
     readOnly: item.isImported === true,
     referencedOnly: item.referencedByOtherEvent === true,
+    handEdited: item.isHandWrittenWiki === true,
   }));
 }
 

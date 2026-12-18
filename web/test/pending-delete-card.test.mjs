@@ -111,6 +111,13 @@ describe('PendingDeleteCard · 数据源只读', () => {
     const items = [{ ...ITEMS[0], referencedOnly: true }];
     assert.equal(selectablePendingItems(items).length, 0);
   });
+
+  it('handEdited（wiki 已手改）只标注不禁止勾选，提示可见', () => {
+    const items = [{ ...ITEMS[0], handEdited: true }];
+    assert.equal(selectablePendingItems(items).length, 1, '仍需人工确认，不禁止勾选');
+    const html = render({ items });
+    assert.match(html, /wiki 已手改/);
+  });
 });
 
 describe('PendingDeleteCard · 警告与强制确认', () => {

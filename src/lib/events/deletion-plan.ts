@@ -20,12 +20,11 @@
  * ⚠️ 本函数**只读**，不改任何数据；写动作由 `deleteEvent` 按计划执行。
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { collectMembers } from './members.js';
 import { readRefs } from './refs-store.js';
-import { mustFindEvent, isEventClosed, getEventsDir } from './store.js';
+import { isReferencedByOtherEvent } from './doc-references.js';
+import { mustFindEvent, isEventClosed } from './store.js';
 import { resolveVisibilityBatch, resolveVisibilityOfRelation, isSearchable } from '../visibility-index.js';
 import { loadGroupCache } from '../group-cache.js';
 import type { EventRecord, Visibility } from './types.js';
@@ -187,7 +186,10 @@ export function planEventDeletion(scope: string, eventRef: string): DeletionPlan
   const warnings: string[] = [];
   const doomed = [...memberItems, ...refItems].filter((i) => i.action === 'trash');
   if (doomed.length > 0) {
-    const externallyUsed = doomed.filter((i) => isReferencedByOtherEvent(scope, event.id, i.scope, i.group, i.name));
+    const externallyUsed = doomed.filter((i) => isReferencedByOtherEvent(i.scope, i.group, i.name, {
+      eventId: event.id,
+      eventScope: scope,
+    }));
     if (externallyUsed.length > 0) {
       warnings.push(
         `${externallyUsed.length} 篇文档还被其他事件引用，删除后那些引用会显示为「文档已不存在」`,
@@ -210,34 +212,4 @@ export function planEventDeletion(scope: string, eventRef: string): DeletionPlan
     },
     warnings,
   };
-}
-
-/**
- * 该文档是否还被**其他**事件引用（成员或参考）。
- *
- * 只用于生成告警文案；读 refs 文件是低频操作，而删除事件本身也是低频动作。
- */
-function isReferencedByOtherEvent(
-  scope: string,
-  selfEventId: string,
-  docScope: string,
-  group: string,
-  name: string,
-): boolean {
-  try {
-    /* 参考文档：扫全库 refs 文件（事件数量有限，单机可接受） */
-    const dir = getEventsDir(docScope);
-    for (const file of fs.readdirSync(dir)) {
-      if (!file.endsWith('.refs.json')) continue;
-      const eventId = file.replace(/\.refs\.json$/, '');
-      if (eventId === selfEventId) continue;
-      const list = readRefs(docScope, eventId);
-      if (list.some((r) => r.group === group && r.name === name && (r.sourceScope ?? docScope) === docScope)) {
-        return true;
-      }
-    }
-  } catch {
-    /* 读不到就当没有：这只是告警，不该阻断删除 */
-  }
-  return false;
 }

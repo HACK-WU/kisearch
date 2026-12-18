@@ -61,11 +61,16 @@ export function PendingDeleteCard({
   const [confirming, setConfirming] = useState(false);
 
   const tree = useMemo(() => buildPendingDeleteTree(items), [items]);
-  /** 逐篇理由（含「数据源只读」标记）：树只渲染名字，理由通过 docHint 带下去 */
-  const hintByKey = useMemo(() => new Map(items.map((item) => [
-    item.scope + '\u0000' + item.group + '\u0000' + item.name,
-    item.readOnly ? `数据源 · ${item.reason}` : item.reason,
-  ])), [items]);
+  /** 逐篇理由（含「数据源只读」「wiki 已手改」标记）：树只渲染名字，理由通过 docHint 带下去 */
+  const hintByKey = useMemo(() => new Map(items.map((item) => {
+    const tags: string[] = [];
+    if (item.readOnly) tags.push('数据源');
+    if (item.handEdited) tags.push('wiki 已手改');
+    return [
+      item.scope + '\u0000' + item.group + '\u0000' + item.name,
+      tags.length > 0 ? `${tags.join(' · ')} · ${item.reason}` : item.reason,
+    ];
+  })), [items]);
   const selectedCount = selected.size;
   const total = items.length;
 
@@ -113,7 +118,10 @@ export function PendingDeleteCard({
         <p className="ki-ds-pending__note" key={w}>⚠ {w}</p>
       ))}
       {confirmRequired ? (
-        <p className="ki-ds-pending__note">该计划要求人工确认（删除理由缺少内容证据），不会自动执行。</p>
+        <p className="ki-ds-pending__note">该计划要求人工确认（如未读正文、理由缺少内容证据或 wiki 已被手改），不会自动执行。</p>
+      ) : null}
+      {items.some((item) => item.handEdited) ? (
+        <p className="ki-ds-pending__note">标注「wiki 已手改」的文档，wiki 源文件与知识库正文不一致，删除前请确认。</p>
       ) : null}
       {items.some((item) => item.readOnly) ? (
         <p className="ki-ds-pending__note">标注「数据源」的文档由外部数据源托管，不可删除，已禁用勾选。</p>

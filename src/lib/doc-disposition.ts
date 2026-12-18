@@ -40,7 +40,7 @@ export interface DocDispositionItem {
   isImported: boolean;
   /** 被其他事件引用：只解绑，不进入删除计划（D8） */
   referencedByOtherEvent: boolean;
-  /** 非 ki 写回的 wiki 原稿（无 ki frontmatter）→ 确认关闭时也强制确认 */
+  /** wiki 源文件与知识库正文不一致（疑似手改）→ 确认关闭时也强制确认 */
   isHandWrittenWiki?: boolean;
 }
 

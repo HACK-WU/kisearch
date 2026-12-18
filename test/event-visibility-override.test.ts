@@ -549,6 +549,30 @@ describe('⑨ 删除计划：纯函数与跨事件告警', () => {
     const item = plan.refs.find((i) => i.name === doc.text);
     assert.equal(item?.action, 'trash');
   });
+
+  it('跨库引用告警：引用事件在另一库时也能检出', async () => {
+    const otherScope = `${scope}-cross`;
+    registerTestScope(otherScope);
+    initScope(otherScope);
+    try {
+      const doc = seedDoc('跨库告警');
+      const created = await createEvent(scope, { title: '待删跨库告警', typeId: 'et_1', docs: [
+        { group: GROUP, name: doc.text, visibility: 'hidden' },
+      ] });
+      await closeEvent(created.id);
+
+      const type = listTypes(otherScope)[0]!;
+      const other = await createEvent(otherScope, { title: '跨库引用方', typeId: type.id });
+      addRefs(otherScope, other.id, {
+        docs: [{ sourceScope: scope, group: GROUP, name: doc.text }], addedBy: 'manual',
+      });
+
+      const plan = planEventDeletion(scope, created.id);
+      assert.equal(plan.warnings.some((w) => w.includes('还被其他事件引用')), true, '跨库引用必须进入告警');
+    } finally {
+      fs.rmSync(getKbDir(otherScope), { recursive: true, force: true });
+    }
+  });
 });
 
 describe('⑨ 强制覆盖冲突（#138）', () => {

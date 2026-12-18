@@ -6,7 +6,7 @@
  *   ① 数据源文档 → 拒绝（SINK_DATA_SOURCE_READONLY），不进计划
  *   ② 被其他事件引用 → 只解绑（unlinkables），不进计划
  *   ③ provenance：本次没读过正文 → 强制确认
- *   ④ 手写 wiki 原稿（无 ki frontmatter）→ 强制确认
+ *   ④ wiki 文件与知识库正文不一致（手改 / 手写稿）→ 强制确认
  *   ⑤ 超过 20 篇 → 强制确认
  *   ⑥ 正文变化 → 执行时判 SINK_TOKEN_STALE，不按旧理由删
  *   ⑦ 正常执行 → 进回收站、KB 里消失
@@ -75,14 +75,19 @@ function seedDoc(group: string, name: string, opts?: { isImported?: boolean; hid
   fs.writeFileSync(kbJson, JSON.stringify(existing), 'utf-8');
 }
 
-/** 造 ki 管理的 wiki 文件（带 frontmatter → 非手写） */
-function seedWiki(group: string, name: string, handwritten = false): void {
+/**
+ * 造 wiki 回写文件。
+ *
+ * `writeBackToWiki`（#126 起）写出的文件 == KB 正文原文（无 frontmatter），因此非手写
+ * 夹具必须与 seedDoc 写入的 KB 内容逐字一致；手写稿则写不同的内容。
+ * `legacy: true` 模拟 #126 之前带 groupPath/relation/exportedAt 头部的存量文件（正文仍一致）。
+ */
+function seedWiki(group: string, name: string, opts?: { handwritten?: boolean; legacy?: boolean }): void {
   const file = path.join(wikiDir, group, `${name}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const head = handwritten
-    ? '# 手写笔记\n没有 frontmatter\n'
-    : `---\nscope: ${scope}\ngroup: ${group}\nname: ${name}\n---\n正文-${name}\n`;
-  fs.writeFileSync(file, head, 'utf-8');
+  const body = opts?.handwritten ? '# 手写笔记\n用户自己改过的内容\n' : `正文-${name}`;
+  const legacyHead = `---\ngroupPath: ${group}\nrelation: ${name}\nexportedAt: "2026-12-03T00:00:00.000Z"\n---\n`;
+  fs.writeFileSync(file, opts?.legacy ? legacyHead + body : body, 'utf-8');
 }
 
 /** 造一条「已 ready」的 sink 产物（待确认计划需要宿主文档） */
@@ -167,7 +172,7 @@ describe('planSinkDispositions · 护栏', () => {
     assert.equal(res.plan?.warnings.length > 0, true);
   });
 
-  it('读过 + 非手写 + 未超上限 + 确认关闭 → 不强制确认', () => {
+  it('读过 + wiki 与 KB 一致 + 未超上限 + 确认关闭 → 不强制确认', () => {
     seedDoc('g2', '证据充分');
     seedWiki('g2', '证据充分');
     const res = planSinkDispositions({
@@ -182,15 +187,47 @@ describe('planSinkDispositions · 护栏', () => {
     assert.equal(res.plan?.items[0]?.isHandWrittenWiki, false);
   });
 
-  it('手写 wiki（无 frontmatter）→ 强制确认', () => {
+  it('#126 前的旧格式（groupPath/relation/exportedAt 头 + 正文一致）→ 不判手写', () => {
+    seedDoc('g2b', '旧版写回');
+    seedWiki('g2b', '旧版写回', { legacy: true });
+    const res = planSinkDispositions({
+      eventScope: scope,
+      eventId: 'ev_x',
+      candidates: [{ scope, group: 'g2b', name: '旧版写回', reason: '与当前实现冲突（证据：README 第 3 节）' }],
+      confirmDelete: false,
+      readByRun: new Set([`${scope}\u0000g2b\u0000旧版写回`]),
+    });
+    assert.equal(res.plan?.items[0]?.isHandWrittenWiki, false);
+    assert.equal(res.plan?.confirmRequired, false);
+  });
+
+  it('手写 wiki（与 KB 正文不一致）→ 强制确认 + 警告', () => {
     seedDoc('g3', '手写稿');
-    seedWiki('g3', '手写稿', true);
+    seedWiki('g3', '手写稿', { handwritten: true });
     const res = planSinkDispositions({
       eventScope: scope,
       eventId: 'ev_x',
       candidates: [{ scope, group: 'g3', name: '手写稿', reason: '重复' }],
       confirmDelete: false,
       readByRun: new Set([`${scope}\u0000g3\u0000手写稿`]),
+    });
+    assert.equal(res.plan?.items[0]?.isHandWrittenWiki, true);
+    assert.equal(res.plan?.confirmRequired, true);
+    assert.equal(res.plan?.warnings.some((w) => w.includes('与知识库正文不一致')), true);
+  });
+
+  it('带伪造 ki frontmatter 但正文已手改 → 仍判手写（不再被头部字段骗过）', () => {
+    seedDoc('g3b', '伪装头');
+    // 旧实现认这组字段（scope/group/name）为 ki 写回；新判据只比内容
+    seedWiki('g3b', '伪装头', { handwritten: true });
+    const file = path.join(wikiDir, 'g3b', '伪装头.md');
+    fs.writeFileSync(file, `---\nscope: ${scope}\ngroup: g3b\nname: 伪装头\n---\n手改正文\n`, 'utf-8');
+    const res = planSinkDispositions({
+      eventScope: scope,
+      eventId: 'ev_x',
+      candidates: [{ scope, group: 'g3b', name: '伪装头', reason: '重复' }],
+      confirmDelete: false,
+      readByRun: new Set([`${scope}\u0000g3b\u0000伪装头`]),
     });
     assert.equal(res.plan?.items[0]?.isHandWrittenWiki, true);
     assert.equal(res.plan?.confirmRequired, true);
@@ -247,6 +284,53 @@ describe('planSinkDispositions · 跨事件引用', () => {
     assert.equal(res.plan, null, '跨事件引用的文档不进删除计划');
     assert.equal(res.unlinkables.length, 1);
   });
+
+  it('跨库引用（引用事件在另一库）→ 同样 unlinkables，不进删除计划', async () => {
+    const otherScope = `${scope}-other`;
+    registerTestScope(otherScope);
+    initScope(otherScope);
+    try {
+      const type = listEventTypes(otherScope)[0]!;
+      const other = await createEvent(otherScope, { title: '跨库引用方', typeId: type.id });
+      // 被引文档在本库；引用事件在 otherScope（refs 落在 otherScope/.events）
+      seedDoc('g5b', '跨库共享');
+      seedWiki('g5b', '跨库共享');
+      await addRefs(otherScope, other.id, {
+        docs: [{ sourceScope: scope, group: 'g5b', name: '跨库共享' }], addedBy: 'manual',
+      });
+
+      const res = planSinkDispositions({
+        eventScope: scope,
+        eventId: 'ev_self',
+        candidates: [{ scope, group: 'g5b', name: '跨库共享', reason: '过时' }],
+        confirmDelete: false,
+        readByRun: new Set([`${scope}\u0000g5b\u0000跨库共享`]),
+      });
+      assert.equal(res.plan, null, '跨库引用必须被检出，不进入删除计划');
+      assert.equal(res.unlinkables.length, 1);
+    } finally {
+      fs.rmSync(getKbDir(otherScope), { recursive: true, force: true });
+    }
+  });
+
+  it('被其他事件绑定为成员 → 同样 unlinkables，不进删除计划', async () => {
+    const type = listEventTypes(scope)[0]!;
+    const other = await createEvent(scope, { title: '成员占用方', typeId: type.id });
+    seedDoc('g5c', '成员文档');
+    seedWiki('g5c', '成员文档');
+    const { bindMembers } = await import('../../src/lib/events/members.js');
+    await bindMembers(scope, other.id, { docs: [{ group: 'g5c', name: '成员文档' }] });
+
+    const res = planSinkDispositions({
+      eventScope: scope,
+      eventId: 'ev_self',
+      candidates: [{ scope, group: 'g5c', name: '成员文档', reason: '过时' }],
+      confirmDelete: false,
+      readByRun: new Set([`${scope}\u0000g5c\u0000成员文档`]),
+    });
+    assert.equal(res.plan, null, '被其他事件绑定的成员同样不进入删除计划');
+    assert.equal(res.unlinkables.length, 1);
+  });
 });
 
 describe('executeSinkDispositions · 重校验', () => {
@@ -297,6 +381,30 @@ describe('executeSinkDispositions · 重校验', () => {
     const { loadGroupCache } = await import('../../src/lib/group-cache.js');
     const cache = loadGroupCache(scope, 'g7');
     assert.equal(cache?.hot_relations.some((r) => r.text === '该删'), false);
+  });
+
+  it('计划生成后 wiki 文件被手改 → 执行时 SINK_TOKEN_STALE，不按旧计划删', async () => {
+    seedDoc('g7b', '计划后手改');
+    seedWiki('g7b', '计划后手改');
+    const planned = planSinkDispositions({
+      eventScope: scope,
+      eventId: 'ev_x',
+      candidates: [{ scope, group: 'g7b', name: '计划后手改', reason: '被新结论取代' }],
+      confirmDelete: false,
+      readByRun: new Set([`${scope}\u0000g7b\u0000计划后手改`]),
+    }).plan!;
+    assert.equal(planned.confirmRequired, false);
+
+    // 计划生成后用户手改了 wiki 文件（KB 正文未变，token 指纹不变）
+    seedWiki('g7b', '计划后手改', { handwritten: true });
+
+    const report = await executeSinkDispositions({
+      eventId: 'ev_x',
+      plan: planned,
+      selection: { keys: new Set(planned.items.map(dispositionKeyOf)) },
+    });
+    assert.equal(report.deleted, 0);
+    assert.equal(report.failed[0]?.code, 'SINK_TOKEN_STALE');
   });
 });
 

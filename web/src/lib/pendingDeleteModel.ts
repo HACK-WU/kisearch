@@ -19,6 +19,8 @@ export interface PendingDeleteItemView {
   readOnly?: boolean;
   /** 被其他事件引用：只解绑不删（D8）；正常不会出现在候选里，作为兜底展示 */
   referencedOnly?: boolean;
+  /** wiki 源文件与知识库正文不一致（可能被手改）：仅标注，仍需人工确认 */
+  handEdited?: boolean;
 }
 
 function countFiles(node: DataSourcePendingTreeNode): number {

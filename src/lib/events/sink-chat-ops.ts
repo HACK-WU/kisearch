@@ -7,7 +7,7 @@
  *   2. `chatCreateSinkWiki`：无沉淀 wiki 时新建（每事件单 wiki；写 `.sink.json` 的 wiki 与 changes）；
  *   3. `chatDeleteSinkDoc`：AI 自主删除（直接进回收站）——复用 `planSinkDispositions` 护栏，
  *      传 `confirmDelete:false` 只关掉「全局确认开关」；数据源只读 / 被其他事件引用只解绑 /
- *      手写 wiki / 未读正文 / 理由缺证据 / >20 篇 命中一律拒绝，不降级入待确认。
+ *      wiki 文件被手改（与知识库正文不一致）/ 未读正文 / 理由缺证据 / >20 篇 命中一律拒绝，不降级入待确认。
  *
  * ═══ 两条边界 ═══
  *   · 不改沉淀 runner（`sink-runner.ts`）与 `ki_sink_delete` 的既有语义；
@@ -300,7 +300,7 @@ function isEventSinkDoc(doc: SinkDoc | null, targetScope: string, group: string,
 /**
  * AI 自主删除沉淀文档（进回收站）。
  *
- * 护栏全部保留：数据源只读 / 被其他事件引用只解绑 / 手写 wiki 拒绝 / 未读正文拒绝 /
+ * 护栏全部保留：数据源只读 / 被其他事件引用只解绑 / wiki 文件被手改拒绝 / 未读正文拒绝 /
  * 理由缺证据拒绝 / >20 篇拒绝 / hash 重校验失败拒绝。
  */
 export async function chatDeleteSinkDoc(args: ChatDeleteSinkArgs): Promise<ChatSinkDeleteResult> {
@@ -331,9 +331,6 @@ export async function chatDeleteSinkDoc(args: ChatDeleteSinkArgs): Promise<ChatS
     // 只关掉「全局确认开关」；其余护栏命中即拒绝（见下方 confirmRequired 分支）
     confirmDelete: false,
     readByRun: args.readByRun,
-    // AI 写出的沉淀 wiki 没有 frontmatter（wiki-sync 不生成），会被 detectHandWrittenWiki 误判为手写稿；
-    // 此处只对本事件沉淀产物登记的文档豁免，用户手写稿仍被拦（见 sink-disposition.ts 注释）
-    exemptHandWrittenFor: [`${target.targetScope}\u0000${group}\u0000${name}`],
   });
   const rejected = planned.rejected[0];
   if (rejected) {
@@ -360,12 +357,11 @@ export async function chatDeleteSinkDoc(args: ChatDeleteSinkArgs): Promise<ChatS
     throw new GovernanceError('DOC_NOT_FOUND', `没有可删除的候选：${group} / ${name}`, { group, name });
   }
   if (planned.plan.confirmRequired) {
-    // provenance 护栏（未读正文 / 手写 wiki / 理由缺证据 / >20 篇）：聊天自主删除不允许绕过，拒绝并说明
+    // provenance 护栏（未读正文 / wiki 文件被手改 / 理由缺证据 / >20 篇）：聊天自主删除不允许绕过，拒绝并说明
     const reasons: string[] = [];
     if (planned.plan.warnings.length > 0) reasons.push(...planned.plan.warnings);
     for (const item of planned.plan.items) {
       if (!item.readByRun) reasons.push(`「${item.name}」本轮尚未读正文（先 event_doc_read 再删）`);
-      if (item.isHandWrittenWiki === true) reasons.push(`「${item.name}」是手写 wiki 原稿，不能自动删除`);
     }
     const unique = [...new Set(reasons)];
     throw new GovernanceError(
