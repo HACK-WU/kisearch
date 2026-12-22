@@ -577,6 +577,21 @@ export async function deleteRule(id: string): Promise<RuleDeleteOk> {
   });
 }
 
+/** 内置规则启停（仅内置条目可用；普通规则返回 RULE_BUILTIN_LOCKED） */
+export async function setRuleEnabled(id: string, enabled: boolean): Promise<RuleMutateOk> {
+  return reqJson<RuleMutateOk>(`${CHAT_API_BASE}/rules/${encodeURIComponent(id)}/enabled`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+/** 内置规则恢复默认文案（仅内置条目可用） */
+export async function resetRule(id: string): Promise<RuleMutateOk> {
+  return reqJson<RuleMutateOk>(`${CHAT_API_BASE}/rules/${encodeURIComponent(id)}/reset`, {
+    method: 'PUT',
+  });
+}
+
 export async function exportRules(scope: string, includeAi: boolean): Promise<Blob> {
   const qs = new URLSearchParams({ scope });
   if (includeAi) qs.set('includeAi', '1');

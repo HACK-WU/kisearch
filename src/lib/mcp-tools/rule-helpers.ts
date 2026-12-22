@@ -37,6 +37,12 @@ export interface ToolRule {
   updatedAt: string;
   createdBy: string;
   expired: boolean;
+  /** 内置规则的展示名（仅内置条目有） */
+  name?: string;
+  /** 内置规则（随代码发布，不可删除，可禁用/编辑/恢复默认） */
+  builtin?: boolean;
+  enabled?: boolean;
+  edited?: boolean;
 }
 
 export function actorOf(principalKey: string): string {
@@ -120,6 +126,7 @@ export function ruleUsage(config: KiConfig, scope: string): RuleUsage {
   let humanChars = 0;
   for (const rule of file.rules) {
     if (rule.scope !== scope) continue;
+    if (rule.builtin === true) continue; // 内置条目不占用户人工配额
     if (rule.source === 'ai') aiCount += 1;
     else humanChars += rule.text.length;
   }

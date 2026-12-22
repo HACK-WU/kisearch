@@ -22,12 +22,16 @@ import {
   gcRules,
   loadRulesForScopes,
   promoteAiRule,
+  resetBuiltinRule,
+  setBuiltinRuleEnabled,
   updateHumanRule,
 } from '../../src/lib/rules/lifecycle.js';
 import { readRules, withRulesLock, writeRules } from '../../src/lib/rules/store.js';
-import { GLOBAL_RULE_SCOPE, MAX_SCOPE_HUMAN_CHARS, RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
+import { BUILTIN_RULES } from '../../src/lib/rules/builtin.js';
+import { GLOBAL_RULE_SCOPE, GLOBAL_RULE_SCOPE_LABEL, MAX_SCOPE_HUMAN_CHARS, RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+const BUILTIN_COUNT = BUILTIN_RULES.length;
 const dirs: string[] = [];
 
 function makeConfig(): KiConfig {
@@ -82,7 +86,9 @@ describe('rules/lifecycle', () => {
     createHumanRule(config, { scope: 'b', text: '共同规则', expiresAt: null, createdBy: 'user:1' });
 
     const loaded = loadRulesForScopes(config, ['a', 'b']);
-    assert.equal(loaded.total, 1);
+    // 内置规则（__global__）读时补齐并恒参与注入
+    assert.equal(loaded.total, 1 + BUILTIN_COUNT);
+    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.length, BUILTIN_COUNT);
     assert.equal(loaded.byScope.a?.length, 1);
     assert.equal(loaded.byScope.b, undefined);
   });
@@ -99,8 +105,9 @@ describe('rules/lifecycle', () => {
     addAiRule(config, { scope: 's', text: 'AI 规则', createdBy: 'token:1' }, new Date(now.getTime() - 2 * DAY));
 
     const loaded = loadRulesForScopes(config, ['s'], { now: new Date(now.getTime() + 2 * 60 * 60 * 1000) });
-    assert.equal(loaded.total, 1);
+    assert.equal(loaded.byScope.s?.length, 1);
     assert.equal(loaded.byScope.s?.[0]?.source, 'ai');
+    assert.equal(loaded.total, 1 + BUILTIN_COUNT);
   });
 
   it('2000 字截断按 human 优先、剩余条数正确', () => {
@@ -127,11 +134,12 @@ describe('rules/lifecycle', () => {
     });
     createHumanRule(config, { scope: 'a', text: 'A 库约定', expiresAt: null, createdBy: 'user:1' });
 
-    // 调用方只传库名，全局由内核兜底
+    // 调用方只传库名，全局由内核兜底（含读时补齐的内置规则）
     const loaded = loadRulesForScopes(config, ['a']);
-    assert.equal(loaded.total, 2);
+    assert.equal(loaded.total, 2 + BUILTIN_COUNT);
     assert.deepEqual(Object.keys(loaded.byScope), [GLOBAL_RULE_SCOPE, 'a']);
-    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.[0]?.text, '全局约定：交付前先跑测试');
+    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.length, 1 + BUILTIN_COUNT);
+    assert.ok(loaded.byScope[GLOBAL_RULE_SCOPE]?.some((r) => r.text === '全局约定：交付前先跑测试'));
   });
 
   it('全局规则同文本时覆盖库规则（只出现一次，且来自全局）', () => {
@@ -141,8 +149,8 @@ describe('rules/lifecycle', () => {
     createHumanRule(config, { scope: 'a', text: shared, expiresAt: null, createdBy: 'user:1' });
 
     const loaded = loadRulesForScopes(config, ['a']);
-    assert.equal(loaded.total, 1);
-    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.length, 1);
+    assert.equal(loaded.total, 1 + BUILTIN_COUNT);
+    assert.ok(loaded.byScope[GLOBAL_RULE_SCOPE]?.some((r) => r.text === shared && r.scope === GLOBAL_RULE_SCOPE));
     assert.equal(loaded.byScope.a, undefined);
   });
 
@@ -192,7 +200,7 @@ describe('rules/lifecycle', () => {
 
     assert.equal(second.deduped, true);
     assert.equal(second.rule.id, first.rule.id);
-    assert.equal(readRules(config).rules.length, 1);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, 1);
   });
 
   it('40 条满 1 天后加第 41 条：淘汰到 20', () => {
@@ -278,7 +286,7 @@ describe('rules/lifecycle', () => {
 
     assert.equal(updated.text, '新文本');
     assert.equal(updated.expiresAt, null);
-    assert.equal(readRules(config).rules[0]!.text, '新文本');
+    assert.equal(readRules(config).rules.find((r) => r.id === rule.id)!.text, '新文本');
   });
 
   it('AI 规则转永久后进入人工池', () => {
@@ -288,7 +296,7 @@ describe('rules/lifecycle', () => {
 
     assert.equal(promoted.source, 'human');
     assert.equal(promoted.expiresAt, null);
-    assert.equal(readRules(config).rules[0]!.source, 'human');
+    assert.equal(readRules(config).rules.find((r) => r.id === ai.rule.id)!.source, 'human');
   });
 
   it('按 id 删除人工 / AI 规则', () => {
@@ -298,7 +306,7 @@ describe('rules/lifecycle', () => {
 
     assert.equal(deleteRule(config, human.id, 'user:1').id, human.id);
     assert.equal(deleteAiRule(config, { id: ai.rule.id, scope: 's' }, 'token:1').id, ai.rule.id);
-    assert.equal(readRules(config).rules.length, 0);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, 0);
   });
 
   it('排序：人工规则在 AI 规则之前（即使 AI 更早）', () => {
@@ -345,7 +353,7 @@ describe('rules/lifecycle', () => {
     assert.equal(res.rule.source, 'human');
     assert.equal(res.rule.expiresAt, null);
     assert.equal(res.rule.createdBy, 'token:1');
-    assert.equal(readRules(config).rules.length, 1);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, 1);
   });
 
   it('permanent=true：AI 同文本原地转永久', () => {
@@ -375,7 +383,7 @@ describe('rules/lifecycle', () => {
     assert.equal(res.promoted, true);
     assert.equal(res.rule.id, expiring.id);
     assert.equal(res.rule.expiresAt, null);
-    assert.equal(readRules(config).rules.length, 1);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, 1);
   });
 
   it('permanent=true：同文本永久规则幂等', () => {
@@ -386,7 +394,7 @@ describe('rules/lifecycle', () => {
     assert.equal(second.deduped, true);
     assert.equal(second.promoted, false);
     assert.equal(second.rule.id, first.rule.id);
-    assert.equal(readRules(config).rules.length, 1);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, 1);
   });
 
   it('permanent=true：旧数据换行文本按归一后去重', () => {
@@ -401,7 +409,7 @@ describe('rules/lifecycle', () => {
 
     assert.equal(res.deduped, true);
     assert.equal(res.promoted, false);
-    assert.equal(readRules(config).rules.length, 1);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, 1);
   });
 
   it('permanent=true：人工配额超限时拒绝且不落盘', () => {
@@ -412,13 +420,13 @@ describe('rules/lifecycle', () => {
         { scope: 's', text: `${'规'.repeat(196)}${String(i).padStart(4, '0')}`, expiresAt: null, createdBy: 'user:1' },
       );
     }
-    const before = readRules(config).rules.length;
+    const before = readRules(config).rules.filter((r) => !r.builtin).length;
 
     assert.throws(
       () => addPermanentRule(config, { scope: 's', text: '再多一条', createdBy: 'token:1' }),
       (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_QUOTA',
     );
-    assert.equal(readRules(config).rules.length, before);
+    assert.equal(readRules(config).rules.filter((r) => !r.builtin).length, before);
   });
 
   it('permanent=true：AI 转永久同样校验人工配额', () => {
@@ -449,5 +457,140 @@ describe('rules/lifecycle', () => {
     assert.equal(res.removed, 1);
     assert.equal(rules.filter((r) => r.source === 'ai').length, 20);
     assert.ok(rules.some((r) => r.id === permanent.rule.id && r.expiresAt === null));
+  });
+});
+
+describe('内置规则', () => {
+  const def = BUILTIN_RULES[0]!;
+
+  it('读时补齐：10 条内置规则落在 __global__，默认启用', () => {
+    const config = makeConfig();
+    const loaded = loadRulesForScopes(config, ['s']);
+    const globalRules = loaded.byScope[GLOBAL_RULE_SCOPE] ?? [];
+    assert.equal(globalRules.length, BUILTIN_COUNT);
+    assert.ok(globalRules.every((r) => r.builtin === true && r.enabled === true));
+    assert.equal(loaded.byScope.s, undefined);
+  });
+
+  it('内置条目不占注入总预算也不被截断（预算恰好被库规则占满）', () => {
+    const config = makeConfig();
+    // 库规则占满 2000 字（10 条 × 200）
+    for (let i = 0; i < 10; i += 1) {
+      createHumanRule(config, {
+        scope: 's',
+        text: `${'规'.repeat(196)}${String(i).padStart(4, '0')}`,
+        expiresAt: null,
+        createdBy: 'user:1',
+      });
+    }
+    /*
+     * maxChars 必须压到 2000（= 库规则总量）：若用默认 4000，库 2000 + 内置 933 = 2933
+     * 仍在预算内，**即使内置计入预算也不会截断**，该用例就守不住「不占预算」这条行为。
+     */
+    const loaded = loadRulesForScopes(config, ['s'], { maxChars: MAX_SCOPE_HUMAN_CHARS });
+    assert.equal(loaded.truncated, 0, '内置条目不占预算，库规则不被挤出');
+    assert.equal(loaded.chars, MAX_SCOPE_HUMAN_CHARS, 'chars 只累计非内置规则');
+    assert.equal(loaded.byScope[GLOBAL_RULE_SCOPE]?.length, BUILTIN_COUNT);
+    assert.equal(loaded.byScope.s?.length, 10);
+  });
+
+  it('禁用内置条目：不参与注入；其余内置条目照常注入', () => {
+    const config = makeConfig();
+    setBuiltinRuleEnabled(config, def.id, false, 'user:1');
+    const loaded = loadRulesForScopes(config, ['s']);
+    const globalRules = loaded.byScope[GLOBAL_RULE_SCOPE] ?? [];
+    assert.equal(globalRules.length, BUILTIN_COUNT - 1);
+    assert.ok(!globalRules.some((r) => r.id === def.id));
+    // 重新启用恢复
+    setBuiltinRuleEnabled(config, def.id, true, 'user:1');
+    const again = loadRulesForScopes(config, ['s']);
+    assert.equal(again.byScope[GLOBAL_RULE_SCOPE]?.length, BUILTIN_COUNT);
+  });
+
+  it('编辑内置条目：允许改 text（置 edited=true），跳过配额', () => {
+    const config = makeConfig();
+    const updated = updateHumanRule(config, def.id, { text: '我改过的内置规则' }, 'user:1');
+    assert.equal(updated.text, '我改过的内置规则');
+    assert.equal(updated.edited, true);
+    assert.equal(updated.expiresAt, null);
+    assert.equal(updated.builtin, true);
+  });
+
+  it('恢复默认：文案回到代码默认、edited=false；不改启停', () => {
+    const config = makeConfig();
+    setBuiltinRuleEnabled(config, def.id, false, 'user:1');
+    updateHumanRule(config, def.id, { text: '我改过的内置规则' }, 'user:1');
+    const restored = resetBuiltinRule(config, def.id, 'user:1');
+    assert.equal(restored.text, def.text);
+    assert.equal(restored.edited, false);
+    assert.equal(restored.enabled, false, '恢复默认不改启停');
+  });
+
+  it('删除内置条目被拒绝（RULE_BUILTIN_LOCKED）', () => {
+    const config = makeConfig();
+    assert.throws(
+      () => deleteRule(config, def.id, 'user:1'),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_BUILTIN_LOCKED',
+    );
+    // 记录仍在
+    assert.ok(readRules(config).rules.some((r) => r.id === def.id));
+  });
+
+  it('启停不得重置 edited：编辑→禁用→读回仍是用户文案', () => {
+    const config = makeConfig();
+    updateHumanRule(config, def.id, { text: '用户改过的内置文案' }, 'user:1');
+    // 启停只改 enabled；若顺带把 edited 抹成 false，下次读时补齐会用默认文案覆盖用户内容
+    setBuiltinRuleEnabled(config, def.id, false, 'user:1');
+    const afterDisable = readRules(config).rules.find((r) => r.id === def.id)!;
+    assert.equal(afterDisable.edited, true, '禁用不得清掉 edited 标记');
+    assert.equal(afterDisable.text, '用户改过的内置文案', '禁用不得覆盖用户文案');
+
+    setBuiltinRuleEnabled(config, def.id, true, 'user:1');
+    const afterEnable = readRules(config).rules.find((r) => r.id === def.id)!;
+    assert.equal(afterEnable.edited, true);
+    assert.equal(afterEnable.text, '用户改过的内置文案');
+  });
+
+  it('截断跳过大条后继续装小条（内置排除依赖 continue 语义）', () => {
+    const config = makeConfig();
+    // 大条在前、小条在后：break 语义会一条不剩，continue 语义应保留小条
+    createHumanRule(config, { scope: 's', text: '大'.repeat(150), expiresAt: null, createdBy: 'user:1' });
+    createHumanRule(config, { scope: 's', text: '小条', expiresAt: null, createdBy: 'user:1' });
+
+    const loaded = loadRulesForScopes(config, ['s'], { maxChars: 100 });
+    const kept = loaded.byScope.s ?? [];
+    assert.equal(kept.length, 1, '超预算的大条被跳过，小条仍应注入');
+    assert.equal(kept[0]!.text, '小条');
+    assert.equal(loaded.truncated, 1, 'truncated 计被跳过的条数');
+    assert.equal(loaded.chars, 2);
+  });
+
+  it('非内置规则不能启停 / 恢复默认', () => {
+    const config = makeConfig();
+    const human = createHumanRule(config, { scope: 's', text: '人工规则', expiresAt: null, createdBy: 'user:1' });
+    assert.throws(
+      () => setBuiltinRuleEnabled(config, human.id, false, 'user:1'),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_BUILTIN_LOCKED',
+    );
+    assert.throws(
+      () => resetBuiltinRule(config, human.id, 'user:1'),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_BUILTIN_LOCKED',
+    );
+  });
+
+  it('内置条目不计入用户人工配额（全局配额仍可写满 2000 字）', () => {
+    const config = makeConfig();
+    for (let i = 0; i < 10; i += 1) {
+      createHumanRule(config, {
+        scope: GLOBAL_RULE_SCOPE,
+        text: `全${String(i).padStart(3, '0')}${'x'.repeat(196)}`,
+        expiresAt: null,
+        createdBy: 'user:1',
+      });
+    }
+    assert.throws(
+      () => createHumanRule(config, { scope: GLOBAL_RULE_SCOPE, text: '多一条', expiresAt: null, createdBy: 'user:1' }),
+      (err: unknown) => err instanceof RulesError && err.code === 'RULE_SCOPE_QUOTA',
+    );
   });
 });

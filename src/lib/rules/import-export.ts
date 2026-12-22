@@ -93,7 +93,7 @@ function viewNames(config: KiConfig): Set<string> {
 function humanCharsByScope(file: RulesFile): Map<string, number> {
   const out = new Map<string, number>();
   for (const rule of file.rules) {
-    if (rule.source !== 'human') continue;
+    if (rule.source !== 'human' || rule.builtin === true) continue;
     out.set(rule.scope, (out.get(rule.scope) ?? 0) + rule.text.length);
   }
   return out;
@@ -112,7 +112,7 @@ export function buildExportPackage(
   const file = readRules(config);
   const wanted = opts.scopes === null ? null : new Set(opts.scopes);
   const rules = file.rules
-    .filter((r) => (wanted === null || wanted.has(r.scope)) && (opts.includeAi || r.source === 'human'))
+    .filter((r) => r.builtin !== true && (wanted === null || wanted.has(r.scope)) && (opts.includeAi || r.source === 'human'))
     .map((r) => ({
       scope: r.scope,
       text: r.text,
@@ -231,11 +231,16 @@ export function planImport(
 
   if (mode === 'replace') {
     const replaceScopes = new Set(humanItems.map((i) => i.scope));
-    nextFile.rules = nextFile.rules.filter((r) => !(r.source === 'human' && replaceScopes.has(r.scope)));
+    // 内置条目不参与 replace 清空（用户导入自己的规则不应把内置规则清掉）
+    nextFile.rules = nextFile.rules.filter(
+      (r) => !(r.source === 'human' && r.builtin !== true && replaceScopes.has(r.scope)),
+    );
   }
 
   const existing = new Set(
-    nextFile.rules.filter((r) => r.source === 'human').map((r) => `${r.scope}\u0000${r.text.trim()}`),
+    nextFile.rules
+      .filter((r) => r.source === 'human' && r.builtin !== true)
+      .map((r) => `${r.scope}\u0000${r.text.trim()}`),
   );
 
   let imported = 0;

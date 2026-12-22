@@ -97,6 +97,41 @@
 .ai-rules__rule:last-child { border-bottom: 0; }
 .ai-rules__rule:hover { background: var(--ki-color-hover); }
 .ai-rules__rule.is-expired .ai-rules__text { color: var(--ki-color-text-subtle); }
+.ai-rules__rule.is-disabled .ai-rules__text { color: var(--ki-color-text-subtle); }
+.ai-rules__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ki-space-2, 8px);
+  flex-wrap: wrap;
+  margin: 10px 0 6px;
+}
+.ai-rules__section-head:first-child { margin-top: 0; }
+/*
+ * 分区折叠触发器：与 GroupTreePanel 的 ▾/▸ 约定一致，整行可点。
+ * 不可折叠的分区用 .ai-rules__section-label 复用同一套 caret 占位与内边距，
+ * 保证两类标题的左边缘严格对齐（否则箭头把可折叠标题往右推 18px）。
+ */
+.ai-rules__section-toggle,
+.ai-rules__section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.ai-rules__section-toggle { cursor: pointer; }
+.ai-rules__section-toggle:hover .ai-rules__title { color: var(--ki-color-primary); }
+.ai-rules__caret {
+  width: 12px;
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ki-color-text-subtle);
+}
 .ai-rules__rule-main { min-width: 0; }
 .ai-rules__text { font-size: 13px; line-height: 1.6; word-break: break-word; }
 .ai-rules__meta {

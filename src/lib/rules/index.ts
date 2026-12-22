@@ -41,8 +41,19 @@ export {
   loadRulesForScopes,
   maybeGcRules,
   promoteAiRule,
+  resetBuiltinRule,
+  setBuiltinRuleEnabled,
   updateHumanRule,
 } from './lifecycle.js';
+
+export {
+  BUILTIN_RULES,
+  BUILTIN_RULE_AT,
+  builtinRuleById,
+  builtinRuleRecord,
+  mergeBuiltinRules,
+} from './builtin.js';
+export type { BuiltinRuleDef } from './builtin.js';
 
 export { buildRulesBlock } from './block.js';
 

@@ -19,6 +19,8 @@ import {
   getRulesMeta,
   importRules,
   promoteRule,
+  resetRule,
+  setRuleEnabled,
   updateRule,
 } from '@/api/chatApi';
 import type {
@@ -123,7 +125,23 @@ function toExpiresAt(form: FormState): string | null {
   return new Date(Date.now() + Number(form.expiry) * DAY_MS).toISOString();
 }
 
+/**
+ * 内置条目的文案状态三态：
+ *   edited === false → 默认（跟随代码升级）
+ *   edited === true  → 已修改
+ *   edited 缺省      → 自定义（历史/手改数据，服务端保守保留了用户文案但未标记）
+ * 不能把缺省显示成「默认」：那会让用户以为注入的是内置文案，且无法从 UI 恢复。
+ */
+function builtinTextState(rule: RuleView): string {
+  if (rule.edited === true) return '已修改';
+  if (rule.edited === false) return '默认';
+  return '自定义';
+}
+
 function metaText(rule: RuleView): string {
+  if (rule.builtin === true) {
+    return `${rule.enabled === false ? '已禁用' : '已启用'} · ${builtinTextState(rule)}`;
+  }
   if (rule.source === 'ai') return `${relTime(rule.createdAt)} · AI 写入`;
   if (rule.expired) return `${fmtDate(rule.createdAt)} 创建`;
   if (rule.expiresAt) return `剩余 ${daysLeft(rule.expiresAt)} 天 · ${fmtDate(rule.expiresAt)} 到期`;
@@ -158,6 +176,11 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
    */
   const [globalLoading, setGlobalLoading] = useState(false);
   const [globalError, setGlobalError] = useState('');
+  /**
+   * 内置规则分区默认折叠：10 条内置条目会把用户自己的「全局规则」挤出首屏，
+   * 用户日常要看/改的是自己写的那几条。折叠只是隐藏列表，不影响注入与启停状态。
+   */
+  const [builtinExpanded, setBuiltinExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -284,22 +307,30 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
   const over = ai.length > aiLimit;
   const canWrite = !locked && !isView && !isOrphan;
 
-  /* 全局卡：只有人工规则，无 AI 段（Q1 拍板：全局规则只由人维护） */
+  /* 全局卡：内置规则 + 用户手写全局规则（无 AI 段，Q1 拍板：全局规则只由人维护） */
   const globalRules = globalList?.rules ?? [];
-  const globalHuman = globalRules.filter((r) => r.source === 'human');
+  const builtinRules = globalRules.filter((r) => r.builtin === true);
+  const globalHuman = globalRules.filter((r) => r.builtin !== true && r.source === 'human');
   const globalUsage = globalList?.usage ?? null;
   const globalLimit = globalUsage?.humanLimit ?? 2000;
   const globalChars = globalUsage?.humanChars
     ?? globalHuman.reduce((n, r) => n + r.text.length, 0);
   const canWriteGlobal = !locked && !!globalScope;
+  const builtinEnabledCount = builtinRules.filter((r) => r.enabled !== false).length;
 
   /**
-   * 全局规则文本集合：用于给同文本的库规则打「已被全局覆盖」徽标。
+   * 全局规则文本集合（含**启用中的**内置规则）：给同文本的库规则打「已被全局覆盖」徽标。
+   * 必须排除已禁用的内置条目 —— 后端 loadRulesForScopes 先过滤禁用再去重，
+   * 禁用后同文本库规则会重新参与注入，此时仍标「已被覆盖」会误导用户。
    * 归一化后比对，与后端去重（`text.trim()`）同口径；换行已由写入侧归一，这里只 trim。
    */
   const globalTexts = useMemo(
-    () => new Set(globalHuman.map((r) => r.text.trim())),
-    [globalHuman],
+    () => new Set(
+      globalRules
+        .filter((r) => r.builtin !== true || r.enabled !== false)
+        .map((r) => r.text.trim()),
+    ),
+    [globalRules],
   );
 
   const updateForm = (patch: Partial<FormState>): void => {
@@ -394,6 +425,37 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
       await promoteRule(rule.id);
       await loadRules(scope);
       flash('已转为人工规则（永久）');
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 内置规则启停：禁用只不参与注入与 MCP rules，记录保留 */
+  const toggleBuiltin = async (rule: RuleView): Promise<void> => {
+    const next = rule.enabled === false;
+    setBusy(true);
+    setError('');
+    try {
+      await setRuleEnabled(rule.id, next);
+      await loadGlobalRules(globalScope);
+      flash(next ? '已启用内置规则' : '已禁用内置规则');
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 内置规则恢复默认文案（不改启停） */
+  const resetBuiltin = async (rule: RuleView): Promise<void> => {
+    setBusy(true);
+    setError('');
+    try {
+      await resetRule(rule.id);
+      await loadGlobalRules(globalScope);
+      flash('已恢复默认内容');
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -540,18 +602,28 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
   /**
    * 规则行。
    * `ctx.global` 表示这一行属于全局卡：写入门禁走 `canWriteGlobal`，编辑/删除落点固定在全局哨兵。
+   * 内置条目（`rule.builtin`）无删除按钮，改为启停开关 + 编辑 + 恢复默认。
    */
   const row = (rule: RuleView, ctx: { global?: boolean } = {}): JSX.Element => {
     const isGlobalRow = ctx.global === true;
     const writable = isGlobalRow ? canWriteGlobal : canWrite;
+    const isBuiltin = rule.builtin === true;
+    const builtinEnabled = rule.enabled !== false;
     // 只有库规则会被全局同文本规则覆盖；全局行自身不可能被覆盖
     const shadowed = !isGlobalRow && globalTexts.has(rule.text.trim());
     return (
-      <div key={rule.id} className={`ai-rules__rule${rule.expired ? ' is-expired' : ''}`}>
+      <div
+        key={rule.id}
+        className={`ai-rules__rule${rule.expired ? ' is-expired' : ''}${isBuiltin && !builtinEnabled ? ' is-disabled' : ''}`}
+      >
         <div className="ai-rules__rule-main">
-          <div className="ai-rules__text">{rule.text}</div>
+          <div className="ai-rules__text">
+            {isBuiltin && rule.name ? <><b>{rule.name}</b> · </> : null}
+            {rule.text}
+          </div>
           <div className="ai-rules__meta">
             <span>{metaText(rule)}</span>
+            {isBuiltin && <span className="ai-rules__tag is-global">内置</span>}
             {rule.source === 'ai' && <span className="ai-rules__tag is-ai">AI</span>}
             {isOrphan && !isGlobalRow && <span className="ai-rules__tag is-danger">库不存在</span>}
             {rule.expired && <span className="ai-rules__tag is-warn">已过期</span>}
@@ -559,7 +631,23 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
           </div>
         </div>
         <div className="ai-rules__rule-acts">
-          {rule.source === 'ai' ? (
+          {isBuiltin ? (
+            <>
+              <button
+                type="button"
+                className={`ai-rules__btn is-sm${builtinEnabled ? '' : ' is-primary'}`}
+                disabled={!canWriteGlobal || busy}
+                aria-pressed={builtinEnabled}
+                title={builtinEnabled ? '点击禁用：不参与注入与 MCP rules' : '点击启用'}
+                onClick={() => void toggleBuiltin(rule)}
+              >
+                {builtinEnabled ? '禁用' : '启用'}
+              </button>
+              <button type="button" className="ai-rules__btn is-sm" disabled={!canWriteGlobal || busy} onClick={() => openForm(rule, true)}>编辑</button>
+              {/* edited 缺省（历史/手改数据）也要能恢复默认，否则自定义文案永远回不去 */}
+              <button type="button" className="ai-rules__btn is-sm" disabled={!canWriteGlobal || busy || rule.edited === false} onClick={() => void resetBuiltin(rule)}>恢复默认</button>
+            </>
+          ) : rule.source === 'ai' ? (
             <>
               <button type="button" className="ai-rules__btn is-sm" disabled={!writable || busy} onClick={() => void promote(rule)}>转永久</button>
               <button type="button" className="ai-rules__btn is-sm is-danger" disabled={!writable || busy} onClick={() => { setError(''); setModal({ kind: 'delete', rule }); }}>删除</button>
@@ -643,9 +731,46 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
                   </div>
                 </div>
               )
-              : globalHuman.length === 0
-                ? empty('还没有全局规则', '写一条所有知识库都该遵守的约定，例如「交付前先跑测试」。')
-                : <div className="ai-rules__list">{globalHuman.map((r) => row(r, { global: true }))}</div>}
+              : (
+                <>
+                  <div className="ai-rules__section-head">
+                    <button
+                      type="button"
+                      className="ai-rules__section-toggle"
+                      aria-expanded={builtinExpanded}
+                      aria-controls="ai-rules-builtin-list"
+                      onClick={() => setBuiltinExpanded((v) => !v)}
+                    >
+                      <span className="ai-rules__caret" aria-hidden="true">{builtinExpanded ? '▾' : '▸'}</span>
+                      <span className="ai-rules__title">
+                        内置规则 <span className="ai-rules__muted">({builtinRules.length} · 启用 {builtinEnabledCount})</span>
+                        <span className="ai-rules__tag is-muted">随产品发布 · 不可删除</span>
+                      </span>
+                    </button>
+                    <span className="ai-rules__hint">不占人工配额；可禁用、改内容、恢复默认</span>
+                  </div>
+                  {builtinExpanded && (
+                    <div id="ai-rules-builtin-list">
+                      {builtinRules.length === 0
+                        ? empty('没有内置规则', '当前版本未提供内置规则。')
+                        : <div className="ai-rules__list">{builtinRules.map((r) => row(r, { global: true }))}</div>}
+                    </div>
+                  )}
+
+                  <div className="ai-rules__section-head">
+                    {/* 空 caret 占位：与可折叠分区共用同一左偏移，两个标题左对齐 */}
+                    <div className="ai-rules__section-label">
+                      <span className="ai-rules__caret" aria-hidden="true" />
+                      <span className="ai-rules__title">
+                        全局规则 <span className="ai-rules__muted">({globalHuman.length})</span>
+                      </span>
+                    </div>
+                  </div>
+                  {globalHuman.length === 0
+                    ? empty('还没有全局规则', '写一条所有知识库都该遵守的约定，例如「交付前先跑测试」。')
+                    : <div className="ai-rules__list">{globalHuman.map((r) => row(r, { global: true }))}</div>}
+                </>
+              )}
         </div>
       )}
 
@@ -666,7 +791,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
           <div className="ai-rules__card">
             <div className="ai-rules__head">
               <div className="ai-rules__title">
-                我的规则 <span className="ai-rules__muted">({human.length})</span>
+                规则 <span className="ai-rules__muted">({human.length})</span>
                 {isOrphan && <span className="ai-rules__tag is-danger">库不存在</span>}
               </div>
               <div className="ai-rules__acts">
@@ -888,7 +1013,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
               </div>
               <div className="ai-rules__hint">
                 {exportState.target === 'current'
-                  ? `预计 ${(list?.rules ?? []).filter((r) => exportState.includeAi || r.source === 'human').length} 条`
+                  ? `预计 ${(list?.rules ?? []).filter((r) => r.builtin !== true && (exportState.includeAi || r.source === 'human')).length} 条`
                   : '全部库'}
                 {' · '}单包 ≤5000 条 / 1MB，超出请按库导出
               </div>

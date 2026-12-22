@@ -13,7 +13,15 @@ import path from 'node:path';
 
 import type { KiConfig } from '../../src/lib/config.js';
 import { readRules, rulesFilePath, withRulesLock, writeRules } from '../../src/lib/rules/store.js';
+import { BUILTIN_RULES } from '../../src/lib/rules/builtin.js';
 import { RulesError, type RuleRecord, type RulesFile } from '../../src/lib/rules/types.js';
+
+const BUILTIN_COUNT = BUILTIN_RULES.length;
+
+/** 非内置规则（断言条数时排除读时补齐的内置规则） */
+function userRules(rules: RuleRecord[]): RuleRecord[] {
+  return rules.filter((r) => r.builtin !== true);
+}
 
 const dirs: string[] = [];
 
@@ -47,9 +55,12 @@ describe('rules/store', () => {
     assert.equal(rulesFilePath(config), path.join(config.chatDir!, 'scope-rules.json'));
   });
 
-  it('文件不存在时返回空规则', () => {
+  it('文件不存在时返回空规则（读时补齐内置规则）', () => {
     const config = makeConfig();
-    assert.deepEqual(readRules(config), { version: 1, rules: [] });
+    const got = readRules(config);
+    assert.equal(got.version, 1);
+    assert.equal(userRules(got.rules).length, 0);
+    assert.equal(got.rules.filter((r) => r.builtin === true).length, BUILTIN_COUNT);
   });
 
   it('写读 round-trip', () => {
@@ -59,8 +70,8 @@ describe('rules/store', () => {
 
     const got = readRules(config);
     assert.equal(got.version, 1);
-    assert.equal(got.rules.length, 1);
-    assert.equal(got.rules[0]!.text, '查部署问题优先「部署运维」组');
+    assert.equal(userRules(got.rules).length, 1);
+    assert.equal(userRules(got.rules)[0]!.text, '查部署问题优先「部署运维」组');
   });
 
   it('损坏文件降级为空，且写路径拒绝覆盖', () => {
@@ -69,7 +80,8 @@ describe('rules/store', () => {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, '{ not json', 'utf8');
 
-    assert.deepEqual(readRules(config), { version: 1, rules: [] });
+    assert.equal(userRules(readRules(config).rules).length, 0);
+    assert.equal(readRules(config).rules.filter((r) => r.builtin === true).length, BUILTIN_COUNT);
     assert.throws(
       () => withRulesLock(config, () => writeRules(config, { version: 1, rules: [] })),
       (err: unknown) => err instanceof RulesError && err.code === 'RULES_CORRUPT',
@@ -79,7 +91,7 @@ describe('rules/store', () => {
   it('外部写后缓存失效', () => {
     const config = makeConfig();
     withRulesLock(config, () => writeRules(config, { version: 1, rules: [makeRule()] }));
-    assert.equal(readRules(config).rules.length, 1);
+    assert.equal(userRules(readRules(config).rules).length, 1);
 
     const filePath = rulesFilePath(config);
     fs.writeFileSync(
@@ -88,7 +100,7 @@ describe('rules/store', () => {
       'utf8',
     );
 
-    assert.equal(readRules(config).rules.length, 2);
+    assert.equal(userRules(readRules(config).rules).length, 2);
   });
 
   it('同进程锁重入被拒绝', () => {
@@ -121,7 +133,150 @@ describe('rules/store', () => {
     );
 
     const got = readRules(config);
-    assert.equal(got.rules.length, 1);
-    assert.equal(got.rules[0]!.id, 'r_00000001');
+    assert.equal(userRules(got.rules).length, 1);
+    assert.equal(userRules(got.rules)[0]!.id, 'r_00000001');
+  });
+
+  it('内置规则读时补齐：默认启用、edited=false、source=human', () => {
+    const config = makeConfig();
+    const builtins = readRules(config).rules.filter((r) => r.builtin === true);
+    assert.equal(builtins.length, BUILTIN_COUNT);
+    for (const b of builtins) {
+      assert.equal(b.scope, '__global__');
+      assert.equal(b.source, 'human');
+      assert.equal(b.enabled, true);
+      assert.equal(b.edited, false);
+    }
+  });
+
+  it('内置规则：edited=false 跟随代码默认文案；edited=true 保留用户文案', () => {
+    const config = makeConfig();
+    const def = BUILTIN_RULES[0]!;
+    const filePath = rulesFilePath(config);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    // 盘上：第一条被改过（edited=true），text 与默认不同 → 保留；其余缺失 → 补齐
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      rules: [{
+        ...makeRule(),
+        id: def.id,
+        scope: '__global__',
+        text: '用户改过的文案',
+        builtin: true,
+        enabled: false,
+        edited: true,
+      }],
+    }), 'utf8');
+
+    const got = readRules(config);
+    const mine = got.rules.find((r) => r.id === def.id)!;
+    assert.equal(mine.text, '用户改过的文案');
+    assert.equal(mine.enabled, false);
+    assert.equal(got.rules.filter((r) => r.builtin === true).length, BUILTIN_COUNT);
+  });
+
+  it('内置规则：scope / source / expiresAt 由服务端强制归一（防手改绕过不可删）', () => {
+    const config = makeConfig();
+    const def = BUILTIN_RULES[0]!;
+    const filePath = rulesFilePath(config);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    // 手改成物理库 + AI 来源 + 有期限：三者都会破坏内置语义
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      rules: [{
+        ...makeRule(),
+        id: def.id,
+        scope: 'alpha',
+        text: def.text,
+        source: 'ai',
+        expiresAt: null,
+        builtin: true,
+      }, {
+        ...makeRule(),
+        id: BUILTIN_RULES[1]!.id,
+        scope: '__global__',
+        text: BUILTIN_RULES[1]!.text,
+        source: 'human',
+        expiresAt: '2030-01-01T00:00:00.000Z',
+        builtin: true,
+      }],
+    }), 'utf8');
+
+    const rules = readRules(config).rules;
+    const a = rules.find((r) => r.id === def.id)!;
+    assert.equal(a.scope, '__global__', 'scope 必须归一为全局哨兵');
+    assert.equal(a.source, 'human', 'source=ai 会让 deleteAiRule 删掉内置条目');
+    const b = rules.find((r) => r.id === BUILTIN_RULES[1]!.id)!;
+    assert.equal(b.expiresAt, null, '内置条目永久有效，不接受 expiresAt');
+  });
+
+  it('内置规则：同 id 重复只保留首条', () => {
+    const config = makeConfig();
+    const def = BUILTIN_RULES[0]!;
+    const filePath = rulesFilePath(config);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      rules: [
+        { ...makeRule(), id: def.id, scope: '__global__', text: '第一条', builtin: true, edited: true },
+        { ...makeRule(), id: def.id, scope: '__global__', text: '第二条重复', builtin: true, edited: true },
+      ],
+    }), 'utf8');
+
+    const same = readRules(config).rules.filter((r) => r.id === def.id);
+    assert.equal(same.length, 1);
+    assert.equal(same[0]!.text, '第一条');
+  });
+
+  it('内置规则：坏 edited 值被删除（不留字符串导致 UI 判成「默认」且无法恢复）', () => {
+    const config = makeConfig();
+    const def = BUILTIN_RULES[0]!;
+    const filePath = rulesFilePath(config);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      rules: [{
+        ...makeRule(),
+        id: def.id,
+        scope: '__global__',
+        text: '被改过的文案',
+        builtin: true,
+        edited: 'yes',
+      }],
+    }), 'utf8');
+
+    const got = readRules(config).rules.find((r) => r.id === def.id)!;
+    assert.equal(got.edited, undefined, '非布尔 edited 必须删掉，不能原样保留');
+    assert.equal(got.text, '被改过的文案', '坏值不得导致用户文案被默认覆盖');
+  });
+
+  it('writeRules 传自建 RulesFile 后，缓存命中仍含内置规则', () => {
+    const config = makeConfig();
+    withRulesLock(config, () => writeRules(config, { version: 1, rules: [makeRule()] }));
+    const got = readRules(config);
+    assert.equal(got.rules.filter((r) => r.builtin === true).length, BUILTIN_COUNT);
+    assert.equal(userRules(got.rules).length, 1);
+  });
+
+  it('内置规则：enabled 非布尔归一为 true', () => {
+    const config = makeConfig();
+    const def = BUILTIN_RULES[0]!;
+    const filePath = rulesFilePath(config);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      rules: [{
+        ...makeRule(),
+        id: def.id,
+        scope: '__global__',
+        text: def.text,
+        builtin: true,
+        enabled: 'yes',
+        edited: false,
+      }],
+    }), 'utf8');
+
+    const got = readRules(config).rules.find((r) => r.id === def.id)!;
+    assert.equal(got.enabled, true);
   });
 });

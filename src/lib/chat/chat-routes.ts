@@ -151,6 +151,8 @@ import {
   planImport,
   promoteAiRule,
   readRules,
+  resetBuiltinRule,
+  setBuiltinRuleEnabled,
   updateHumanRule,
   type ImportMode,
   type RuleRecord,
@@ -495,6 +497,15 @@ export async function handleChatRoutes(
       if (segs.length === 2 && method === 'PUT') { await handleRulesUpdate(req, res, ctx, segs[1]!); return true; }
       if (segs.length === 3 && segs[2] === 'permanent' && method === 'PUT') {
         await handleRulesPermanent(res, ctx, segs[1]!);
+        return true;
+      }
+      // 内置规则：启停开关 / 恢复默认（不可删除，见 deleteRule 的 RULE_BUILTIN_LOCKED）
+      if (segs.length === 3 && segs[2] === 'enabled' && method === 'PUT') {
+        await handleRulesEnabled(req, res, ctx, segs[1]!);
+        return true;
+      }
+      if (segs.length === 3 && segs[2] === 'reset' && method === 'PUT') {
+        await handleRulesReset(res, ctx, segs[1]!);
         return true;
       }
       if (segs.length === 2 && method === 'DELETE') { await handleRulesDelete(res, ctx, segs[1]!); return true; }
@@ -1018,6 +1029,14 @@ interface RuleView {
   updatedAt: string;
   createdBy: string;
   expired: boolean;
+  /** 内置规则的展示名（仅内置条目有） */
+  name?: string;
+  /** 内置规则（随代码发布）：不可删除，可禁用/编辑/恢复默认，不占用户配额 */
+  builtin?: boolean;
+  /** 内置规则的启停开关（默认 true） */
+  enabled?: boolean;
+  /** 内置规则是否被改过（恢复默认后为 false） */
+  edited?: boolean;
 }
 
 interface RuleScopeUsage {
@@ -1045,7 +1064,7 @@ function ruleScopeUsage(file: RulesFile, scope: string): RuleScopeUsage {
   let humanChars = 0;
   let aiCount = 0;
   for (const rule of file.rules) {
-    if (rule.scope !== scope) continue;
+    if (rule.scope !== scope || rule.builtin === true) continue; // 内置条目不占用户人工配额
     if (rule.source === 'human') humanChars += rule.text.length;
     else aiCount += 1;
   }
@@ -1236,6 +1255,37 @@ async function handleRulesDelete(res: ServerResponse, ctx: ChatRouteContext, id:
   try {
     const rule = deleteRule(snapshotConfig(ctx), id, ruleActor(ctx));
     sendOk(res, 200, { id: rule.id });
+  } catch (err) {
+    mapRuleError(err);
+  }
+}
+
+/** `PUT /api/chat/rules/:id/enabled` —— 仅内置规则；body `{ enabled: boolean }` */
+async function handleRulesEnabled(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: ChatRouteContext,
+  id: string,
+): Promise<void> {
+  if (!requireGlobalConfigWrite(res, ctx)) return;
+  const body = await readRuleBody(req);
+  if (typeof body.enabled !== 'boolean') {
+    throw new ChatApiError(400, 'RULE_BODY_INVALID', 'enabled 必须是布尔值');
+  }
+  try {
+    const rule = setBuiltinRuleEnabled(snapshotConfig(ctx), id, body.enabled, ruleActor(ctx));
+    sendOk(res, 200, { rule: toRuleView(rule) });
+  } catch (err) {
+    mapRuleError(err);
+  }
+}
+
+/** `PUT /api/chat/rules/:id/reset` —— 仅内置规则：恢复默认文案（不改启停） */
+async function handleRulesReset(res: ServerResponse, ctx: ChatRouteContext, id: string): Promise<void> {
+  if (!requireGlobalConfigWrite(res, ctx)) return;
+  try {
+    const rule = resetBuiltinRule(snapshotConfig(ctx), id, ruleActor(ctx));
+    sendOk(res, 200, { rule: toRuleView(rule) });
   } catch (err) {
     mapRuleError(err);
   }

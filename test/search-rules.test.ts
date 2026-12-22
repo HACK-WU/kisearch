@@ -22,8 +22,9 @@ import {
   shouldReturnRules,
 } from '../src/lib/rules/return-policy.js';
 import { expandViewMembers } from '../src/lib/scope-view.js';
-import { buildRulesBlock } from '../src/lib/rules/index.js';
+import { BUILTIN_RULES, buildRulesBlock } from '../src/lib/rules/index.js';
 
+const BUILTIN_COUNT = BUILTIN_RULES.length;
 const dirs: string[] = [];
 
 function makeConfig(): KiConfig {
@@ -48,7 +49,8 @@ describe('S-02 读取面', () => {
 
     const on = buildRulesPayload(config, ['deployment']);
     assert.ok(on);
-    assert.equal(on!.count, 1);
+    // 1 条库规则 + 读时补齐的内置规则（__global__）
+    assert.equal(on!.count, 1 + BUILTIN_COUNT);
     assert.equal(on!.truncated, 0);
     assert.match(on!.text, /查部署问题优先/);
     assert.match(on!.text, /供你调整检索行为/);
@@ -93,7 +95,8 @@ describe('S-02 读取面', () => {
 
     const payload = buildRulesPayload(config, ['deployment']);
     assert.ok(payload);
-    assert.equal(payload!.count, 2);
+    // 1 条用户全局 + 1 条库规则 + 读时补齐的内置规则
+    assert.equal(payload!.count, 2 + BUILTIN_COUNT);
     assert.match(payload!.text, /全局交付约定/);
     assert.match(payload!.text, /库内约定/);
     // 全局段在前
@@ -101,6 +104,36 @@ describe('S-02 读取面', () => {
       payload!.text.indexOf('全局规则（所有知识库）') < payload!.text.indexOf('### deployment'),
       '全局段应排在库段之前',
     );
+  });
+
+  it('内置规则：MCP rules 载荷里出现内置条目的默认正文', () => {
+    const config = makeConfig();
+    const payload = buildRulesPayload(config, ['deployment']);
+    assert.ok(payload);
+    for (const def of BUILTIN_RULES) {
+      assert.ok(payload!.text.includes(def.text), `rules.text 应含内置规则：${def.name}`);
+    }
+  });
+
+  it('内置规则禁用后：MCP rules 载荷里不再出现该条', () => {
+    const config = makeConfig();
+    const def = BUILTIN_RULES[0]!;
+    // 通过写盘置 enabled=false（模拟页面启停）
+    const filePath = path.join(config.chatDir!, 'scope-rules.json');
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      rules: [{
+        id: def.id, scope: '__global__', text: def.text, name: def.name, source: 'human',
+        expiresAt: null, createdAt: '1970-01-01T00:00:00.000Z', updatedAt: '1970-01-01T00:00:00.000Z',
+        createdBy: 'system', builtin: true, enabled: false, edited: false,
+      }],
+    }), 'utf8');
+
+    const payload = buildRulesPayload(config, ['deployment']);
+    assert.ok(payload);
+    assert.equal(payload!.text.includes(def.text), false, '禁用后不应注入该内置规则');
+    assert.ok(payload!.text.includes(BUILTIN_RULES[1]!.text), '其余内置规则照常注入');
   });
 
   it('recall 系统提示词顺序：prompt → skill → rules → scopeNote → 预算', () => {

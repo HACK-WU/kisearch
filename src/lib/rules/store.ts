@@ -16,6 +16,7 @@ import path from 'node:path';
 
 import { atomicWriteConfig, resolveDefaultChatDir, type KiConfig } from '../config.js';
 import { rulesLog } from './log.js';
+import { mergeBuiltinRules } from './builtin.js';
 import { MAX_RULE_CHARS, RULES_FILE_VERSION, RulesError, type RuleRecord, type RulesFile } from './types.js';
 
 /** 锁等待上限：写操作是毫秒级，2s 足够；超时即可重试 */
@@ -40,7 +41,8 @@ function sleepSync(ms: number): void {
 }
 
 function emptyFile(): RulesFile {
-  return { version: RULES_FILE_VERSION, rules: [] };
+  // 空文件同样补齐内置规则（读路径恒有内置条目，与文件不存在分支同口径）
+  return { version: RULES_FILE_VERSION, rules: mergeBuiltinRules([]) };
 }
 
 /**
@@ -68,6 +70,8 @@ function isRuleRecord(value: unknown): value is RuleRecord {
   if (r.expiresAt !== null && !Number.isFinite(Date.parse(r.expiresAt as string))) return false;
   // 不变量：AI 规则没有 expiresAt（1 天是淘汰年龄，不是 TTL）
   if (r.source === 'ai' && r.expiresAt !== null) return false;
+  // 可选字段（name / builtin / enabled / edited）不在结构校验里拒绝：
+  // 坏值由 mergeBuiltinRules 归一（丢弃整条会让用户文案或内置补齐语义意外丢失）
   return true;
 }
 
@@ -106,7 +110,7 @@ export function readRules(config: KiConfig): RulesFile {
   } catch (err) {
     // 不存在 / 不可读：都按空规则处理；只有确认不存在才清掉损坏标记
     if ((err as NodeJS.ErrnoException).code === 'ENOENT' && corruptPath === filePath) corruptPath = null;
-    return emptyFile();
+    return { version: RULES_FILE_VERSION, rules: mergeBuiltinRules([]) };
   }
 
   const key = `${filePath}:${stat.mtimeMs}:${stat.size}`;
@@ -124,7 +128,8 @@ export function readRules(config: KiConfig): RulesFile {
     if (rules.length !== all.length) {
       rulesLog('error', { code: 'RULES_CORRUPT' });
     }
-    const file: RulesFile = { version: RULES_FILE_VERSION, rules };
+    // 内置规则读时补齐（缺失即补、edited=false 跟随代码默认）—— 纯内存合并，不写盘
+    const file: RulesFile = { version: RULES_FILE_VERSION, rules: mergeBuiltinRules(rules) };
     cache = { key, file };
     corruptPath = null;
     return cloneFile(file);
@@ -170,7 +175,15 @@ export function writeRules(config: KiConfig, file: RulesFile): void {
 
   try {
     const stat = fs.statSync(filePath);
-    cache = { key: `${filePath}:${stat.mtimeMs}:${stat.size}`, file: cloneFile(file) };
+    /*
+     * 缓存内容必须与读路径同口径：内置规则是**读时补齐**的，若把调用方传入的 file 原样
+     * 放进缓存，下一次 readRules 命中缓存就会丢掉内置条目（自建 RulesFile 的调用方必踩）。
+     * 落盘仍写调用方的 file —— 内置条目随下次读补齐，不改变写语义。
+     */
+    cache = {
+      key: `${filePath}:${stat.mtimeMs}:${stat.size}`,
+      file: cloneFile({ version: RULES_FILE_VERSION, rules: mergeBuiltinRules(file.rules) }),
+    };
   } catch {
     cache = null;
   }

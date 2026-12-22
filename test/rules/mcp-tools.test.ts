@@ -104,6 +104,22 @@ describe('S-04 规则工具公共逻辑', () => {
     assert.equal(usage.humanLimit, 2000);
   });
 
+  it('内置规则不计入人工配额（ruleUsage 排除 builtin）', () => {
+    const usage = ruleUsage(config, GLOBAL_RULE_SCOPE);
+    assert.equal(usage.humanChars, 0, '内置规则不占人工配额');
+    assert.equal(usage.aiCount, 0);
+  });
+
+  it('toToolRule 保留内置字段（builtin / enabled / edited）', () => {
+    const builtin = toToolRule(rule({
+      id: 'builtin-security', scope: GLOBAL_RULE_SCOPE, text: '安全底线', builtin: true, enabled: false, edited: true,
+    }));
+    assert.equal(builtin.builtin, true);
+    assert.equal(builtin.enabled, false);
+    assert.equal(builtin.edited, true);
+    assert.equal(builtin.expired, false);
+  });
+
   it('规则视图化：过期标记只对人工规则生效', () => {
     const expired = toToolRule(rule({ expiresAt: '2026-01-01T00:00:00.000Z' }));
     assert.equal(expired.expired, true);

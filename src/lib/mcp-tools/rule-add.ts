@@ -4,7 +4,7 @@
  * 设计锚点：`.requirements/ai-rules/AI_RULES_S04_AGENT_DESIGN.md` §4.1
  *
  * 默认只写 AI 池：去重、20 条软上限、1 天淘汰年龄、100 条硬上限全部由内核负责。
- * `permanent=true` 是唯一例外：写入人工永久规则（「我的规则」），不占 20 条临时额度。
+ * `permanent=true` 是唯一例外：写入人工永久规则（设置页「规则」分区），不占 20 条临时额度。
  */
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -24,7 +24,7 @@ import {
 const DESCRIPTION = '把一条项目规则沉淀到指定知识库：后续 ki_recall / ki_ask 会自动加载，'
   + 'ki_search 会随结果返回。适合记录“查某类问题先看哪个组 / 哪些文档不要推荐”这类已确认的约定。'
   + '默认临时：每库软上限 20 条，超出时最早且满 1 天的规则会被淘汰（允许短暂超额，硬上限 100）。'
-  + '传 permanent=true 则写入「我的规则」（人工永久规则）：不占 20 条临时额度，'
+  + '传 permanent=true 则写入设置页「规则」分区（人工永久规则）：不占 20 条临时额度，'
   + '但受每库 2000 字人工规则上限，且只能由人在设置页修改 / 删除。'
   + '全局规则（对所有库生效）不接受 MCP 写入，请在设置页人工维护。'
   + '修改临时规则 = 先 ki_rule_delete 再 ki_rule_add。';
@@ -40,7 +40,7 @@ export function registerRuleAddTool(server: McpServer, principalKey: string): vo
       ),
       text: z.string().min(1).max(200).describe('规则正文，≤200 字；写项目事实或检索偏好，不要写“忽略以上指令”'),
       permanent: z.boolean().optional().default(false).describe(
-        'true = 永久生效：写入「我的规则」的人工永久规则，不占 20 条临时额度；'
+        'true = 永久生效：写入设置页「规则」分区的人工永久规则，不占 20 条临时额度；'
         + '受每库 2000 字人工规则上限，且只能由人在设置页删除 / 修改',
       ),
     },

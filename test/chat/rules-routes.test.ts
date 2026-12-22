@@ -17,6 +17,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { BUILTIN_RULES } from '../../src/lib/rules/index.js';
+
+const BUILTIN_COUNT = BUILTIN_RULES.length;
 const PORT = 7495;
 const BASE = `http://127.0.0.1:${PORT}`;
 
@@ -260,7 +263,10 @@ describe('AI 规则路由', () => {
     const listed = await api('GET', '/api/chat/rules?scope=__global__');
     assert.equal(listed.status, 200);
     assert.equal(listed.json?.isView, false);
-    assert.equal((listed.json?.rules as unknown[]).length, 1);
+    // 用户全局规则 1 条 + 读时补齐的内置规则（builtin）
+    const globalRules = listed.json?.rules as Array<{ builtin?: boolean; text: string }>;
+    assert.equal(globalRules.length, 1 + BUILTIN_COUNT);
+    assert.equal(globalRules.filter((r) => r.builtin === true).length, BUILTIN_COUNT);
     assert.deepEqual(listed.json?.usage, {
       humanChars: 11, humanLimit: 2000, aiCount: 0, aiLimit: 20,
     });
@@ -293,6 +299,58 @@ describe('AI 规则路由', () => {
     assert.equal(write.status, 403);
     assert.equal(write.json?.code, 'FORBIDDEN');
     ctxExtra = {};
+  });
+
+  it('内置规则：不可删除、可启停、可编辑、可恢复默认', async () => {
+    const meta = await api('GET', '/api/chat/rules/meta');
+    assert.equal(meta.status, 200);
+    const listed = await api('GET', '/api/chat/rules?scope=__global__');
+    const builtins = (listed.json?.rules as Array<{ id: string; builtin?: boolean; enabled?: boolean; edited?: boolean; text: string }>)
+      .filter((r) => r.builtin === true);
+    assert.equal(builtins.length, BUILTIN_COUNT);
+    const first = builtins[0]!;
+    assert.equal(first.enabled, true);
+    assert.equal(first.edited, false);
+
+    // 删除被拒
+    const del = await api('DELETE', `/api/chat/rules/${first.id}`);
+    assert.equal(del.status, 400);
+    assert.equal(del.json?.code, 'RULE_BUILTIN_LOCKED');
+
+    // 启停
+    const disabled = await api('PUT', `/api/chat/rules/${first.id}/enabled`, { enabled: false });
+    assert.equal(disabled.status, 200);
+    assert.equal((disabled.json?.rule as { enabled: boolean }).enabled, false);
+
+    // 编辑正文 → edited=true
+    const edited = await api('PUT', `/api/chat/rules/${first.id}`, { text: '我改过的内置规则' });
+    assert.equal(edited.status, 200);
+    assert.equal((edited.json?.rule as { edited: boolean }).edited, true);
+    assert.equal((edited.json?.rule as { text: string }).text, '我改过的内置规则');
+
+    // 恢复默认 → 回到默认文案、edited=false、enabled 不变（仍为 false）
+    const reset = await api('PUT', `/api/chat/rules/${first.id}/reset`);
+    assert.equal(reset.status, 200);
+    const restored = reset.json?.rule as { text: string; edited: boolean; enabled: boolean };
+    assert.equal(restored.text, BUILTIN_RULES[0]!.text);
+    assert.equal(restored.edited, false);
+    assert.equal(restored.enabled, false);
+
+    // 重新启用
+    const enabled = await api('PUT', `/api/chat/rules/${first.id}/enabled`, { enabled: true });
+    assert.equal(enabled.status, 200);
+    assert.equal((enabled.json?.rule as { enabled: boolean }).enabled, true);
+  });
+
+  it('内置规则：非内置条目不能启停 / 恢复默认', async () => {
+    const created = await api('POST', '/api/chat/rules', { scope: 'alpha', text: '普通人工规则', expiresAt: null });
+    const id = (created.json?.rule as { id: string }).id;
+    const enable = await api('PUT', `/api/chat/rules/${id}/enabled`, { enabled: false });
+    assert.equal(enable.status, 400);
+    assert.equal(enable.json?.code, 'RULE_BUILTIN_LOCKED');
+    const reset = await api('PUT', `/api/chat/rules/${id}/reset`);
+    assert.equal(reset.status, 400);
+    assert.equal(reset.json?.code, 'RULE_BUILTIN_LOCKED');
   });
 
   it('非法 body / 缺 scope', async () => {

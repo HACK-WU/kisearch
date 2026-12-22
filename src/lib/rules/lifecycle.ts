@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 
 import type { KiConfig } from '../config.js';
 import { rulesLog } from './log.js';
+import { builtinRuleById } from './builtin.js';
 import { readRules, withRulesLock, writeRules } from './store.js';
 import {
   AI_RULES_HARD_CAP,
@@ -75,7 +76,7 @@ function isExpired(rule: RuleRecord, nowMs: number): boolean {
 function humanChars(file: RulesFile, scope: string): number {
   let total = 0;
   for (const rule of file.rules) {
-    if (rule.scope === scope && rule.source === 'human') total += rule.text.length;
+    if (rule.scope === scope && rule.source === 'human' && rule.builtin !== true) total += rule.text.length;
   }
   return total;
 }
@@ -140,7 +141,7 @@ export function loadRulesForScopes(
 
   for (const scope of ordered) {
     const scoped = file.rules
-      .filter((r) => r.scope === scope && !isExpired(r, nowMs))
+      .filter((r) => r.scope === scope && !isExpired(r, nowMs) && !(r.builtin === true && r.enabled === false))
       .sort((a, b) => {
         if (a.source !== b.source) return a.source === 'human' ? -1 : 1;
         return Date.parse(b.createdAt) - Date.parse(a.createdAt);
@@ -157,12 +158,16 @@ export function loadRulesForScopes(
   let chars = 0;
   let truncated = 0;
   const kept: typeof flat = [];
-  for (let i = 0; i < flat.length; i += 1) {
-    const item = flat[i]!;
+  for (const item of flat) {
+    // 内置条目不占 4000 字注入总预算，也不参与截断（始终保留）
+    if (item.rule.builtin === true) {
+      kept.push(item);
+      continue;
+    }
     const len = item.rule.text.length;
     if (chars + len > maxChars) {
-      truncated = flat.length - i;
-      break;
+      truncated += 1;
+      continue;
     }
     chars += len;
     kept.push(item);
@@ -319,6 +324,8 @@ export function createHumanRule(
  *   `RULE_TEXT_INVALID` / `RULE_EXPIRY_INVALID` / `RULE_SCOPE_QUOTA`
  *   `RULES_BUSY` / `RULES_WRITE_FAILED`
  * 预期行为：持锁 → 定位 → 校验 patch 非空 → 重算配额 → 更新 `updatedAt` → 写盘
+ * 内置条目：允许改 text（置 `edited`，按内容是否等于内置默认判定）；跳过配额校验；
+ *   patch 里的 expiresAt 被忽略（内置条目永久有效）。
  * 设计文档：§ S-01 §5.1 / §6
  */
 export function updateHumanRule(
@@ -341,20 +348,103 @@ export function updateHumanRule(
       throw new RulesError('RULE_PATCH_EMPTY', '至少提供 text 或 expiresAt 之一');
     }
 
+    const isBuiltin = rule.builtin === true;
     const nextText = patch.text === undefined ? rule.text : validateText(patch.text);
-    const nextExpires = patch.expiresAt === undefined
-      ? rule.expiresAt
-      : validateExpiresAt(patch.expiresAt, nowMs);
-    const current = humanChars(file, rule.scope) - rule.text.length;
-    if (current + nextText.length > MAX_SCOPE_HUMAN_CHARS) {
-      throw quotaError(rule.scope, current + nextText.length);
+    // 内置条目永远永久有效，不接受 expiresAt 改写
+    const nextExpires = isBuiltin
+      ? null
+      : patch.expiresAt === undefined
+        ? rule.expiresAt
+        : validateExpiresAt(patch.expiresAt, nowMs);
+    if (!isBuiltin) {
+      const current = humanChars(file, rule.scope) - rule.text.length;
+      if (current + nextText.length > MAX_SCOPE_HUMAN_CHARS) {
+        throw quotaError(rule.scope, current + nextText.length);
+      }
     }
 
     const updated: RuleRecord = {
       ...rule,
       text: nextText,
       expiresAt: nextExpires,
+      ...(isBuiltin ? { edited: builtinEdited(rule.id, nextText) } : {}),
       updatedAt: iso(nowMs),
+    };
+    file.rules[idx] = updated;
+    writeRules(config, file);
+    return updated;
+  });
+}
+
+/** 内置条目：正文是否仍等于代码默认（决定 `edited` 标记） */
+function builtinEdited(id: string, text: string): boolean {
+  const def = builtinRuleById(id);
+  return def ? def.text !== text : true;
+}
+
+/**
+ * 设置内置条目的启停（内置专用；普通规则无 `enabled` 语义）。
+ *
+ * 参数：config、id、enabled、actor
+ * 返回：更新后的 `RuleRecord`
+ * 异常：`RULE_NOT_FOUND` / `RULE_BUILTIN_LOCKED`（非内置）/ `RULES_BUSY` / `RULES_WRITE_FAILED`
+ * 预期行为：持锁 → 定位 → 校验 builtin → 改 enabled → 写盘 → 返回
+ */
+export function setBuiltinRuleEnabled(
+  config: KiConfig,
+  id: string,
+  enabled: boolean,
+  actor: string,
+): RuleRecord {
+  return withRulesLock(config, () => {
+    const file = readRules(config);
+    const idx = file.rules.findIndex((r) => r.id === id);
+    if (idx < 0) throw new RulesError('RULE_NOT_FOUND', `规则不存在：${id}`);
+    const rule = file.rules[idx]!;
+    if (rule.builtin !== true) {
+      throw new RulesError('RULE_BUILTIN_LOCKED', '只有内置规则可以启停；普通规则请直接增删');
+    }
+    const updated: RuleRecord = { ...rule, enabled, updatedAt: iso(Date.now()) };
+    file.rules[idx] = updated;
+    writeRules(config, file);
+    rulesLog('add', {
+      who: actor,
+      scope: rule.scope,
+      ruleId: rule.id,
+      chars: rule.text.length,
+    });
+    return updated;
+  });
+}
+
+/**
+ * 恢复内置条目的默认文案（`edited=false`，回到代码默认；不改 `enabled`）。
+ *
+ * 参数：config、id、actor
+ * 返回：更新后的 `RuleRecord`
+ * 异常：`RULE_NOT_FOUND` / `RULE_BUILTIN_LOCKED`（非内置）/ `RULES_BUSY` / `RULES_WRITE_FAILED`
+ */
+export function resetBuiltinRule(
+  config: KiConfig,
+  id: string,
+  actor: string,
+): RuleRecord {
+  void actor;
+  return withRulesLock(config, () => {
+    const file = readRules(config);
+    const idx = file.rules.findIndex((r) => r.id === id);
+    if (idx < 0) throw new RulesError('RULE_NOT_FOUND', `规则不存在：${id}`);
+    const rule = file.rules[idx]!;
+    if (rule.builtin !== true) {
+      throw new RulesError('RULE_BUILTIN_LOCKED', '只有内置规则可以恢复默认');
+    }
+    const def = builtinRuleById(id);
+    const updated: RuleRecord = {
+      ...rule,
+      text: def ? def.text : rule.text,
+      ...(def ? { name: def.name } : {}),
+      edited: false,
+      updatedAt: iso(Date.now()),
     };
     file.rules[idx] = updated;
     writeRules(config, file);
@@ -515,6 +605,11 @@ export function deleteRule(
     const file = readRules(config);
     const idx = file.rules.findIndex((r) => r.id === id);
     if (idx < 0) throw new RulesError('RULE_NOT_FOUND', `规则不存在：${id}`);
+    const target = file.rules[idx]!;
+    // 内置规则不可删除：只能禁用（enabled=false）或编辑/恢复默认
+    if (target.builtin === true) {
+      throw new RulesError('RULE_BUILTIN_LOCKED', '内置规则不可删除，只能禁用或修改内容');
+    }
     const [removed] = file.rules.splice(idx, 1);
     writeRules(config, file);
     rulesLog('delete', {

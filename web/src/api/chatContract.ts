@@ -984,6 +984,14 @@ export interface RuleView {
   updatedAt: string;
   createdBy: string;
   expired: boolean;
+  /** 内置规则的展示名（仅内置条目有） */
+  name?: string;
+  /** 内置规则（随代码发布）：不可删除，可禁用/编辑/恢复默认，不占用户配额 */
+  builtin?: boolean;
+  /** 内置规则的启停开关（默认 true） */
+  enabled?: boolean;
+  /** 内置规则是否被改过（恢复默认后为 false） */
+  edited?: boolean;
 }
 
 export interface RuleScopeUsage {

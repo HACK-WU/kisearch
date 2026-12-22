@@ -18,8 +18,9 @@ import {
   MAX_PACKAGE_RULES,
   planImport,
 } from '../../src/lib/rules/import-export.js';
-import { addAiRule, createHumanRule } from '../../src/lib/rules/lifecycle.js';
+import { addAiRule, createHumanRule, setBuiltinRuleEnabled, updateHumanRule } from '../../src/lib/rules/lifecycle.js';
 import { readRules, withRulesLock, writeRules } from '../../src/lib/rules/store.js';
+import { BUILTIN_RULES } from '../../src/lib/rules/builtin.js';
 import { RulesError, type RuleRecord } from '../../src/lib/rules/types.js';
 
 let root = '';
@@ -133,7 +134,8 @@ describe('S-05 导入导出', () => {
     assert.equal(exported.rules.length, 600);
 
     assert.equal(applyImport(target, exported, 'merge').imported, 600);
-    assert.equal(readRules(target).rules.length, 600);
+    assert.equal(readRules(target).rules.filter((r) => !r.builtin).length, 600);
+    assert.equal(readRules(target).rules.filter((r) => r.builtin).length, BUILTIN_RULES.length);
   });
 
   it('导出超过单包条数上限时拒绝', () => {
@@ -187,5 +189,38 @@ describe('S-05 导入导出', () => {
       () => planImport(config, pkg([item('authView', '视图规则')]), 'merge'),
       (err: unknown) => err instanceof RulesError && err.code === 'RULES_IMPORT_INVALID',
     );
+  });
+
+  it('内置规则：导出包不含内置条目；replace 导入保留内置的启停与改动', () => {
+    const cfg = makeConfigWithChat('chat-builtin-protect');
+    const exported = buildExportPackage(cfg, { scopes: null, includeAi: true });
+    assert.equal(exported.rules.some((r) => r.text === BUILTIN_RULES[0]!.text), false, '导出不应含内置条目');
+
+    /*
+     * 先把内置条目改成「禁用 + 已修改」再 replace：
+     * 只断言「内置条数仍为 10」是**假守护** —— 读时补齐会把被清掉的内置按默认补回来，
+     * 条数恒成立，真正会丢的是用户设置的 enabled=false 与改过的文案。
+     */
+    const def = BUILTIN_RULES[0]!;
+    setBuiltinRuleEnabled(cfg, def.id, false, 'user:1');
+    updateHumanRule(cfg, def.id, { text: '用户改过的内置文案' }, 'user:1');
+
+    const res = applyImport(cfg, pkg([item('__global__', '用户手写的全局规则')]), 'replace');
+    assert.equal(res.imported, 1);
+    const rules = readRules(cfg).rules;
+    assert.equal(rules.filter((r) => r.builtin === true).length, BUILTIN_RULES.length, '内置条目不应被 replace 清掉');
+    const mine = rules.find((r) => r.id === def.id)!;
+    assert.equal(mine.enabled, false, 'replace 不得重置内置的禁用状态');
+    assert.equal(mine.edited, true, 'replace 不得清掉 edited 标记');
+    assert.equal(mine.text, '用户改过的内置文案', 'replace 不得覆盖用户改过的内置文案');
+    assert.ok(rules.some((r) => r.scope === '__global__' && r.builtin !== true && r.text === '用户手写的全局规则'));
+  });
+
+  it('内置规则：同 scope 同文本的导入不被内置当成重复跳过', () => {
+    const cfg = makeConfigWithChat('chat-builtin-dedupe');
+    // 必须用 __global__（内置所在 scope）：用别的库时 key 含 scope 本就不同，测不到该过滤
+    const res = planImport(cfg, pkg([item('__global__', BUILTIN_RULES[0]!.text)]), 'merge');
+    assert.equal(res.result.skippedDuplicate, 0, '内置条目不参与去重集合');
+    assert.equal(res.result.imported, 1);
   });
 });
