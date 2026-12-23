@@ -548,8 +548,8 @@ export interface WikiBackfillResult {
   error?: string;
   /** 实际写回的目标目录（成功时） */
   targetDir?: string;
-  /** existed：已存在而跳过的文件数（缺省幂等模式；--force 时为 0） */
-  stats: { total: number; written: number; skipped: number; empty: number; existed: number };
+  /** existed：已存在而跳过的文件数（缺省幂等模式；--force 时为 0）；failed：写盘/路径失败数 */
+  stats: { total: number; written: number; skipped: number; empty: number; existed: number; failed?: number };
   skipped: Array<{ groupPath: string; relation: string; reason: string }>;
 }
 
@@ -579,8 +579,13 @@ function readLocalKbIndex(scope: string, groupPath: string): Record<string, unkn
  *   - wikiSync.enabled 显式 false → 拒绝（与单条写回同一门禁）
  *   - 无可用 wiki 目标目录（source 块与 wikiSync 均未配置）→ 拒绝
  */
-export function backfillWiki(scope: string, opts: { force?: boolean } = {}): WikiBackfillResult {
-  const stats = { total: 0, written: 0, skipped: 0, empty: 0, existed: 0 };
+export function backfillWiki(scope: string, opts: { force?: boolean; onProgress?: (done: number, total: number) => void } = {}): WikiBackfillResult {
+  const stats: WikiBackfillResult['stats'] = { total: 0, written: 0, skipped: 0, empty: 0, existed: 0, failed: 0 };
+  let done = 0;
+  const bump = (): void => {
+    done++;
+    if (opts.onProgress && (done % 20 === 0 || done === stats.total)) opts.onProgress(done, stats.total);
+  };
   const skipped: WikiBackfillResult['skipped'] = [];
 
   // 门禁与目标目录 fail-fast（与 writeBackToWiki 同语义，提前给出整体错误而非逐条 reason）
@@ -634,7 +639,9 @@ export function backfillWiki(scope: string, opts: { force?: boolean } = {}): Wik
       // 与 writeBackToWiki 同一安全判定：脏数据含路径分隔符时跳过（防路径穿越）
       if (isUnsafeRelationName(relationName)) {
         stats.skipped++;
+        stats.failed = (stats.failed ?? 0) + 1;
         skipped.push({ groupPath, relation: relationName, reason: 'relation 含非法路径字符' });
+        bump();
         continue;
       }
 
@@ -647,6 +654,7 @@ export function backfillWiki(scope: string, opts: { force?: boolean } = {}): Wik
       if (!moduleInfo) {
         stats.empty++;
         skipped.push({ groupPath, relation: relationName, reason: 'local KB 无内容（可能仅向量层写入）' });
+        bump();
         continue;
       }
 
@@ -659,6 +667,7 @@ export function backfillWiki(scope: string, opts: { force?: boolean } = {}): Wik
         const destPath = resolveWikiDocPath(scope, groupPath, relationName).file;
         if (destPath && fs.existsSync(destPath)) {
           stats.existed++;
+          bump();
           continue;
         }
       }
@@ -668,8 +677,10 @@ export function backfillWiki(scope: string, opts: { force?: boolean } = {}): Wik
         stats.written++;
       } else {
         stats.skipped++;
+        stats.failed = (stats.failed ?? 0) + 1;
         skipped.push({ groupPath, relation: relationName, reason: r.reason ?? '写回失败' });
       }
+      bump();
     }
   }
 

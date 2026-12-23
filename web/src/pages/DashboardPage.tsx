@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { summarizeHealth, useHealth, useScopeList, useDocList, useVectorDimensionStatus, useDataSourceList, useIsViewName, type HealthSummary, type ScopeEntry } from '@/lib/hooks';
 import { scopeOverviewCounts } from '@/lib/scopeCounts';
 import { dimensionBadge, embeddingIdentityTitle } from '@/lib/vectorDimensionCopy';
@@ -30,11 +30,14 @@ import {
   normalizeScopeMode,
   registeredScopesOf,
 } from '@/lib/registeredScopes';
-import { getLastRttMs } from '@/api/httpApi';
+import { getLastRttMs, exportWikiSync } from '@/api/httpApi';
 import { getTasks } from '@/api/tasksApi';
 import { useScope } from '@/lib/scopeContext';
 import { normalizeDocData } from '@/lib/viewBuckets';
 import { HealthBanner } from '@/components/HealthBanner';
+import { WikiSyncEnableDialog } from '@/components/WikiSyncEnableDialog';
+import { toast } from '@/components/Toast';
+import { wikiColumnModelOf } from '@/lib/wikiSyncColumn';
 import { Icon } from '@/components/icons';
 import type { HealthReport, HealthItem } from '@/api/httpApi';
 
@@ -413,7 +416,8 @@ function HealthList({
 }
 
 export function DashboardPage(): JSX.Element {
-  const { can } = useAuth();
+  const { can, isAdmin } = useAuth();
+  const queryClient = useQueryClient();
   const { data: scopes, isLoading, isError, error, refetch } = useScopeList();
   // 数据源（REQ-20261020-001 Q4）：总览第 4 卡由「注册」改为「数据源」数
   // viewer 没有 datasource.read：不请求（否则总览会稳定出现 403），卡片显示 —
@@ -457,6 +461,27 @@ export function DashboardPage(): JSX.Element {
   const [windowDays, setWindowDays] = useState<WindowDays>(7);
   const [keyword, setKeyword] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>(DEFAULT_SORT);
+  /** 一键开启 Wiki 回写弹窗（当前 scope）与重试导出中的 scope */
+  const [wikiEnableScope, setWikiEnableScope] = useState<string | null>(null);
+  const [wikiExportBusy, setWikiExportBusy] = useState<string | null>(null);
+  /** 已登记数据源的 scope 集合（与 wiki 回写互斥；来自同一份 dataSourceList 缓存） */
+  const datasourceScopes = useMemo(
+    () => new Set((dsList?.sources ?? []).map((item) => item.scope)),
+    [dsList],
+  );
+  /** 重试全量导出（导出失败后恢复入口） */
+  const retryWikiExport = async (target: string): Promise<void> => {
+    setWikiExportBusy(target);
+    try {
+      const r = await exportWikiSync({ scope: target });
+      toast.push({ tone: 'info', text: `已提交「${target}」的 Wiki 全量导出任务（任务 ${r.taskId.slice(0, 8)}…）`, autoDismiss: true });
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    } catch (err) {
+      toast.push({ tone: 'danger', text: `重试导出失败：${(err as Error).message}`, autoDismiss: false });
+    } finally {
+      setWikiExportBusy(null);
+    }
+  };
 
   const totalDocs = list.reduce((s, x) => s + (x.wikiCount ?? 0), 0);
   const kbCount = list.filter((x) => x.kb).length;
@@ -910,6 +935,13 @@ export function DashboardPage(): JSX.Element {
                       onToggle={toggleSort}
                       title="当前未收口事件数（不受近 7/30/90 天窗口影响）· 点击数字切换库并进入事件页处理"
                     />
+                    <SortTh
+                      label="Wiki 回写"
+                      sortKey="wiki"
+                      sort={sort}
+                      onToggle={toggleSort}
+                      title="点击将已开启 Wiki 回写的 scope 排在最上面（再点切换升序）· 已开启显示回写目录；未开启可由管理员一键开启"
+                    />
                   </tr>
                 </thead>
                 <tbody>
@@ -965,11 +997,22 @@ export function DashboardPage(): JSX.Element {
                           onOpen={openEventsPage}
                         />
                       </td>
+                      <td>
+                        <WikiSyncCell
+                          scopeName={row.scope}
+                          ws={row.wikiSync}
+                          isAdmin={isAdmin}
+                          hasDatasource={datasourceScopes.has(row.scope)}
+                          exportBusy={wikiExportBusy === row.scope}
+                          onEnable={setWikiEnableScope}
+                          onRetryExport={retryWikiExport}
+                        />
+                      </td>
                     </tr>
                   ))}
                   {scopeRows.length === 0 && (
                     <tr>
-                      <td colSpan={7}>
+                      <td colSpan={8}>
                         <span className="ki-cell-sub">没有匹配的 scope</span>
                       </td>
                     </tr>
@@ -980,7 +1023,92 @@ export function DashboardPage(): JSX.Element {
           </div>
         </div>
       </section>
+      {wikiEnableScope ? (
+        <WikiSyncEnableDialog
+          scope={wikiEnableScope}
+          onClose={() => setWikiEnableScope(null)}
+          onEnabled={(result) => {
+            const taskPart = result.taskId
+              ? `，已提交首次全量导出任务（${result.taskId.slice(0, 8)}…）`
+              : '';
+            toast.push({
+              tone: result.taskWarning ? 'warn' : 'success',
+              text: `已开启「${result.scope}」的 Wiki 回写 → ${result.wikiRoot}${taskPart}${result.taskWarning ? `（导出任务未启动：${result.taskWarning}）` : ''}`,
+              autoDismiss: !result.taskWarning,
+            });
+            /* 先用弹窗返回的新根目录兜底立刻刷新 scopeList（后端已 resetConfigCache，重取拿到新状态） */
+            queryClient.invalidateQueries({ queryKey: ['scopeList'] });
+            queryClient.invalidateQueries({ queryKey: ['tasks'] });
+          }}
+        />
+      ) : null}
     </>
+  );
+}
+
+/**
+ * 主表第 8 列单元格：状态 +（仅管理员且未开启时）行内「一键开启」。
+ *
+ * ★ 可见性判定在 `wikiSyncColumnModelOf` 纯函数里；持有状态时显示「重试导出」按钮
+ *   （配置已开启但导出失败的恢复入口）。
+ */
+function WikiSyncCell({
+  scopeName, ws, isAdmin, hasDatasource, exportBusy, onEnable, onRetryExport,
+}: {
+  scopeName: string;
+  ws: ScopeRow['wikiSync'];
+  isAdmin: boolean;
+  hasDatasource: boolean;
+  exportBusy: boolean;
+  onEnable: (scope: string) => void;
+  onRetryExport: (scope: string) => void;
+}) {
+  const model = wikiColumnModelOf({ ws, isAdmin, hasDatasource });
+  const showRetry = Boolean(ws && ws.writableFrom === 'wiki-sync' && ws.writableDir) && isAdmin;
+  return (
+    <div className="ki-wiki-cell">
+      {model.showPath ? (
+        <span
+          className={`ki-wiki-cell__path ki-wiki-cell__path--${model.tone}`}
+          title={model.title}
+        >
+          {model.label}
+        </span>
+      ) : (
+        <span
+          className={`ki-wiki-cell__state ki-wiki-cell__state--${model.tone}`}
+          title={model.note ? `${model.title}。${model.note}` : model.title}
+        >
+          {model.label}
+        </span>
+      )}
+      {model.showEnableButton ? (
+        <button
+          type="button"
+          className="ki-wiki-cell__enable"
+          disabled={model.enableDisabled}
+          title={model.enableDisabled ? (model.enableDisabledReason ?? '暂不可开启') : `为「${scopeName}」开启 Wiki 回写`}
+          aria-label={model.enableDisabled
+            ? `开启 ${scopeName} 的 Wiki 回写（不可用：${model.enableDisabledReason ?? '暂不可开启'}）`
+            : `开启 ${scopeName} 的 Wiki 回写`}
+          onClick={() => { if (!model.enableDisabled) onEnable(scopeName); }}
+        >
+          一键开启
+        </button>
+      ) : null}
+      {showRetry && ws ? (
+        <button
+          type="button"
+          className="ki-wiki-cell__retry"
+          disabled={exportBusy}
+          title="重新全量导出该库文档到 wiki 目录（已存在的同名文件不覆盖）"
+          aria-label={`重新导出 ${scopeName} 的 Wiki 文档`}
+          onClick={() => onRetryExport(scopeName)}
+        >
+          {exportBusy ? '提交中…' : '重新导出'}
+        </button>
+      ) : null}
+    </div>
   );
 }
 

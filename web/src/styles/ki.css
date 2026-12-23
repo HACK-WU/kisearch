@@ -1015,7 +1015,7 @@ a:hover { text-decoration: underline; }
 
 /* 列宽 = 该列内容的实际宽度 + 大致相等的余量（不是按"重要性"排序分配）。
    在全部左对齐的前提下，这样每列的空白都落在右侧且宽度接近，间隔才会均匀。 */
-/* 主表 7 列（2026-12-11 增「未收口」列）。
+/* 主表 8 列（2026-12-23 增「Wiki 回写」列，REQ-20261223-001）。
    ★ 数字列（查询 / 写入 / 文档数 / 未收口）必须**贴着内容宽**，别再给它们留大余量：
      内容是 1~5 个字符（3~40px），原来给 14%/14%/15%（169/169/181px）时右侧空出
      130px+，数字像"贴在最左边的孤零零一个数" —— 这才是「数字偏左」的真正来源。
@@ -1026,15 +1026,45 @@ a:hover { text-decoration: underline; }
      文档数 12%、未收口 12%（表头「未收口」+ 图标约 57px，内缩取 16px 才放得下）。
    ★ 冷热列保持 11%（157px→~130px）：内容只有「● 热」约 45px，是全表最松的一列，
      再给数字列让位就会把「无调用」挤到换行。 */
-.ki-scope-table--main th:nth-child(1) { width: 25%; }
-.ki-scope-table--main th:nth-child(2) { width: 22%; }
-.ki-scope-table--main th:nth-child(3) { width: 11%; }
-.ki-scope-table--main th:nth-child(4) { width: 9%; }
-.ki-scope-table--main th:nth-child(5) { width: 9%; }
-.ki-scope-table--main th:nth-child(6) { width: 12%; }
-/* 第 7 列「未收口」：表头文字带排序图标，内缩取 16px（其余数字列 32px）才放得下，
-   且它是最后一列 → 右侧另有 24px 呼吸位。 */
-.ki-scope-table--main th:nth-child(7) { width: 12%; }
+.ki-scope-table--main th:nth-child(1) { width: 20%; }
+.ki-scope-table--main th:nth-child(2) { width: 19%; }
+.ki-scope-table--main th:nth-child(3) { width: 9%; }
+.ki-scope-table--main th:nth-child(4) { width: 8%; }
+.ki-scope-table--main th:nth-child(5) { width: 8%; }
+.ki-scope-table--main th:nth-child(6) { width: 8%; }
+/* 第 7 列「未收口」：表头文字带排序图标，内缩取 16px（其余数字列 32px）才放得下。 */
+.ki-scope-table--main th:nth-child(7) { width: 9%; }
+/* 第 8 列「Wiki 回写」（REQ-20261223-001）：路径 / 状态 + 行内一键开启按钮。
+   留 19% 放路径缩略与按钮，最后一列右侧另有 24px 呼吸位。 */
+.ki-scope-table--main th:nth-child(8) { width: 19%; }
+.ki-wiki-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ki-wiki-cell__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ki-wiki-cell__path--ok { color: var(--ki-color-success); }
+.ki-wiki-cell__path--warn { color: var(--ki-color-warning); }
+.ki-wiki-cell__path--muted { color: var(--ki-color-text-subtle); }
+.ki-wiki-cell__state { white-space: nowrap; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm); }
+.ki-wiki-cell__state--warn { color: var(--ki-color-warning); }
+.ki-wiki-cell__enable,
+.ki-wiki-cell__retry {
+  flex-shrink: 0; padding: 2px 8px; border-radius: 5px;
+  font-size: var(--ki-font-size-xs); cursor: pointer;
+  border: 1px solid var(--ki-color-border-strong);
+  background: var(--ki-color-surface); color: var(--ki-color-primary);
+  transition: opacity var(--ki-motion-fast), background var(--ki-motion-fast);
+}
+.ki-wiki-cell__enable:hover:not(:disabled),
+.ki-wiki-cell__retry:hover:not(:disabled) { background: var(--ki-color-primary-soft); }
+/* 行内「一键开启」/「重新导出」只在行 hover 或键盘聚焦时显现（常驻 172 行按钮会抢注意力） */
+.ki-wiki-cell__enable,
+.ki-wiki-cell__retry { opacity: 0; }
+.ki-scope-table--main tr:hover .ki-wiki-cell__enable,
+.ki-scope-table--main tr:hover .ki-wiki-cell__retry,
+.ki-scope-table--main tr:focus-within .ki-wiki-cell__enable,
+.ki-scope-table--main tr:focus-within .ki-wiki-cell__retry,
+.ki-wiki-cell__enable:focus-visible,
+.ki-wiki-cell__retry:focus-visible { opacity: 1; }
+.ki-wiki-cell__enable:disabled { cursor: not-allowed; color: var(--ki-color-text-subtle); border-color: var(--ki-color-border); }
+@media (hover: none) { .ki-wiki-cell__enable, .ki-wiki-cell__retry { opacity: 1; } }
 
 /* 第二张表 7 列：内容约 120/75/40/28/28/42/60px，余量各约 60px；
    Wiki 回写留 30%（路径最长，且它是唯一可能顶满的列） */
@@ -1095,22 +1125,23 @@ a:hover { text-decoration: underline; }
    1440px 下 9% = 109px（内容区 61px）够用，但 1100px 时表宽只剩 870px ⇒ 9% = 78px、
    扣掉 32px 内缩只剩 30px —— 「1,234」这类四位数会被截成「1…」（实测 800px 时
    文档数列的 `1,882` 已开始截断）。窄屏的优先级是"内容完整"，不是"留白好看"。
-   7 列重新分配：22+21+10+10+10+13+14 = 100；960px 时查询列仍有 56px 内容区。
-   ⚠️ 下界必须是 641：≤640 时第 4~7 列已被隐藏，此时改前 3 列宽度只会让表格右侧空更多。 */
+   8 列重新分配：19+18+8+9+9+10+11+16 = 100。
+   ⚠️ 下界必须是 641：≤640 时第 4~8 列已被隐藏，此时改前 3 列宽度只会让表格右侧空更多。 */
 @media (min-width: 641px) and (max-width: 1100px) {
-  .ki-scope-table--main th:nth-child(1) { width: 22%; }
-  .ki-scope-table--main th:nth-child(2) { width: 21%; }
-  .ki-scope-table--main th:nth-child(3) { width: 10%; }
-  .ki-scope-table--main th:nth-child(4) { width: 10%; }
-  .ki-scope-table--main th:nth-child(5) { width: 10%; }
-  .ki-scope-table--main th:nth-child(6) { width: 13%; }
-  .ki-scope-table--main th:nth-child(7) { width: 14%; }
+  .ki-scope-table--main th:nth-child(1) { width: 19%; }
+  .ki-scope-table--main th:nth-child(2) { width: 18%; }
+  .ki-scope-table--main th:nth-child(3) { width: 8%; }
+  .ki-scope-table--main th:nth-child(4) { width: 9%; }
+  .ki-scope-table--main th:nth-child(5) { width: 9%; }
+  .ki-scope-table--main th:nth-child(6) { width: 10%; }
+  .ki-scope-table--main th:nth-child(7) { width: 11%; }
+  .ki-scope-table--main th:nth-child(8) { width: 16%; }
   .ki-scope-table th:nth-child(4), .ki-scope-table td:nth-child(4),
   .ki-scope-table th:nth-child(5), .ki-scope-table td:nth-child(5),
   .ki-scope-table th:nth-child(6), .ki-scope-table td:nth-child(6),
   .ki-scope-table th:nth-child(7), .ki-scope-table td:nth-child(7) { padding-left: 16px; }
 }
-/* ≤640：第 4~7 列已被隐藏，但前 3 列仍沿用宽屏的 25/22/11 —— 390px 视口下
+/* ≤640：第 4~8 列已被隐藏，但前 3 列仍沿用宽屏的 20/19/9 —— 390px 视口下
    冷热列只剩 22px 内容区（热度条需 45px），实测 172 行**全部**溢出到列外。
    这里按「只剩 3 列」重新分配，并把这列的 32px 内缩降回 16px。
    （注册表在 ≤960 已有同类重排，不受影响。） */
@@ -1224,13 +1255,14 @@ a:hover { text-decoration: underline; }
 .ki-scope-seg__btn + .ki-scope-seg__btn { border-left: 1px solid var(--ki-color-border); }
 .ki-scope-seg__btn.is-active { background: var(--ki-color-bg-muted); color: var(--ki-color-text); font-weight: 650; }
 
-/* 窄屏：只隐藏 scope 表自己的查询/写入/文档数/未收口（第 4~7 列）。
+/* 窄屏：只隐藏 scope 表自己的查询/写入/文档数/未收口/Wiki 回写（第 4~8 列）。
    其他 `.ki-table` 的隐藏行为由下方媒体查询里的 `:not(.ki-scope-table)` 规则维持原样。 */
 @media (max-width: 640px) {
   .ki-scope-table th:nth-child(4), .ki-scope-table td:nth-child(4),
   .ki-scope-table th:nth-child(5), .ki-scope-table td:nth-child(5),
   .ki-scope-table th:nth-child(6), .ki-scope-table td:nth-child(6),
-  .ki-scope-table th:nth-child(7), .ki-scope-table td:nth-child(7) { display: none; }
+  .ki-scope-table th:nth-child(7), .ki-scope-table td:nth-child(7),
+  .ki-scope-table th:nth-child(8), .ki-scope-table td:nth-child(8) { display: none; }
 }
 
 .ki-row-actions { display: flex; gap: 4px; opacity: 0; transition: opacity var(--ki-motion-fast); }

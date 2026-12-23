@@ -153,6 +153,8 @@ export function kindForOperation(operation: string | undefined): TaskKind {
     || operation === 'datasource-add-remote'
     // dir-sync：只动 git 工作树（不碰知识库元数据）⇒ 拉取期间读通道必须保持可用
     || operation === 'dir-sync'
+    // wiki-export（REQ-20261223-001）：只读 local KB 写外部 wiki 目录，不写元数据/引擎 ⇒ 引擎类长任务
+    || operation === 'wiki-export'
   ) return 'engine-only';
   if (operation && READ_OPERATIONS.has(operation)) return 'read';
   // chat 通道的 operation 形如 `chat-mcp-<tool>`（chat/mcp-tool-registry.ts）：

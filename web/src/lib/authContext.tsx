@@ -36,6 +36,12 @@ interface AuthState {
 
 export interface AuthContextValue extends AuthState {
   can: (capability: string) => boolean;
+  /**
+   * 是否「管理员本人」：本机回环（source === 'local'）或 admin 账号登录会话。
+   * 与后端 `isAdminPrincipal` 同口径；**不要**用 `can('ops.write')` 代替 ——
+   * Token 身份的 permissions 为空、但后端能力表对 Token 仍保留 ops.write。
+   */
+  isAdmin: boolean;
   refresh: () => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -105,9 +111,12 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
     notifySignedOut();
   }, []);
 
+  const isAdmin = state.status === 'authenticated'
+    && (state.source === 'local' || (state.source === 'session' && state.user?.role === 'admin'));
+
   const value = useMemo<AuthContextValue>(
-    () => ({ ...state, can, refresh, signOut }),
-    [state, can, refresh, signOut],
+    () => ({ ...state, can, isAdmin, refresh, signOut }),
+    [state, can, isAdmin, refresh, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

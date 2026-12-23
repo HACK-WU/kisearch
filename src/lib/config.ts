@@ -391,6 +391,18 @@ export function getConfigSnapshot(): KiConfig | undefined {
   return configSnapshotStorage.getStore();
 }
 
+/**
+ * 脱离请求级配置快照执行 `fn`：期间 `loadConfig()` 一律读磁盘最新配置。
+ *
+ * 用于「请求内写配置、随后起异步任务」的链路（如 wiki 回写一键开启后的首次导出）：
+ * `/api/*` 整请求被 `runWithConfigSnapshot(requestConfig, ...)` 包住，而快照是写配置
+ * **之前**取的；任务体里调 `loadConfig()`/`resolveWikiRootDir()` 会命中旧快照，把刚写入的
+ * `wikiSync` 判成未配置。只用 `exit` 不接受替代配置：读的仍是同一配置路径，只是不命中快照。
+ */
+export function withoutConfigSnapshot<T>(fn: () => T): T {
+  return configSnapshotStorage.exit(fn);
+}
+
 // ─── 进程内缓存 ───
 
 let _cached: KiConfig | null = null;

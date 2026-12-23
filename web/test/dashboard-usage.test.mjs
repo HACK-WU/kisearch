@@ -44,7 +44,7 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     );
   });
 
-  it('scope 表有自己的窄屏规则（隐藏第 4~7 列）', () => {
+  it('scope 表有自己的窄屏规则（隐藏第 4~8 列）', () => {
     assert.ok(
       css.includes('.ki-scope-table td:nth-child(6)'),
       '缺 scope 表专属窄屏规则：查询/写入/文档数应可隐藏',
@@ -52,6 +52,10 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     assert.ok(
       css.includes('.ki-scope-table td:nth-child(7)'),
       '第 7 列「未收口」也必须随窄屏隐藏，否则 390px 下会把表格挤出可视区',
+    );
+    assert.ok(
+      css.includes('.ki-scope-table td:nth-child(8)'),
+      '第 8 列「Wiki 回写」（REQ-20261223-001）也必须随窄屏隐藏',
     );
   });
 
@@ -208,7 +212,7 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     const mainCols = [...new Set(
       [...css.matchAll(/\.ki-scope-table--main th:nth-child\((\d)\)\s*\{\s*width:/g)].map((m) => m[1]),
     )].sort();
-    assert.deepEqual(mainCols, ['1', '2', '3', '4', '5', '6', '7'], `主表 7 列都应有显式宽度，实际 ${mainCols}`);
+    assert.deepEqual(mainCols, ['1', '2', '3', '4', '5', '6', '7', '8'], `主表 8 列都应有显式宽度（REQ-20261223-001 增 Wiki 回写列），实际 ${mainCols}`);
     const regCols = [...new Set(
       [...css.matchAll(/\.ki-scope-table--reg th:nth-child\((\d)\)\s*\{\s*width:/g)].map((m) => m[1]),
     )].sort();

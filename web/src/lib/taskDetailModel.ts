@@ -121,6 +121,7 @@ const PHASE_LABEL: Record<string, string> = {
   restore: '恢复',
   rebuild: '重建',
   indexing: '索引整理中',
+  export: '导出 Wiki',
   optimized: '已优化',
   // `available` 现在只表示「已入队整理但失败/超时」；「未触发」走 skipped（2026-10-19 收窄语义）
   available: '索引未优化（文档可用）',
@@ -175,6 +176,8 @@ const OPERATION_LABEL: Record<string, string> = {
   'datasource-add-remote': '添加 Git 数据源',
   // REQ-20261217-002：目录同步（含 AI 资源的切换分支任务，靠「操作者」列区分）
   'dir-sync': '目录同步',
+  // REQ-20261223-001：Wiki 回写一键开启后的首次/重试全量导出
+  'wiki-export': 'Wiki 回写导出',
 };
 
 /**
@@ -329,7 +332,7 @@ function progressOf(task: TaskRecord): { show: boolean; text: string; percent: n
   const phase = progress?.phase ?? task.phase;
   const percent = percentOf();
   if (phase === 'persist') return { show: false, text: '写入元数据', percent: null };
-  const unit = phase === 'scan' ? '篇' : phase === 'vectorize' ? '段' : '';
+  const unit = phase === 'scan' || phase === 'export' ? '篇' : phase === 'vectorize' ? '段' : '';
   if (progress && progress.total > 0) {
     return {
       show: true,
@@ -363,7 +366,7 @@ function paramRows(task: TaskRecord, retentionMs?: number): DetailRow[] {
   if (task.operation === 'dir-sync') {
     rows.push({ label: '目录', value: dash(params?.dirName) });
   }
-  if (params && task.operation !== 'dir-sync') {
+  if (params && task.operation !== 'dir-sync' && task.operation !== 'wiki-export') {
     rows.push({
       label: 'Group',
       // 数据源未指定 group、仓库根下就有文件时，记录值是根保留键 `__root__`。
@@ -436,6 +439,18 @@ function resultRows(task: TaskRecord): DetailRow[] {
       label: '跳过',
       value: `${files.skipped} 篇`,
       ...(skippedHint(files) ? { hint: skippedHint(files) } : {}),
+    });
+  }
+  const we = result.wikiExport;
+  if (we) {
+    rows.push({ label: '待导出', value: `${we.total} 篇` });
+    rows.push({ label: '已导出', value: `${we.written} 篇` });
+    rows.push({ label: '已存在跳过', value: `${we.existed} 篇` });
+    rows.push({ label: '无正文', value: `${we.empty} 篇` });
+    rows.push({
+      label: '失败',
+      value: `${we.failed} 篇`,
+      tone: we.failed > 0 ? 'warn' : 'normal',
     });
   }
   if (result.vectorized !== undefined) rows.push({ label: '向量条目', value: dash(result.vectorized) });
@@ -836,6 +851,11 @@ export function buildTaskDetail(task: TaskRecord, retentionMs?: number): TaskDet
  * 与详情共用同一口径，避免两套文案（S-03 §3.5）。
  */
 export function taskSummaryLine(task: TaskRecord): string {
+  const we = task.result?.wikiExport;
+  if (we) {
+    const failedPart = we.failed > 0 ? ` · 失败 ${we.failed}` : '';
+    return `导出 ${we.written} · 跳过 ${we.existed}${failedPart}`;
+  }
   const files = task.result?.files;
   if (files) {
     return `成功 ${files.completed} · 跳过 ${files.skipped} · 未完成 ${files.incomplete}`;

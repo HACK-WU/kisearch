@@ -24,6 +24,13 @@ export interface TaskErrorDescription {
 
 /** 码 → 描述。键为后端 `result.errorCode` 原值。 */
 export const TASK_ERROR_CATALOG: Record<string, TaskErrorDescription> = {
+  // ─── Wiki 回写导出（REQ-20261223-001）───
+  WIKI_EXPORT_FAILED: {
+    code: 'WIKI_EXPORT_FAILED',
+    reason: 'Wiki 全量导出失败',
+    next: '确认 wiki 目录可写后，在总览「Wiki 回写」列或任务中心重试导出',
+    tone: 'danger',
+  },
   // ─── Git 数据源 ───
   GIT_CLONE_TIMEOUT: {
     code: 'GIT_CLONE_TIMEOUT',

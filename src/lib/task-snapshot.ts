@@ -105,6 +105,28 @@ export function toParamSnapshot(
   return snapshot;
 }
 
+/** wiki-export 任务的参数快照：只记 scope 与目标目录可解析性（不落绝对路径） */
+export function toWikiExportParamSnapshot(): TaskParamSnapshot {
+  return { type: 'wiki-export' };
+}
+
+/** wiki-export 任务的结果摘要：导出 / 跳过 / 已存在 / 无正文 / 失败计数 */
+export function toWikiExportResultSnapshot(value: {
+  total?: number; written?: number; existed?: number; empty?: number; skipped?: number; failed?: number;
+}): TaskResultSnapshot {
+  const n = (v: unknown): number => (Number.isFinite(v) ? Math.max(0, Math.trunc(Number(v))) : 0);
+  return {
+    wikiExport: {
+      total: n(value.total),
+      written: n(value.written),
+      existed: n(value.existed),
+      empty: n(value.empty),
+      skipped: n(value.skipped),
+      failed: n(value.failed),
+    },
+  };
+}
+
 function toCount(value: unknown): number {
   return Number.isFinite(value) ? Math.max(0, Math.trunc(Number(value))) : 0;
 }

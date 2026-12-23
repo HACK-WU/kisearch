@@ -32,6 +32,14 @@ export interface RouteMatch {
    * 「发起 / 停止 / 读记录」，只有**发起**两个（含 SSE）消耗模型，按能力判会连停止与读记录一起拦掉。
    */
   modelConsuming?: true;
+  /**
+   * 仅管理员本人可调（本机回环 local-admin 或 admin 账号登录会话）。
+   *
+   * 与 `ops.write` 能力正交：`TOKEN_CAPABILITIES` 保留 `ops.write` 且 token 身份不带
+   * owner role，按能力判会放行 Token。`/api` 闸门在能力校验前用它调
+   * `isAdminPrincipal`，非管理员（含所有 Token）一律 403 `ADMIN_ONLY`。
+   */
+  adminOnly?: true;
 }
 
 interface Rule {
@@ -41,6 +49,7 @@ interface Rule {
   capability?: Capability;
   scopeInQuery?: true;
   modelConsuming?: true;
+  adminOnly?: true;
 }
 
 function exact(method: string, path: string, kind: RouteKind, capability?: Capability): Rule {
@@ -62,6 +71,29 @@ function queryScoped(method: string, path: string, capability: Capability): Rule
     kind: 'permission',
     capability,
     scopeInQuery: true,
+  };
+}
+
+/** 仅管理员本人可调的路由：`permission` + 指定能力 + `adminOnly` 标记 */
+function adminRoute(method: string, path: string, capability: Capability): Rule {
+  return {
+    method,
+    test: (p) => p === path,
+    kind: 'permission',
+    capability,
+    adminOnly: true,
+  };
+}
+
+/** 仅管理员本人可调且按 `?scope=` 取数的只读路由 */
+function adminQueryScoped(method: string, path: string, capability: Capability): Rule {
+  return {
+    method,
+    test: (p) => p === path,
+    kind: 'permission',
+    capability,
+    scopeInQuery: true,
+    adminOnly: true,
   };
 }
 
@@ -296,6 +328,11 @@ const RULES: Rule[] = [
   exact('GET', '/governance/diagnostics', 'permission', 'knowledge.read'),
   exact('GET', '/governance/counts', 'permission', 'knowledge.read'),
 
+  // ── Wiki 回写一键开启（REQ-20261223-001）：仅管理员本人（admin 会话 / local-admin），Token 一律 403 ──
+  adminQueryScoped('GET', '/wiki-sync/preview', 'knowledge.read'),
+  adminRoute('POST', '/wiki-sync/enable', 'ops.write'),
+  adminRoute('POST', '/wiki-sync/export', 'ops.write'),
+
   // ── 运维 / 任务取消 ──
   exact('POST', '/restore/run', 'permission', 'ops.write'),
   exact('GET', '/restore/status', 'permission', 'tasks.read'),
@@ -314,6 +351,7 @@ export function matchRoute(method: string, path: string): RouteMatch {
       ...(rule.capability ? { capability: rule.capability } : {}),
       ...(rule.scopeInQuery ? { scopeInQuery: true as const } : {}),
       ...(rule.modelConsuming ? { modelConsuming: true as const } : {}),
+      ...(rule.adminOnly ? { adminOnly: true as const } : {}),
     };
   }
   return { kind: 'unknown' };

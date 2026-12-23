@@ -150,6 +150,7 @@ describe('query scope 路由标记（R-04）', () => {
     '/vector/status',
     '/atlas/status',
     '/atlas/view',
+    '/wiki-sync/preview',
   ];
 
   it('带 ?scope= 的只读路由都打在路由表上，且带能力', () => {
@@ -158,6 +159,20 @@ describe('query scope 路由标记（R-04）', () => {
       assert.equal(route.scopeInQuery, true, `${p} 未用 queryScoped 登记（新增带 scope 的路由请同步本清单）`);
       assert.equal(route.kind, 'permission', `${p} 应为 permission 路由`);
       assert.ok(route.capability, `${p} 缺 capability`);
+    }
+  });
+
+  it('仅管理员路由（REQ-20261223-001）：adminOnly 标记挂在路由表上，不靠 ops.write 能力', () => {
+    for (const p of ['/wiki-sync/preview', '/wiki-sync/enable', '/wiki-sync/export']) {
+      const method = p === '/wiki-sync/preview' ? 'GET' : 'POST';
+      const route = matchRoute(method, p);
+      assert.equal(route.kind, 'permission', `${method} ${p} 应为 permission 路由`);
+      assert.equal(route.adminOnly, true, `${method} ${p} 必须标 adminOnly`);
+    }
+    assert.equal(matchRoute('GET', '/wiki-sync/preview').scopeInQuery, true, 'preview 按 query scope 取数必须标 scopeInQuery');
+    // 既有路由不得被误标 adminOnly（本次新增不改变既有写路由权限语义）
+    for (const p of ['/doc/wiki-writeback', '/chat/prompt-config', '/restore/run']) {
+      assert.equal(matchRoute('POST', p).adminOnly, undefined, `${p} 不应被标 adminOnly`);
     }
   });
 

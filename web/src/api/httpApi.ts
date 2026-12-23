@@ -1539,3 +1539,56 @@ export async function removeDataSource(input: {
     body: JSON.stringify(input),
   });
 }
+
+// ─── Wiki 回写一键开启（REQ-20261223-001）────────────────────────────
+
+export interface WikiSyncEnablePreviewResponse {
+  ok: true;
+  scope: string;
+  /** 自动生成的目标目录 */
+  wikiRoot: string;
+  alreadyEnabled: boolean;
+  writableDir: string | null;
+  writableFrom: 'source' | 'wiki-sync' | null;
+  hasDatasource: boolean;
+  readonly: boolean;
+  readonlyReason: 'datasource' | 'manual' | null;
+  canEnable: boolean;
+  reason?: string;
+}
+
+/** 预检（只读）：自动路径 / 数据源冲突 / 只读状态。仅管理员本人可调。 */
+export async function previewWikiSyncEnable(scope: string): Promise<WikiSyncEnablePreviewResponse> {
+  return req<WikiSyncEnablePreviewResponse>(`/api/wiki-sync/preview?${new URLSearchParams({ scope }).toString()}`);
+}
+
+export interface WikiSyncEnableResponse {
+  ok: true;
+  scope: string;
+  wikiRoot: string;
+  configPath: string;
+  changed: boolean;
+  readonlyUnlocked: boolean;
+  /** 首次全量导出任务 id；已开启（幂等命中）时为 null */
+  taskId: string | null;
+  state?: 'queued';
+  alreadyEnabled: boolean;
+  /** 配置已开启但导出任务未起（如已有在跑的导出任务）时给出原因 */
+  taskWarning?: string;
+}
+
+/** 一键开启并起首次全量导出任务（仅管理员本人可调） */
+export async function enableWikiSync(args: { scope: string }): Promise<WikiSyncEnableResponse> {
+  return req<WikiSyncEnableResponse>('/api/wiki-sync/enable', {
+    method: 'POST',
+    body: JSON.stringify(args),
+  });
+}
+
+/** 重试全量导出（仅管理员本人可调） */
+export async function exportWikiSync(args: { scope: string }): Promise<{ ok: true; scope: string; taskId: string; state: 'queued'; wikiRoot: string }> {
+  return req('/api/wiki-sync/export', {
+    method: 'POST',
+    body: JSON.stringify(args),
+  });
+}

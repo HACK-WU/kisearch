@@ -59,6 +59,7 @@ import {
   authScopesForPrincipal,
   capabilitiesForPrincipal,
   checkLoginRateLimit,
+  isAdminPrincipal,
   clearLoginFailures,
   clearSessionCookie,
   getSessionIdFromRequest,
@@ -198,7 +199,13 @@ import { createTaskReporter, getTaskRecord, listTaskRecords, TASK_TTL_MS, type T
 // S-02：任务运行日志读取（与台账独立的 7 天保留期）
 import { readTaskLog } from './task-log.js';
 // REQ-20261019-004：任务台账的参数快照 / 结果摘要（与 CLI、daemon 同一实现）
-import { MAX_SNAPSHOT_CREATED, toParamSnapshot, toResultSnapshot } from './task-snapshot.js';
+import { MAX_SNAPSHOT_CREATED, toParamSnapshot, toResultSnapshot, toWikiExportParamSnapshot, toWikiExportResultSnapshot } from './task-snapshot.js';
+import {
+  assertWikiExportReady,
+  enableWikiSyncForScope,
+  previewWikiSyncEnable,
+  runWikiExportForScope,
+} from './wiki-sync-enable.js';
 import { withScopeWriteLock } from './scope-write-lock.js';
 import { executeDocBlock } from './mcp-tools/doc-block.js';
 import { isViewRequest, resolveScopeTargets } from './scope-view.js';
@@ -1235,6 +1242,23 @@ export async function handleApiRequest(
       denyReadonlyModel(res, principal.tokenId);
       return;
     }
+  }
+
+  /*
+   * 仅管理员本人（REQ-20261223-001）：挂在路由表 `adminOnly` 上。
+   * 排在能力/只读 Token 判定**之后**：viewer 会话仍得到 USER_READONLY、只读 Token 仍得到
+   * TOKEN_READONLY（既有错误码口径不串；`test/token-readonly-api.test.ts` 锁定），
+   * 但 admin 会话/本机 local-admin 之外的身份（含所有 Token：读写 Token、admin 签发的 Token）
+   * 在这道门禁上统一 403 ADMIN_ONLY —— 与 `ops.write` 能力正交（Token 能力表保留 ops.write
+   * 且 token 身份不带 owner role，按能力判会放行）。
+   */
+  if (route.adminOnly && !isAdminPrincipal(principal)) {
+    sendJson(res, 403, {
+      ok: false,
+      code: 'ADMIN_ONLY',
+      error: '仅管理员账号或本机登录可执行此操作',
+    });
+    return;
   }
 
   // query scope 越权校验：对带 scope 参数的只读接口生效；
@@ -2419,6 +2443,9 @@ export async function handleApiRequest(
     if (p === '/datasource/remove' && req.method === 'POST') return void (await handleDatasourceRemove(req, res, authScopes, requestConfig));
     if (p === '/import/prune' && req.method === 'POST') return void (await handleImportPrune(req, res, authScopes, requestConfig));
     if (p === '/datasource/prune' && req.method === 'POST') return void (await handleDatasourcePrune(req, res, authScopes, requestConfig));
+    if (p === '/wiki-sync/preview' && req.method === 'GET') return void handleWikiSyncPreview(res, url, requestConfig);
+    if (p === '/wiki-sync/enable' && req.method === 'POST') return void (await handleWikiSyncEnable(req, res, requestConfig, operator));
+    if (p === '/wiki-sync/export' && req.method === 'POST') return void (await handleWikiSyncExport(req, res, requestConfig, operator));
     if (p === '/restore/run' && req.method === 'POST') return void (await handleRestoreRun(req, res, authScopes, requestConfig, operator));
     if (p === '/restore/status' && req.method === 'GET') return void (await handleJobStatus(res, url, authScopes));
     if (p === '/restore/cancel' && req.method === 'POST') return void (await handleJobCancel(req, res, authScopes));
@@ -2468,6 +2495,179 @@ export async function handleApiRequest(
     // 而不是一律压成 400 客户端错误。
     const e = err as Error & { code?: string; status?: number };
     sendJson(res, e.status ?? 400, { ok: false, error: e.message, code: e.code ?? 'API_ERROR' });
+  }
+}
+
+// ─── Wiki 回写一键开启 / 首次全量导出（REQ-20261223-001） ─────────────
+
+/** 管理端：某 scope 下的 wiki-export 任务闸门（防同 scope 重复起导出） */
+const wikiExportGates = new Map<string, string>();
+
+/**
+ * GET /api/wiki-sync/preview?scope= —— 预检（只读，不写盘）。
+ * 由路由表 `adminOnly` 管理员门禁 + `queryScoped` 越权校验兜住。
+ */
+function handleWikiSyncPreview(res: http.ServerResponse, url: URL, requestConfig: KiConfig): void {
+  try {
+    const scope = resolveScopeForWikiSync(url.searchParams.get('scope') ?? '', requestConfig);
+    if (!scope) return;
+    if (rejectIfScopeView(res, scope, 'wiki-sync-preview', requestConfig)) return;
+    sendJson(res, 200, previewWikiSyncEnable(scope, requestConfig));
+  } catch (error) {
+    sendDocEditError(res, error);
+  }
+}
+
+/** 解析请求里的 scope：非法/缺省统一 400 BAD_SCOPE（避免 resolveScope 抛裸错变 500） */
+function resolveScopeForWikiSync(raw: unknown, config: KiConfig): string | null {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  try {
+    return resolveScope(config, s);
+  } catch (err) {
+    throw new DocumentEditError(400, 'BAD_SCOPE', (err as Error).message);
+  }
+}
+
+/**
+ * 起一个 wiki-export 异步任务（开启成功后首次导出 / 失败后重试导出共用）。
+ * 返回 `{ ok:true, taskId, state }` 或 `{ ok:false, status, code, error, taskId? }`，由调用方拼最终响应。
+ */
+function startWikiExportTask(
+  scope: string,
+  requestConfig: KiConfig,
+  operator: TaskOperator,
+):
+  | { ok: true; taskId: string; state: 'queued' }
+  | { ok: false; status: number; code: string; error: string; taskId?: string } {
+  const gate = wikiExportGates.get(scope);
+  if (gate) {
+    return {
+      ok: false, status: 409, code: 'WIKI_EXPORT_ALREADY_RUNNING',
+      error: '该知识库已有 Wiki 导出任务在排队或执行中', taskId: gate,
+    };
+  }
+  const taskId = crypto.randomUUID();
+  wikiExportGates.set(scope, taskId);
+  let task: TaskReporter;
+  try {
+    task = createTaskReporter(requestConfig, {
+      id: taskId, source: 'web', operator, operation: 'wiki-export', scope,
+    });
+  } catch (err) {
+    wikiExportGates.delete(scope);
+    return {
+      ok: false, status: 503, code: 'TASK_REGISTRY_UNAVAILABLE',
+      error: `后台任务状态登记失败，任务未启动：${(err as Error).message}`,
+    };
+  }
+  task.update({ params: toWikiExportParamSnapshot() });
+
+  /*
+   * 用 coordinator 同 scope 队列串行（与导入/写入互斥），但不套 `runWithConfigSnapshot`：
+   * 开启动作刚写入 wikiSync 配置，任务必须读磁盘最新配置（见 runWikiExportForScope）。
+   */
+  void getSharedOperationCoordinator().submit(
+    { operation: 'wiki-export', params: { scope } },
+    async () => {
+      task.update({ state: 'running', startedAt: Date.now(), phase: 'export' });
+      try {
+        const r = runWikiExportForScope(scope, (done, total) => task.progress({ phase: 'export', done, total }));
+        if (!r.ok) {
+          task.finish('failed', {
+            errorCode: 'WIKI_EXPORT_FAILED',
+            error: r.error ?? 'Wiki 导出失败',
+            result: toWikiExportResultSnapshot(r.stats),
+          });
+          return;
+        }
+        const partial = r.stats.failed > 0;
+        task.finish(partial ? 'partial' : 'succeeded', {
+          result: toWikiExportResultSnapshot(r.stats),
+        });
+      } finally {
+        wikiExportGates.delete(scope);
+      }
+    },
+    scope,
+  ).catch((err) => {
+    wikiExportGates.delete(scope);
+    try {
+      task.finish('failed', { errorCode: 'WIKI_EXPORT_FAILED', error: (err as Error).message });
+    } catch { /* 台账写失败只能放弃 */ }
+  });
+
+  return { ok: true, taskId, state: 'queued' };
+}
+
+/**
+ * POST /api/wiki-sync/enable { scope } —— 开启 Wiki 回写并起首次全量导出任务。
+ * 仅管理员本人（路由 `adminOnly`）可调；数据源冲突在写配置前拒绝（enableWikiSyncForScope 内）。
+ */
+async function handleWikiSyncEnable(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  requestConfig: KiConfig,
+  operator: TaskOperator,
+): Promise<void> {
+  const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+  try {
+    const scope = resolveScopeForWikiSync(body?.scope, requestConfig);
+    if (!scope) return;
+    if (rejectIfScopeView(res, scope, 'wiki-sync-enable', requestConfig)) return;
+    const enabled = await enableWikiSyncForScope(scope);
+    // 已开启（幂等命中）：不重复起导出任务，直接把当前状态返回
+    if (!enabled.changed) {
+      sendJson(res, 200, { ...enabled, taskId: null, alreadyEnabled: true });
+      return;
+    }
+    const started = startWikiExportTask(scope, requestConfig, operator);
+    if (!started.ok) {
+      /*
+       * 配置已写入成功：HTTP 返回 200 + 空 taskId + taskWarning（不能用 4xx —— 前端 req()
+       * 会对非 2xx 抛错、弹窗显示"开启失败"，与实际已生效的开启状态矛盾）。
+       * 另一在跑的导出任务 id 通过 taskId 回传占位，前端可提示等待。
+       */
+      sendJson(res, 200, {
+        ...enabled,
+        taskId: started.taskId ?? null,
+        state: 'queued' as const,
+        alreadyEnabled: false,
+        taskWarning: started.error,
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      ...enabled, taskId: started.taskId, state: started.state, alreadyEnabled: false,
+    });
+  } catch (error) {
+    sendDocEditError(res, error);
+  }
+}
+
+/** POST /api/wiki-sync/export { scope } —— 重试全量导出（仅管理员本人） */
+async function handleWikiSyncExport(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  requestConfig: KiConfig,
+  operator: TaskOperator,
+): Promise<void> {
+  const body = await readJsonBody(req) as Record<string, unknown> | undefined;
+  try {
+    const scope = resolveScopeForWikiSync(body?.scope, requestConfig);
+    if (!scope) return;
+    if (rejectIfScopeView(res, scope, 'wiki-sync-export', requestConfig)) return;
+    const ready = assertWikiExportReady(scope);
+    const started = startWikiExportTask(scope, requestConfig, operator);
+    if (!started.ok) {
+      sendJson(res, started.status, {
+        ok: false, code: started.code, error: started.error,
+        ...(started.taskId ? { taskId: started.taskId } : {}),
+      });
+      return;
+    }
+    sendJson(res, 200, { ok: true, scope, taskId: started.taskId, state: started.state, wikiRoot: ready.wikiRoot });
+  } catch (error) {
+    sendDocEditError(res, error);
   }
 }
 

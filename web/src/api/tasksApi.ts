@@ -43,7 +43,7 @@ export interface TaskParamSnapshot {
   chunkSize?: number;
   chunkOverlap?: number;
   /** 数据源类型（datasource-sync） */
-  type?: 'directory' | 'git';
+  type?: 'directory' | 'git' | 'wiki-export';
   /** 同步模式（datasource-sync） */
   mode?: 'incremental' | 'full';
   /**
@@ -62,6 +62,15 @@ export interface TaskParamSnapshot {
 
 /** 结果摘要（REQ-20261019-004 S-01）：结束时写入；旧记录缺失 */
 export interface TaskResultSnapshot {
+  /** wiki-export（REQ-20261223-001）：首次/重试全量导出统计 */
+  wikiExport?: {
+    total: number;
+    written: number;
+    existed: number;
+    empty: number;
+    skipped: number;
+    failed: number;
+  };
   files?: {
     scanned: number;
     completed: number;

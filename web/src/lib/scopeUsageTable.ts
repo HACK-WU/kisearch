@@ -28,6 +28,39 @@ export const HEAT_TEXT: Record<ScopeHeat, string> = {
   unused: '无调用',
 };
 
+/**
+ * 冷热徽标的展示文案与 hover 说明（纯函数，供组件与测试共用）。
+ *
+ * 三种「无」必须区分（REQ-20261223-001 P2-7）：
+ *   · `heat === null`   → `—`（统计不可用，不等于没人用）；
+ *   · `unused` 且窗口内 `download === 0` → 「无调用」（确实没有任何检索/写入/下载）；
+ *   · `unused` 但窗口内有下载 → 「**仅下载**」，hover 写明下载次数与「下载不计入热度」——
+ *     原实现徽标写死「无调用」，与「窗口内其实下载过」的事实不符（后端 lastUsedAt 因判活
+ *     含下载也非 0）。徽标样式仍沿用 unused 档（灰点）：下载不把冷库刷热（Q2 拍板不变）。
+ */
+export function heatBadgeCopy(
+  row: { heat: ScopeHeat | null; usage: ScopeUsageWindowInfo | null },
+  windowDays: WindowDays,
+): { text: string; title: string } {
+  if (!row.heat) return { text: '—', title: '统计不可用（尚未产生统计数据）' };
+  if (row.heat === 'unused') {
+    const download = row.usage?.download ?? 0;
+    if (download > 0) {
+      return {
+        text: '仅下载',
+        title: `近 ${windowDays} 天无检索 / 写入调用；下载 ${download} 次（只读取件不计入热度）`,
+      };
+    }
+    return { text: HEAT_TEXT.unused, title: `近 ${windowDays} 天内无检索 / 写入调用` };
+  }
+  const read = row.usage?.read ?? 0;
+  const write = row.usage?.write ?? 0;
+  return {
+    text: HEAT_TEXT[row.heat],
+    title: `近 ${windowDays} 天：检索 ${formatCount(read)} 次、写入 ${formatCount(write)} 次`,
+  };
+}
+
 /** 渲染用的行视图模型 */
 export interface ScopeRow {
   scope: string;
@@ -98,6 +131,11 @@ function primaryValue(row: ScopeRow, key: SortKey): number | null {
   if (key === 'query') return row.usage ? row.usage.read : null;
   if (key === 'write') return row.usage ? row.usage.write : null;
   if (key === 'events') return row.openEvents;
+  // Wiki 回写（REQ-20261223-001）：已开启且可用（有路径）→ 1，其余（未开启 / 无可用目录 / 旧 daemon 缺字段）→ 0
+  if (key === 'wiki') {
+    const ws = row.wikiSync;
+    return ws && ws.enabled && ws.writableDir ? 1 : 0;
+  }
   return row.wikiCount; // 文档数恒有值，不会是 null
 }
 

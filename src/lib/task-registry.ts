@@ -54,7 +54,7 @@ export interface TaskParamSnapshot {
   /** 来源形态：浏览器上传（受控暂存目录，会被 TTL 清理）/ 外部目录 */
   sourceKind?: 'upload' | 'external';
   /** 数据源类型（datasource-sync） */
-  type?: 'directory' | 'git';
+  type?: 'directory' | 'git' | 'wiki-export';
   /** 同步模式（datasource-sync） */
   mode?: 'incremental' | 'full';
   /** 用户显式指定的落点 Group；未指定时省略 */
@@ -190,6 +190,15 @@ export interface TaskResultSnapshot {
   syncTaskId?: string | null;
   /** 历史字段（S-05）：数据源 scope 现在自动派生只读，不再写入该告警；保留字段兼容旧任务记录 */
   readonlyWarning?: string;
+  /** wiki-export（REQ-20261223-001）：首次/重试全量导出的统计（total=候选篇数） */
+  wikiExport?: {
+    total: number;
+    written: number;
+    existed: number;
+    empty: number;
+    skipped: number;
+    failed: number;
+  };
   /** 可判别错误码（如 ALL_FILES_DUPLICATES / VECTORIZATION_STOPPED） */
   errorCode?: string;
 }
@@ -437,7 +446,7 @@ function normalizeParams(input: TaskParamSnapshot | undefined): TaskParamSnapsho
   if (!input) return undefined;
   const out: TaskParamSnapshot = {};
   if (input.sourceKind === 'upload' || input.sourceKind === 'external') out.sourceKind = input.sourceKind;
-  if (input.type === 'git' || input.type === 'directory') out.type = input.type;
+  if (input.type === 'git' || input.type === 'directory' || input.type === 'wiki-export') out.type = input.type;
   if (input.mode === 'incremental' || input.mode === 'full') out.mode = input.mode;
   const group = safeRelPath(input.group);
   if (group) out.group = group;
@@ -589,6 +598,17 @@ function normalizeResult(input: TaskResultSnapshot | undefined): TaskResultSnaps
           : {}),
       };
     }
+  }
+  const we = input.wikiExport;
+  if (we && typeof we === 'object') {
+    out.wikiExport = {
+      total: countish(we.total) ?? 0,
+      written: countish(we.written) ?? 0,
+      existed: countish(we.existed) ?? 0,
+      empty: countish(we.empty) ?? 0,
+      skipped: countish(we.skipped) ?? 0,
+      failed: countish(we.failed) ?? 0,
+    };
   }
   if (input.syncTaskId === null) out.syncTaskId = null;
   else if (typeof input.syncTaskId === 'string' && TASK_ID_RE.test(input.syncTaskId)) out.syncTaskId = input.syncTaskId;

@@ -240,6 +240,20 @@ export function taskOperatorForPrincipal(principal: WebPrincipal | null): TaskOp
   };
 }
 
+/**
+ * 是否「管理员本人」：仅本机回环 `local-admin` 或 admin 账号登录会话。
+ *
+ * ★ 与 `ops.write` 能力判定刻意分开：`TOKEN_CAPABILITIES` 保留 `ops.write` 且
+ *   `WebPrincipal` 的 token 身份不携带 owner role（`web-auth.ts` tokenAuthToPrincipal），
+ *   按能力判会把 admin/editor 签发的 Token 一并放行。仅限管理员本人的高危路由
+ *   （如 wiki 回写一键开启）必须走本函数，Token 一律拒绝。
+ */
+export function isAdminPrincipal(principal: WebPrincipal | null): boolean {
+  if (!principal) return false;
+  if (principal.kind === 'local-admin') return true;
+  return principal.kind === 'session' && principal.role === 'admin';
+}
+
 export function capabilitiesForPrincipal(principal: WebPrincipal | null): ReadonlySet<Capability> {
   if (!principal) return new Set<Capability>();
   if (principal.kind === 'local-admin') return new Set(ALL_CAPABILITIES);
