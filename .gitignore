@@ -1,8 +1,8 @@
 # Dependencies
 node_modules
 
-# Build output
-dist/
+# Build output（不带尾斜杠：同名 symlink/文件也忽略，防止 worktree 软链被误提交）
+dist
 
 # Runtime data
 kb/
@@ -36,7 +36,7 @@ ki-client.tgz
 config.dev.yaml
 
 .workbuddy/
-CodeWikiHub/
+CodeWikiHub
 .qoder/repowiki/
 
 # ---- 并行交付脚手架（见 skills/delivery-slicing「测试与脚手架的归属」）----
@@ -59,6 +59,9 @@ src/.zvec-grep/
 
 # ---- 知识地图软链（指向 CodeWikiHub/，后者已忽略；软链本身不是发布物）----
 .atlas
+
+# ---- worktree 自述文件（仅存在于工作树本地，禁止入库）----
+WORKTREE.md
 
 AGENTS.md
 __pycache__/
