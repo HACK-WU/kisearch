@@ -60,6 +60,21 @@ export const OPEN_API_ATLAS_PATH = `${OPEN_API_PREFIX}/atlas`;
 export const OPEN_API_ATLAS_MD_PATH = `${OPEN_API_ATLAS_PATH}/md`;
 
 /**
+ * `GET /open/v1/context` —— 读取某个物理库的「启动注入上下文」（REQ-20261222-002 · S-02）。
+ *
+ * 读端点，受 `downloadApi` 管（登记进 {@link OPEN_API_READ_PATHS}）。
+ * query 二选一：`scope`（物理库名；视图名 400）或 `cwd`（按 `shared.targetDirs.byScope`
+ * 精确匹配反查 scope，未命中返回 200 + `unmatched: true`，绝不静默回落 default）。
+ */
+export const OPEN_API_CONTEXT_PATH = `${OPEN_API_PREFIX}/context`;
+
+/** `POST /open/v1/context/mapping` —— 上传「路径 → 库」映射（REQ-20261222-002 · S-03；写端点，归 uploadApi 管） */
+export const OPEN_API_CONTEXT_MAPPING_PATH = `${OPEN_API_PREFIX}/context/mapping`;
+
+/** `POST /open/v1/context/scope` —— 显式新建 scope（REQ-20261222-002 · S-03；写端点，归 uploadApi 管） */
+export const OPEN_API_CONTEXT_SCOPE_PATH = `${OPEN_API_PREFIX}/context/scope`;
+
+/**
  * 只读取件端点（2026-11-24 · REQ-20261124-002）：附件原始字节 + 文档正文与附图清单。
  *
  * 与 `OPEN_API_UPLOAD_PATH` 语义相反：`downloadApi` 关闭时这些路径一律 404
@@ -69,6 +84,7 @@ export const OPEN_API_READ_PATHS: readonly string[] = [
   `${OPEN_API_PREFIX}/asset`,
   `${OPEN_API_PREFIX}/doc`,
   OPEN_API_ATLAS_MD_PATH,
+  OPEN_API_CONTEXT_PATH,
 ] as const;
 
 /**
@@ -132,6 +148,19 @@ export interface OpenApiCapabilities {
   eventRecord: {
     /** 提交记录上报是否可用 */
     commit: boolean;
+  };
+  /**
+   * 上下文注入（REQ-20261222-002 · S-02/S-03）。
+   *
+   * `read` 反映 `downloadApi`（`GET /open/v1/context`），`mapping` 反映 `uploadApi`
+   * （`POST /open/v1/context/mapping` 与 `/context/scope`）。两个开关独立 —— 单布尔
+   * 表达不了「能读不能写」，客户端按需分支。
+   */
+  context: {
+    /** `GET /open/v1/context` 是否可用 */
+    read: boolean;
+    /** `POST /open/v1/context/mapping`、`POST /open/v1/context/scope` 是否可用 */
+    mapping: boolean;
   };
 }
 
@@ -223,4 +252,11 @@ export type OpenApiErrorCode =
    */
   | 'OPEN_API_ATLAS_NOT_INSTALLED'
   | 'OPEN_API_ATLAS_MD_NOT_SYNCED'
-  | 'OPEN_API_ATLAS_MD_TOO_LARGE';
+  | 'OPEN_API_ATLAS_MD_TOO_LARGE'
+  /**
+   * 请求的 scope 不存在（404，REQ-20261222-002 · S-02）：KB 层与向量层都没有该库。
+   *
+   * 与 `OPEN_API_NOT_FOUND`（路由不存在）区分：库不存在时调用方多半是名字写错或还没建库，
+   * 可用 `available` 候选清单定位。与 MCP `ki_ask` 的 `ASK_SCOPE_NOT_FOUND` 同口径。
+   */
+  | 'OPEN_API_SCOPE_NOT_FOUND';

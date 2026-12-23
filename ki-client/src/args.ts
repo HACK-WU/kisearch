@@ -30,6 +30,8 @@ const VALUE_FLAGS = new Set([
   'status', 'q', 'limit',
   // 提交记录上报（REQ-20261215-005）：本地 git 仓库 / 范围 / 覆盖说明
   'repo', 'range', 'since', 'description',
+  // 上下文命令（REQ-20261222-002 · S-04）：目录反查 / 上传映射 / 显式建库
+  'cwd', 'set-scope', 'setScope', 'create-scope', 'createScope',
 ]);
 
 /** 纯布尔 flag */
@@ -42,6 +44,8 @@ const BOOL_FLAGS = new Set([
   'prune',
   // 图集：取回 archive 里那一版（`--version` 已是「看版本号」的布尔，故用 --previous 区分）
   'previous',
+  // 上下文命令：只输出 block 纯文本（默认 JSON）
+  'raw',
 ]);
 
 export interface ParsedArgs {

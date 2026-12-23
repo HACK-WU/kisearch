@@ -1619,7 +1619,7 @@ export interface NormalizePromptConfigOptions {
 const FORBIDDEN_TARGET_ROOTS = new Set(['/', '/proc', '/sys', '/dev']);
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function validateTargetDirString(raw: unknown): { ok: true; value: string } | { ok: false; message: string } {
+export function validateTargetDirString(raw: unknown): { ok: true; value: string } | { ok: false; message: string } {
   if (typeof raw !== 'string') return { ok: false, message: '目录路径应为字符串' };
   const value = raw.trim();
   if (!value) return { ok: true, value: '' };

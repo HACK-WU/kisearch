@@ -117,6 +117,8 @@ const RULES: Rule[] = [
   queryScoped('GET', '/ai-resources/agents', 'knowledge.read'),
   // 目录 git 同步状态（切片 5）：只读；不 fetch，纯本地状态
   queryScoped('GET', '/ai-resources/sync', 'knowledge.read'),
+  // AI 资源 · 上下文注入预览（REQ-20261222-002 · S-05）：按 query scope 取数，与 agents 同口径
+  queryScoped('GET', '/ai-resources/context-preview', 'knowledge.read'),
   queryScoped('GET', '/asset', 'knowledge.read'),
   queryScoped('GET', '/import/config', 'knowledge.read'),
   exact('GET', '/import/upload-status', 'permission', 'knowledge.read'),

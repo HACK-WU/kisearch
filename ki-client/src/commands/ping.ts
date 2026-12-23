@@ -37,6 +37,7 @@ export async function runPing(args: ParsedArgs, remote: ResolvedRemote): Promise
   console.log(`提交上报：${caps.eventRecord.commit ? '开' : '关'}`);
   // 图集远程部署（2026-11-25）：远程部署前先看这一行，比撞一次 404 再猜便宜
   console.log(`图集部署：上传 ${caps.atlas.upload ? '开' : '关'} / 取回 ${caps.atlas.download ? '开' : '关'}`);
+  console.log(`上下文注入：读取 ${caps.context.read ? '开' : '关'} / 映射写入 ${caps.context.mapping ? '开' : '关'}`);
   if (caps.atlas.upload && caps.atlas.maxPackageSize !== null) {
     console.log(`图集包上限：${caps.atlas.maxPackageSize} 字节`);
   }

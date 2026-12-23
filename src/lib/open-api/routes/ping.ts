@@ -80,6 +80,10 @@ export async function handleOpenApiPing(input: {
         download: ctx.downloadApi,
         maxPackageSize: MAX_ZIP_BYTES,
       },
+      context: {
+        read: ctx.downloadApi,
+        mapping: ctx.uploadApi,
+      },
     } satisfies OpenApiCapabilities,
     ...(principal.tokenId ? { tokenId: principal.tokenId } : {}),
     scopes: principal.scopes,

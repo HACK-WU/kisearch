@@ -19,7 +19,7 @@ import type { KiConfig } from '../config.js';
 import type { TokenAuth } from '../mcp-token.js';
 import { assertDaemonIdentityCurrent } from '../scope-collection.js';
 import { resolveOpenApiPrincipal, type OpenApiPrincipal } from './auth.js';
-import { OPEN_API_ATLAS_MD_PATH, OPEN_API_ATLAS_PATH, OPEN_API_EVENT_COMMIT_PATH, OPEN_API_PREFIX, OPEN_API_READ_PATHS, OPEN_API_UPLOAD_PATH } from './constants.js';
+import { OPEN_API_ATLAS_MD_PATH, OPEN_API_ATLAS_PATH, OPEN_API_CONTEXT_MAPPING_PATH, OPEN_API_CONTEXT_PATH, OPEN_API_CONTEXT_SCOPE_PATH, OPEN_API_EVENT_COMMIT_PATH, OPEN_API_PREFIX, OPEN_API_READ_PATHS, OPEN_API_UPLOAD_PATH } from './constants.js';
 import { sendOpenApiError } from './respond.js';
 import { handleOpenApiPing } from './routes/ping.js';
 import { handleOpenApiImportStatus, handleOpenApiImportUpload } from './routes/import.js';
@@ -33,6 +33,7 @@ import { handleOpenApiImportPrune } from './routes/prune.js';
 import { handleOpenApiEvents } from './routes/events.js';
 import { handleOpenApiEventCommit } from './routes/event-commit.js';
 import { handleOpenApiAtlasMd, handleOpenApiAtlasPackage, handleOpenApiAtlasStatus } from './routes/atlas.js';
+import { handleOpenApiContext, handleOpenApiContextMapping, handleOpenApiContextScope } from './routes/context.js';
 /**
  * 只读取件两端点（REQ-20261124-002 · S-02 / S-03）。
  *
@@ -121,6 +122,14 @@ const ROUTES: OpenApiRoute[] = [
    * 属于取件侧，开关由 `downloadApi` 管（见 `OPEN_API_READ_PATHS`），不受 `uploadApi` 影响。
    */
   { method: 'GET', path: OPEN_API_ATLAS_MD_PATH, handler: handleOpenApiAtlasMd },
+  /**
+   * 上下文注入（REQ-20261222-002）：
+   *   · `GET  /context`         读端点，受 downloadApi 管（OPEN_API_READ_PATHS）
+   *   · `POST /context/mapping` 写映射、`POST /context/scope` 显式建库 —— 写端点，归 uploadApi
+   */
+  { method: 'GET', path: OPEN_API_CONTEXT_PATH, handler: handleOpenApiContext },
+  { method: 'POST', path: OPEN_API_CONTEXT_MAPPING_PATH, handler: handleOpenApiContextMapping },
+  { method: 'POST', path: OPEN_API_CONTEXT_SCOPE_PATH, handler: handleOpenApiContextScope },
 ];
 
 /**
@@ -142,6 +151,16 @@ function isAtlasWritePath(pathname: string): boolean {
 /** 是否属于「提交记录写入」路径（同时受 uploadApi 开关与漂移守卫管辖） */
 export function isEventCommitPath(pathname: string): boolean {
   return pathname === OPEN_API_EVENT_COMMIT_PATH;
+}
+
+/**
+ * 是否属于「上下文写入」路径（映射上传 / 显式建库，同时受 uploadApi 开关与漂移守卫管辖）。
+ *
+ * 显式枚举（与 `isAtlasWritePath` / `isEventCommitPath` 同款）—— 新增写端点不会被自动覆盖，
+ * 所以 `handleOpenApiRequest` 的两处判据必须同时加上本函数。
+ */
+export function isContextWritePath(pathname: string): boolean {
+  return pathname === OPEN_API_CONTEXT_MAPPING_PATH || pathname === OPEN_API_CONTEXT_SCOPE_PATH;
 }
 
 /** 是否属于「上传通道」路径（上传开关只拦这里） */
@@ -173,7 +192,7 @@ export async function handleOpenApiRequest(
   //
   // 图集上传/状态同受此开关（2026-11-25）：运维关掉「外部往我这儿写」时，图集不能被漏在外面。
   // 这是**显式**加的判据 —— `isUploadPath` 只匹配 `/open/v1/import` 前缀，加端点时不会自动覆盖。
-  if (!ctx.uploadApi && (isUploadPath(url.pathname) || isAtlasUploadPath(url.pathname) || isEventCommitPath(url.pathname))) {
+  if (!ctx.uploadApi && (isUploadPath(url.pathname) || isAtlasUploadPath(url.pathname) || isEventCommitPath(url.pathname) || isContextWritePath(url.pathname))) {
     sendOpenApiError(res, 404, 'OPEN_API_NOT_FOUND', 'Not Found');
     return;
   }
@@ -201,7 +220,7 @@ export async function handleOpenApiRequest(
   // 「服务活着、token 有效、上限多少」的通道，拦掉它等于把诊断入口一起关死
   // （`scope-collection.ts` 的注释点名了 `/healthz` 与 ping 这两个端点必须可用）。
   // 图集写入同样罩：图集落在 `<kb>/<scope>/.atlas/`，kbDir 随配置变化，漂移时继续写等于写错库
-  if (isUploadPath(url.pathname) || isAtlasWritePath(url.pathname) || isEventCommitPath(url.pathname)) {
+  if (isUploadPath(url.pathname) || isAtlasWritePath(url.pathname) || isEventCommitPath(url.pathname) || isContextWritePath(url.pathname)) {
     try {
       assertDaemonIdentityCurrent(ctx.config);
     } catch (err) {

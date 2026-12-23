@@ -277,3 +277,23 @@ export function removeDirSyncSchedule(scope: string, dir: string): Promise<{ ok:
     body: JSON.stringify({ scope, dir }),
   });
 }
+
+// ─── 上下文注入预览（REQ-20261222-002 · S-05）────────────────────────
+
+export interface ContextPreviewResponse {
+  ok: boolean;
+  scope: string;
+  block: string;
+  views: Array<{ view: string; members: string[] }>;
+  sections: { rules: string; links: string; resources: string; events: string; views: string };
+}
+
+/**
+ * 读取某 scope 的「启动注入上下文」（与 `ki-client context` 同源）。
+ *
+ * 与 `getDirAgents` 同口径：只传 `scope`（物理库名，不含视图），服务端走 `buildContextBundle`。
+ */
+export function getContextPreview(scope: string): Promise<ContextPreviewResponse> {
+  const qs = new URLSearchParams({ scope });
+  return reqJson<ContextPreviewResponse>(`/api/ai-resources/context-preview?${qs.toString()}`);
+}

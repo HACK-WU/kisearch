@@ -16,7 +16,7 @@ export interface DownloadAuditEvent {
   /** token id（写入时自动脱敏为前 8 位） */
   tokenId?: string;
   scope: string;
-  endpoint: 'asset' | 'doc';
+  endpoint: 'asset' | 'doc' | 'context';
   /** asset: `group/path`；doc: `group/relation` */
   path: string;
   /** 实际发出的字节数（doc 端点可缺省） */

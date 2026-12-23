@@ -1838,6 +1838,72 @@ export async function handleApiRequest(
       );
       return;
     }
+    /*
+     * AI 资源 · 上下文注入预览（REQ-20261222-002 · S-05）
+     *
+     * GET ?scope=<库> → 与 `ki-client context` / `/open/v1/context` 同源的装配结果
+     * （`buildContextBundle` 唯一装配点，不经过 `/open/v1`）。
+     * 400（缺 scope / 非法字符 / 视图名）· 403（越权）· 404（库不存在）· 500。
+     */
+    if (p === '/ai-resources/context-preview' && req.method === 'GET') {
+      const rawScope = (url.searchParams.get('scope') ?? '').trim();
+      if (!rawScope) {
+        sendJson(res, 400, { ok: false, code: 'AI_RESOURCES_SCOPE_INVALID', error: '缺少 scope 参数' });
+        return;
+      }
+      // 与 /open/v1/context 同口径：非法库名字符集直接 400，不进入存在性判断
+      const { validateScope } = await import('./scope.js');
+      try {
+        validateScope(rawScope);
+      } catch {
+        sendJson(res, 400, { ok: false, code: 'AI_RESOURCES_SCOPE_INVALID', error: 'scope 不合法：仅允许字母、数字、连字符(-)、下划线(_)' });
+        return;
+      }
+      const scope = resolveScope(requestConfig, rawScope);
+      if (authScopes !== null && !scopeAllowed(authScopes, scope)) {
+        rejectScopeViolation(res, scope, p);
+        return;
+      }
+      if (rejectIfScopeView(res, scope, 'ai-resources-context-preview', requestConfig)) return;
+      // 存在性口径与 /open/v1/context（executeScopeListLocal 的 kb || vector）一致：
+      // 向量层有数据、KB 目录未落盘也算存在（此前只查 scopeDirExists 会误报 404）。
+      const exists = await (async () => {
+        if (scopeDirExists(scope)) return true;
+        try {
+          const { executeScopeListLocal } = await import('../scope.js');
+          const list = await executeScopeListLocal();
+          return list.scopes.some((s) => s.scope === scope && (s.kb || s.vector));
+        } catch {
+          return false;
+        }
+      })();
+      if (!exists) {
+        sendJson(res, 404, { ok: false, code: 'AI_RESOURCES_SCOPE_NOT_FOUND', error: `知识库「${scope}」不存在` });
+        return;
+      }
+      await getSharedOperationCoordinator().submit(
+        { operation: 'doc-get-api', params: { scope } },
+        () => runWithConfigSnapshot(requestConfig, async () => {
+          try {
+            const { buildContextBundle } = await import('./context-bundle.js');
+            const pkg = await buildContextBundle({ scope, authScopes, config: requestConfig });
+            sendJson(res, 200, {
+              ok: true,
+              scope,
+              block: pkg.block,
+              views: pkg.views,
+              sections: pkg.sections,
+            });
+          } catch (err) {
+            process.stderr.write(`[api] context-preview 失败：${(err as Error).message}\n`);
+            sendJson(res, 500, { ok: false, code: 'AI_RESOURCES_PREVIEW_FAILED', error: '服务内部错误，请查看服务端日志' });
+          }
+        }),
+        [scope],
+        'read',
+      );
+      return;
+    }
     if (p === '/ai-resources/agents' && req.method === 'POST') {
       const body = await readJsonBody(req) as Record<string, unknown> | undefined;
       const scope = resolveScope(requestConfig, typeof body?.scope === 'string' ? body.scope : '');

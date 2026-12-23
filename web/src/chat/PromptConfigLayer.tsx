@@ -28,6 +28,7 @@ import { checkModelConfig } from '@/api/aiResourcesApi';
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
 import { Icon } from '@/components/icons';
 import { AiResourcesPanel } from '@/chat/AiResourcesPanel';
+import { ContextPreviewCard } from '@/chat/ContextPreviewCard';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import {
   BehaviorSection,
@@ -2392,13 +2393,18 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               </section>
             )}
 
-            {/* ④ 模型配置（2026-12-17 · REQ-20261217-001）：列表 + 抽屉表单
+            {/* ④ 上下文注入预览（REQ-20261222-002 · S-05）：切 scope 看该库的启动注入上下文
+                · 放在 ③ 关联知识库之后、原 ④ 模型配置之前；原 ④ 顺延为 ⑤
+                · 卡头不显示「与 SessionStart/PreCompact 同源」那一行（用户 2026-12-22 确认删除） */}
+            <ContextPreviewCard scopes={scopeListData?.scopes ?? []} readOnly={readOnly} />
+
+            {/* ⑤ 模型配置（2026-12-17 · REQ-20261217-001）：列表 + 抽屉表单
                 · 默认显示模型列表；点 [添加模型] / 点模型ID / 点操作列 [编辑] 打开抽屉表单
                 · [是否启用] 开关：同一时刻至多一条（开新的自动关旧的）；缺省 = 部署默认（config.yaml llm 段）
                 · 抽屉 [检查并保存]：静态校验 + 连通性探测 → 通过才落盘（探测失败即阻止保存） */}
             <section className="ar-card" aria-labelledby="arModelTitle">
               <div className="ar-card__head">
-                <span className="ar-card__title" id="arModelTitle">④ 模型配置</span>
+                <span className="ar-card__title" id="arModelTitle">⑤ 模型配置</span>
                 <span className={`ar-card__badge${activeModel ? ' ar-card__badge--ok' : ''}`}>{modelBadge}</span>
                 <span className="ar-card__sp" />
                 <button

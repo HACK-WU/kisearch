@@ -45,6 +45,17 @@ export interface PingInfo {
       /** `POST /open/v1/events/commit` 是否可用（受服务端 uploadApi 管；旧服务端缺失视为 false） */
       commit: boolean;
     };
+    /**
+     * 上下文注入（REQ-20261222-002 · S-02/S-03）。
+     *
+     * `read` 反映服务端 `downloadApi`（`GET /open/v1/context`），`mapping` 反映 `uploadApi`
+     * （`POST /open/v1/context/mapping`、`/context/scope`）。旧服务端无此字段 → 都按 false，
+     * `context` 命令明确报「服务端不支持」而不是打到一个 404 上去猜。
+     */
+    context: {
+      read: boolean;
+      mapping: boolean;
+    };
   };
   /** 原始返回体，`--json` 时原样输出 */
   raw: Record<string, unknown>;
@@ -253,11 +264,13 @@ export async function pingRemote(remote: ResolvedRemote, scope?: string): Promis
     atlas?: { upload?: unknown; download?: unknown; maxPackageSize?: unknown };
     prune?: { query?: unknown };
     eventRecord?: { commit?: unknown };
+    context?: { read?: unknown; mapping?: unknown };
   };
   const download = caps.download ?? {};
   const atlas = caps.atlas ?? {};
   const prune = caps.prune ?? {};
   const eventRecord = caps.eventRecord ?? {};
+  const contextCaps = caps.context ?? {};
   return {
     contractVersion,
     capabilities: {
@@ -271,6 +284,7 @@ export async function pingRemote(remote: ResolvedRemote, scope?: string): Promis
       },
       prune: { query: prune.query === true },
       eventRecord: { commit: eventRecord.commit === true },
+      context: { read: contextCaps.read === true, mapping: contextCaps.mapping === true },
     },
     raw,
   };
@@ -324,4 +338,18 @@ export function assertAtlasUpload(info: PingInfo, remoteName: string): number {
     );
   }
   return info.capabilities.atlas.maxPackageSize ?? DEFAULT_MAX_PACKAGE_SIZE;
+}
+
+/** `context` 命令的能力确认：读 / 写分别看 `capabilities.context.read` / `.mapping` */
+export function assertContextCapability(info: PingInfo, need: 'read' | 'mapping', remoteName: string): void {
+  if (!info.capabilities.context[need]) {
+    const what = need === 'read' ? '读取上下文' : '上传映射 / 建库';
+    throw new ClientError(
+      'CONTRACT_TOO_OLD',
+      `源 "${remoteName}" 的服务端不支持${what}（缺少 /open/v1/context${need === 'mapping' ? '/*' : ''} 或对应开关已关闭）`,
+      need === 'read'
+        ? '升级 ki 服务端到包含 GET /open/v1/context 的版本，并确认 downloadApi 开启'
+        : '升级 ki 服务端到包含 POST /open/v1/context/mapping 与 /context/scope 的版本，并确认 uploadApi 开启',
+    );
+  }
 }

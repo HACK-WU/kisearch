@@ -20,6 +20,7 @@ import { runEvents } from './commands/events.js';
 import { runCommit } from './commands/commit.js';
 import { runUpload } from './commands/upload.js';
 import { runAtlas } from './commands/atlas.js';
+import { runContext } from './commands/context.js';
 import { getJson } from './http.js';
 
 const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git remote）
@@ -58,6 +59,11 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
   atlas get --scope <库> [--out <目录>] [--force]
                            把知识地图 md+图片拉到 <项目根>/.ki-atlas/<库>/
                            （mdDigest 一致则跳过；--force 强制重下）
+  context --scope <库> | --cwd <路径> [--raw]
+                           取该库的启动注入上下文（默认输出 JSON；--raw 只输出注入文本）
+                           --scope 显式优先；--cwd 缺省 = 当前目录（服务端按映射精确反查）
+                           --cwd <路径> --set-scope <库>   把路径写入映射（需可写 Token）
+                           --create-scope <新库>           显式新建 scope（需可写 Token）
   status --task <id>       查看一次导入进度
   events --scope <库> --event <#N|evt_…>
                            查单个事件：存在 / 是否收口 / 阶段可见性 / 终态动作（收口不搬文档）
@@ -161,6 +167,11 @@ async function main(argv: string[]): Promise<number> {
       const remote = resolveRemote(readConfig(configPath), args.string('remote'));
       // 与 upload 同一范式：命令名本身就是子命令（upload / status），塞回首位交给 runAtlas 解析
       return runAtlas({ ...subArgs, positionals: [command, ...subArgs.positionals] }, remote);
+    }
+
+    case 'context': {
+      const remote = resolveRemote(readConfig(configPath), args.string('remote'));
+      return runContext(subArgs, remote);
     }
 
     case 'status': {
