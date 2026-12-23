@@ -111,3 +111,27 @@ describe('上下文刻度卡 · 生效来源透出', () => {
     assert.match(layer, /!ctxOverridden && activeModel\?\.contextChars !== undefined/);
   });
 });
+
+describe('模型可用性检测入口（复用 model/check 探测端点）', () => {
+  const cardHead = block('<section className="ar-card" aria-labelledby="arModelTitle">', '<div className="ar-table ar-table--model"');
+
+  it('卡片头部有「检测」按钮：打开选模型弹窗（autoStart=false），默认选中当前启用/默认模型', () => {
+    assert.match(cardHead, />\s*检测\s*<\/button>/, '卡片头部应有「检测」按钮');
+    assert.match(cardHead, /openModelProbe\(defaultModelProbeKey\(modelProbeOptions, activeModelId\), false\)/);
+    assert.match(cardHead, />\s*＋ 添加模型\s*<\/button>/, '保留原「＋ 添加模型」入口');
+  });
+
+  it('每行与部署默认行都有行内「检测」按钮：预选该行并立即开测（autoStart=true）', () => {
+    assert.match(layer, /onClick=\{\(\) => openModelProbe\(m\.id, true\)\}/);
+    assert.match(layer, /onClick=\{\(\) => openModelProbe\(MODEL_PROBE_DEFAULT_KEY, true\)\}/);
+  });
+
+  it('弹窗：Portal 挂 body、下拉选模型、Esc 拦截冒泡；载荷统一经 buildModelProbePayload（不带 apiKey 由纯函数单测锁）', () => {
+    const dialog = fs.readFileSync(path.join(webRoot, 'src/chat/ModelProbeDialog.tsx'), 'utf-8');
+    assert.match(dialog, /createPortal\(/);
+    assert.match(dialog, /document\.body/);
+    assert.match(dialog, /<select/);
+    assert.match(dialog, /e\.stopPropagation\(\)/);
+    assert.match(dialog, /buildModelProbePayload\(/, '探测载荷必须走纯函数 buildModelProbePayload，不得就地拼装');
+  });
+});

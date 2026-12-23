@@ -518,9 +518,9 @@
 .ar-model__hint { margin: -4px 0 0; font-size: var(--ki-font-size-xs); }
 .ar-model__section { margin: 6px 0 0; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); }
 .ar-model__check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted); }
-/* ④ 模型配置列表（4 列布局，覆盖默认 6 列表格栅格） */
+/* ④ 模型配置列表（4 列布局，覆盖默认 6 列表格栅格；操作列含 检测/编辑/删除 三个按钮） */
 .ar-table--model .ar-table__row {
-  grid-template-columns: minmax(160px, 1.5fr) minmax(160px, 1.5fr) 96px 160px;
+  grid-template-columns: minmax(160px, 1.5fr) minmax(160px, 1.5fr) 96px 176px;
 }
 .ar-model__id {
   justify-self: start; max-width: 100%;
@@ -549,4 +549,58 @@
 }
 @media (max-width: 640px) {
   .ar-model__label { flex-basis: 100%; }
+}
+
+/* ══════════ ⑤ 模型可用性检测（列表「检测」弹窗，复用 model/check 探测端点） ══════════ */
+/* Portal 挂到 document.body 的独立遮罩（z-index 1200 高于阅读器 1000，不被 .ki-chat-cfg 层叠上下文困住） */
+.ar-model-check-mask {
+  position: fixed; inset: 0; z-index: 1200;
+  background: var(--ki-scrim, rgba(18, 24, 21, .28));
+  display: grid; place-items: center; padding: 16px;
+}
+/* 在 grid 遮罩内居中：覆盖 .ar-modal 的 fixed / inset / min-height（.ar-modal 仅做卡片外观基座） */
+.ar-model-check-modal {
+  position: relative; inset: auto; margin: 0; z-index: auto;
+  width: min(480px, 100%); min-height: 0;
+}
+.ar-model-check__select { width: 100%; }
+.ar-model-check__meta { display: grid; gap: 6px; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-muted); }
+.ar-model-check__url {
+  font-family: var(--ki-font-mono); color: var(--ki-color-text);
+  word-break: break-all;
+}
+.ar-model-check__busy {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: var(--ki-font-size-sm); color: var(--ki-color-text-muted);
+}
+.ar-model-check__result {
+  display: grid; gap: 4px; padding: 10px 12px;
+  border-radius: var(--ki-radius-md); border: 1px solid transparent;
+  font-size: var(--ki-font-size-sm);
+}
+.ar-model-check__result--ok {
+  background: color-mix(in srgb, var(--ki-color-success) 8%, #fff);
+  border-color: color-mix(in srgb, var(--ki-color-success) 24%, transparent);
+  color: var(--ki-color-success);
+}
+.ar-model-check__result--err {
+  background: var(--ki-color-danger-soft);
+  border-color: color-mix(in srgb, var(--ki-color-danger) 24%, transparent);
+  color: var(--ki-color-danger-ink);
+}
+.ar-model-check__result-title { font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.ar-model-check__result-detail { color: inherit; opacity: .92; word-break: break-word; line-height: 1.5; }
+
+/* 列表行内最近一次检测结果小标签（仅当前会话有效，悬停看时间与原因） */
+.ar-model__probe-tag {
+  flex: none; font-size: var(--ki-font-size-xs); border-radius: 999px; padding: 0 7px;
+  line-height: 18px; white-space: nowrap; cursor: default;
+}
+.ar-model__probe-tag--ok {
+  color: var(--ki-color-success);
+  background: color-mix(in srgb, var(--ki-color-success) 10%, #fff);
+}
+.ar-model__probe-tag--err {
+  color: var(--ki-color-danger-ink);
+  background: var(--ki-color-danger-soft);
 }

@@ -30,6 +30,13 @@ import { Icon } from '@/components/icons';
 import { AiResourcesPanel } from '@/chat/AiResourcesPanel';
 import { ContextPreviewCard } from '@/chat/ContextPreviewCard';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
+import { ModelProbeDialog } from '@/chat/ModelProbeDialog';
+import {
+  MODEL_PROBE_DEFAULT_KEY,
+  buildModelProbeOptions,
+  defaultModelProbeKey,
+  type ModelProbeSummary,
+} from '@/chat/modelProbe';
 import {
   BehaviorSection,
   EffortSection,
@@ -612,6 +619,10 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   const [modelProbeFail, setModelProbeFail] = useState<{ code?: string; error: string } | null>(null);
   const [modelClearKey, setModelClearKey] = useState(false);
   const [modelConfirmDeleteId, setModelConfirmDeleteId] = useState<string | null>(null);
+  /** 可用性检测弹窗：null = 关闭；initialKey 指定预选模型，autoStart = 打开即测（行内「检测」入口） */
+  const [modelProbe, setModelProbe] = useState<{ initialKey: string; autoStart: boolean } | null>(null);
+  /** 本次会话内各行最近一次检测结果（key = 条目 id 或 MODEL_PROBE_DEFAULT_KEY；不落盘、不跨会话保留） */
+  const [modelProbeBadges, setModelProbeBadges] = useState<Record<string, { ok: boolean; text: string; title: string }>>({});
 
   /** 「恢复默认」的目标值 = 部署默认（config.yaml 的 llm.contextChars，缺省 1000K） */
   const ctxDefaultChars = data?.contextCharsDefault ?? DEFAULT_CONTEXT_CHARS;
@@ -828,10 +839,43 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
     });
   };
 
+  // 可用性检测：复用「保存前检查」端点，密钥由服务端按 entryId / 部署配置读取，纯只读探测
+  const modelProbeOptions = buildModelProbeOptions({
+    models: modelList,
+    activeModelId,
+    llmDefault: data?.llmDefault,
+    keySetIds: modelKeySetIds,
+    defaultAvailable: modelDefaultAvailable,
+  });
+  const modelProbeDisabledTitle = readOnly
+    ? '检测会调用上游模型，需要管理员写权限（ops.write）'
+    : modelProbeOptions.length === 0
+      ? '暂无可检测的模型，请先添加模型或在 config.yaml 配置 llm'
+      : '';
+
+  const openModelProbe = (key: string, autoStart: boolean): void => {
+    if (readOnly || modelProbeOptions.length === 0) return;
+    setModelConfirmDeleteId(null);
+    setModelProbe({ initialKey: key, autoStart });
+  };
+
+  const handleModelProbed = (key: string, summary: ModelProbeSummary): void => {
+    setModelProbeBadges((prev) => ({
+      ...prev,
+      [key]: { ok: summary.ok, text: summary.badgeText, title: summary.badgeTitle },
+    }));
+  };
+
   const deleteModelEntry = (entryId: string): void => {
     if (readOnly) return;
     setModelConfirmDeleteId(null);
     setModelKeySetIds((ids) => ids.filter((x) => x !== entryId));
+    setModelProbeBadges((prev) => {
+      if (!(entryId in prev)) return prev;
+      const next = { ...prev };
+      delete next[entryId];
+      return next;
+    });
     commit((d) => {
       const base = sharedConfigOf(d);
       const list = (base.models ?? []).filter((m) => m.id !== entryId);
@@ -909,6 +953,13 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
         if (clearingKey) return rest;
         // 编辑时留空 apiKey = 沿用既有（服务端按 id 继承）；新增时留空 = 无该条密钥（回落部署默认）
         return enteredKey || (editingId !== null && ids.includes(entryId)) ? [...rest, entryId] : rest;
+      });
+      // 配置已改并落盘：旧的检测结果作废，避免新配置挂着旧「可用」标签
+      setModelProbeBadges((prev) => {
+        if (!(entryId in prev)) return prev;
+        const next = { ...prev };
+        delete next[entryId];
+        return next;
       });
       setModelProbeFail(null);
       setModelClearKey(false);
@@ -2410,6 +2461,15 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 <button
                   type="button"
                   className="ar-btn ar-btn--ghost"
+                  disabled={readOnly || modelProbeOptions.length === 0}
+                  title={modelProbeDisabledTitle || '选择一个模型，检测地址、密钥与模型是否可用'}
+                  onClick={() => openModelProbe(defaultModelProbeKey(modelProbeOptions, activeModelId), false)}
+                >
+                  检测
+                </button>
+                <button
+                  type="button"
+                  className="ar-btn ar-btn--ghost"
                   disabled={readOnly || modelList.length >= modelsMax}
                   title={modelList.length >= modelsMax ? `最多 ${modelsMax} 个模型，先删除一条` : ''}
                   onClick={openModelAdd}
@@ -2442,7 +2502,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                     const host = modelURLHost(m.baseURL);
                     return (
                       <div className="ar-table__row" role="row" key={m.id}>
-                        <span role="cell">
+                        <span role="cell" className="ar-model__idcell">
                           <button
                             type="button"
                             className="ar-model__id"
@@ -2452,6 +2512,14 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                           >
                             {m.model}
                           </button>
+                          {modelProbeBadges[m.id] ? (
+                            <span
+                              className={`ar-model__probe-tag ${modelProbeBadges[m.id].ok ? 'ar-model__probe-tag--ok' : 'ar-model__probe-tag--err'}`}
+                              title={modelProbeBadges[m.id].title}
+                            >
+                              {modelProbeBadges[m.id].text}
+                            </span>
+                          ) : null}
                         </span>
                         <span role="cell" className="ar-model__host" title={m.baseURL}>{host}</span>
                         <span role="cell">
@@ -2478,6 +2546,15 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                             </span>
                           ) : (
                             <>
+                              <button
+                                type="button"
+                                className="ar-btn ar-btn--mini ar-btn--ghost"
+                                disabled={readOnly}
+                                title={modelProbeDisabledTitle || '检测这个模型当前是否可用（不修改配置）'}
+                                onClick={() => openModelProbe(m.id, true)}
+                              >
+                                检测
+                              </button>
                               <button
                                 type="button"
                                 className="ar-btn ar-btn--mini ar-btn--ghost"
@@ -2511,6 +2588,14 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                           {data.llmDefault?.model || '未配置 model'}
                         </span>
                         <span className="ar-model__tag">部署默认 · 只读</span>
+                        {modelProbeBadges[MODEL_PROBE_DEFAULT_KEY] ? (
+                          <span
+                            className={`ar-model__probe-tag ${modelProbeBadges[MODEL_PROBE_DEFAULT_KEY].ok ? 'ar-model__probe-tag--ok' : 'ar-model__probe-tag--err'}`}
+                            title={modelProbeBadges[MODEL_PROBE_DEFAULT_KEY].title}
+                          >
+                            {modelProbeBadges[MODEL_PROBE_DEFAULT_KEY].text}
+                          </span>
+                        ) : null}
                       </span>
                       <span role="cell" className="ar-model__host" title={data.llmDefault?.baseURL ?? ''}>
                         {modelURLHost(data.llmDefault?.baseURL)}
@@ -2526,7 +2611,17 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                           onClick={useDefaultModel}
                         />
                       </span>
-                      <span role="cell" className="ar-ops">—</span>
+                      <span role="cell" className="ar-ops">
+                        <button
+                          type="button"
+                          className="ar-btn ar-btn--mini ar-btn--ghost"
+                          disabled={readOnly}
+                          title={modelProbeDisabledTitle || '检测部署默认模型（config.yaml 的 llm 段）是否可用'}
+                          onClick={() => openModelProbe(MODEL_PROBE_DEFAULT_KEY, true)}
+                        >
+                          检测
+                        </button>
+                      </span>
                     </div>
                   )}
                 </div>
@@ -2766,6 +2861,17 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             )}
               </>
             )}
+
+            {/* 模型可用性检测弹窗（Portal 挂到 body，避免被配置层 z-index:20 层叠上下文困住） */}
+            {modelProbe && capability === 'shared' && modelProbeOptions.length > 0 ? (
+              <ModelProbeDialog
+                options={modelProbeOptions}
+                initialKey={modelProbe.initialKey}
+                autoStart={modelProbe.autoStart}
+                onClose={() => setModelProbe(null)}
+                onChecked={handleModelProbed}
+              />
+            ) : null}
 
             {/* ── 以下为「AI 分析」专属 ── */}
             {capability === 'analysis' && (
