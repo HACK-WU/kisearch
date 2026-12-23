@@ -2239,7 +2239,6 @@ export async function handleApiRequest(
         return;
       }
       if (rejectIfScopeView(res, scope, 'doc-block', requestConfig)) return;
-      if (rejectIfScopeReadonly(res, scope, 'http:/api/doc/block')) return;
       const rawReason = typeof body?.reason === 'string' ? body.reason.trim() : '';
       const reason = rawReason.length > 0 ? rawReason.slice(0, 500) : undefined;
       await getSharedOperationCoordinator().submit(

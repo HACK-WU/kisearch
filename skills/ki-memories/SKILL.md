@@ -206,7 +206,7 @@ ki_recall(scope: "${scope}-memory", task: "<任务画像>", hints: ["<错误码/
 | ≥3 条 | `ki_bulk_sync_relation` 的 `items[]` 各带 `lifecycle` / `event`（**批量项不支持 `visibility`**：要指定可见性就逐条 `ki_sync_relation`，或批量后用 `ki_event_edit(action="memberVisibility", docRefs=[…], visibility=…)` 改） |
 | 成篇文档 / 多图 | `ki-client upload --lifecycle event --event '#N' --visibility …` |
 
-- **可见性默认（AI 自决，判不出就问）**：过程 / 证据 / 中间态 → `hidden`（删事件进回收站）；结论 / 复盘 / 可复用产物 → `searchable`（删事件后保留）；确无依据 → **显式传 `stage`**。
+- **可见性默认（AI 自决，判不出就问）**：过程 / 证据 / 中间态 → `hidden`（删事件时普通文档进回收站；若后来成为 `isImported` 等不搬回收站的受限文档或已屏蔽，则转 `blockedAt` 黑名单屏蔽而非恢复可检索，见 REQ-20261223-001）；结论 / 复盘 / 可复用产物 → `searchable`（删事件后保留）；确无依据 → **显式传 `stage`**。
 - ⚠️ **「不传」≠ `stage`，本通道不传 = 保留原值**：覆盖已有事件文档时，旧的 `hidden` / `searchable` 指定会原样留着（`ki_event_edit(action=members, add)` 相反——不传即 `stage`，会清掉已有指定）。想回到随阶段就显式传 `stage`。
 - **通用可复用知识不绑事件**：模块职责 / 接口 / 契约 / 决策 / 踩坑解法走普通 `wiki`——否则事件一删，知识跟着进回收站。
 - **既有知识用 `refs`**：`ki_event_edit(action="references")`，零改动、不指定可见性。

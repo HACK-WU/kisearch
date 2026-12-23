@@ -54,19 +54,23 @@ function PlanGroup(args: { title: string; hint?: string; items: DeletionPlanItem
 export function DeleteEventPlanDialog(props: DeleteEventPlanDialogProps): JSX.Element {
   const { plan, busy, onCancel, onConfirm } = props;
   const { retain, trash, unlink } = plan.summary;
+  /* 兼容旧 daemon 预览未返回 block 字段：缺省按 0 计，避免 total 变 NaN */
+  const block = plan.summary.block ?? 0;
 
-  /** 按 (来源 × 动作) 取子集：members 与 refs 各自都可能出现三种动作 */
+  /** 按 (来源 × 动作) 取子集：members 与 refs 各自都可能出现四种动作 */
   const pick = (src: 'members' | 'refs', action: DeletionPlanItemDto['action']): DeletionPlanItemDto[] => (
     plan[src].filter((i) => i.action === action)
   );
 
   const memberRetain = pick('members', 'retain');
   const memberTrash = pick('members', 'trash');
+  const memberBlocks = pick('members', 'block');
   const refRetain = pick('refs', 'retain');
   const refTrash = pick('refs', 'trash');
+  const refBlocks = pick('refs', 'block');
   const refUnlink = pick('refs', 'unlink');
 
-  const total = retain + trash + unlink;
+  const total = retain + trash + unlink + block;
 
   return (
     <div className="gov-modal-mask" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
@@ -83,11 +87,25 @@ export function DeleteEventPlanDialog(props: DeleteEventPlanDialogProps): JSX.El
           {memberRetain.length > 0 ? (
             <PlanGroup title="保留" hint="继续留在库里、可被检索" items={memberRetain} />
           ) : null}
+          {memberBlocks.length > 0 ? (
+            <PlanGroup
+              title="转屏蔽"
+              hint="进黑名单：检索与按名读取均不可见，仅人工在「分类 → 已屏蔽」解除；同名再写入将被拒"
+              items={memberBlocks}
+            />
+          ) : null}
           {memberTrash.length > 0 ? (
             <PlanGroup title="进回收站" hint="7 天内可在回收站页恢复" items={memberTrash} />
           ) : null}
           {refRetain.length > 0 ? (
             <PlanGroup title="参考文档 · 转为普通文档" hint="正文保留，不再从属于本事件" items={refRetain} />
+          ) : null}
+          {refBlocks.length > 0 ? (
+            <PlanGroup
+              title="参考文档 · 转屏蔽"
+              hint="进黑名单：检索与按名读取均不可见，仅人工在「分类 → 已屏蔽」解除"
+              items={refBlocks}
+            />
           ) : null}
           {refTrash.length > 0 ? (
             <PlanGroup title="参考文档 · 进回收站" hint="本事件上传且不可检索" items={refTrash} />
@@ -108,6 +126,7 @@ export function DeleteEventPlanDialog(props: DeleteEventPlanDialogProps): JSX.El
         <div className="gov-modal__foot">
           <span className="gov-hint gov-delplan__sum">
             保留 {retain} · 进回收站 {trash}
+            {block > 0 ? ` · 转屏蔽 ${block}` : ''}
             {unlink > 0 ? ` · 仅解除引用 ${unlink}` : ''}
           </span>
           <button className="gov-btn gov-btn--sm" disabled={busy} onClick={onCancel}>取消</button>

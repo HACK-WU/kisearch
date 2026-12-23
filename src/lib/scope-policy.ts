@@ -1,9 +1,9 @@
 /**
  * scope-policy.ts — scope 只读门禁（REQ-20261029-001）
  *
- * 语义：只读 scope **禁止逐条写入**（Web / MCP / CLI 单条），但批量更新
- * （`ki import`、数据源同步）与运维通道（clear/delete/restore/rebuild）不受限，
- * 读侧（检索/浏览/导出/备份）完全不受影响。
+ * 语义：只读 scope **禁止逐条写入正文/分类/归属/事件**（Web / MCP / CLI 单条），但批量更新
+ * （`ki import`、数据源同步）、运维通道（clear/delete/restore/rebuild）与本地黑名单屏蔽元数据
+ * （`doc-block` / `doc-unblock`）不受限，读侧（检索/浏览/导出/备份）完全不受影响。
  *
  * 两段式挂点（**刻意不是单点**）：
  *   ① HTTP 入口层（本文件 `assertHttpChannelWritable`）：只挡"Web 用户通道"的接口。
@@ -54,6 +54,12 @@ export const EXEMPT_OPS: ReadonlySet<string> = new Set([
   // 删除前的只读预检（2026-11-13）：只回答「源文件会不会一起没 / 有没有草稿」，不写任何东西。
   // 只读库在 UI 上已置灰删除按钮，这里放行是为了「同一份代码在只读库也能解释清楚为什么不能删」。
   'doc-delete-precheck',
+  // 文档黑名单屏蔽 / 解除（REQ-20261223-001，拍板 2=B、D1=A）：只写本地 group cache 黑名单元数据
+  // 并摘/补索引，不改正文与源文件。只读禁的是知识内容变更，不是本地检索黑名单；HTTP/MCP 统一走
+  // withScopeWriteLock('doc-block'/'doc-unblock') 触发本豁免与视图门禁。解除仅人工 Web 入口
+  // （MCP 无 unblock 工具），仍受 knowledge.write 权限与只读 Token 门禁约束。
+  'doc-block',
+  'doc-unblock',
   // 知识治理（REQ-20261113-004）：回收站的**彻底删除**与**过期清理**属于垃圾回收——
   // 文档早已不在知识库里，清站不改变"知识库只读"的语义。若一并拦死，只读库的回收站
   // 只会无限增长（用户拍板 2026-11-15）。
@@ -87,15 +93,6 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   'doc-relation-delete',
   // AI 沉淀处置的删除（既有通道，2026-12-10 补登记）：同样是删除，只读库拦截
   'sink-disposition-delete',
-  /*
-   * 文档屏蔽 / 解除（REQ-20261210-002）：虽然只改本地元数据、不碰源文件，但 HTTP 通道的
-   * 只读判定是**库级**（`assertHttpChannelWritable` 不看 op），只读库上这两条本来就会被 409。
-   * 登记在 BLOCKED 才是如实表达 —— 放 EXEMPT 会让人以为"只读库可屏蔽"，与实际相反，
-   * 也违背"只读 = 禁止写入"的既有契约。数据源同步来的库在数据源存在期间同样派生只读
-   * （REQ-20261222-001），一并被拦。
-   */
-  'doc-block',
-  'doc-unblock',
   // 回写 Wiki（2026-12-07）：覆盖 wiki 仓库里的文件，是"改库内容"的写操作，只读库一律拦
   'doc-wiki-writeback',
   // 知识治理（REQ-20261113-004）：只读库不许改治理状态与文档生命周期

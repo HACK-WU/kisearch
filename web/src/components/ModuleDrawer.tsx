@@ -2210,10 +2210,10 @@ export function ModuleDrawer({
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={docWriteDisabled}
-                      aria-disabled={docWriteDisabled}
+                      disabled={docActionsDisabled}
+                      aria-disabled={docActionsDisabled}
                       className="ki-drawer__overflow-item"
-                      title={scopeReadonly ? scopeReadonlyTitle(docScope, scopeReadonlyReason) : '屏蔽这篇文档（不再出现在检索与列表）'}
+                      title="屏蔽这篇文档（不再出现在检索与列表；只读库同样可屏蔽本地黑名单元数据）"
                       onClick={() => { setOverflowOpen(false); setBlockError(null); setBlockOpen(true); }}
                     >屏蔽</button>
                   )}
@@ -2313,8 +2313,8 @@ export function ModuleDrawer({
               <button
                 type="button"
                 className="ki-drawer__blocked-unblock"
-                disabled={docWriteDisabled}
-                title={scopeReadonly ? scopeReadonlyTitle(docScope, scopeReadonlyReason) : '解除屏蔽，恢复可检索'}
+                disabled={docActionsDisabled}
+                title="解除屏蔽，恢复可检索（只读库同样可解除本地黑名单屏蔽）"
                 onClick={() => onUnblock()}
               >解除屏蔽</button>
             ) : null}

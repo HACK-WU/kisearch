@@ -932,7 +932,7 @@ async function uploadEventRefDocs(args: {
     hint: rejected.length > 0
       ? `${accepted.length} 个文件已开始导入，${rejected.length} 个未通过校验（见 rejected）；导入完成后自动加入参考文档`
       : `${accepted.length} 个文件已开始导入，完成后自动加入参考文档`
-        + (visibilityOverride === 'hidden' ? '；这批文档不可检索，删除事件时会一并进回收站' : ''),
+        + (visibilityOverride === 'hidden' ? '；这批文档不可检索，删除事件时普通文档进回收站、数据源托管等受限文档转屏蔽黑名单' : ''),
   });
 }
 
@@ -2312,7 +2312,7 @@ export async function handleGovernanceRoutes(
             pending: result.pending,
             ...(result.visibilityFailed.length > 0 ? { visibilityFailed: result.visibilityFailed } : {}),
             hint: result.visibility.mode === 'hidden'
-              ? '已设为不可检索：语义与全文都搜不到；删除事件时这篇会一并进回收站'
+              ? '已设为不可检索：检索与列表不显示（按名仍可读）；删除事件时普通文档进回收站，数据源托管等受限文档转屏蔽黑名单'
               : result.visibility.mode === 'fts-only'
                 ? '当前档位仅全文可命中（语义检索不召回）'
                 : '已设为可检索：删除事件后这篇会保留在库里',

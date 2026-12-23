@@ -498,8 +498,8 @@ export function getDeletionPlan(scope: string, event: string): Promise<{
   dryRun: true;
   event: EventView;
   docAction: 'auto' | 'wiki' | 'trash';
-  /** 预览时 `docs` 恒 0（没删任何东西）；三计数是**计划**的数量 */
-  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number };
+  /** 预览时 `docs` 恒 0（没删任何东西）；retained / trashed / blocked / unlinked 为**计划**数量 */
+  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number; blocked: number };
   plan: DeletionPlanDto;
   shortIdReleased: false;
 }> {
@@ -512,14 +512,14 @@ export function getDeletionPlan(scope: string, event: string): Promise<{
 export function deleteEvent(
   scope: string,
   event: string,
-  /** 缺省 = auto（按逐篇可见性判定）；`wiki` / `trash` 为整批强制覆盖 */
+  /** 缺省 = auto（按逐篇可见性判定）；`wiki` / `trash` 为强制覆盖 */
   docAction?: 'auto' | 'wiki' | 'trash',
   /** 预览返回的计划指纹（#137）：服务端重算比对，不一致 409 */
   planHash?: string,
 ): Promise<{
   ok: true;
   docAction: 'auto' | 'wiki' | 'trash';
-  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number };
+  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number; blocked: number };
   plan?: DeletionPlanDto;
 }> {
   return req(`/api/governance/events/${encodeURIComponent(event)}`, {

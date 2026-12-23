@@ -373,7 +373,7 @@ describe('⑥ 删除：dryRun 与逐篇判定', () => {
     assert.equal(real.affected.trashed, preview.plan.summary.trash);
   });
 
-  it('docAction=wiki 强制覆盖：全部保留（逃生口）', async () => {
+  it('docAction=wiki 强制覆盖：显式不可检索不豁免转屏蔽（D2=B）', async () => {
     const doc = seedDoc('强制保留');
     const created = await createEvent(scope, { title: '强制保留', typeId: 'et_1', docs: [
       { group: GROUP, name: doc.text, visibility: 'hidden' },
@@ -381,9 +381,17 @@ describe('⑥ 删除：dryRun 与逐篇判定', () => {
     await closeEvent(created.id);
 
     const out = await deleteEvent(scope, { event: created.id, docAction: 'wiki' });
-    assert.equal(out.affected.retained, 1);
+    assert.equal(out.affected.blocked, 1, '显式 override=hidden 在 wiki 强制覆盖下仍转屏蔽');
+    assert.equal(out.affected.retained, 0);
     assert.equal(out.affected.trashed, 0);
-    assert.equal(findRel(doc.text) !== undefined, true);
+    assert.equal(out.affected.docs, 1);
+    const rel = findRel(doc.text);
+    assert.equal(rel !== undefined, true);
+    assert.equal(rel?.lifecycle, undefined, '已解绑事件字段');
+    assert.equal(rel?.eventId, undefined);
+    assert.equal(rel?.visibilityOverride, 'hidden', '硬不变量：保留 hidden override');
+    assert.equal(typeof rel?.blockedAt, 'number', '写入黑名单 blockedAt');
+    assert.equal(resolveVisibilityOfRelation(scope, rel).mode, 'hidden', '仍不可检索，没有补回 full');
   });
 
   it('未收口事件一律拒绝删除（force 后门已移除）', async () => {

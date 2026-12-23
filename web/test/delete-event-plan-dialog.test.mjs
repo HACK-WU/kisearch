@@ -120,3 +120,58 @@ describe('② 空组与空计划', () => {
     assert.doesNotMatch(html, /gov-delplan__group/);
   });
 });
+
+describe('③ 转屏蔽分组与计数（REQ-20261223-001）', () => {
+  it('members / refs 的 block 各自成组，底部计数含转屏蔽且不混入「保留」组', () => {
+    const html = render({
+      event: { id: 'evt_b1', shortId: 11, title: '含转屏蔽事件' },
+      closed: true,
+      members: [
+        item('keep.md', 'retain'),
+        item('blk1.md', 'block', { visibilitySource: 'override', reason: '已指定为不可检索且数据源托管不搬回收站，转屏蔽黑名单' }),
+      ],
+      refs: [
+        item('blk2.md', 'block', { group: 'refs', visibilitySource: 'override', reason: '本事件上传且已指定不可检索，受限不搬回收站，转屏蔽黑名单' }),
+      ],
+      summary: { retain: 1, trash: 0, unlink: 0, block: 2, failed: 0 },
+      warnings: ['1 篇转屏蔽文档仍被其他事件引用'],
+    });
+
+    assert.match(html, groupHead('转屏蔽', 1));
+    assert.match(html, groupHead('参考文档 · 转屏蔽', 1));
+    assert.match(html, /保留 1 · 进回收站 0 · 转屏蔽 2/);
+    assert.match(html, /黑名单/);
+    assert.match(html, /blk1\.md/);
+    assert.match(html, /blk2\.md/);
+    // 转屏蔽项不能被渲染进「保留」组（保留组里只有 keep.md）
+    const keepAt = html.indexOf('gov-delplan__group-head">保留<');
+    const nextGroupAt = html.indexOf('gov-delplan__group-head', keepAt + 1);
+    const keepSection = html.slice(keepAt, nextGroupAt);
+    assert.match(keepSection, /keep\.md/);
+    assert.doesNotMatch(keepSection, /blk1\.md/);
+  });
+
+  it('兼容旧 daemon summary 无 block 字段：不出现 NaN、空计划不误判非空', () => {
+    const htmlEmpty = render({
+      event: { id: 'evt_b2', shortId: 12, title: '旧后端空计划' },
+      closed: true,
+      members: [],
+      refs: [],
+      summary: { retain: 0, trash: 0, unlink: 0, failed: 0 },
+      warnings: [],
+    });
+    assert.match(htmlEmpty, /这个事件没有需要处理的文档/);
+    assert.doesNotMatch(htmlEmpty, /NaN/);
+
+    const htmlLegacy = render({
+      event: { id: 'evt_b3', shortId: 13, title: '旧后端非空计划' },
+      closed: true,
+      members: [item('a.md', 'trash')],
+      refs: [],
+      summary: { retain: 0, trash: 1, unlink: 0, failed: 0 },
+      warnings: [],
+    });
+    assert.doesNotMatch(htmlLegacy, /NaN/);
+    assert.doesNotMatch(htmlLegacy, /转屏蔽/);
+  });
+});
