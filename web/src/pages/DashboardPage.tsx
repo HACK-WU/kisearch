@@ -841,12 +841,15 @@ export function DashboardPage(): JSX.Element {
                             <span className="ki-num">{formatCount(row.wikiCount)}</span>
                           </td>
                           <td>
-                            <span
-                              className={`ki-reg-scope__wiki ki-reg-scope__wiki--${wiki.tone}`}
-                              title={wiki.title}
-                            >
-                              {wiki.label}
-                            </span>
+                            <WikiSyncCell
+                              scopeName={row.scope}
+                              ws={row.wikiSync}
+                              isAdmin={isAdmin}
+                              hasDatasource={datasourceScopes.has(row.scope)}
+                              exportBusy={wikiExportBusy === row.scope}
+                              onEnable={setWikiEnableScope}
+                              onRetryExport={retryWikiExport}
+                            />
                           </td>
                         </tr>
                       );

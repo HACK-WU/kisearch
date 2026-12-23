@@ -1054,13 +1054,14 @@ a:hover { text-decoration: underline; }
 }
 .ki-wiki-cell__enable:hover:not(:disabled),
 .ki-wiki-cell__retry:hover:not(:disabled) { background: var(--ki-color-primary-soft); }
-/* 行内「一键开启」/「重新导出」只在行 hover 或键盘聚焦时显现（常驻 172 行按钮会抢注意力） */
+/* 行内「一键开启」/「重新导出」只在行 hover 或键盘聚焦时显现（常驻 172 行按钮会抢注意力）；
+   主表与第二张「显示注册 scope」表共用同一单元格组件，规则同时覆盖两张表 */
 .ki-wiki-cell__enable,
 .ki-wiki-cell__retry { opacity: 0; }
-.ki-scope-table--main tr:hover .ki-wiki-cell__enable,
-.ki-scope-table--main tr:hover .ki-wiki-cell__retry,
-.ki-scope-table--main tr:focus-within .ki-wiki-cell__enable,
-.ki-scope-table--main tr:focus-within .ki-wiki-cell__retry,
+.ki-scope-table tr:hover .ki-wiki-cell__enable,
+.ki-scope-table tr:hover .ki-wiki-cell__retry,
+.ki-scope-table tr:focus-within .ki-wiki-cell__enable,
+.ki-scope-table tr:focus-within .ki-wiki-cell__retry,
 .ki-wiki-cell__enable:focus-visible,
 .ki-wiki-cell__retry:focus-visible { opacity: 1; }
 .ki-wiki-cell__enable:disabled { cursor: not-allowed; color: var(--ki-color-text-subtle); border-color: var(--ki-color-border); }

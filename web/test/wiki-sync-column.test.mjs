@@ -100,7 +100,7 @@ describe('接入点守卫', () => {
   it('主表渲染 Wiki 回写列（第 8 列）与 WikiSyncCell，且不拼在第二张表', () => {
     assert.ok(page.includes('label="Wiki 回写"'), '主表表头缺可排序的「Wiki 回写」（SortTh）');
     assert.ok(page.includes('sortKey="wiki"'), '主表「Wiki 回写」表头应可排序（sortKey="wiki"）');
-    assert.ok(page.includes('<WikiSyncCell'), '主表行缺 WikiSyncCell');
+    assert.equal((page.match(/<WikiSyncCell/g) ?? []).length, 2, '主表与「显示注册 scope」表都应复用同一 WikiSyncCell');
     assert.ok(page.includes('colSpan={8}'), '主表空态 colSpan 应为 8');
     assert.ok(page.includes('wikiColumnModelOf'), '应消费纯函数列模型');
   });
