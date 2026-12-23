@@ -32,6 +32,7 @@ import {
   type RecallToolCode,
 } from '../recall/codes.js';
 import { acquireRecallSlot, resolveRecallConfig, type RecallRuntimeConfig } from '../recall/limits.js';
+import { resolveFindHardTimeoutMs } from '../events/find-timeout.js';
 import { recallLog } from '../recall/log.js';
 import { runGroundedRecall, type GroundedToolRunner } from '../recall/run-recall.js';
 import { makeRecallToolRunner, makeScopeResolver } from '../recall/tool-runner.js';
@@ -330,14 +331,11 @@ export async function executeRecall(
   // ── ⑥ 读配置 + 种子召回 + 模型循环（硬超时）──
   const recallCfg = deps.recallCfg ?? resolveRecallSection(config);
   /*
-   * 硬超时取「用户配置」与「部署级 cap」的较小值：
+   * 硬超时取「用户配置」与「部署级 cap」的较小值（与事件「AI 查找」同一计算入口）：
    *   · 用户侧：find.timeoutMs（默认 60s，界面可调 10~300s）
    *   · 运维侧：config.recall.hardTimeoutMs（默认 300s，可一刀压住）
    */
-  const effectiveTimeoutMs = Math.min(
-    typeof recallCfg.timeoutMs === 'number' && recallCfg.timeoutMs > 0 ? recallCfg.timeoutMs : FIND_DEFAULT_TIMEOUT_MS,
-    runtime.hardTimeoutMs,
-  );
+  const effectiveTimeoutMs = resolveFindHardTimeoutMs(recallCfg, runtime);
 
   // 种子召回只是「给模型的起点」：失败不影响主流程（模型会自己 ki_search）
   let seed: Array<{ scope: string; group: string; name: string }> = [];

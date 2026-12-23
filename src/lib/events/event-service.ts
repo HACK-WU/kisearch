@@ -273,7 +273,20 @@ export interface CreateEventOutcome {
   };
   visibility: { mode: Visibility; dense: boolean; fts: boolean };
   pending: BindMembersOutcome['pending'];
+  /**
+   * 创建后自动查找的触发结果（REQ-20261222-003 · S-02）。
+   *
+   * 仅内存字段、不进事件记录；钩子未安装时为 `undefined`（MCP 工具据此给出
+   * `skipped / not-installed`）。HTTP 创建响应逐字段挑选，不透出该字段。
+   */
+  autoFind?: EventAutoFindTrigger;
 }
+
+/** 创建后自动查找的触发结果（REQ-20261222-003 · S-02） */
+export type EventAutoFindTrigger =
+  | { status: 'started'; runId?: string; reused: boolean }
+  | { status: 'skipped'; reason: 'disabled' | 'not-installed' }
+  | { status: 'failed'; code: string; message: string };
 
 function normalizeEventDescription(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
@@ -323,7 +336,7 @@ export async function createEventWithBinding(
   scope: string,
   input: CreateEventInput,
 ): Promise<CreateEventOutcome> {
-  const outcome = await withScopeWriteLock(scope, 'event-create', async () => {
+  const outcome: CreateEventOutcome = await withScopeWriteLock(scope, 'event-create', async (): Promise<CreateEventOutcome> => {
     const title = input.title?.trim();
     if (!title) throw new GovernanceError('EVENT_NOT_FOUND', '事件标题不能为空');
     const description = normalizeEventDescription(input.description);
@@ -485,7 +498,8 @@ export async function createEventWithBinding(
    * `.find.json`，否则事件页进页面时 `meta=1` 可能先探测为空，看不到「查找中」。
    * 钩子内部只做启动（不跑模型）；模型循环仍是 fire-and-forget，不会拖住创建响应。
    */
-  await notifyEventCreated(scope, outcome, input.authScopes);
+  const autoFind = await notifyEventCreated(scope, outcome, input.authScopes);
+  if (autoFind) outcome.autoFind = autoFind;
   return outcome;
 }
 
@@ -627,7 +641,12 @@ export interface EventCreatedPayload {
   at: number;
 }
 
-export type EventCreatedHook = (payload: EventCreatedPayload) => void | Promise<void>;
+export interface EventCreatedHookResult {
+  autoFind?: EventAutoFindTrigger;
+}
+export type EventCreatedHook = (
+  payload: EventCreatedPayload,
+) => EventCreatedHookResult | void | Promise<EventCreatedHookResult | void>;
 
 let eventClosedHook: EventClosedHook | null = null;
 let eventReopenedHook: EventReopenedHook | null = null;
@@ -664,18 +683,31 @@ function notifyHook(
     });
 }
 
+/** 收窄钩子返回的自动查找触发结果（形状非法 / 未知 status 一律拒绝）。 */
+function isValidAutoFindTrigger(v: unknown): v is EventAutoFindTrigger {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  if (o.status === 'started') {
+    return (o.runId === undefined || typeof o.runId === 'string') && typeof o.reused === 'boolean';
+  }
+  if (o.status === 'skipped') return o.reason === 'disabled' || o.reason === 'not-installed';
+  if (o.status === 'failed') return typeof o.code === 'string' && typeof o.message === 'string';
+  return false;
+}
+
 /**
  * 通知「创建后」钩子：异常只告警，绝不冒泡到创建链路。
  *
  * 与其它钩子不同，这里 await 钩子的**启动阶段**（见 EventCreatedPayload 注释），
  * 因此钩子实现必须快速返回、不得在此等待模型执行。
+ * 返回钩子给出的自动查找触发结果（无钩子 / 未返回为 undefined）。
  */
 async function notifyEventCreated(
   scope: string,
   outcome: CreateEventOutcome,
   authScopes: string[] | null | undefined,
-): Promise<void> {
-  if (eventCreatedHook === null) return;
+): Promise<EventAutoFindTrigger | undefined> {
+  if (eventCreatedHook === null) return undefined;
   const payload: EventCreatedPayload = {
     scope,
     event: outcome.event,
@@ -683,9 +715,17 @@ async function notifyEventCreated(
     at: Date.now(),
   };
   try {
-    await eventCreatedHook(payload);
+    const res = await eventCreatedHook(payload);
+    if (res && typeof res === 'object' && 'autoFind' in res && res.autoFind !== undefined) {
+      if (isValidAutoFindTrigger(res.autoFind)) return res.autoFind;
+      console.warn(`[events] 创建后钩子返回的 autoFind 形状非法 (${scope}/${outcome.event.id})`);
+      return { status: 'failed', code: 'FIND_AUTO_FAILED', message: '自动查找钩子返回非法触发结果' };
+    }
+    return undefined;
   } catch (err) {
-    console.warn(`[events] 事件创建钩子失败 (${scope}/${outcome.event.id}):`, (err as Error)?.message ?? err);
+    const message = (err as Error)?.message ?? String(err);
+    console.warn(`[events] 事件创建钩子失败 (${scope}/${outcome.event.id}):`, message);
+    return { status: 'failed', code: 'FIND_AUTO_FAILED', message };
   }
 }
 

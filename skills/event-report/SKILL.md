@@ -104,6 +104,7 @@ description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）与�
 ① ki_event_create(scope, title="登录页白屏", type="bug 排查",
      description="来源：用户反馈。现象：登录后白屏，控制台报 X。",
      expectedEffect="登录后正常进入首页")
+     └ 响应 find：status=ready 时直接消费 addedRefs / summary；status=running 表示仍在后台查找（客户端超时需 ≥ 查找超时 + 20 秒）
 ② ki_sync_relation(scope, group="专题记忆/登录", relation="登录后白屏现象与证据",
      module_info="<症状 / 时间线 / 证据>",
      lifecycle="event", event="#42", visibility="hidden")     # 过程记录，删事件进回收站
@@ -146,6 +147,8 @@ description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）与�
      └─ 不同件 → 走 ④（description 里注明「与 #N 相关但不同事」）
    ② 未命中 → 走 ④
 ④ ki_event_create(scope, title, type, description, expectedEffect?, docs?, refs?)   # 任务型记录→docs（每项带 visibility），既有知识→refs（§5）
+     └ 会等待本轮自动 AI 查找并返回 find（status / addedRefs / summary）——可直接用 find.addedRefs 与 find.summary 作为上下文；find.status=running 表示未在等待上限内结束
+     ⚠ 前置条件：MCP 客户端单次调用超时默认 60 秒，需先调到 ≥「AI 查找 → 单次运行超时」+ 20 秒（默认 80 秒），否则会在客户端先断开
 ⑤ 回执一行（§10）
 ```
 

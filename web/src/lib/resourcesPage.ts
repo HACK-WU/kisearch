@@ -154,7 +154,7 @@ export const MCP_TOOLS: McpToolGroup[] = [
       { name: 'ki_edit_relation', purpose: '对大 Relation 多轮按行编辑，finish 后一次性更新索引' },
       { name: 'ki_store', purpose: '只写向量层单条文本（不写 KB，易产生孤儿向量）' },
       { name: 'ki_bulk_store', purpose: '只写向量层批量文本（同上）' },
-      { name: 'ki_event_create', purpose: '创建事件，可同时挂关联文档与参考文档（type / stage 可传名称）' },
+      { name: 'ki_event_create', purpose: '创建事件，可同时挂关联文档与参考文档（type / stage 可传名称）；创建后等待本轮自动 AI 查找并在 find 返回参考文档与总结' },
       {
         name: 'ki_event_edit',
         purpose: '事件唯一编辑工具（一次只做一类）：改描述 / 改预期效果 / 上传结论 / 关联文档增删 / 参考文档增删 / 阶段流转',

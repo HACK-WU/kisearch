@@ -10,7 +10,7 @@
  *   ② 候选三重校验：越界库 / 文档不存在 / 已作为参考 → 进 `unconfirmed` 并剔除；
  *   ③ 工具失败不中断（错误串回给模型，后续轮次继续）；
  *   ④ 预算已取消：轮次与候选数都不设限；
- *   ⑤ 硬超时（45s，不被 llm.requestTimeoutMs 夹取）+ 检索模式聚合；
+ *   ⑤ 硬超时（按 find.timeoutMs 与部署 cap 取 min，不被 llm.requestTimeoutMs 夹取）+ 检索模式聚合；
  *   ⑥ 服务层形状（与快速通道同形）+ 工具调用次数上限。
  *
  * 运行：npx jiti test/events/find-runner.test.ts
@@ -514,7 +514,7 @@ describe('⑤ 硬超时', () => {
       await assert.rejects(
         () => runDeepFindAsSearchResult(scope, ev.id, deps({
           stream: { stream: hang as never, status: () => okStatus() },
-          // 超时已不可配：走单测注入口把 45s 缩到 1s
+          // 走单测注入口把硬超时缩到 1s（生产按 find.timeoutMs 与部署 cap 计算）
           hardTimeoutMs: 1_000,
         })),
         (e: unknown) => e instanceof GovernanceError && e.code === 'FIND_TIMEOUT',
@@ -524,7 +524,7 @@ describe('⑤ 硬超时', () => {
     }
   });
 
-  it('硬超时固定 45s：不被 llm.requestTimeoutMs 夹取（配置 5s、注入 1s → 约 1s 结束）', async () => {
+  it('硬超时按配置：read find.timeoutMs（缺省 60s），不被 llm.requestTimeoutMs 夹取（配置 5s、find 1s → 约 1s 结束）', async () => {
     const ev = await createEvent(scope, { title: '超时来源验证', typeId: 'et_1' });
     const keepAlive = setTimeout(() => {}, 5_000);
     const started = Date.now();
@@ -532,7 +532,7 @@ describe('⑤ 硬超时', () => {
       await assert.rejects(
         () => runDeepFindAsSearchResult(scope, ev.id, deps({
           stream: { stream: hang as never, status: () => okStatus() },
-          hardTimeoutMs: 1_000,
+          config: baseConfig({ timeoutMs: 1_000 }),
           kiConfig: {
             ...cfg,
             llm: { ...(cfg.llm as object), requestTimeoutMs: 5_000 } as KiConfig['llm'],
@@ -540,7 +540,7 @@ describe('⑤ 硬超时', () => {
         })),
         (e: unknown) => e instanceof GovernanceError && e.code === 'FIND_TIMEOUT',
       );
-      assert.ok(Date.now() - started < 4_000, '必须在 1s 级结束：硬超时来自 FIND_HARD_TIMEOUT_MS 而非单轮请求超时');
+      assert.ok(Date.now() - started < 4_000, '必须在 1s 级结束：硬超时来自 find.timeoutMs 配置，而不是固定 45s 或单轮请求超时');
     } finally {
       clearTimeout(keepAlive);
     }

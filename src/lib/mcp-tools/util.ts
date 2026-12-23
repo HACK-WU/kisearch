@@ -35,7 +35,11 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
 export const TOOL_TIMEOUT = {
   /** 只读/轻量查询 */
   READ: 30_000,
-  /** 单条写入 / 语义检索（含一次 embedding） */
+  /**
+   * 单条写入 / 语义检索（含一次 embedding）。
+   * 注：`ki_event_create` 用动态工具超时（查找生效超时 + 20s，默认 80s）；
+   * 创建阶段上界为 `min(WRITE, toolTimeoutMs)`，等待超时在工具内捕获，不靠 withTimeout 截断。
+   */
   WRITE: 60_000,
   /** 批量写入（多条 embedding + 向量批写） */
   BULK: 300_000,

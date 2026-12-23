@@ -143,7 +143,7 @@ describe('④ 查找面板：只有模型通道（REQ-20261118-004 取消 fast�
     assert.ok(s.includes('parsed: result.parsed'), '模型未给出可解析结果要与"没有相关文档"分开');
     /*
      * 2026-12-10：查找改为服务端后台 run（start + 轮询 + cancel），客户端不再持有
-     * 长请求，也不再需要 95s 客户端超时 —— 45s 硬超时在服务端（find-service），
+     * 长请求，也不再需要 95s 客户端超时 —— 硬超时在服务端（find-service，按 find.timeoutMs 与部署 cap 取 min），
      * 前端靠轮询拿终态。切页/刷新不中断由后台运行保证。
      */
     assert.equal(s.includes('95_000'), false, '客户端不再持有查找长请求');

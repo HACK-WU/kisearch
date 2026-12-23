@@ -21,13 +21,9 @@ import type { RefCandidate, RefSearchStep } from './refs-service.js';
 import type { EventRecord } from './types.js';
 
 /**
- * 整次深度查找的硬超时（防挂死兜底）。
- *
- * 2026-11-18：轮次 / 候选数 / 超时三项预算**整体取消**（用户拍板"直接取消"），
- * 只留这一条**硬编码、不可配、不进设置页**的安全线 —— 模型卡住时请求不会永不返回。
- * 2026-11-19：执行位置随旧 `runDeepFind` 删除迁到 `find-service`（能力不跟着旧函数走）。
+ * 整次深度查找的硬超时由 `find-service` 通过 `resolveFindHardTimeoutMs`
+ * 按 `find.timeoutMs` 与部署级 cap 计算（REQ-20261222-003），本文件不再持有常量。
  */
-export const FIND_HARD_TIMEOUT_MS = 45_000;
 
 // ─── 并发与排队（REQ-20261116-005 二期）────────────────────────────
 
@@ -263,9 +259,7 @@ export interface DeepFindDeps {
   /** 前端断开时中止（与硬超时共用 signal，靠 `timedOut` 标记区分终态） */
   signal?: AbortSignal;
   /**
-   * **仅单测用**：覆盖硬超时（生产不传 = `FIND_HARD_TIMEOUT_MS` 45s）。
-   *
-   * 2026-11-18 起超时不再可配（用户侧无 `find.timeoutMs`），否则单测要真等 45s。
+   * **仅单测用**：覆盖硬超时（生产不传 = 按 `find.timeoutMs` 与部署 cap 计算，见 `find-timeout.ts`）。
    */
   hardTimeoutMs?: number;
   /**
