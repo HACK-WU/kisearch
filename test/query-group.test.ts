@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { registerTestScope, getTestEnv, cleanupTestConfig, execCli } from './test-config.js';
 import { formatFallbackHits } from '../src/query-group.js';
+import { DEFAULT_PARTITION_CONFIG as DEFAULT_PARTITION_CONFIG_TEST } from '../src/lib/constants.js';
 
 // ─── 辅助 ───
 
@@ -754,5 +755,191 @@ describe('query-group 新布局分片损坏 fail-loud', () => {
       const kbDir = getKbDir(brokenScope);
       if (fs.existsSync(kbDir)) fs.rmSync(kbDir, { recursive: true, force: true });
     }
+  });
+});
+
+// ─── Group 新兴判定占比口径（REQ-20261223-001）───
+
+/**
+ * 在独立 scope 下写入树 + groups（可选覆盖 partition_config），跑 query-group 返回输出。
+ * 用于锁「占比阈值」与「老库缺字段回退」——老库 manifest 缺字段时回退失败会让新兴静默全灭。
+ */
+async function runWithPartitionConfig(
+  tree: unknown,
+  groups: unknown,
+  partitionConfig?: Record<string, unknown>,
+  args: string[] = ['--mode', 'full'],
+): Promise<string> {
+  const s = `emratio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const { initScope, writeJson, readJson } = await import('../src/lib/store.js');
+  const { getKbDir, getRelationsCachePath, getGroupIndexPath } = await import('../src/lib/scope.js');
+
+  try {
+    registerTestScope(s);
+    initScope(s);
+
+    const indexPath = getGroupIndexPath(s);
+    const groupIndex = readJson<any>(indexPath)!;
+    groupIndex.groups = tree;
+    writeJson(indexPath, groupIndex);
+
+    const cachePath = getRelationsCachePath(s);
+    const cache = readJson<any>(cachePath)!;
+    cache.groups = groups;
+    if (partitionConfig !== undefined) cache.partition_config = partitionConfig;
+    writeJson(cachePath, cache);
+
+    return runQueryGroup(['--scope', s, ...args]);
+  } finally {
+    const kbDir = getKbDir(s);
+    if (fs.existsSync(kbDir)) fs.rmSync(kbDir, { recursive: true, force: true });
+  }
+}
+
+describe('query-group 新兴判定：近期活跃占比（取代 some）', () => {
+  // 大组A：200 条，仅 1 条近 2h 用过（占比 0.5%）
+  const bigGroupRel = [
+    { id: 'a-recent', text: '大组最近用的一条', score: 1, useCount: 1, lastUsedTime: Date.now() - 2 * 3600000, isImported: false },
+    ...Array.from({ length: 199 }, (_, i) => ({
+      id: `a-old-${i}`, text: `大组旧条目${i}`, score: 0, useCount: 2, lastUsedTime: Date.now() - 240 * 3600000, isImported: false,
+    })),
+  ];
+  // 小组B：5 条，4 条近 3h 用过（占比 80%）
+  const smallGroupRel = [
+    ...Array.from({ length: 4 }, (_, i) => ({
+      id: `b-${i}`, text: `小组活跃${i}`, score: 3, useCount: 3, lastUsedTime: Date.now() - 3 * 3600000, isImported: false,
+    })),
+    { id: 'b-old', text: '小组旧条目', score: 0, useCount: 2, lastUsedTime: Date.now() - 720 * 3600000, isImported: false },
+  ];
+  const TREE = { 大组A: {}, 小组B: {} };
+  const GROUPS = {
+    大组A: { hot_relations: bigGroupRel, keywords: [] },
+    小组B: { hot_relations: smallGroupRel, keywords: [] },
+  };
+
+  /** 找树节点行；找不到即失败（防空串让负向断言假绿） */
+  function treeLine(output: string, groupName: string): string {
+    const line = output.split('\n').find((l) => l.includes(`${groupName}/`));
+    assert.ok(line, `应能找到 Group「${groupName}」的树节点行，实际输出：${output.slice(0, 300)}`);
+    return line;
+  }
+
+  it('大组「只沾一条」不再判新兴，占比达标的小组判新兴', async () => {
+    const output = await runWithPartitionConfig(TREE, GROUPS);
+    assert.ok(!treeLine(output, '大组A').includes('[新兴热]'),
+      `大组A（占比 0.5%，改造前 some() 会判新兴）不得标新兴热：${treeLine(output, '大组A')}`);
+    assert.ok(treeLine(output, '小组B').includes('[新兴热]'),
+      `小组B（占比 80%）应标新兴热：${treeLine(output, '小组B')}`);
+  });
+
+  it('老库 partition_config 缺 emergingMinRatio → 回退默认 0.2，新兴不得静默全灭', async () => {
+    const legacyConfig = { ...DEFAULT_PARTITION_CONFIG_TEST } as Record<string, unknown>;
+    delete legacyConfig.emergingMinRatio;
+    const output = await runWithPartitionConfig(TREE, GROUPS, legacyConfig);
+
+    assert.ok(treeLine(output, '小组B').includes('[新兴热]'), '缺字段回退默认后小组B仍应判新兴');
+    assert.ok(!treeLine(output, '大组A').includes('[新兴热]'), '回退到 0.2（而非 0）后大组A 仍不得判新兴');
+  });
+
+  it('emergingMinRatio 可配置生效：调到 0.9 后占比 80% 的小组也不再判新兴', async () => {
+    const output = await runWithPartitionConfig(TREE, GROUPS, {
+      ...DEFAULT_PARTITION_CONFIG_TEST, emergingMinRatio: 0.9,
+    });
+    assert.ok(!treeLine(output, '小组B').includes('[新兴热]'), '阈值调到 0.9 后小组B 不应判新兴');
+  });
+
+  it('emergingMinRatio: 0 时「近期 0 使用」的组不得判新兴（recentCount > 0 前提）', async () => {
+    // 纯冷组：全部条目 lastUsedTime 都在 48h 外（占比 0），若阈值为 0 且无 recentCount > 0 前提，
+    // 0 >= 0 恒真 ⇒ 纯冷组全被贴成 [新兴热] 并抢保底席位。
+    const coldRel = Array.from({ length: 5 }, (_, i) => ({
+      id: `c-${i}`, text: `冷组条目${i}`, score: 1, useCount: 1, lastUsedTime: Date.now() - 200 * 3600000, isImported: false,
+    }));
+    const output = await runWithPartitionConfig(
+      { 纯冷组: {}, 活跃组: {} },
+      { 纯冷组: { hot_relations: coldRel, keywords: [] }, 活跃组: { hot_relations: smallGroupRel, keywords: [] } },
+      { ...DEFAULT_PARTITION_CONFIG_TEST, emergingMinRatio: 0 },
+    );
+    assert.ok(!treeLine(output, '纯冷组').includes('[新兴热]'), '阈值 0 下近期 0 使用的纯冷组不得判新兴');
+    assert.ok(treeLine(output, '活跃组').includes('[新兴热]'), '阈值 0 语义为「有近期使用即算新兴」，活跃组仍应判新兴');
+  });
+
+  it('占比恰好等于阈值时判新兴（锁 >= 而非 >）；阈值 1 时只有全部近期使用才判新兴', async () => {
+    // 小组B 占比恰为 4/5 = 0.8，阈值配 0.8 → 应判新兴（若比较符被改成 > 立即变红）
+    const exact = await runWithPartitionConfig(TREE, GROUPS, {
+      ...DEFAULT_PARTITION_CONFIG_TEST, emergingMinRatio: 0.8,
+    });
+    assert.ok(treeLine(exact, '小组B').includes('[新兴热]'), '占比恰等于阈值 0.8 应判新兴（>= 口径）');
+
+    const all = await runWithPartitionConfig(TREE, GROUPS, {
+      ...DEFAULT_PARTITION_CONFIG_TEST, emergingMinRatio: 1,
+    });
+    assert.ok(!treeLine(all, '小组B').includes('[新兴热]'), '阈值 1 时占比 0.8 不得判新兴');
+  });
+
+  it('minHotScore 绝对分门槛：低分非新兴组不再因相对分位进 [热]（默认门槛 0.5，设 null 可关）', async () => {
+    // 低分大组：40 条里仅 1 条近 2h 用过（占比 2.5% → 非新兴），均分 ≈ 0.30（< 0.5）。
+    // 改造前仅靠 hotPercent 相对分位，它们会占历史热区席位被标 [热]。
+    const lowRel = (prefix: string) => [
+      { id: `${prefix}-r`, text: `${prefix}-近期一条`, score: 1, useCount: 1, lastUsedTime: Date.now() - 2 * 3600000, isImported: false },
+      ...Array.from({ length: 39 }, (_, i) => ({
+        id: `${prefix}-o${i}`, text: `${prefix}-旧${i}`, score: 0, useCount: 1, lastUsedTime: Date.now() - 60 * 3600000, isImported: false,
+      })),
+    ];
+    const activeRel = Array.from({ length: 4 }, (_, i) => ({
+      id: `act-${i}`, text: `活跃${i}`, score: 6, useCount: 6, lastUsedTime: Date.now() - 2 * 3600000, isImported: false,
+    }));
+    const tree = { 低分A: {}, 低分B: {}, 真活跃: {} };
+    const groups = {
+      低分A: { hot_relations: lowRel('a'), keywords: [] },
+      低分B: { hot_relations: lowRel('b'), keywords: [] },
+      真活跃: { hot_relations: activeRel, keywords: [] },
+    };
+    const out = await runWithPartitionConfig(tree, groups, undefined, ['--mode', 'full']);
+    assert.ok(treeLine(out, '真活跃').includes('[新兴热]'), `真活跃应标新兴热：${treeLine(out, '真活跃')}`);
+    for (const name of ['低分A', '低分B']) {
+      const line = treeLine(out, name);
+      assert.ok(!line.includes('[热]') && !line.includes('[新兴热]'), `低分组不得标 [热] 或 [新兴热]：${line}`);
+    }
+    assert.ok(out.includes('(新兴热: 1, 历史热: 0)'), `热区应只有 1 个新兴热、历史热 0 席（不拿低分组凑数）：${out.split('\n').filter((l) => l.includes('热区索引')).join(' | ')}`);
+
+    // 对照：显式设 minHotScore: null 关闭门槛后，历史热区恢复按 hotPercent 取席位
+    const off = await runWithPartitionConfig(tree, groups, {
+      ...DEFAULT_PARTITION_CONFIG_TEST, minHotScore: null,
+    }, ['--mode', 'full']);
+    assert.ok(off.includes('历史热: 1)'), `关闭门槛后历史热区应回到比例席位（1 席）：${off.split('\n').filter((l) => l.includes('热区索引')).join(' | ')}`);
+  });
+
+  it('口径统一端到端锁：落选新兴席位但进历史热区的组，三处展示一致（不标新兴、不进 --mode emerging、不计入新兴数）', async () => {
+    // 构造：Y 分数最高占唯一新兴席位；X 是「新兴候选（100% 近期用过）但落选」，分数次高 → 进历史热区（在 hot 里）。
+    // 于是 X 同时属于 hot 和 emergingSet，却不在 emerging —— 任何一处把判据换回 hot∩emergingSet 或全体 emergingSet 都会红。
+    const now = Date.now();
+    const mkOne = (id: string, text: string, useCount: number, hoursAgo: number | null) => ({
+      id, text, score: 0, useCount,
+      lastUsedTime: hoursAgo === null ? null : now - hoursAgo * 3600000,
+      isImported: false,
+    });
+    const groups = {
+      新兴组Y: { hot_relations: [mkOne('y1', 'Y组专属条目XYZ', 10, 2)], keywords: [] },          // 均分 ≈ 9.23，占新兴席
+      落选组X: { hot_relations: [mkOne('x1', 'X组专属条目ABC', 6, 1)], keywords: [] },           // 均分 ≈ 5.76，落选但进历史热区
+      普通C: { hot_relations: [mkOne('c1', 'C条目1', 1, null), mkOne('c2', 'C条目2', 1, null)], keywords: [] },
+      普通D: { hot_relations: [mkOne('d1', 'D条目1', 1, null), mkOne('d2', 'D条目2', 1, null)], keywords: [] },
+    };
+    const tree = { 新兴组Y: {}, 落选组X: {}, 普通C: {}, 普通D: {} };
+    const cfg = { ...DEFAULT_PARTITION_CONFIG_TEST, reservedEmerging: 1 };
+
+    // ① 全局列表 --mode emerging
+    const emergingOut = await runWithPartitionConfig(tree, groups, cfg, ['--mode', 'emerging']);
+    assert.ok(emergingOut.includes('Y组专属条目XYZ'), `占新兴席的 Y 应出现在 --mode emerging：${emergingOut}`);
+    assert.ok(!emergingOut.includes('X组专属条目ABC'),
+      `落选新兴席的 X 不得出现在 --mode emerging（旧 filterRelationsByMode 会把它列出）：${emergingOut}`);
+    assert.ok(emergingOut.includes('(新兴热: 1,'), `统计应显示新兴热 1：${emergingOut.split('\n').filter((l) => l.includes('热区索引')).join(' | ')}`);
+
+    // ② full 模式：全局列表（mode 不含 hot/emerging 时不渲染列表）+ 完整树 + 统计
+    const fullOut = await runWithPartitionConfig(tree, groups, cfg, ['--mode', 'full']);
+    const yLine = treeLine(fullOut, '新兴组Y');
+    const xLine = treeLine(fullOut, '落选组X');
+    assert.ok(yLine.includes('[新兴热]'), `Y 应标新兴热：${yLine}`);
+    assert.ok(xLine.includes('[热]') && !xLine.includes('[新兴热]'), `X 在 hot 但不占新兴席，应标 [热] 而非 [新兴热]：${xLine}`);
+    assert.ok(fullOut.includes('(新兴热: 1,'), `full 模式统计新兴热也应为 1：${fullOut.split('\n').filter((l) => l.includes('热区索引')).join(' | ')}`);
   });
 });

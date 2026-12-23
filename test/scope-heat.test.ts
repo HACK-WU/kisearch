@@ -12,7 +12,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeHeat, makeEmptyScopeUsage } from '../src/lib/scope-heat.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { buildScopeUsageMap, computeHeat, makeEmptyScopeUsage } from '../src/lib/scope-heat.js';
+import { getUsageStorePath } from '../src/lib/scope-usage.js';
+import type { KiConfig } from '../src/lib/config.js';
 
 function dayOffset(offset: number): string {
   const d = new Date(Date.now() - offset * 86_400_000);
@@ -95,4 +100,69 @@ test('⑤b makeEmptyScopeUsage：统计已满窗口时 coveredDays 等于窗口�
   assert.equal(usage.d7.coveredDays, 7);
   assert.equal(usage.d30.coveredDays, 30);
   assert.equal(usage.d90.coveredDays, 90);
+});
+
+test('⑥ 162 个活跃 scope：热区不被 maxHotCount 截断（REQ-20261223-001）', () => {
+  // ★ 回归锁：SCOPE_HEAT_CONFIG 此前漏改 maxHotCount（继承默认 10），
+  // 162 个活跃 scope 按 hotPercent=0.3 应得 49 个热，实际只有 10 个，
+  // 39 个本该是「热」的活跃库被静默挤进常温区（实测 hot=10 / warm=76 / cold=76）。
+  const now = Date.now();
+  const entries = Array.from({ length: 162 }, (_, i) => ({
+    scope: `s${i}`,
+    read: 1000 - i * 5,
+    write: 0,
+    lastUsedAt: now - i * 3_600_000,
+  }));
+  const heat = computeHeat(entries, now);
+  const counts = { hot: 0, warm: 0, cold: 0, unused: 0 };
+  for (const value of heat.values()) counts[value] += 1;
+
+  assert.equal(counts.hot, Math.ceil(162 * 0.3), '热区应按 hotPercent=0.3 得 49 个，不被 maxHotCount 截断');
+  assert.equal(counts.unused, 0, '全部有调用，不应出现 unused');
+  assert.equal(counts.hot + counts.warm + counts.cold, 162, '三档守恒');
+  assert.equal(heat.get('s0'), 'hot', '调用量最高的必须进热区');
+});
+
+test('⑦ 骨架视图不摊分 firstSeen 污染活跃成员 coveredDays；0 调用成员仍用自己的 firstSeen', () => {
+  // ★ 回归锁（审查发现）：保留骨架后，若视图名有老骨架（firstSeen 200 天前、窗口内 0 调用），
+  // 摊分到「3 天前才首次被统计、今天有调用」的成员身上会把其 firstSeen 拉低成 200 天前，
+  // coveredDays 从 4 变满窗 7，提前摘掉前端「仅覆盖 4 天」提示。
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-scope-heat-view-'));
+  const config = { dataDir, _configPath: path.join(dataDir, 'config.json'), scopes: {} } as unknown as KiConfig;
+  try {
+    const now = Date.now();
+    // 视图配置：viewx 成员为 memA
+    fs.writeFileSync(path.join(dataDir, 'views.json'), JSON.stringify({
+      version: 2,
+      views: { viewx: { id: 'v1', members: ['memA'], revision: 0 } },
+    }), 'utf-8');
+    const usageFile = getUsageStorePath(config);
+    fs.mkdirSync(path.dirname(usageFile), { recursive: true });
+    fs.writeFileSync(usageFile, JSON.stringify({
+      v: 1,
+      updatedAt: new Date(now).toISOString(),
+      scopes: {
+        // 视图老骨架：窗口内 0 调用，firstSeen 200 天前
+        viewx: { firstSeen: dayOffset(200), lastUsedAt: now - 200 * 86_400_000, days: { [dayOffset(200)]: [99, 0, 0] } },
+        // 活跃成员：3 天前才首次统计，今天有调用 → 真实覆盖 4 天
+        memA: { firstSeen: dayOffset(3), lastUsedAt: now, days: { [dayOffset(0)]: [5, 1, 0] } },
+        // 0 调用成员（自身骨架）：3 天前首次统计 → coveredDays 应为 4（自己 firstSeen），而非全局 since
+        memZero: { firstSeen: dayOffset(3), lastUsedAt: now - 200 * 86_400_000, days: {} },
+      },
+    }), 'utf-8');
+
+    const bundle = buildScopeUsageMap(config, now);
+    assert.ok(bundle, '统计可用');
+    const memA = bundle.byScope.get('memA');
+    assert.ok(memA, '活跃成员应在结果里');
+    assert.equal(memA.d7.read, 5, '成员计数不受 0 调用视图影响');
+    assert.equal(memA.d7.coveredDays, 4, '成员 coveredDays 不得被视图老骨架拉成满窗 7');
+
+    const memZero = bundle.byScope.get('memZero');
+    assert.ok(memZero, '0 调用成员仍应出现在结果里（用自身 firstSeen）');
+    assert.equal(memZero.d7.heat, 'unused');
+    assert.equal(memZero.d7.coveredDays, 4, '0 调用成员用自己的 firstSeen 算 coveredDays');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

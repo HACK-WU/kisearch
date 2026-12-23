@@ -349,17 +349,26 @@ function emptyUsageFile(): UsageFile {
   return { v: USAGE_VERSION, updatedAt: new Date().toISOString(), scopes: {} };
 }
 
-/** 删 90 天前的日桶；`firstSeen` / `lastUsedAt` 保留。整条删除的条件是「已无任何日桶」 */
+/**
+ * 删 90 天前的日桶；**`firstSeen` / `lastUsedAt` 恒保留**（含日桶被清空的骨架记录）。
+ *
+ * ★ REQ-20261223-001：改造前「日桶清空 ⇒ 整条删除」与 `ScopeUsageSnapshot.firstSeen`
+ *   的字段契约（「★ 不随日桶裁剪回退 —— 否则老库会随天数推移变成新库」）直接冲突，
+ *   且连带两个后果：
+ *   ① 老库休眠 90 天后复活，`firstSeen` 重置 ⇒ `coveredDays` 从 1 重算，前端给
+ *      「未填满窗口」角标，把老库误报成新库；
+ *   ② `readScopeUsageMeta` 的 `since = min(所有 firstSeen)`，若持有全局最早 firstSeen
+ *      的库恰好被裁掉，页面「统计自 X 起」会跳变。
+ *   现在保留骨架记录（`days: {}`），`firstSeen` 永不回退；骨架仍占 key 名额，
+ *   由下方 `MAX_USAGE_SCOPES` 按 `lastUsedAt` 兜底，不会无界膨胀。
+ */
 function pruneUsageFile(file: UsageFile): void {
   const cutoff = formatLocalDate(Date.now() - (USAGE_RETENTION_DAYS - 1) * 86_400_000);
-  for (const [name, rec] of Object.entries(file.scopes)) {
+  for (const rec of Object.values(file.scopes)) {
     for (const day of Object.keys(rec.days)) {
       if (day < cutoff) delete rec.days[day];
     }
-    if (Object.keys(rec.days).length === 0) {
-      // 90 天内无任何调用：整条移除（死 scope 不占位；复活时 firstSeen 重新开始，语义正确）
-      delete file.scopes[name];
-    }
+    // 日桶清空后**不删记录**：保留 firstSeen / lastUsedAt 骨架，供 coveredDays 与 since 使用。
   }
 
   /*

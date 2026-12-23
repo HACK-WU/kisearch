@@ -65,6 +65,8 @@ export interface ScopeUsageWindowInfo {
   /** 窗口内检索类调用次数（含失败；管理类浏览不计） */
   read: number;
   write: number;
+  /** 窗口内只读取件（下载）次数；可选以兼容旧 daemon。不计入热度，仅用于区分「仅下载」文案 */
+  download?: number;
   /** 窗口内最近一次调用（毫秒）；0 = 窗口内无调用 */
   lastUsedAt: number;
   heat: ScopeHeat;

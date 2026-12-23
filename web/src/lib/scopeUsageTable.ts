@@ -8,7 +8,7 @@
 import type { ScopeHeat, ScopeInfo, ScopeUsageWindowInfo, ScopeWikiStatusInfo } from '@/api/mcpClient';
 
 export type WindowDays = 7 | 30 | 90;
-export type SortKey = 'heat' | 'query' | 'write' | 'docs' | 'events';
+export type SortKey = 'heat' | 'query' | 'write' | 'docs' | 'events' | 'wiki';
 export type SortDir = 'asc' | 'desc';
 
 /** 冷热档位的排序权重（降序时热在前） */

@@ -13,7 +13,7 @@ import { layerColumns, readModeCard, wikiWritebackCard, currentScopeHeading, vie
 import { scopeReadonlyTitle } from '@/lib/scopeReadonly';
 import {
   DEFAULT_SORT,
-  HEAT_TEXT,
+  heatBadgeCopy,
   USAGE_FULL_WINDOW_DAYS,
   buildScopeRows,
   daysSinceLocalDate,
@@ -85,16 +85,15 @@ function badgeCell(ok: boolean | undefined, label: string, cls: string): JSX.Ele
  *   162 行里 100+ 行会命中该档，用「未使用」会诱导批量误删。
  */
 function HeatBadge({ row, windowDays }: { row: ScopeRow; windowDays: WindowDays }) {
+  // 文案集中走纯函数 heatBadgeCopy（区分「无调用」与「仅下载」，与单测同源）
+  const { text, title } = heatBadgeCopy(row, windowDays);
   if (!row.heat) {
-    return <span className="ki-cell-sub" title="统计不可用（尚未产生统计数据）">—</span>;
+    return <span className="ki-cell-sub" title={title}>{text}</span>;
   }
-  const title = row.heat === 'unused'
-    ? `近 ${windowDays} 天内无检索 / 写入调用`
-    : `近 ${windowDays} 天：检索 ${formatCount(row.usage?.read ?? 0)} 次、写入 ${formatCount(row.usage?.write ?? 0)} 次`;
   return (
     <span className={`ki-scope-heat ki-scope-heat--${row.heat}`} title={title}>
       <span className="ki-scope-heat__dot" />
-      <span>{HEAT_TEXT[row.heat]}</span>
+      <span>{text}</span>
     </span>
   );
 }

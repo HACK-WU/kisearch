@@ -79,10 +79,13 @@ describe('总览 scope 表 · 冷热与调用量', () => {
   });
 
   it('无统计渲染 —（不渲染 0），且与「无调用」区分', () => {
-    // HeatBadge / CountCell 的两条 null 分支都用了「统计不可用」作为 title
-    const fallbacks = page.match(/统计不可用（尚未产生统计数据）/g) ?? [];
-    assert.equal(fallbacks.length, 2, `冷热与数字的空值分支都应给出「统计不可用」说明，实际 ${fallbacks.length} 处`);
-    assert.ok(page.includes('row.heat === \'unused\'') || page.includes("row.heat === 'unused'"), '应显式区分 unused 与无统计');
+    // HeatBadge 文案已收敛到 scopeUsageTable.heatBadgeCopy（有运行时单测覆盖），
+    // 本守卫守「行为分支存在」而非「文案写在哪个文件」：两处空值说明 + heat 空值分支 + unused 分支都在。
+    const both = page + table;
+    const fallbacks = both.match(/统计不可用（尚未产生统计数据）/g) ?? [];
+    assert.ok(fallbacks.length >= 2, `冷热与数字的空值分支都应给出「统计不可用」说明，实际合计 ${fallbacks.length} 处`);
+    assert.ok(both.includes('!row.heat'), '应显式判 heat 为空（统计不可用）分支');
+    assert.ok(both.includes("row.heat === 'unused'"), '应显式区分 unused 与无统计');
   });
 
   it('默认排序 = 冷热降序，且空值恒末尾', () => {
@@ -188,7 +191,7 @@ describe('总览 scope 表 · 冷热与调用量', () => {
     );
     // 1100px 下表宽只剩 870px ⇒ 9% 扣掉 32px 内缩仅 30px，「1,234」会被截成「1…」
     assert.ok(
-      /@media \(min-width: 641px\) and \(max-width: 1100px\)[\s\S]{0,900}\.ki-scope-table--main th:nth-child\(4\) \{ width: 10%/.test(css),
+      /@media \(min-width: 641px\) and \(max-width: 1100px\)[\s\S]{0,900}\.ki-scope-table--main th:nth-child\(4\) \{ width: 9%/.test(css),
       '641~1100px 必须把宽度还给数字列并降回 16px 内缩',
     );
     assert.ok(
@@ -225,5 +228,51 @@ describe('总览 scope 表 · 冷热与调用量', () => {
       assert.ok(new RegExp(`(^|\\s)'?${name}'?:`, 'm').test(icons), `icons.tsx 缺少图标 ${name}`);
     }
     assert.ok(/\.ki-th-sort__icon\s*\{[^}]*width:\s*18px/.test(css), '排序图标应为 18×18 小方块');
+  });
+});
+
+describe('冷热徽标文案：「仅下载」与「无调用」分流（P2-7）', () => {
+  /** 直接把纯 TS 模块转 JS 后 import（scopeUsageTable 只有 type-only import，剥离后零依赖） */
+  async function loadTableModule() {
+    const { stripTypeScriptTypes } = await import('node:module');
+    const js = stripTypeScriptTypes(table, { mode: 'strip' });
+    const url = 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
+    return import(url);
+  }
+
+  it('组件 HeatBadge 使用共享的 heatBadgeCopy，未再写死分支', () => {
+    assert.ok(page.includes('heatBadgeCopy(row, windowDays)'), 'HeatBadge 应调用 heatBadgeCopy');
+    assert.ok(table.includes("'仅下载'"), '应定义「仅下载」分支文案');
+  });
+
+  it('运行时断言：无下载显示「无调用」，仅下载显示「仅下载」，文案与 title 不误导', async () => {
+    const { heatBadgeCopy } = await loadTableModule();
+    const win = (over) => ({ read: 0, write: 0, lastUsedAt: 0, heat: 'unused', coveredDays: 7, ...over });
+
+    // 1) 真的 0 调用
+    const none = heatBadgeCopy({ heat: 'unused', usage: win({}) }, 7);
+    assert.equal(none.text, '无调用');
+    assert.ok(none.title.includes('无检索 / 写入调用'));
+
+    // 2) 只有下载（read=0/write=0，lastUsedAt 非 0，与后端判活口径一致）
+    const dlOnly = heatBadgeCopy({ heat: 'unused', usage: win({ download: 3, lastUsedAt: 12345 }) }, 30);
+    assert.equal(dlOnly.text, '仅下载');
+    assert.ok(dlOnly.title.includes('下载 3 次'), `title 应带下载次数：${dlOnly.title}`);
+    assert.ok(dlOnly.title.includes('不计入热度'), `title 应说明下载不计入热度：${dlOnly.title}`);
+    assert.ok(dlOnly.title.includes('30 天'), `title 应带窗口天数：${dlOnly.title}`);
+
+    // 3) 有检索/写入但 download 未下发（旧 daemon）→ 正常热档文案
+    const hot = heatBadgeCopy({ heat: 'hot', usage: win({ heat: 'hot', read: 157, write: 65 }) }, 7);
+    assert.equal(hot.text, '热');
+    assert.ok(hot.title.includes('检索 157 次') && hot.title.includes('写入 65 次'));
+
+    // 4) 统计不可用（heat 为 null）→ 「—」且 title 说明统计不可用，不显示「无调用」
+    const na = heatBadgeCopy({ heat: null, usage: null }, 7);
+    assert.equal(na.text, '—');
+    assert.ok(na.title.includes('统计不可用'));
+
+    // 5) download 字段缺失（旧数据）的 unused → 回退「无调用」，不报错
+    const legacy = heatBadgeCopy({ heat: 'unused', usage: win({}) }, 7);
+    assert.equal(legacy.text, '无调用');
   });
 });

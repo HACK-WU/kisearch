@@ -181,6 +181,49 @@ test('⑤ 裁剪：删 90 天外的日桶，但 firstSeen 保留', () => {
   assert.equal(snap!.read, 2);
 });
 
+test('⑤b 休眠老库（日桶全在 90 天外）保留骨架记录，firstSeen 不回退', () => {
+  // ★ REQ-20261223-001 回归锁：改造前「日桶清空 ⇒ 整条删除」，老库休眠 90 天后
+  // 复活会重置 firstSeen ⇒ coveredDays 从 1 重算（前端误报为新库），
+  // 且 readScopeUsageMeta 的 since = min(firstSeen) 会跳变。
+  const dataDir = freshStore();
+  const file = getUsageStorePath({ dataDir });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // 固定时间戳：避免两次 Date.now() 毫秒漂移导致断言 flaky
+  const dormantLastUsedAt = Date.now() - 200 * 86_400_000;
+  fs.writeFileSync(file, JSON.stringify({
+    v: 1,
+    updatedAt: new Date().toISOString(),
+    scopes: {
+      dormant: {
+        firstSeen: dayOffset(300),
+        lastUsedAt: dormantLastUsedAt,
+        days: { [dayOffset(200)]: [9, 3] },   // 唯一日桶也在 90 天外
+      },
+    },
+  }), 'utf-8');
+
+  resetScopeUsageForTest();
+  initScopeUsage({ dataDir });
+  recordScopeUsage('trigger', 'read');   // 触发 flush 内的裁剪
+  flushScopeUsage();
+
+  const parsed = JSON.parse(fs.readFileSync(getUsageStorePath({ dataDir }), 'utf-8'));
+  assert.ok(parsed.scopes.dormant, '休眠老库必须保留骨架记录（不得整条删除）');
+  assert.deepEqual(Object.keys(parsed.scopes.dormant.days), [], '日桶应全部裁掉');
+  assert.equal(parsed.scopes.dormant.firstSeen, dayOffset(300), 'firstSeen 不得回退');
+  assert.equal(parsed.scopes.dormant.lastUsedAt, dormantLastUsedAt, 'lastUsedAt 保留');
+
+  // since 不得因该库被裁掉而跳变
+  const meta = readScopeUsageMeta({ dataDir });
+  assert.equal(meta!.since, dayOffset(300), 'since 应取到休眠老库的 firstSeen');
+
+  // 复活后 firstSeen 仍是原始值（不会被改写成今天）
+  recordScopeUsage('dormant', 'read');
+  flushScopeUsage();
+  const revived = JSON.parse(fs.readFileSync(getUsageStorePath({ dataDir }), 'utf-8'));
+  assert.equal(revived.scopes.dormant.firstSeen, dayOffset(300), '复活后 firstSeen 仍是原始值');
+});
+
 test('⑦ coordinator 埋点：检索类计查询、管理类读不计、写工具计写入', async () => {
   const dataDir = freshStore();
   const c = new OperationCoordinator(2, 1_000);

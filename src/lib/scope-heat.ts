@@ -40,6 +40,15 @@ export type ScopeHeat = 'hot' | 'warm' | 'cold' | 'unused';
 export interface ScopeUsageWindow {
   read: number;
   write: number;
+  /**
+   * 只读取件（下载）次数（可选，缺省视为 0）。
+   *
+   * ★ 不并入 `read`、也不参与热度分档（Q2：下载不该把冷库刷热）；下发给前端只为
+   *   让「窗口内 0 检索/写入但有下载」的库能区分文案 —— 原实现把它丢了，前端只能显示
+   *   「无调用」，与「其实下载过」的事实不符（`lastUsedAt` 因判活含 download 而非 0）。
+   * 可选是因为已有测试手工构造 `ScopeUsageWindow` 字面量（不带本字段），读取方按 `?? 0`。
+   */
+  download?: number;
   /** 窗口内最近一次调用（毫秒）；0 = 窗口内无调用 */
   lastUsedAt: number;
   /**
@@ -99,7 +108,9 @@ export function computeHeat(entries: HeatEntry[], now: number = Date.now()): Map
       },
       // reservedEmerging = 0 ⇒ 下面两个 accessor 不产生席位，保持 partitionByScore 的
       // 契约完整（它要求四件套），将来若要「新兴」单列可直接复用。
-      isEmerging: (entry) => entry.lastUsedAt > 0 && now - entry.lastUsedAt <= recentMs,
+      // clamp 下界与 getScore 同口径（未来时间戳按「刚刚用过」算）。
+      isEmerging: (entry) => entry.lastUsedAt > 0
+        && Math.max(0, now - entry.lastUsedAt) <= recentMs,
       getEmergingSortScore: (entry) => entry.lastUsedAt,
     },
     SCOPE_HEAT_CONFIG,
@@ -137,8 +148,10 @@ function expandViews(
     if (snap.lastUsedAt > cur.lastUsedAt) cur.lastUsedAt = snap.lastUsedAt;
     if (snap.firstSeen < cur.firstSeen) cur.firstSeen = snap.firstSeen;
   };
-
-  for (const [name, snap] of raw) {
+  const hasCalls = (snap: ScopeUsageSnapshot) =>
+    snap.read + snap.write + (snap.download ?? 0) > 0;
+  /** 展开单个条目：视图按成员摊分（成员为空则丢弃），非视图原样 merge */
+  const apply = (name: string, snap: ScopeUsageSnapshot): void => {
     let members: string[] | null = null;
     try {
       if (isViewName(config, name)) members = resolveScopeTargets(config, name).scopes;
@@ -149,12 +162,29 @@ function expandViews(
     if (!members) {
       // 不是视图：本身就是真实 scope，直接计入
       merge(name, snap);
-      continue;
+      return;
     }
     // 是视图但成员为空（成员库全被删/配置损坏）：**丢弃**，不记到视图名本身。
     // 记了会让 byScope 出现「不在 scope 列表里的幽灵节点」——`executeScopeListLocal`
     // 只遍历真实 scope，它不会展示，但会成为统计文件里的死数据（设计 S-02 §5）。
     for (const member of members) merge(member, snap);
+  };
+
+  // ★ 两遍法（REQ-20261223-001 修复）：
+  // 保留骨架记录后，「90 天无调用」的视图会以 0 调用、老 firstSeen 的骨架形式出现在 raw 里。
+  // 若按原顺序无条件 merge，它的 firstSeen 会被 min() 摊到活跃成员身上，把成员刚统计几天的
+  // `coveredDays` 拉成满窗，提前摘掉前端「仅覆盖 N 天」的提示角标（误判数据已覆盖全窗口）。
+  // 第一遍只合并「窗口内有调用」的来源（计数与 firstSeen 都来自真实有使用的来源）；
+  // 第二遍把「窗口内无调用」的非视图 scope 补进结果（仅当尚未出现，不改动已有 firstSeen），
+  // 让它们仍以自己的 firstSeen 算 coveredDays（而非退回全局 since）。
+  for (const [name, snap] of raw) {
+    if (hasCalls(snap)) apply(name, snap);
+  }
+  for (const [name, snap] of raw) {
+    if (hasCalls(snap)) continue;
+    let isView = false;
+    try { isView = isViewName(config, name); } catch { isView = false; }
+    if (!isView && !merged.has(name)) merged.set(name, { ...snap });
   }
   return merged;
 }
@@ -213,6 +243,7 @@ export function buildScopeUsageMap(
       const win: ScopeUsageWindow = {
         read: snap.read,
         write: snap.write,
+        download: snap.download ?? 0,
         lastUsedAt: snap.lastUsedAt,
         heat: heat.get(scope) ?? 'unused',
         coveredDays: coveredDaysOf(snap.firstSeen, days, now),
@@ -239,7 +270,7 @@ export function buildScopeUsageMap(
 
 /** 占位：三档循环期间的临时值，循环结束后会被真实窗口结果覆盖 */
 function emptyWindow(): ScopeUsageWindow {
-  return { read: 0, write: 0, lastUsedAt: 0, heat: 'unused', coveredDays: 0 };
+  return { read: 0, write: 0, download: 0, lastUsedAt: 0, heat: 'unused', coveredDays: 0 };
 }
 
 /**
@@ -256,6 +287,7 @@ export function makeEmptyScopeUsage(
   const win = (days: number): ScopeUsageWindow => ({
     read: 0,
     write: 0,
+    download: 0,
     lastUsedAt: 0,
     heat: 'unused',
     coveredDays: coveredDaysOf(meta.since, days, now),

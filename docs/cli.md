@@ -806,7 +806,7 @@ ki group list --scope <scope> [--groups <g1,g2>] [--mode <mode>] [--hot-count <c
 - `emerging`：新兴热区（近期活跃）
 - `full`：完整索引树
 
-> **分区上限语义（仅展示，非存储上限）**：**新兴席位与历史热区席位预算相互独立**——新兴席位最多 `partition_config.reservedEmerging`（默认 `10`）个，历史热区席位最多 `maxHotCount`（默认 `10`）个（受 `hotPercent`/`minHotCount` 计算的比例席位约束），两类互不挤占，因此 `hot` 分区合计最多展示 `reservedEmerging + maxHotCount`（默认 **20**）条；warm/cold 分区上限分别为 `maxWarmCount`（默认 `50`）/ `maxColdCount`（默认不截断）。**存储层（relations 元数据中的 `hot_relations`）不设上限**；`full` 模式按分区展示 Relation，但**每区最多渲染 50 条**（超出时输出「还有 N 个未展示」并附上查看该区完整列表的命令）。注意区分：`--hot-count`（默认 `5`）是单次查询的展示条数，再次截断分区结果，与 `maxHotCount` 是两个独立旋钮。**两个旋钮的截断都可感知**：非 `full` 模式被 `--hot-count` 截断时，标题追加 `/ 本区共 N` 并输出「还有 N 个未展示；查看本区完整列表：`--mode <区> --hot-count <N>`」（默认 `--mode hot --hot-count 5` 同样适用，不会静默只给 5 条）。
+> **分区上限语义（仅展示，非存储上限）**：**新兴席位与历史热区席位预算相互独立**——新兴席位最多 `partition_config.reservedEmerging`（默认 `10`）个，历史热区席位最多 `maxHotCount`（默认 `10`）个（受 `hotPercent`/`minHotCount` 计算的比例席位约束），两类互不挤占，因此 `hot` 分区合计最多展示 `reservedEmerging + maxHotCount`（默认 **20**）条，且历史热区席位还要求候选 `score ≥ minHotScore`（默认 `0.5`，绝对分门槛）；warm/cold 分区上限分别为 `maxWarmCount`（默认 `50`）/ `maxColdCount`（默认不截断）。**存储层（relations 元数据中的 `hot_relations`）不设上限**；`full` 模式按分区展示 Relation，但**每区最多渲染 50 条**（超出时输出「还有 N 个未展示」并附上查看该区完整列表的命令）。注意区分：`--hot-count`（默认 `5`）是单次查询的展示条数，再次截断分区结果，与 `maxHotCount` 是两个独立旋钮。**两个旋钮的截断都可感知**：非 `full` 模式被 `--hot-count` 截断时，标题追加 `/ 本区共 N` 并输出「还有 N 个未展示；查看本区完整列表：`--mode <区> --hot-count <N>`」（默认 `--mode hot --hot-count 5` 同样适用，不会静默只给 5 条）。
 >
 > **分区守恒不变量**：被上限挤出的条目**回流到下一层分区**（热区溢出 → 常温/冷区，常温溢出 → 冷区），因此 `hot + warm + cold` 恒等于全量条目数，统计信息的三区之和与「总索引数」自洽，任何 Relation 都能在某个分区下查到（不再有「所有 mode 都查不到」的展示黑洞）。唯一例外是显式配置 `maxColdCount` 时对冷区末端的截断（冷区已是最后一层，无处回流；默认 `null` 不截断）。**注意**：守恒说的是**分区归属**，不等于一次渲染出全部条目——`full` 模式渲染层每区有 50 条上限（见上），非 `full` 模式受 `--hot-count`（默认 5）截断；两者均会输出未展示计数与可执行的完整查看命令，按提示用 `--mode <区> --hot-count <N>` 取完整列表。
 >
@@ -814,9 +814,11 @@ ki group list --scope <scope> [--groups <g1,g2>] [--mode <mode>] [--hot-count <c
 >
 > **Group 聚合分**：Group 的 score 取其下 Relation 评分的**均值**（非求和），反映「平均活跃度」，避免条目多但冷的 Group 仅凭规模压过条目少但活跃的 Group；空 Group 记 0 分。
 >
+> **`minHotScore`（历史热区绝对分门槛，默认 `0.5`）**：相对分位（`hotPercent`）在候选普遍低分时会拿低分组凑满热区席位——加上门槛后，分数低于 `minHotScore` 的候选**不占历史热区席位**（回流常温/冷区，分区仍守恒，宁可热区空着也不标低分为 `[热]`）。刻度含义：`0.5` 恰是「`useCount=1` 的知识在 24h（默认 `halfLifeHours`）前被用过一次」的分数，对 group 均值分而言大致表示「组内平均每个条目相当于过去 24h 被用过一次」。`minHotScore` 只约束历史热区，**新兴席位不受它限制**（与 `maxHotCount` 同理）；设 `null` 表示不启用门槛，设 `0` 表示门槛为 0。group 与 relation 分区默认启用，scope 冷热不受此配置约束（scope 分数是调用量量级）。
+>
 > **`maxHotCount: 0`** 表示**历史热区**不展示（不是「不限制」）；**新兴席位不受影响**（要连新兴一起关掉，需同时设 `reservedEmerging: 0`）。历史热区不限制请置为 `null`（与 `maxWarmCount` / `maxColdCount` 同语义）。
 >
-> **Group 新兴判定（占比口径）**：组内近 `recentHours`（默认 48h）使用过的 Relation 占比 **≥ `emergingMinRatio`（默认 `0.2`）** 才判为新兴，取代原「任意一条近期用过即算新兴」——避免大组只因 1 条被用过就贴上 `[新兴热]` 并占保底席位。`emergingMinRatio` 仅在 group 分区生效；Relation 自身按「近 `recentHours` 内被用过」判定。老库 `partition_config` 未写该字段时自动按默认 `0.2` 回退。
+> **Group 新兴判定（占比口径）**：组内近 `recentHours`（默认 48h）使用过的 Relation 占比 **≥ `emergingMinRatio`（默认 `0.2`）** 才判为新兴，取代原「任意一条近期用过即算新兴」——避免大组只因 1 条被用过就贴上 `[新兴热]` 并占保底席位。`emergingMinRatio` 仅在 group 分区生效；Relation 自身按「近 `recentHours` 内被用过」判定。老库 `partition_config` 未写该字段时自动按默认 `0.2` 回退；设为 `0`（或负数，归一为 `0`）表示「只要有近期使用即算新兴」，近期 0 使用的组仍不判新兴。
 
 **💡 向量语义兜底**：当 `--groups` 指定的 Group 路径在索引树中不存在时，自动通过向量搜索进行模糊匹配。例如输入部分名称 `"部署运维"` 可匹配到 `"部署与运维"`，`"通知渠道"` 可匹配到 `"告警系统设计/通知渠道管理"`。命中后输出带 `💡 近似匹配` 前缀的提示。
 

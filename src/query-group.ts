@@ -20,9 +20,9 @@ import {
   validateScope,
 } from './lib/scope.js';
 import type { GroupIndex } from './lib/scope.js';
-import { calculateScore, partitionByScore } from './lib/scoring.js';
+import { calculateScore, normalizePartitionConfig, partitionByScore } from './lib/scoring.js';
 import type { Relation, PartitionResult as ScoringPartitionResult } from './lib/scoring.js';
-import { DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
+import { DEFAULT_EMERGING_MIN_RATIO, DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { matchPath } from './lib/path-match.js';
@@ -267,6 +267,19 @@ interface PartitionResult {
   hot: string[];
   warm: string[];
   cold: string[];
+  /**
+   * **实际占用新兴席位**的组（≤ `reservedEmerging`）。
+   *
+   * ★ 判「是否展示为新兴热」必须用本数组，**不能用 `emergingSet`** ——
+   *   后者是「全体新兴候选」，落选者仍在其中（落选者不标 `[新兴热]`，可能凭 score 进历史热区
+   *   标 `[热]`，也可能落常温/冷区）。改造前 `renderTree` / `computeStats` 用
+   *   `hot ∩ emergingSet`、`filterRelationsByMode` 用全体 `emergingSet`，同一 `--mode emerging`
+   *   在树与全局列表下给出不同答案。
+   */
+  emerging: string[];
+  /** `emerging` 的 Set 形式（O(1) 判「是否占新兴席位」；标签查询专用） */
+  emergingSeatSet: Set<string>;
+  /** 全体新兴候选（透传自 scoring；query-group 内部**不消费**，判归属一律用 `emerging` / `emergingSeatSet`） */
   emergingSet: Set<string>;
   hotSet: Set<string>;
   warmSet: Set<string>;
@@ -281,13 +294,28 @@ function partitionGroups(
   config: typeof DEFAULT_PARTITION_CONFIG
 ): PartitionResult {
   const recentThreshold = config.recentHours * 60 * 60 * 1000;
+  // 回退兜底：config 正常经 executeQueryGroupLocal 的 normalizePartitionConfig 归一，
+  // 此处再兜一层防直连调用绕过归一（缺字段 / NaN 时 `ratio >= undefined|NaN` 会恒 false ⇒ 新兴静默全灭；
+  // `??` 兜不住 NaN，必须判 Number.isFinite）。
+  const minRatio = Number.isFinite(config.emergingMinRatio)
+    ? config.emergingMinRatio!
+    : DEFAULT_EMERGING_MIN_RATIO;
 
   const isGroupEmerging = (path: string): boolean => {
     const data = groupsData[path];
     if (!data) return false;
-    return data.hot_relations.some(
-      (r) => r.lastUsedTime !== null && now - r.lastUsedTime < recentThreshold
-    );
+    const total = data.hot_relations.length;
+    if (total === 0) return false;
+    // REQ-20261223-001：改 `some()` 为「近期活跃占比 ≥ emergingMinRatio」。
+    // 原 some() 让「200 条里 1 条刚用」（占比 0.5%）的大组也判新兴、白拿保底席位。
+    const recentCount = data.hot_relations.filter(
+      (r) =>
+        // clamp 下界：未来时间戳（时钟回拨）按「刚刚用过」算，与 calculateScore 同口径
+        r.lastUsedTime !== null && Math.max(0, now - r.lastUsedTime) < recentThreshold,
+    ).length;
+    // recentCount > 0 前提：阈值配成 0（或负数被归一为 0）时，语义是「只要有近期使用即算新兴」，
+    // 不能退化成「0 条近期使用也算新兴」（否则 0 >= 0 恒真，纯冷组全被贴成新兴热）。
+    return recentCount > 0 && recentCount / total >= minRatio;
   };
 
   const result = partitionByScore(allPaths, {
@@ -298,6 +326,7 @@ function partitionGroups(
 
   return {
     ...result,
+    emergingSeatSet: new Set(result.emerging),
     hotSet: new Set(result.hot),
     warmSet: new Set(result.warm),
     coldSet: new Set(result.cold),
@@ -308,7 +337,8 @@ function getPartitionLabel(
   path: string,
   partition: PartitionResult
 ): string {
-  if (partition.emergingSet.has(path) && partition.hotSet.has(path)) {
+  // 用实际占席的集合，而非 emergingSet（落选的新兴候选可能落历史热区/常温/冷区，均标各自分区）
+  if (partition.emergingSeatSet.has(path)) {
     return '[新兴热]';
   }
   if (partition.hotSet.has(path)) return '[热]';
@@ -331,10 +361,11 @@ function getRelPartitionLabel(
   rel: Relation,
   hotIdSet: Set<string>,
   warmIdSet: Set<string>,
-  emergingSet: Set<string>
+  /** 实际占新兴席位的 id（来自 `partition.emerging`，非全体候选 `emergingSet`） */
+  seatedEmergingIds: Set<string>
 ): string {
   if (rel.isImported) return '[📥]';
-  if (emergingSet.has(rel.id) && hotIdSet.has(rel.id)) return '[新兴热]';
+  if (seatedEmergingIds.has(rel.id)) return '[新兴热]';
   if (hotIdSet.has(rel.id)) return '[热]';
   if (warmIdSet.has(rel.id)) return '[常温]';
   return '[冷]';
@@ -355,7 +386,8 @@ function partitionRelations(
 
   const emergingIdSet = new Set(
     itemsWithScore
-      .filter((r) => r.lastUsedTime && now - r.lastUsedTime < recentThreshold)
+      // clamp 下界：与 calculateScore / isGroupEmerging 同口径（未来时间戳按「刚刚用过」算）
+      .filter((r) => r.lastUsedTime && Math.max(0, now - r.lastUsedTime) < recentThreshold)
       .map((r) => r.id)
   );
 
@@ -424,7 +456,9 @@ function renderTree(
       partitionFilter === 'hot' ? partition.hot :
       partitionFilter === 'warm' ? partition.warm :
       partitionFilter === 'cold' ? partition.cold :
-      partitionFilter === 'emerging' ? partition.hot.filter((p) => partition.emergingSet.has(p)) :
+      // 统一口径：实际占新兴席位的组（与 getPartitionLabel / filterRelationsByMode 同源）。
+      // 改造前这里是 hot ∩ emergingSet，与全局列表的「全体 emergingSet」不一致。
+      partitionFilter === 'emerging' ? partition.emerging :
       [];
     for (const p of source) filterSet.add(p);
   }
@@ -617,6 +651,8 @@ function formatGroupRelations(
   const isFull = modes.includes('full');
   const hotIdSet = new Set(partition.hot.map((r) => r.id));
   const warmIdSet = new Set(partition.warm.map((r) => r.id));
+  // 实际占新兴席位的 id（标签与 --mode emerging 过滤同源，避免落选新兴候选被误标）
+  const seatedEmergingIds = new Set(partition.emerging.map((r) => r.id));
 
   lines.push(`=== ${groupPath} ===`);
   lines.push('');
@@ -638,7 +674,7 @@ function formatGroupRelations(
       shown.forEach((rel, i) => {
         const isLast = !truncated && i === shown.length - 1;
         const prefix = isLast ? '└──' : '├──';
-        const label = getRelPartitionLabel(rel, hotIdSet, warmIdSet, partition.emergingSet);
+        const label = getRelPartitionLabel(rel, hotIdSet, warmIdSet, seatedEmergingIds);
         lines.push(`${prefix} ${rel.text} (score: ${fmtScore(rel.score)}) ${label}`);
       });
       if (truncated) {
@@ -653,7 +689,9 @@ function formatGroupRelations(
       const rels = mode === 'hot' ? partition.hot
         : mode === 'warm' ? partition.warm
         : mode === 'cold' ? partition.cold
-        : mode === 'emerging' ? partition.hot.filter(r => partition.emergingSet.has(r.id))
+        // 统一口径：实际占新兴席位的条目（改造前是 hot ∩ emergingSet，与标签口径同源但
+        // 与 group 侧全局列表的「全体 emergingSet」不一致）
+        : mode === 'emerging' ? partition.emerging
         : [];
       if (rels.length === 0) continue;
       const title = getModeTitle(mode);
@@ -666,7 +704,7 @@ function formatGroupRelations(
       lines.push(`${title} (Top ${Math.min(hotCount, top.length)}${truncated ? ` / 本区共 ${rels.length}` : ''}):`);
       top.forEach((rel, i) => {
         const prefix = !truncated && i === top.length - 1 ? '└──' : '├──';
-        const label = getRelPartitionLabel(rel, hotIdSet, warmIdSet, partition.emergingSet);
+        const label = getRelPartitionLabel(rel, hotIdSet, warmIdSet, seatedEmergingIds);
         lines.push(`${prefix} ${rel.text} (score: ${fmtScore(rel.score)}) ${label}`);
       });
       if (truncated) {
@@ -688,7 +726,8 @@ function computeStats(
   return {
     total: allPaths.length,
     hot: partition.hot.length,
-    emerging: partition.hot.filter((p) => partition.emergingSet.has(p)).length,
+    // 实际占新兴席位数（改造前是 hot ∩ emergingSet，与 --mode emerging 的全局列表口径不一致）
+    emerging: partition.emerging.length,
     warm: partition.warm.length,
     cold: partition.cold.length,
   };
@@ -751,7 +790,8 @@ function collectHotRelations(
   groupsData: Record<string, GroupData>,
   now: number,
   halfLifeHours: number,
-  emergingSet: Set<string>
+  /** 实际占新兴席位的组（来自 `partition.emerging`，非全体候选 `emergingSet`） */
+  seatedEmergingGroups: Set<string>
 ): HotRelationItem[] {
   const result: HotRelationItem[] = [];
   for (const [gp, data] of Object.entries(groupsData)) {
@@ -761,7 +801,7 @@ function collectHotRelations(
         score: calculateScore(rel.useCount, rel.lastUsedTime, now, halfLifeHours),
         groupPath: gp,
         isImported: rel.isImported,
-        isEmerging: emergingSet.has(gp),
+        isEmerging: seatedEmergingGroups.has(gp),
       });
     }
   }
@@ -780,7 +820,11 @@ function filterRelationsByMode(
   } else if (mode === 'cold') {
     return relations.filter(r => partition.coldSet.has(r.groupPath));
   } else if (mode === 'emerging') {
-    return relations.filter(r => partition.emergingSet.has(r.groupPath));
+    // 统一口径：实际占新兴席位的组。改造前用全体 emergingSet，会把「新兴但落在
+    // 常温/冷区」的组也列出来，且 formatHotRelations 仍打 [新兴热] —— 标签与实际
+    // 分区矛盾，且与 renderTree（hot ∩ emergingSet）给出不同答案。
+    const seated = new Set(partition.emerging);
+    return relations.filter(r => seated.has(r.groupPath));
   }
   // mode === 'full' 或其他未知 mode，返回所有关系
   return relations;
@@ -856,7 +900,9 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
     }
 
     const now = Date.now();
-    const config = relationsCache?.partition_config || DEFAULT_PARTITION_CONFIG;
+    // 字段级归一（不只整体 ?? DEFAULT）：老 manifest 的 partition_config 缺新字段（如 emergingMinRatio）
+    // 或手改出 NaN/负数时必须回退，否则 isGroupEmerging 与 partitionByScore 两处参数不一致。
+    const config = normalizePartitionConfig(relationsCache?.partition_config || DEFAULT_PARTITION_CONFIG);
     /*
      * 屏蔽文档对 Group 导航整体不可见（REQ-20261210-002）：在**数据入口**过滤一次，
      * 子树 / groups / 默认全局视图三条渲染路径自动生效，不逐个 format 函数改判。
@@ -984,7 +1030,12 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
     lines.push(`=== 知识索引 [scope: ${scope}] ===`);
     lines.push('');
 
-    const allRelations = collectHotRelations(groupsData, now, config.halfLifeHours, partition.emergingSet);
+    const allRelations = collectHotRelations(
+      groupsData,
+      now,
+      config.halfLifeHours,
+      new Set(partition.emerging),
+    );
 
     for (const mode of PARTITION_DISPLAY_ORDER) {
       if (!modes.includes(mode)) continue;

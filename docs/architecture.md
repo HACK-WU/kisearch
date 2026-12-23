@@ -59,7 +59,7 @@ flowchart LR
 >
 > **组键原样作路径段**：同一个 `groupPath` 同时是 `group-index.json` 的树节点、本地 KB 目录（`kb/<scope>/<groupPath>/`）与分片目录；任一侧改写都会让三者分叉。
 >
-> **分区上限只是展示口径**：`partition_config.maxHotCount`（默认 10）只截断 `ki group list` 的 hot 展示区，**不是存储上限**——Relation 全量持久化于 `hot_relations`，无逐出机制；热区溢出回流常温/冷区，`hot + warm + cold` 恒等于全量（唯一例外：显式配置 `maxColdCount` 时冷区末端截断）。`warmPercent` 以热区之外的候选池为基准；Group 聚合分取组内 Relation 评分的**均值**，避免规模压倒活跃度。
+> **分区上限只是展示口径**：`partition_config.maxHotCount`（默认 10）只截断 `ki group list` 的 hot 展示中的**历史热区席位**，新兴席位由 `reservedEmerging`（默认 10）独立约束、两者互不挤占（hot 展示合计默认最多 20 条）；历史热区席位另受绝对分门槛 `minHotScore`（默认 `0.5`）约束，低于门槛的候选不占历史热区席位（宁可空席也不凑低分），以上均**不是存储上限**——Relation 全量持久化于 `hot_relations`，无逐出机制；热区溢出回流常温/冷区，`hot + warm + cold` 恒等于全量（唯一例外：显式配置 `maxColdCount` 时冷区末端截断）。`warmPercent` 以热区之外的候选池为基准；Group 聚合分取组内 Relation 评分的**均值**，避免规模压倒活跃度。
 
 ### `group-index.json` 的 `source` 块
 

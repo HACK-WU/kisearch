@@ -16,11 +16,12 @@ import { validateScope, getKbDir, getGroupIndexPath } from '../src/lib/scope.js'
 import { loadConfig, resetConfigCache } from '../src/lib/config.js';
 import {
   calculateScore,
+  normalizePartitionConfig,
   recordUse,
   partitionByScore,
   type Relation,
 } from '../src/lib/scoring.js';
-import { DEFAULT_PARTITION_CONFIG } from '../src/lib/constants.js';
+import { DEFAULT_EMERGING_MIN_RATIO, DEFAULT_PARTITION_CONFIG } from '../src/lib/constants.js';
 
 // ─── 临时目录 ───
 
@@ -181,6 +182,21 @@ describe('评分公式 calculateScore', () => {
     assert.strictEqual(score2, 2.5); // halfLife 非法 → 回退 24h
     assert.ok(Number.isFinite(score2));
   });
+
+  it('时钟回拨（lastUsedTime 在未来）clamp 为「刚刚用过」，不产生 Infinity / 负分', () => {
+    // 改造前无 clamp：分母 1 + hours/halfLife 在 hours 为负时 < 1 乃至 ≤ 0，
+    // 实测 useCount=10/halfLife=24h：now+23.9h ⇒ 2400、now+24h ⇒ Infinity、now+25h ⇒ −240。
+    // Infinity 会在 partitionByScore 降序排序中占住热区首位，负分则让条目垫底。
+    const H = 3_600_000;
+    for (const ahead of [1, 12, 23.9, 24, 25, 48, 72, 500]) {
+      const score = calculateScore(10, now + ahead * H, now, 24);
+      assert.ok(Number.isFinite(score), `now+${ahead}h 不得产生 Infinity/NaN，实际 ${score}`);
+      assert.ok(score > 0, `now+${ahead}h 不得为负分，实际 ${score}`);
+      assert.strictEqual(score, 10, `now+${ahead}h 应 clamp 为「刚刚用过」= useCount`);
+    }
+    // 与「就是现在」完全等价
+    assert.strictEqual(calculateScore(10, now + 500 * H, now, 24), calculateScore(10, now, now, 24));
+  });
 });
 
 // ─── recordUse 测试 ───
@@ -254,7 +270,8 @@ describe('partitionByScore 冷热分区', () => {
     }));
     const threshold = config.recentHours * H;
     const emergingIds = new Set(
-      items.filter((r) => r.lastUsedTime && now - r.lastUsedTime < threshold).map((r) => r.id)
+      // clamp 与 src/query-group.ts 的 partitionRelations 保持一致（未来时间戳按「刚刚用过」算）
+      items.filter((r) => r.lastUsedTime && Math.max(0, now - r.lastUsedTime) < threshold).map((r) => r.id)
     );
     return partitionByScore(items, {
       getId: (r) => r.id,
@@ -319,7 +336,7 @@ describe('partitionByScore 冷热分区', () => {
     assert.deepStrictEqual(result.hot.map((r) => r.id).sort(), top10);
   });
 
-  it('maxHotCount=0 表示热区不展示（而非退化为不限制）', () => {
+  it('maxHotCount=0 表示历史热区不展示（而非退化为不限制）', () => {
     const items = Array.from({ length: 10 }, (_, i) => makeRelation(`z${i}`, 5, 100 + i));
     const result = partition(items, { ...DEFAULT_PARTITION_CONFIG, maxHotCount: 0 });
     assert.strictEqual(result.hot.length, 0);
@@ -334,13 +351,15 @@ describe('partitionByScore 冷热分区', () => {
   });
 
   it('全新兴场景（recentHours 内全部使用过）仍守恒', () => {
-    // reservedEmerging=10 与 maxHotCount=10 相等时，新兴席位可占满热区，
-    // 修复前被挤出的新兴条目会同样凭空消失
+    // 席位预算独立后：新兴席位 10（reservedEmerging）+ 历史热区席位 10（maxHotCount）
+    // = hot 20，两类互不挤占。改造前二者共用 10 席池，新兴占满后历史热门 0 席。
     const items = Array.from({ length: 40 }, (_, i) => makeRelation(`e${i}`, 5, i * 0.5));
     const result = partition(items);
     assert.strictEqual(result.hot.length + result.warm.length + result.cold.length, 40);
-    assert.strictEqual(result.emergingSet.size, 40);
-    assert.strictEqual(result.hot.length, DEFAULT_PARTITION_CONFIG.maxHotCount);
+    assert.strictEqual(result.emergingSet.size, 40, 'emergingSet 仍是全体新兴候选');
+    assert.strictEqual(result.emerging.length, DEFAULT_PARTITION_CONFIG.reservedEmerging,
+      '实际占新兴席位数 = reservedEmerging');
+    assert.strictEqual(result.hot.length, 20, 'hot = 新兴席位 10 + 历史热区席位 10');
   });
 
   it('maxColdCount 是守恒不变量的唯一例外：仅截断评分最低的冷区末端', () => {
@@ -369,11 +388,12 @@ describe('partitionByScore 冷热分区', () => {
     assert.strictEqual(result.warm.length, Math.ceil(pool * DEFAULT_PARTITION_CONFIG.warmPercent));
   });
 
-  it('新兴数超过 maxHotCount 而触发截断：砍尾保留 recency 最新的新兴项', () => {
-    // 覆盖此前无用例的路径：emergingHeldCount >= maxHotCount。
+  it('席位预算独立：新兴占满 reservedEmerging 后，高分历史项仍能进历史热区', () => {
+    // 席位预算独立后的核心回归锁：新兴席位**不消耗**历史热区额度。
     // 15 个新兴（reservedEmerging=15 全部占席）+ 5 个分数更高的历史项。
-    // 若将来把填充顺序改成「先历史后新兴」，高分历史项会占满前 10 席，
-    // 下面的顺序断言会立即变红——这才是真正的护栏（而非恒等的 if/else 分支）。
+    // 改造前：新兴占满 maxHotCount=10 席 → 高分历史项全部被挤到常温区（本用例原本就锁这个旧行为）。
+    // 改造后：新兴 15 席 + 历史热区 min(10, max(1, ceil(20*0.3)=6))=6 席（候选仅 5 条 → 全进）。
+    // 若有人把两类预算改回共用池子，「h0..h4 在 hot 里」这条断言立即变红。
     const items = [
       ...Array.from({ length: 15 }, (_, i) => makeRelation(`e${i}`, 3, 1 + i)),
       ...Array.from({ length: 5 }, (_, i) => makeRelation(`h${i}`, 10, 50 + i)),
@@ -382,23 +402,24 @@ describe('partitionByScore 冷热分区', () => {
       ...DEFAULT_PARTITION_CONFIG, reservedEmerging: 15, maxHotCount: 10,
     });
 
-    assert.strictEqual(result.hot.length, 10);
+    assert.strictEqual(result.emerging.length, 15, '15 个新兴全部占到新兴席位');
     // 顺序敏感：getEmergingSortScore 取 lastUsedTime 降序，hoursAgo 越小越新
     assert.deepStrictEqual(
-      result.hot.map((r) => r.id),
-      ['e0', 'e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9'],
-      '热区必须是 recency 最新的 10 个新兴项，不得被高分历史项挤占'
+      result.emerging.map((r) => r.id),
+      ['e0', 'e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9', 'e10', 'e11', 'e12', 'e13', 'e14'],
+      '新兴席位按 recency 降序，15 个全部保留'
     );
 
-    // 被挤出的新兴项与未入热区的高分历史项都必须回流，不得消失
-    assert.strictEqual(result.hot.length + result.warm.length + result.cold.length, 20);
-    const rest = new Set([...result.warm, ...result.cold].map((r) => r.id));
-    for (const id of ['e10', 'e11', 'e12', 'e13', 'e14', 'h0', 'h1', 'h2', 'h3', 'h4']) {
-      assert.ok(rest.has(id), `${id} 应在常温或冷区`);
+    // ★ 关键断言：高分历史项不再被新兴挤占
+    const hotIds = idSet(result.hot);
+    for (const id of ['h0', 'h1', 'h2', 'h3', 'h4']) {
+      assert.ok(hotIds.has(id), `${id} 应占历史热区席位（不被新兴挤占）`);
     }
-    // 高分历史项按 score 排在候选池最前，占满常温区（warmCount = ceil(10 * 0.5) = 5）
-    assert.deepStrictEqual(result.warm.map((r) => r.id), ['h0', 'h1', 'h2', 'h3', 'h4']);
-    assert.deepStrictEqual(result.cold.map((r) => r.id), ['e10', 'e11', 'e12', 'e13', 'e14']);
+    assert.strictEqual(result.hot.length, 20, 'hot = 新兴 15 席 + 历史热区 5 席');
+
+    // 守恒不破：全部 20 条都在 hot，无条目消失
+    assert.strictEqual(result.hot.length + result.warm.length + result.cold.length, 20);
+    assert.strictEqual(result.warm.length + result.cold.length, 0);
   });
 
   it('新兴热区保留席位：低分新条目不被历史高分挤出', () => {
@@ -435,6 +456,47 @@ describe('partitionByScore 冷热分区', () => {
     const result = partition(items);
     assert.ok(!result.emergingSet.has('imp'));
     assert.ok(result.emergingSet.has('used'));
+  });
+
+  it('emerging 数组 = 实际占席者，emergingSet = 全体候选（席位不足时二者不等）', () => {
+    // 5 个新兴候选但 reservedEmerging=2 ⇒ 只有 2 个占新兴席位。
+    // 落选者 n2、n3 仍按 score 竞争进**历史热区**（因此它们在 `hot` 且属于 `emergingSet`，
+    // 但不在 `emerging`）—— 这正是「判新兴热不能用 hot ∩ emergingSet」的区分场景。
+    const items = Array.from({ length: 5 }, (_, i) => makeRelation(`n${i}`, 1, 1 + i));
+    const result = partition(items, { ...DEFAULT_PARTITION_CONFIG, reservedEmerging: 2 });
+
+    assert.strictEqual(result.emergingSet.size, 5, 'emergingSet 是全体候选');
+    assert.deepStrictEqual(result.emerging.map((r) => r.id), ['n0', 'n1'], '实际占席者：按 recency 取前 2');
+    assert.deepStrictEqual(result.hot.map((r) => r.id), ['n0', 'n1', 'n2', 'n3'], 'hot = 新兴 2 席 + 历史热区 2 席');
+    assert.deepStrictEqual(result.warm.map((r) => r.id), ['n4']);
+    assert.deepStrictEqual(result.cold.map((r) => r.id), []);
+
+    // 核心区分断言：n2 同时在 hot 与 emergingSet（旧口径 hot∩emergingSet 会把它误标 [新兴热]），
+    // 但不在实际占席的 emerging 里。若有人把判断改回 hot∩emergingSet，本断言所防的口径即破。
+    const seated = new Set(result.emerging.map((r) => r.id));
+    const legacyLabelSet = new Set(result.hot.filter((r) => result.emergingSet.has(r.id)).map((r) => r.id));
+    assert.ok(result.emergingSet.has('n2') && idSet(result.hot).has('n2') && !seated.has('n2'),
+      'n2 属 hot ∩ emergingSet 但不占新兴席位');
+    assert.strictEqual(legacyLabelSet.size, 4, '旧口径 hot∩emergingSet 会把 4 条都判成新兴热（错误）');
+  });
+
+  it('未抢到新兴席位的新兴候选仍按 score 竞争历史热区席位（席位是保底不是牢笼）', () => {
+    // 3 个新兴候选，reservedEmerging=1 ⇒ 1 个占新兴席位。
+    // 历史热区席位 = max(minHotCount=1, ceil(3*0.3)=1) = 1，
+    // 落选的 2 个新兴候选里分数高的那个应按 score 补进历史热区。
+    const items = [
+      makeRelation('n0', 1, 1),   // 最新 → 占新兴席位
+      makeRelation('n1', 9, 20),  // 落选新兴，但分数最高 → 应进历史热区
+      makeRelation('n2', 2, 30),  // 落选新兴，分数低
+    ];
+    const result = partition(items, { ...DEFAULT_PARTITION_CONFIG, reservedEmerging: 1 });
+
+    assert.deepStrictEqual(result.emerging.map((r) => r.id), ['n0']);
+    const hotIds = idSet(result.hot);
+    assert.ok(hotIds.has('n0'), 'n0 占新兴席位');
+    assert.ok(hotIds.has('n1'), 'n1 落选新兴但分数最高，应补进历史热区席位');
+    assert.strictEqual(result.hot.length, 2, '新兴 1 席 + 历史热区 1 席');
+    assert.strictEqual(result.hot.length + result.warm.length + result.cold.length, 3);
   });
 
   it('重复 id 全部落在热区外时不丢条目（输入违约兜底）', () => {
@@ -483,6 +545,30 @@ describe('partitionByScore 冷热分区', () => {
     );
   });
 
+  it('含新兴候选时的溢出回流：未入席项按 score 落 warm/cold 的具体名单（非仅守恒）', () => {
+    // 5 个新兴候选（hoursAgo 1..5）+ 3 个非新兴候选（hoursAgo 100..102）= 8 条。
+    // reservedEmerging=1 ⇒ 新兴只 1 席（n0）；maxHotCount=2 ⇒ 历史热区席位 = min(2, ceil(8*0.3)=3) = 2 席。
+    // 占席结果：新兴 n0 + 历史热区（未占新兴席位的 7 条里 score 最高 2 条：n1(useCount5) 与 n2(useCount4)）
+    // hot = [n0, n1, n2]（3 条），pool = 其余 5 条（按 score 降序：n3(uc3) > n4(uc2) > n5(uc1,非新兴) > n6(uc1) > n7(uc1)）。
+    // warmCount = ceil(5 * 0.5) = 3 → warm = pool 前 3 条，cold = 剩 2 条。
+    const items = [
+      makeRelation('n0', 2, 1), makeRelation('n1', 5, 2), makeRelation('n2', 4, 3),
+      makeRelation('n3', 3, 4), makeRelation('n4', 2, 5),
+      makeRelation('m0', 1, 100), makeRelation('m1', 1, 101), makeRelation('m2', 1, 102),
+    ];
+    const result = partition(items, {
+      ...DEFAULT_PARTITION_CONFIG, reservedEmerging: 1, maxHotCount: 2,
+    });
+
+    assert.deepStrictEqual(result.emerging.map((r) => r.id), ['n0'], '新兴 1 席');
+    assert.deepStrictEqual(result.hot.map((r) => r.id), ['n0', 'n1', 'n2'],
+      'hot = 新兴 n0 + 历史热区分数最高的 n1、n2');
+    // 落选新兴候选 n3、n4 溢出到常温，而非凭空消失；非新兴候选 m* 落冷区
+    assert.deepStrictEqual(result.warm.map((r) => r.id), ['n3', 'n4', 'm0'], '候选池前 3 条进常温');
+    assert.deepStrictEqual(result.cold.map((r) => r.id), ['m1', 'm2'], '其余回流冷区');
+    assert.strictEqual(result.hot.length + result.warm.length + result.cold.length, 8, '守恒');
+  });
+
   it('纯函数：不修改输入数组与条目', () => {
     const items = Array.from({ length: 40 }, (_, i) => makeRelation(`r${i}`, 1 + (i % 9), 100 + i));
     const snapshot = items.map((r) => ({ ...r }));
@@ -498,13 +584,23 @@ describe('partitionByScore 冷热分区', () => {
       makeRelation('r3', 2, 48), makeRelation('r4', 1, 168),
     ];
     for (const bad of [-1, -100]) {
-      const result = partition(relations, { ...DEFAULT_PARTITION_CONFIG, maxHotCount: bad });
-      assert.strictEqual(result.hot.length, 0, `maxHotCount=${bad} 应视为 0（不展示）`);
+      // reservedEmerging: 0 隔离新兴席位，单独验证「历史热区不展示」
+      const result = partition(relations, {
+        ...DEFAULT_PARTITION_CONFIG, maxHotCount: bad, reservedEmerging: 0,
+      });
+      assert.strictEqual(result.hot.length, 0, `maxHotCount=${bad} 应视为 0（历史热区不展示）`);
       assert.strictEqual(
         result.hot.length + result.warm.length + result.cold.length, relations.length,
         '截断为 0 时条目仍须守恒（回流常温/冷区）'
       );
     }
+    // ★ 席位预算独立：maxHotCount=0 只关历史热区，新兴席位仍占席（r1/r2 在 recentHours=48 内）
+    const emergingOnly = partition(relations, { ...DEFAULT_PARTITION_CONFIG, maxHotCount: 0 });
+    assert.strictEqual(emergingOnly.emerging.length, 2, 'maxHotCount=0 不得影响新兴席位');
+    assert.deepStrictEqual(
+      emergingOnly.hot.map((r) => r.id), ['r1', 'r2'],
+      '热区仅含新兴席位（按 recency 降序），历史热区 0 席'
+    );
     const warmNegative = partition(relations, { ...DEFAULT_PARTITION_CONFIG, maxWarmCount: -5 });
     assert.strictEqual(warmNegative.warm.length, 0);
     assert.strictEqual(
@@ -544,5 +640,97 @@ describe('partitionByScore 冷热分区', () => {
         `上限=${String(cap)} 时不得丢条目`
       );
     }
+  });
+});
+
+describe('normalizePartitionConfig 的字段级归一（REQ-20261223-001）', () => {
+  it('缺 emergingMinRatio（老 manifest）回退默认 0.2，且其余配置字段原样保留', () => {
+    // 模拟老库 manifest 的 partition_config：没有 emergingMinRatio 字段。
+    // 不回退时 `ratio >= undefined` 恒 false ⇒ 新兴热区静默全灭。
+    const legacy = { ...DEFAULT_PARTITION_CONFIG };
+    delete legacy.emergingMinRatio;   // 可选字段，delete 合法，无需强转
+    const n = normalizePartitionConfig(legacy);
+    assert.strictEqual(n.emergingMinRatio, DEFAULT_EMERGING_MIN_RATIO);
+    assert.strictEqual(n.emergingMinRatio, 0.2);
+    // 其余字段（尤其 ...config 透传项）必须原样保留，防有人把实现改成枚举字段清单时漏掉 recentHours/halfLifeHours
+    assert.strictEqual(n.halfLifeHours, DEFAULT_PARTITION_CONFIG.halfLifeHours);
+    assert.strictEqual(n.recentHours, DEFAULT_PARTITION_CONFIG.recentHours);
+    assert.strictEqual(n.maxKeywordCount, DEFAULT_PARTITION_CONFIG.maxKeywordCount);
+  });
+
+  it('emergingMinRatio 非有限值回退默认、越界夹到 [0, 1]', () => {
+    const base = DEFAULT_PARTITION_CONFIG;
+    const badValues: Array<number | undefined> = [NaN, Infinity, -Infinity, undefined];
+    for (const bad of badValues) {
+      const n = normalizePartitionConfig({ ...base, emergingMinRatio: bad });
+      assert.strictEqual(n.emergingMinRatio, DEFAULT_EMERGING_MIN_RATIO, `bad=${String(bad)} 应回退默认`);
+    }
+    assert.strictEqual(normalizePartitionConfig({ ...base, emergingMinRatio: -0.5 }).emergingMinRatio, 0, '负数夹到 0');
+    assert.strictEqual(normalizePartitionConfig({ ...base, emergingMinRatio: 1.5 }).emergingMinRatio, 1, '>1 夹到 1');
+    assert.strictEqual(normalizePartitionConfig({ ...base, emergingMinRatio: 0.35 }).emergingMinRatio, 0.35, '合法值原样保留');
+  });
+
+  it('recentHours 缺字段 / NaN / <=0 回退默认 48（防 recentThreshold=NaN 致新兴静默全灭）', () => {
+    const legacy = { ...DEFAULT_PARTITION_CONFIG };
+    delete (legacy as Partial<typeof legacy>).recentHours;
+    for (const bad of [undefined, NaN, Infinity, 0, -24] as Array<number | undefined>) {
+      const n = normalizePartitionConfig({ ...DEFAULT_PARTITION_CONFIG, recentHours: bad as number });
+      assert.strictEqual(n.recentHours, 48, `recentHours=${String(bad)} 应回退默认 48`);
+    }
+    assert.strictEqual(normalizePartitionConfig(legacy).recentHours, 48, '缺 recentHours 字段应回退默认');
+    assert.strictEqual(normalizePartitionConfig({ ...DEFAULT_PARTITION_CONFIG, recentHours: 24 }).recentHours, 24, '合法值原样保留');
+  });
+});
+
+describe('minHotScore 绝对分门槛（历史热区不按相对分位凑低分）', () => {
+  it('候选普遍低分时历史热区可空（守恒不破）；设 null 关闭门槛后恢复相对分位', () => {
+    // 5 个组全部低分（均 < 0.5），非新兴。默认 minHotScore=0.5 ⇒ 历史热区不拿 0.29 分的组凑数。
+    const items = [0.29, 0.28, 0.2, 0.1, 0.05].map((score, i) => ({ id: `g${i}`, score }));
+    const call = (cfg: Partial<typeof DEFAULT_PARTITION_CONFIG>) =>
+      partitionByScore(items, {
+        getId: (x) => x.id,
+        getScore: (x) => x.score,
+        isEmerging: () => false,
+      }, { ...DEFAULT_PARTITION_CONFIG, ...cfg });
+
+    const gated = call({});
+    assert.strictEqual(gated.hot.length, 0, '低于门槛的组不得占历史热区席位');
+    assert.strictEqual(gated.hot.length + gated.warm.length + gated.cold.length, 5, '不凑数但须守恒');
+
+    const off = call({ minHotScore: null });
+    assert.strictEqual(off.hot.length, Math.ceil(5 * DEFAULT_PARTITION_CONFIG.hotPercent),
+      'minHotScore=null 关闭门槛后恢复 hotPercent 相对分位');
+  });
+
+  it('恰好等于门槛的候选可以进热区（score >= minHotScore 口径）', () => {
+    const items = [{ id: 'eq', score: 0.5 }, { id: 'below', score: 0.49 }];
+    const res = partitionByScore(items, {
+      getId: (x) => x.id, getScore: (x) => x.score, isEmerging: () => false,
+    }, { ...DEFAULT_PARTITION_CONFIG, minHotScore: 0.5 });
+    assert.deepStrictEqual(res.hot.map((x) => x.id), ['eq'], '等于 0.5 应可入席，0.49 不可');
+  });
+
+  it('新兴席位不受 minHotScore 约束（低分新兴组仍可占保底席位，标新兴热而非热）', () => {
+    // 组 S：分 0.1（低于门槛）但 isEmerging=true；组 L：分 0.29（低于门槛）非新兴
+    const items = [{ id: 'S', score: 0.1, em: true }, { id: 'L', score: 0.29, em: false }];
+    const res = partitionByScore(items, {
+      getId: (x) => x.id, getScore: (x) => x.score, isEmerging: (x) => x.em,
+    }, { ...DEFAULT_PARTITION_CONFIG, reservedEmerging: 1, minHotScore: 0.5 });
+    assert.deepStrictEqual(res.emerging.map((x) => x.id), ['S'], '新兴保底席位不受分数门槛限制');
+    assert.ok(res.hot.some((x) => x.id === 'S'), '新兴席位在 hot 合集里');
+    assert.ok(!res.hot.some((x) => x.id === 'L'), '低分非新兴组不占历史热区席位');
+    assert.strictEqual(res.hot.length + res.warm.length + res.cold.length, 2, '守恒');
+  });
+
+  it('normalizePartitionConfig：显式 null 保留不启用；缺字段/NaN/负数回退默认 0.5；0 保留', () => {
+    const base = DEFAULT_PARTITION_CONFIG;
+    assert.strictEqual(normalizePartitionConfig({ ...base, minHotScore: null }).minHotScore, null);
+    assert.strictEqual(normalizePartitionConfig(base).minHotScore, 0.5, '默认配置值为 0.5');
+    const legacy = { ...base };
+    delete (legacy as Partial<typeof legacy>).minHotScore;
+    assert.strictEqual(normalizePartitionConfig(legacy).minHotScore, 0.5, '老 manifest 缺字段回退默认');
+    assert.strictEqual(normalizePartitionConfig({ ...base, minHotScore: NaN }).minHotScore, 0.5);
+    assert.strictEqual(normalizePartitionConfig({ ...base, minHotScore: -1 }).minHotScore, 0.5);
+    assert.strictEqual(normalizePartitionConfig({ ...base, minHotScore: 0 }).minHotScore, 0);
   });
 });
