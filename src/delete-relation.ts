@@ -710,13 +710,15 @@ export type BatchDeleteResult = {
 async function executeBatchDeleteLocal(
   scope: string | undefined,
   items: BatchDeleteItem[],
-  opts?: { wikiDelete?: boolean },
+  opts?: { wikiDelete?: boolean; op?: BatchDeleteOp },
 ): Promise<BatchDeleteResult> {
   const results: DeleteResult[] = [];
   let failed = 0;
 
   for (const item of items) {
-    const outcome = await executeDeleteRelation({
+    // 直接走本地核心：外层已按 op（batch-delete / datasource-prune）取锁并过门禁，
+    // 再调 executeDeleteRelation 会因内层固定 op 'delete-relation' 被只读门禁拦下（datasource-prune 放行也失效）。
+    const outcome = await executeDeleteRelationLocal({
       scope,
       group: item.group,
       relation: item.relation,
@@ -745,20 +747,28 @@ async function executeBatchDeleteLocal(
   return { ok: true, scope, results, total: items.length, failed };
 }
 
+/** 批量删除的写锁 op：数据源待删候选清理（`datasource-prune`）属数据源维护通道，只读库放行 */
+export type BatchDeleteOp = 'batch-delete' | 'datasource-prune';
+
 export async function executeBatchDelete(
   scope: string | undefined,
   items: BatchDeleteItem[],
-  opts?: { wikiDelete?: boolean },
+  opts?: { wikiDelete?: boolean; op?: BatchDeleteOp },
 ): Promise<BatchDeleteResult> {
+  const op: BatchDeleteOp = opts?.op ?? 'batch-delete';
   if (shouldUseDaemonClient()) {
     return callDaemon<BatchDeleteResult>('batch-delete', {
       scope,
       items,
+      op,
       ...(opts?.wikiDelete !== undefined ? { wikiDelete: opts.wikiDelete } : {}),
     });
   }
   try {
-    return await withScopeWriteLock(resolveScope(loadConfig(), scope), 'batch-delete', () => executeBatchDeleteLocal(scope, items, opts));
+    const lockedScope = resolveScope(loadConfig(), scope);
+    return op === 'datasource-prune'
+      ? await withScopeWriteLock(lockedScope, 'datasource-prune', () => executeBatchDeleteLocal(scope, items, opts))
+      : await withScopeWriteLock(lockedScope, 'batch-delete', () => executeBatchDeleteLocal(scope, items, opts));
   } catch (error) {
     // BatchDeleteResult 无 error 字段（既有类型约束）：整体失败时按逐条失败落形，
     // 错误信息进每条 DeleteResult.reason —— 与上方单条失败分支同款形状

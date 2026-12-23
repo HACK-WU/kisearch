@@ -51,8 +51,15 @@ function describeMoveError(error: unknown): { message: string; nameConflict: boo
       return { message: '该文档有未结束的编辑草稿，请先在编辑器里保存或取消后再移动', nameConflict: false };
     case 'REVISION_CONFLICT':
       return { message: '正文已发生变化，请重新打开文档后再移动', nameConflict: false };
-    case 'SCOPE_READONLY':
-      return { message: '当前知识库为只读，无法移动文档', nameConflict: false };
+    case 'SCOPE_READONLY': {
+      const reason = (body as { reason?: 'datasource' | 'manual' } | undefined)?.reason;
+      return {
+        message: reason === 'datasource'
+          ? '当前知识库配置了数据源，数据源存在期间为只读，无法移动文档；需先移除数据源'
+          : '当前知识库为只读，无法移动文档',
+        nameConflict: false,
+      };
+    }
     /* 兜底（正常不会命中）：视图是聚合、不是库，移动只能落在成员库内 */
     case 'VIEW_NOT_WRITABLE':
       return { message: '这篇文档在聚合视图里，无法直接移动：请切换到它所属的知识库后再移动', nameConflict: false };

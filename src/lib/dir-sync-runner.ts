@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isScopeReadonly, loadConfig, type KiConfig } from './config.js';
+import { loadConfig, type KiConfig } from './config.js';
 import { createTaskReporter } from './task-registry.js';
 import type { GitBranchErrorCode, GitSyncErrorCode } from './git-sync.js';
 import { fastForwardDir, inspectGitDir, isValidBranchName, maskRemoteUrl, switchGitBranch } from './git-sync.js';
@@ -27,14 +27,12 @@ export type DirSyncTrigger = 'manual' | 'schedule';
 
 export type DirSyncRunCode =
   | GitSyncErrorCode
-  | 'SCOPE_READONLY'
   | 'BUSY'
   | 'TASK_UNAVAILABLE';
 
 export type DirBranchSwitchCode =
   | GitBranchErrorCode
   | 'SCOPE_REQUIRED'
-  | 'SCOPE_READONLY'
   | 'BUSY'
   | 'TASK_UNAVAILABLE';
 
@@ -109,9 +107,10 @@ export async function runDirSync(
   const dir = args.dir.trim();
   if (!scope) return { ok: false, code: 'SCOPE_REQUIRED' as DirSyncRunCode, error: '缺少 scope' };
   if (!dir) return { ok: false, code: 'DIR_UNREADABLE', error: '缺少目录' };
-  if (isScopeReadonly(config, scope)) {
-    return { ok: false, code: 'SCOPE_READONLY', error: '该知识库为只读：不能触发目录同步' };
-  }
+  /*
+   * REQ-20261222-001 / REQ-09：代码目录 / 关联资源目录的 git 同步**与知识库只读无关**。
+   * 目录同步只快进外部 git 工作树（不写 KB 内容），知识库只读（手动只读或数据源锁定）不得拦截。
+   */
 
   // 先轻量校验（不 fetch）：非 git / 不可读不该占用任务台账
   const probe = inspectGitDir(dir, { fetch: false });
@@ -227,9 +226,7 @@ export async function runDirBranchSwitch(
   if (!isValidBranchName(branch)) {
     return { ok: false, code: 'BRANCH_INVALID', error: branch ? `分支名不合法：${branch}` : '缺少分支名' };
   }
-  if (isScopeReadonly(config, scope)) {
-    return { ok: false, code: 'SCOPE_READONLY', error: '该知识库为只读：不能切换目录分支' };
-  }
+  // 切分支同属代码目录操作，与知识库只读无关（REQ-20261222-001 / REQ-09），不再按 scope 只读拒绝。
 
   // 非 git / 不可读不该占用任务台账
   const probe = inspectGitDir(dir, { fetch: false });

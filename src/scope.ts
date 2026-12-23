@@ -27,6 +27,9 @@ import {
   removeScopeFromConfigFile,
   getScopeWikiSync,
   isScopeReadonly,
+  hasDatasourceRecord,
+  hasUsableWikiSyncConfig,
+  scopeReadonlyReason,
   setScopeReadonlyInConfigFile,
   type KiConfig,
 } from './lib/config.js';
@@ -114,10 +117,18 @@ export interface ScopeEntry {
   vector: boolean;     // 存在于向量语义层
   registered: boolean; // 在 config.scopes 中注册
   /**
-   * 只读（REQ-20261029-001）：该 scope 禁止**逐条写入**（Web / MCP / CLI 单条）。
+   * 只读（REQ-20261029-001 / REQ-20261222-001）：该 scope 禁止**逐条写入**（Web / MCP / CLI 单条）。
    * 批量更新（`ki import`、数据源同步）与运维通道仍放行，读侧不受影响。
+   * 判定来源：`datasource.json` 存在（自动锁定）或 `scopeReadonly` 手工名单。
    */
   readonly: boolean;
+  /**
+   * 只读原因（REQ-20261222-001）：
+   * - `'datasource'` = 配置了数据源自动锁定
+   * - `'manual'` = 手工只读名单
+   * - 缺省/`undefined` = 可写（旧版 daemon 不返回该字段）
+   */
+  readonlyReason?: 'datasource' | 'manual';
   /** KB 层文档数（relations-cache 的 hot_relations 总数 = 文件级 relation 数；无 cache 时为 0） */
   wikiCount: number;
   /** 完整登记在 FTS-only Collection 且没有 dense 向量的文档数。 */
@@ -259,6 +270,8 @@ export interface ViewMemberMeta {
   kb: boolean;
   vector: boolean;
   readonly: boolean;
+  /** 只读原因（REQ-20261222-001）：`datasource` / `manual`；可写时不出现 */
+  readonlyReason?: 'datasource' | 'manual';
   /**
    * 向量集合维度状态。`mismatch` = 已确认不一致（语义检索会跳过该库）；
    * `unknown` = 快照缺失或过期，未确认；`undefined` = 无 dense 集合或旧数据。
@@ -454,6 +467,7 @@ export function buildViews(
           kbScopes,
           vectorScopes,
           isReadonly: (scope) => isScopeReadonly(config, scope),
+          readonlyReasonOf: (scope) => scopeReadonlyReason(config, scope),
           docCountOf: (scope) => {
             try {
               return countScopeDocs(scope).wikiCount;
@@ -590,6 +604,10 @@ export async function executeScopeListLocal(): Promise<ScopeListResult> {
       vector: vectorScopes.has(s),
       registered: Object.prototype.hasOwnProperty.call(config.scopes, s),
       readonly: isScopeReadonly(config, s),
+      ...(() => {
+        const reason = scopeReadonlyReason(config, s);
+        return reason ? { readonlyReason: reason } : {};
+      })(),
       ...docCounts,
       topGroups,
       topGroupsStale,
@@ -889,7 +907,7 @@ export type ScopeSetReadonlyResult =
   | {
     ok: false;
     error: string;
-    code?: 'NO_CONFIG_FILE' | 'WRITE_FAILED' | 'BAD_SCOPE' | 'DAEMON_OUTDATED';
+    code?: 'NO_CONFIG_FILE' | 'WRITE_FAILED' | 'BAD_SCOPE' | 'DAEMON_OUTDATED' | 'SCOPE_READONLY_LOCKED';
   };
 
 /**
@@ -927,6 +945,28 @@ export function executeScopeSetReadonlyLocal(params: { scope: string; readonly: 
   } catch {
     // 视图文件损坏时按「不是视图」处理，与 isViewName 内部策略一致
   }
+  /*
+   * REQ-20261222-001：配置了数据源的 scope 在数据源存在期间**禁止解除只读**。
+   * 即使手工从配置里删掉 scopeReadonly 名单，isScopeReadonly 也会按 datasource.json 派生只读；
+   * 此处只是把「解除」这个动作显式拒绝并给出出路（移除数据源后可手动解除，或配置 wiki 回写自动解除）。
+   */
+  if (!params.readonly) {
+    let hasDs = false;
+    try {
+      hasDs = hasDatasourceRecord(loadConfig(), params.scope);
+    } catch {
+      hasDs = false; // 配置读取失败时交给底层写回报错，不在此重复报
+    }
+    if (hasDs) {
+      return {
+        ok: false,
+        code: 'SCOPE_READONLY_LOCKED',
+        error: `scope "${params.scope}" 配置了数据源，数据源存在期间禁止解除只读。`
+          + `如确需写入：先移除数据源（ki datasource remove --scope ${params.scope} --yes），`
+          + `移除后可手动解除只读，或配置 wiki 回写自动解除。`,
+      };
+    }
+  }
   let result: ReturnType<typeof setScopeReadonlyInConfigFile>;
   try {
     result = setScopeReadonlyInConfigFile(params.scope, params.readonly);
@@ -938,9 +978,21 @@ export function executeScopeSetReadonlyLocal(params: { scope: string; readonly: 
   if (!result.ok) return { ok: false, code: result.code, error: result.error };
   // 尚无数据的 scope 允许预锁：仅在"设为只读"时提示其未来创建/写入会被拒，
   // 解除时不提示（避免 --off 也回显"锁定后…"这类误导文案）
-  const warning = params.readonly && !kbDirExists(params.scope)
+  const noDataWarning = params.readonly && !kbDirExists(params.scope)
     ? '该 scope 当前无数据，锁定后其创建与单条写入将被拒绝（导入/数据源同步仍可创建）'
     : undefined;
+  // REQ-20261222-001：存在可用 wiki 回写时，isScopeReadonly 会否决只读（实际状态仍可写），
+  // 必须显式告知，避免提示「已设为只读」与实际可写矛盾。
+  let wikiUnlockWarning: string | undefined;
+  if (params.readonly) {
+    try {
+      const cfg = loadConfig();
+      if (hasUsableWikiSyncConfig(cfg, params.scope)) {
+        wikiUnlockWarning = `该 scope 已配置可用 wiki 回写，只读不生效（当前仍可写）；如需只读请先移除 scopes.${params.scope}.wikiSync 配置`;
+      }
+    } catch { /* 配置读取失败时交给上方写回报错 */ }
+  }
+  const warning = [noDataWarning, wikiUnlockWarning].filter(Boolean).join('；') || undefined;
   return {
     ok: true,
     scope: result.scope,

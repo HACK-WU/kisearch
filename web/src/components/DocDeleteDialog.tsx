@@ -41,8 +41,12 @@ function describeDeleteError(error: unknown): string {
       return '这篇文档已经不存在了（可能已被其他窗口删掉），关闭后刷新目录即可';
     case 'DOC_EDIT_IN_PROGRESS':
       return '该文档有未结束的编辑草稿，请先在编辑器里保存或取消后再删除';
-    case 'SCOPE_READONLY':
-      return '当前知识库为只读，无法删除文档';
+    case 'SCOPE_READONLY': {
+      const reason = (body as { reason?: 'datasource' | 'manual' } | undefined)?.reason;
+      return reason === 'datasource'
+        ? '当前知识库配置了数据源，数据源存在期间为只读，无法删除文档；需先移除数据源'
+        : '当前知识库为只读，无法删除文档';
+    }
     /*
      * 兜底（正常不会命中）：视图是聚合、不是库，删除只能落到成员库。
      * 阅读器已改为用文档真实所属库打开本弹窗，走到这里说明来源库没拿到（如深链缺 member）。

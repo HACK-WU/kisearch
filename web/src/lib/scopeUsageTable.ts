@@ -34,6 +34,8 @@ export interface ScopeRow {
   kb: boolean;
   vector: boolean;
   readonly: boolean;
+  /** 只读原因（REQ-20261222-001）：datasource / manual；可写或旧 daemon 为 undefined */
+  readonlyReason?: 'datasource' | 'manual';
   ftsOnlyDocCount: number;
   wikiCount: number;
   /**
@@ -78,6 +80,7 @@ function toRow(item: ScopeInfo, days: WindowDays): ScopeRow {
     kb: item.kb,
     vector: item.vector,
     readonly: item.readonly === true,
+    ...(item.readonlyReason ? { readonlyReason: item.readonlyReason } : {}),
     ftsOnlyDocCount: item.ftsOnlyDocCount ?? 0,
     wikiCount: item.wikiCount ?? 0,
     openEvents: item.openEvents ?? null,

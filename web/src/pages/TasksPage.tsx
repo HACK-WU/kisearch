@@ -24,7 +24,7 @@ import { ItemTree } from '@/components/TaskDetailParts';
 import { ReadOnlyPathTree } from '@/components/ReadOnlyPathTree';
 import { buildDataSourcePendingTree } from '@/lib/dataSourceDetailModel';
 import { DetailHero, DetailMetrics, DetailParams } from '@/components/DetailParts';
-import { useScopeReadonly } from '@/lib/hooks';
+import { useScopeReadonly, useScopeReadonlyReason } from '@/lib/hooks';
 import { SCOPE_READONLY_BLOCKED_HINT, scopeReadonlyUnlockHint } from '@/lib/scopeReadonly';
 import { DetailDrawer, DetailSection, type DetailStatusTone } from '@/components/DetailDrawer';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
@@ -630,6 +630,7 @@ function TaskActions({
    * 否则用户会点出一个没有任何页面标识的裸 409。
    */
   const scopeReadonly = useScopeReadonly(task.scope);
+  const scopeReadonlyReason = useScopeReadonlyReason(task.scope);
 
   const startRetry = async (): Promise<void> => {
     if (retrying || retryLocked || scopeReadonly) return;
@@ -728,7 +729,7 @@ function TaskActions({
           {scopeReadonly ? (
             <span className="ki-task-action__hint">
               ⚠ 该库为只读：页面无法重试，请用 CLI 继续（`ki import --scope {task.scope} --source &lt;原目录&gt;`）；
-              解除：{scopeReadonlyUnlockHint(task.scope)}
+              解除：{scopeReadonlyUnlockHint(task.scope, scopeReadonlyReason)}
             </span>
           ) : action.hint ? (
             <span className="ki-task-action__hint">{action.hint}</span>

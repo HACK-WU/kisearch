@@ -21,6 +21,8 @@ export interface MemberMetaInput {
   /** 有向量 collection 的 scope */
   vectorScopes: Set<string>;
   isReadonly: (scope: string) => boolean;
+  /** 只读原因（REQ-20261222-001）；缺省 = 调用方不提供，不输出该字段 */
+  readonlyReasonOf?: (scope: string) => 'datasource' | 'manual' | null;
   /**
    * 文档数。返回 `undefined` 表示「未知/统计失败」——
    * 此时**不输出** `docCount`，前端因此不会标「空」（把统计失败标成空库更误导）。
@@ -57,7 +59,7 @@ export interface MemberMetaResult {
  */
 export function buildMemberMeta(input: MemberMetaInput): MemberMetaResult {
   const {
-    members, kbScopes, vectorScopes, isReadonly, docCountOf, scheduledScopes, dimensionStateOf,
+    members, kbScopes, vectorScopes, isReadonly, readonlyReasonOf, docCountOf, scheduledScopes, dimensionStateOf,
   } = input;
 
   const memberMeta: ViewMemberMeta[] = members.map((scope) => {
@@ -67,12 +69,15 @@ export function buildMemberMeta(input: MemberMetaInput): MemberMetaResult {
     const docCount = kb ? docCountOf(scope) : 0;
     const scheduledFailed = scheduledScopes.get(scope);
     const dimensionState = vector && dimensionStateOf ? dimensionStateOf(scope) : undefined;
+    const readonly = isReadonly(scope);
+    const reason = readonly && readonlyReasonOf ? readonlyReasonOf(scope) : null;
 
     return {
       scope,
       kb,
       vector,
-      readonly: isReadonly(scope),
+      readonly,
+      ...(reason ? { readonlyReason: reason } : {}),
       ...(docCount === undefined ? {} : { docCount }),
       ...(dimensionState !== undefined ? { dimensionState } : {}),
       ...(scheduledScopes.has(scope)

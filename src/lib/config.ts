@@ -1096,6 +1096,66 @@ function normalizeScopeReadonly(input: unknown): string[] {
 }
 
 /**
+ * 只读原因：
+ * - `datasource`：存在 `datasource.json`（登记了数据源，自动锁定）
+ * - `manual`：在 `config.scopeReadonly` 手工名单中
+ */
+export type ScopeReadonlyReason = 'datasource' | 'manual';
+
+const DATASOURCE_RECORD_FILE = 'datasource.json';
+
+/**
+ * 该 scope 是否配置了**可用**的 wiki 回写。
+ *
+ * 口径与 `wiki-mutex.ts::hasUsableWikiSync` 一致（`enabled !== false` 且 `sourceDir` 非空），
+ * 此处内联是为了避免 `config.ts ↔ wiki-mutex.ts` 的循环依赖（后者 import 本文件的 getScopeWikiSync）。
+ */
+export function hasUsableWikiSyncConfig(config: KiConfig, scope: string): boolean {
+  const ws = config.scopes?.[scope]?.wikiSync;
+  if (!ws || ws.enabled === false) return false;
+  return typeof ws.sourceDir === 'string' && ws.sourceDir.trim() !== '';
+}
+
+/**
+ * 该 scope 是否存在数据源登记（只判 `<数据目录>/datasource.json` 文件存在，不解析内容）。
+ * 与 `wiki-mutex.ts::hasDatasource` 同口径；容错返回 false（scope 名非法由调用链自行校验）。
+ */
+export function hasDatasourceRecord(config: KiConfig, scope: string): boolean {
+  // 与 validateScope 同口径：非法 scope 名（含路径分隔符 / ..）直接按「无数据源」处理，
+  // 避免把检查落到数据目录之外（与 wiki-mutex.hasDatasource 的容错语义一致）。
+  if (!/^[a-zA-Z0-9_-]+$/.test(scope)) return false;
+  try {
+    return fs.existsSync(path.join(getScopeDataDir(config, scope), DATASOURCE_RECORD_FILE));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 只读原因（单一判定实现）。返回值：
+ * - `null` = 可写
+ * - `'datasource'` = 有数据源，自动锁定（存在可用 wiki 回写时否决为可写）
+ * - `'manual'` = 手工名单（`config.scopeReadonly`）
+ *
+ * 规则（REQ-20261222-001）：
+ * 1. 存在 `datasource.json` → 只读（原因 datasource；数据源存在期间禁止解除）；
+ * 2. 存在可用 wiki 回写（`wikiSync.enabled !== false && sourceDir` 非空）→ 否决手工只读（自动解除）；
+ * 3. 命中 `scopeReadonly` 名单 → 只读（原因 manual）；
+ * 4. 其余 → 可写。
+ *
+ * 手工修改 config.yaml 删名单无法绕过：只要 `datasource.json` 存在即派生只读。
+ */
+export function scopeReadonlyReason(config: KiConfig, scope: string): ScopeReadonlyReason | null {
+  if (!scope) return null;
+  // 1. 数据源优先：只要存在 datasource.json 即派生只读（wiki 回写与数据源互斥由加载期/写入期校验保证）
+  if (hasDatasourceRecord(config, scope)) return 'datasource';
+  // 2. 存在可用 wiki 回写 → 否决手工只读与数据源解锁（移除数据源后配置 wiki 自动解除）
+  if (hasUsableWikiSyncConfig(config, scope)) return null;
+  // 3. 手工只读名单（手工构造的 config 可能没有该字段：缺省 = 无只读库）
+  return (config.scopeReadonly ?? []).includes(scope) ? 'manual' : null;
+}
+
+/**
  * 该 scope 是否只读 —— **唯一判定入口**（门禁、scope list、前端展示都走这里）。
  *
  * scope 为空串一律 false；大小写敏感（与 `validateScope` 一致，不做模糊匹配）。
@@ -1103,9 +1163,7 @@ function normalizeScopeReadonly(input: unknown): string[] {
  * 其 `scopeReadonly` 仍是上次成功解析的名单 ⇒ 保护不会因配置损坏而自动放开。
  */
 export function isScopeReadonly(config: KiConfig, scope: string): boolean {
-  if (!scope) return false;
-  // 手工构造的 config（测试 / 最小调用方）可能没有该字段：缺省 = 无只读库
-  return (config.scopeReadonly ?? []).includes(scope);
+  return scopeReadonlyReason(config, scope) !== null;
 }
 
 /** 只读名单副本（供 `ki scope list` / 前端展示，避免调用方直接改内部数组） */
@@ -1274,6 +1332,7 @@ export function setScopeReadonlyInConfigFile(scope: string, readonly: boolean): 
     };
   }
 
+  // changed 语义 = 「只读状态是否真的变化」（与既有契约一致；派生只读库写 --on 状态未变）
   const wasReadonly = isScopeReadonly(config, name);
   const ext = path.extname(configPath).toLowerCase();
   try {
@@ -1336,8 +1395,8 @@ export function atomicWriteConfig(configPath: string, content: string): void {
 // ─── 配置写回（AI 沉淀用：给 scope 开 wikiSync） ───
 
 export type SetScopeWikiSyncResult =
-  | { ok: true; scope: string; changed: boolean; configPath: string }
-  | { ok: false; error: string; code: 'NO_CONFIG_FILE' | 'WRITE_FAILED' | 'BAD_SCOPE' };
+  | { ok: true; scope: string; changed: boolean; configPath: string; unlockedReadonly?: boolean }
+  | { ok: false; error: string; code: 'NO_CONFIG_FILE' | 'WRITE_FAILED' | 'BAD_SCOPE' | 'ADD_DATASOURCE_CONFLICT' };
 
 /**
  * 给 scope 写入 / 覆盖 `wikiSync` 段（AI 沉淀自动建 `{原库}-wiki` 时用）。
@@ -1373,7 +1432,21 @@ export function setScopeWikiSyncInConfigFile(scope: string, wikiSync: WikiSyncCo
     ...(wikiSync.autoBackfill !== undefined ? { autoBackfill: wikiSync.autoBackfill } : {}),
   };
   const before = getScopeWikiSync(config, name);
-  const changed = JSON.stringify(before) !== JSON.stringify(normalized);
+  // REQ-20261222-001：写入**可用** wiki 回写即解除该 scope 的只读锁定（移除 scopeReadonly 名单条目）。
+  // 不可用（enabled:false / 空 sourceDir）不解除 —— 与 isScopeReadonly 的否决口径一致。
+  const unlocksReadonly = normalized.enabled !== false
+    && typeof normalized.sourceDir === 'string' && normalized.sourceDir.trim() !== '';
+  // 写前互斥校验：数据源仍存在时拒绝写入可用 wikiSync（否则「两者并存」会让加载期互斥校验报错、配置回退）
+  if (unlocksReadonly && hasDatasourceRecord(config, name)) {
+    return {
+      ok: false,
+      code: 'ADD_DATASOURCE_CONFLICT',
+      error: `scope "${name}" 已配置数据源，不能同时配置 wiki 回写；请先移除数据源（ki datasource remove --scope ${name} --yes）`,
+    };
+  }
+  const wasInReadonlyList = (config.scopeReadonly ?? []).includes(name);
+  const removedFromReadonlyList = unlocksReadonly && wasInReadonlyList;
+  const changed = JSON.stringify(before) !== JSON.stringify(normalized) || removedFromReadonlyList;
 
   const ext = path.extname(configPath).toLowerCase();
   try {
@@ -1383,6 +1456,13 @@ export function setScopeWikiSyncInConfigFile(scope: string, wikiSync: WikiSyncCo
       const doc = YAML.parseDocument(text);
       // `setIn` 会自动补齐缺失的中间层级（scopes / scopes[name]），不会覆盖兄弟键
       doc.setIn(['scopes', name, 'wikiSync'], normalized);
+      if (unlocksReadonly) {
+        const current = (doc.toJS() as Record<string, unknown> | null)?.scopeReadonly;
+        const list = Array.isArray(current) ? current.filter((v): v is string => typeof v === 'string') : [];
+        const next = nextScopeReadonlyList(list, name, false);
+        if (next.length === 0) doc.delete('scopeReadonly');
+        else doc.set('scopeReadonly', next);
+      }
       atomicWriteConfig(configPath, doc.toString());
     } else {
       const parsed = JSON.parse(text) as Record<string, unknown>;
@@ -1393,12 +1473,19 @@ export function setScopeWikiSyncInConfigFile(scope: string, wikiSync: WikiSyncCo
         ? scopes[name] as Record<string, unknown>
         : (scopes[name] = {} as Record<string, unknown>);
       entry.wikiSync = normalized;
+      if (unlocksReadonly) {
+        const current = parsed.scopeReadonly;
+        const list = Array.isArray(current) ? current.filter((v): v is string => typeof v === 'string') : [];
+        const next = nextScopeReadonlyList(list, name, false);
+        if (next.length === 0) delete parsed.scopeReadonly;
+        else parsed.scopeReadonly = next;
+      }
       atomicWriteConfig(configPath, JSON.stringify(parsed, null, 2) + '\n');
     }
 
     resetConfigCache();
     bumpConfigMtime(configPath);
-    return { ok: true, scope: name, changed, configPath };
+    return { ok: true, scope: name, changed, configPath, ...(removedFromReadonlyList ? { unlockedReadonly: true } : {}) };
   } catch (err) {
     return { ok: false, code: 'WRITE_FAILED', error: (err as Error).message };
   }

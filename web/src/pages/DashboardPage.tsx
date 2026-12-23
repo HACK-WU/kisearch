@@ -51,11 +51,18 @@ const HEALTH_ICON: Record<string, { name: string; tone: string }> = {
   fail: { name: 'x', tone: 'fail' },
 };
 
-/** 只读徽标（REQ-20261029-001）：仅只读 scope 显示；可写时不渲染，避免噪声 */
-function readonlyBadge(scope: string, readonly: boolean | undefined): JSX.Element | null {
+/**
+ * 只读徽标（REQ-20261029-001 / REQ-20261222-001）：仅只读 scope 显示；可写时不渲染，避免噪声。
+ * hover 文案按只读原因分流（数据源锁定 / 手工只读）。
+ */
+function readonlyBadge(
+  scope: string,
+  readonly: boolean | undefined,
+  reason?: 'datasource' | 'manual',
+): JSX.Element | null {
   if (readonly !== true) return null;
   return (
-    <span className="ki-badge ki-badge--readonly" title={scopeReadonlyTitle(scope)}>只读</span>
+    <span className="ki-badge ki-badge--readonly" title={scopeReadonlyTitle(scope, reason ?? 'manual')}>只读</span>
   );
 }
 
@@ -538,9 +545,10 @@ export function DashboardPage(): JSX.Element {
   const heading = currentScopeHeading(isViewScope, scope);
   const readMode = readModeCard(scope, isViewScope ? true : currentMeta?.readonly, {
     isView: isViewScope,
+    readonlyReason: currentMeta?.readonlyReason,
   });
   const layers = layerColumns(currentMeta, vectorDegraded);
-  const wikiCard = wikiWritebackCard(scope, currentMeta?.readonly, currentMeta?.wikiSync);
+  const wikiCard = wikiWritebackCard(scope, currentMeta?.readonly, currentMeta?.wikiSync, currentMeta?.readonlyReason ?? 'manual');
 
   return (
     <>
@@ -785,7 +793,7 @@ export function DashboardPage(): JSX.Element {
                             <div className="ki-badge-group">
                               {badgeCell(row.kb, 'KB', 'ki-badge--kb')}
                               {badgeCell(row.vector, 'RAG', 'ki-badge--vec')}
-                              {readonlyBadge(row.scope, row.readonly)}
+                              {readonlyBadge(row.scope, row.readonly, row.readonlyReason)}
                             </div>
                           </td>
                           <td>
@@ -928,7 +936,7 @@ export function DashboardPage(): JSX.Element {
                               FTS {row.ftsOnlyDocCount}
                             </span>
                           )}
-                          {readonlyBadge(row.scope, row.readonly)}
+                          {readonlyBadge(row.scope, row.readonly, row.readonlyReason)}
                         </div>
                       </td>
                       <td>

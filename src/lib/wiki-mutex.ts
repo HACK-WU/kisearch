@@ -48,7 +48,7 @@ export interface WikiMutexConflict {
  */
 export function hasUsableWikiSync(scope: string, config: KiConfig): boolean {
   const wikiSync = getScopeWikiSync(config, scope);
-  return wikiSync?.enabled !== false && Boolean(wikiSync?.sourceDir);
+  return wikiSync?.enabled !== false && Boolean(wikiSync?.sourceDir?.trim());
 }
 
 /**

@@ -41,7 +41,7 @@ export interface CardValue {
 export function readModeCard(
   scope: string,
   readonly: boolean | undefined,
-  opts: { isView?: boolean } = {},
+  opts: { isView?: boolean; readonlyReason?: 'datasource' | 'manual' } = {},
 ): CardValue {
   if (opts.isView) {
     return {
@@ -53,7 +53,7 @@ export function readModeCard(
     };
   }
   if (readonly === true) {
-    return { tone: 'warn', label: '只读', title: scopeReadonlyTitle(scope) };
+    return { tone: 'warn', label: '只读', title: scopeReadonlyTitle(scope, opts.readonlyReason ?? 'manual') };
   }
   if (readonly === false) {
     return {
@@ -162,8 +162,8 @@ export function layerColumns(
  *   ⚠️ 不能写成「ki import 与数据源同步仍会回写」：**数据源同步不回写 wiki**（资源页
  *     的「不会回写」清单已核实），它只写 KB 与向量。写错会让人以为同步一次 wiki 就变了。
  */
-export function readonlyWikiNote(scope: string): string {
-  return `只读库下逐条写入会被拒绝，因此以上回写不会发生；例外是 CLI 导入（ki import，无需额外开关）时仍会回写（数据源同步只写 KB 与向量，不回写 wiki）。解除只读：${scopeReadonlyUnlockHint(scope)}`;
+export function readonlyWikiNote(scope: string, reason: 'datasource' | 'manual' = 'manual'): string {
+  return `只读库下逐条写入会被拒绝，因此以上回写不会发生；例外是 CLI 导入（ki import，无需额外开关）时仍会回写（数据源同步只写 KB 与向量，不回写 wiki）。解除只读：${scopeReadonlyUnlockHint(scope, reason)}`;
 }
 
 /**
@@ -182,10 +182,11 @@ export function wikiWritebackCard(
   scope: string,
   readonly: boolean | undefined,
   ws: WikiSyncLike | null | undefined,
+  readonlyReason: 'datasource' | 'manual' = 'manual',
 ): CardValue {
   const copy = describeWikiSync(ws); // tone 唯一来源
   const withNote = (title: string): string =>
-    readonly === true ? `${title}。${readonlyWikiNote(scope)}` : title;
+    readonly === true ? `${title}。${readonlyWikiNote(scope, readonlyReason)}` : title;
 
   // 旧 daemon 也要带只读注脚：「不知道配没配」不改变「只读库下逐条写入被拒」这个事实，
   // 少了它，只读用户看到 `—` 就找不到"为什么 wiki 没变"的解释

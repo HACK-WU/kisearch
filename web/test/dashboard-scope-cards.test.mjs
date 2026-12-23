@@ -37,6 +37,7 @@ const {
   viewCountCard,
 } = await vite.ssrLoadModule('/src/lib/dashboardScopeCards.ts');
 const { describeWikiSync } = await vite.ssrLoadModule('/src/lib/resourcesPage.ts');
+const { scopeReadonlyNotice, scopeReadonlyUnlockHint } = await vite.ssrLoadModule('/src/lib/scopeReadonly.ts');
 after(async () => vite.close());
 
 describe('readModeCard（读写权限三态）', () => {
@@ -46,6 +47,15 @@ describe('readModeCard（读写权限三态）', () => {
     assert.equal(card.tone, 'warn');
     assert.match(card.title, /只读知识库/);
     assert.match(card.title, /ki scope readonly demo --off/);
+  });
+
+  it('readonly=true + reason=datasource → 提示先移除数据源，不直接给 --off 命令（REQ-20261222-001）', () => {
+    const card = readModeCard('demo', true, { readonlyReason: 'datasource' });
+    assert.equal(card.label, '只读');
+    assert.match(card.title, /配置了数据源/);
+    assert.match(card.title, /移除数据源/);
+    assert.match(card.title, /wiki 回写/);
+    assert.doesNotMatch(card.title, /ki scope readonly demo --off/);
   });
 
   it('readonly=false → 可写', () => {
@@ -268,6 +278,27 @@ describe('viewCountCard（顶部「视图」统计卡）', () => {
   });
 });
 
+describe('scopeReadonly 文案（原因分流，REQ-20261222-001）', () => {
+  it('原因未知（旧 daemon）→ 不输出必然失败的 --off 命令', () => {
+    const notice = scopeReadonlyNotice('demo', undefined);
+    assert.doesNotMatch(notice, /ki scope readonly demo --off/);
+    const hint = scopeReadonlyUnlockHint('demo', undefined);
+    assert.doesNotMatch(hint, /ki scope readonly demo --off/);
+  });
+
+  it('reason=datasource → 含先移除数据源与 wiki 回写，不含 --off 命令', () => {
+    const notice = scopeReadonlyNotice('demo', 'datasource');
+    assert.match(notice, /移除数据源/);
+    assert.match(notice, /wiki 回写/);
+    assert.doesNotMatch(notice, /ki scope readonly demo --off/);
+  });
+
+  it('reason=manual → 保留 --off 命令', () => {
+    assert.match(scopeReadonlyNotice('demo', 'manual'), /ki scope readonly demo --off/);
+    assert.match(scopeReadonlyUnlockHint('demo', 'manual'), /ki scope readonly demo --off/);
+  });
+});
+
 describe('readonlyWikiNote', () => {
   it('含原因、唯一例外与解除命令', () => {
     const note = readonlyWikiNote('demo');
@@ -275,6 +306,13 @@ describe('readonlyWikiNote', () => {
     assert.match(note, /ki import/);
     assert.doesNotMatch(note, /--wiki-writeback/);
     assert.match(note, /ki scope readonly demo --off/);
+  });
+
+  it('reason=datasource → 解除路径含先移除数据源，不出 --off 单命令', () => {
+    const note = readonlyWikiNote('demo', 'datasource');
+    assert.match(note, /移除数据源/);
+    assert.match(note, /wiki 回写/);
+    assert.doesNotMatch(note, /ki scope readonly demo --off/);
   });
 
   it('不得声称数据源同步会回写 wiki（资源页已核定它只写 KB 与向量）', () => {

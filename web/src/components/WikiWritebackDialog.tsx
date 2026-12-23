@@ -44,8 +44,12 @@ function describeWritebackError(error: unknown): string {
       return '该文档有未结束的编辑草稿，请先在编辑器里保存或取消后再回写';
     case 'DOC_NOT_FOUND':
       return '这篇文档已经不存在了（可能已被其他窗口删掉），关闭后刷新目录即可';
-    case 'SCOPE_READONLY':
-      return '当前知识库为只读，无法回写 wiki';
+    case 'SCOPE_READONLY': {
+      const reason = (body as { reason?: 'datasource' | 'manual' } | undefined)?.reason;
+      return reason === 'datasource'
+        ? '当前知识库配置了数据源，数据源存在期间为只读，无法回写 wiki；需先移除数据源'
+        : '当前知识库为只读，无法回写 wiki';
+    }
     /*
      * 兜底（正常不会命中）：视图是聚合、不是库，回写只能落到成员库。
      * 阅读器已用文档真实所属库打开本弹窗，走到这里说明来源库没拿到（如深链缺 member）。

@@ -390,6 +390,18 @@ program
       process.exitCode = 1;
       return;
     }
+    /**
+     * REQ-20261222-001：移除数据源后默认保持只读（scope 固定写入 scopeReadonly 名单）。
+     * 写名单失败以告警输出（不回滚移除）；成功则提示两条解锁出路。
+     */
+    const lockLine = (r: { removed: boolean; lockPersisted?: boolean; lockWarning?: string }): string => {
+      if (!r.removed) return '';
+      if (r.lockWarning) return `⚠ ${r.lockWarning}\n`;
+      if (r.lockPersisted) {
+        return `ⓘ 该 scope 保持只读（移除数据源后默认保持）；如确需写入：手动解除 ki scope readonly ${opts.scope} --off，或配置 wiki 回写自动解除\n`;
+      }
+      return '';
+    };
     if (opts.purge && result.managedCloneDir) {
       const managedDir = result.managedCloneDir;
       const repoRoot = path.join(managedDir, 'repo');
@@ -409,6 +421,7 @@ program
       } catch (err) {
         printJson({ ...result, cloneRemoved: false, cloneRemoveError: (err as Error).message });
         process.stderr.write(`✓ 已取消登记；库内文档保留（未删除任何文档）\n`);
+        process.stderr.write(lockLine(result));
         process.stderr.write(`⚠ 托管 clone 未删除，请稍后重试：${(err as Error).message}\n`);
         return;
       }
@@ -420,12 +433,14 @@ program
           cloneRemoveReason: `其他 ${locked.refs} 个 scope 仍在使用该 clone，已保留 ${managedDir}`,
         });
         process.stderr.write(`✓ 已取消登记；库内文档保留（未删除任何文档）\n`);
+        process.stderr.write(lockLine(result));
         process.stderr.write(`ⓘ 该托管 clone 仍被 ${locked.refs} 个其他 scope 使用，未删除：${managedDir}\n`);
         return;
       }
       if (!locked.purge) {
         printJson({ ...result, cloneRemoved: false, cloneRemoveError: '未能清理托管目录' });
         process.stderr.write(`✓ 已取消登记；库内文档保留（未删除任何文档）\n`);
+        process.stderr.write(lockLine(result));
         return;
       }
       printJson({
@@ -434,12 +449,14 @@ program
         ...(locked.purge.error ? { cloneRemoveError: locked.purge.error } : {}),
       });
       process.stderr.write('✓ 已取消登记；库内文档保留（未删除任何文档）\n');
+      process.stderr.write(lockLine(result));
       if (locked.purge.removed) process.stderr.write(`✓ 已删除托管 clone：${managedDir}\n`);
       else if (locked.purge.error) process.stderr.write(`⚠ 托管 clone 未删除，请手动清理 ${managedDir}：${locked.purge.error}\n`);
       return;
     }
     printJson(result);
     process.stderr.write('✓ 已取消登记；库内文档保留（未删除任何文档）\n');
+    process.stderr.write(lockLine(result));
     if (result.managedCloneDir) {
       process.stderr.write(`ⓘ 托管 clone 仍保留在 ${result.managedCloneDir}（如需一并删除，加 --purge）\n`);
     }

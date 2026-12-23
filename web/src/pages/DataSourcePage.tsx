@@ -212,9 +212,6 @@ export function DataSourcePage(): JSX.Element {
     scope: '', url: '', branch: '', mappings: [emptyRow()],
   });
   const [addScopeConfirmed, setAddScopeConfirmed] = useState(false);
-  /** 「新建 Scope」模式才提供「创建为只读库」；已有 scope 只展示状态（改只读走 CLI） */
-  const [addScopeMode, setAddScopeMode] = useState<'existing' | 'new'>('existing');
-  const [addReadonly, setAddReadonly] = useState(false);
   const [addState, setAddState] = useState<{
     phase: 'idle' | 'submitting' | 'cloning' | 'done';
     taskId?: string;
@@ -256,11 +253,8 @@ export function DataSourcePage(): JSX.Element {
   // 编辑数据源（2026-10-30）：列表行不带切分参数 / 修订号，点开时按 scope 拉详情
   const [editTarget, setEditTarget] = useState<{ record: DataSourceRecordView } | null>(null);
   const [editLoadingScope, setEditLoadingScope] = useState<string | null>(null);
-  // 能力声明：旧 daemon 不返回 ⇒ 隐藏「编辑」与只读开关（而不是让人填完再报错）
+  // 能力声明：旧 daemon 不返回 ⇒ 隐藏「编辑」（而不是让人填完再报错）
   const canUpdateDatasource = listQuery.data?.capabilities?.datasourceUpdate === true;
-  const canSetReadonly = listQuery.data?.capabilities?.scopeReadonly === true;
-  const selectedScopeReadonly = scopeListQuery.data?.scopes
-    .find((item) => item.scope === addForm.scope.trim())?.readonly === true;
 
   useEffect(() => {
     scopeRef.current = scope;
@@ -887,10 +881,15 @@ export function DataSourcePage(): JSX.Element {
           : result.cloneRemoveError
             ? `；托管 clone 未删除，请手动清理 ${result.managedCloneDir ?? '托管目录'}：${result.cloneRemoveError}`
             : '';
+      const lockNote = result.lockWarning
+        ? `；${result.lockWarning}`
+        : result.lockPersisted
+          ? `；该 Scope 保持只读，如需写入请执行 ki scope readonly ${target.scope} --off 手动解除，或配置 wiki 回写自动解除`
+          : '';
       setRowNotice({
-        tone: result.cloneRemoveError ? 'warn' : 'info',
+        tone: result.cloneRemoveError || result.lockWarning ? 'warn' : 'info',
         text: result.removed
-          ? `已移除 ${target.scope} 的数据源登记${kept}${clone}`
+          ? `已移除 ${target.scope} 的数据源登记${kept}${clone}${lockNote}`
           : `${target.scope} 的数据源登记已不存在（可能在别处已移除）`,
       });
       await Promise.all([
@@ -946,22 +945,19 @@ export function DataSourcePage(): JSX.Element {
         }
         if (task.state === 'succeeded') {
           const syncTaskId = task.result?.syncTaskId ?? null;
-          // 只读写失败不回滚登记：必须用警告语气显式告诉用户"只读没设上"
-          const readonlyWarning = task.result?.readonlyWarning;
           const targetScope = task.scope;
           setAddState({
             phase: 'done',
-            noticeWarn: Boolean(readonlyWarning),
-            notice: readonlyWarning
-              ? `已登记 ${targetScope}；${readonlyWarning}`
-              : syncTaskId
-                ? `已登记 ${targetScope}；首次全量同步已入队（任务 ${syncTaskId.slice(0, 8)}）`
-                : `已登记 ${targetScope}；首次同步入队失败，请执行 ki datasource sync --scope ${targetScope}`,
+            notice: syncTaskId
+              ? `已登记 ${targetScope}；首次全量同步已入队（任务 ${syncTaskId.slice(0, 8)}）`
+              : `已登记 ${targetScope}；首次同步入队失败，请执行 ki datasource sync --scope ${targetScope}`,
           });
           setAddOpen(false);
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ['dataSourceList'] }),
             queryClient.invalidateQueries({ queryKey: ['dataSourceDetail', targetScope] }),
+            // REQ-20261222-001：登记数据源后 scope 自动变只读，立即刷新只读徽标 / 列表
+            queryClient.invalidateQueries({ queryKey: ['scopeList'] }),
           ]);
           navigate(`/datasource/${encodeURIComponent(targetScope)}`);
           return;
@@ -1013,7 +1009,6 @@ export function DataSourcePage(): JSX.Element {
         ...(addForm.branch.trim() ? { branch: addForm.branch.trim() } : {}),
         // 映射是权威：单值 subdir / group 不再传（服务端以 mappings[0] 回填兼容位）
         mappings: toMappingPayload(addForm.mappings),
-        ...(addReadonly && addScopeMode === 'new' ? { readonly: true } : {}),
       });
       setAddState({ phase: 'cloning', taskId: result.taskId });
     } catch (err) {
@@ -1060,8 +1055,6 @@ export function DataSourcePage(): JSX.Element {
             onClick={() => {
               setAddForm({ scope: '', url: '', branch: '', mappings: [emptyRow()] });
               setAddScopeConfirmed(false);
-              setAddScopeMode('existing');
-              setAddReadonly(false);
               setAddState({ phase: 'idle' });
               setAddOpen(true);
             }}
@@ -1144,11 +1137,8 @@ export function DataSourcePage(): JSX.Element {
                         : { ...prev, scope: value }));
                       setAddScopeConfirmed(confirmed);
                     }}
-                    onModeChange={(mode) => {
+                    onModeChange={() => {
                       setAddScopeConfirmed(false);
-                      setAddScopeMode(mode);
-                      // 切回「选择已有」时清掉只读勾选，避免把只读带到别的 scope
-                      if (mode === 'existing') setAddReadonly(false);
                     }}
                     autoConfirmNew
                     placeholder="按名称筛选已有 Scope，如：kafka"
@@ -1157,34 +1147,10 @@ export function DataSourcePage(): JSX.Element {
                   />
                 </div>
 
-                {canSetReadonly && addScopeMode === 'new' ? (
-                  <div className="ki-ds-add__switch">
-                    <div className="ki-ds-add__switch-text">
-                      <span className="ki-form-label">创建为只读库</span>
-                      <p className="ki-form-hint">
-                        禁止逐条写入（含 Web 导入）；数据源同步与批量导入仍可更新。
-                        可随时用 <code>ki scope readonly {addForm.scope.trim() || '<scope>'} --off</code> 解除。
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className={`ki-switch${addReadonly ? ' ki-switch--on' : ''}${addBusy ? ' ki-switch--disabled' : ''}`}
-                      role="switch"
-                      aria-checked={addReadonly}
-                      aria-label="创建为只读库"
-                      disabled={addBusy}
-                      onClick={() => setAddReadonly((value) => !value)}
-                    >
-                      <span className="ki-switch__knob" />
-                    </button>
-                  </div>
-                ) : null}
-                {canSetReadonly && addScopeMode === 'existing' && selectedScopeReadonly ? (
-                  <p className="ki-ds-add__ro-state">
-                    该 Scope 当前为只读（数据源同步仍可用）；如需写入请先执行{' '}
-                    <code>ki scope readonly {addForm.scope} --off</code>
-                  </p>
-                ) : null}
+                <p className="ki-ds-add__ro-state">
+                  登记数据源的 Scope 默认只读（禁止逐条写入；数据源同步与批量导入仍可更新）。
+                  移除数据源后保持只读，如需写入可手动解除（<code>ki scope readonly &lt;scope&gt; --off</code>）或配置 wiki 回写自动解除。
+                </p>
 
                 <div className="ki-ds-add__field">
                   <label className="ki-form-label" htmlFor="ki-ds-add-url">Git 仓库地址 *</label>
@@ -1417,6 +1383,12 @@ export function DataSourcePage(): JSX.Element {
                       ? '库内文档与源目录文件都不受影响，随时可以重新登记'
                       : '如需清理这些文档，请先在详情抽屉「待删除」处理候选；移除后本页不再产生候选'}
                 </p>
+                {removeTarget.corrupt ? null : (
+                  <p className="ki-ds-remove__guide">
+                    移除后该 Scope <strong>保持只读</strong>（数据源同步不再覆盖文档）；如需恢复写入：
+                    手动执行 <code>ki scope readonly {removeTarget.scope} --off</code>，或配置 wiki 回写自动解除。
+                  </p>
+                )}
               </section>
 
               {/* ③ 附加操作：只有托管 clone 才有可删目录；勾选后展开删除范围，让"可变部分"可见 */}

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { loadConfig, resolveScope, type KiConfig } from './config.js';
+import { loadConfig, resolveScope, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
 import { getKbDir, getSource, validateScope } from './scope.js';
 import { ensureScopeDir } from './store.js';
 import {
@@ -1224,7 +1224,21 @@ export async function addRemoteDataSource(input: AddRemoteDataSourceInput): Prom
 }
 
 export type RemoveDataSourceResult =
-  | { ok: true; scope: string; removed: boolean; /** 仅提示 */ legacySourceDir: string | null; managedCloneDir: string | null }
+  | {
+    ok: true;
+    scope: string;
+    removed: boolean;
+    /** 仅提示 */
+    legacySourceDir: string | null;
+    managedCloneDir: string | null;
+    /**
+     * REQ-20261222-001：移除后是否已把 scope 固定写入 `scopeReadonly` 名单（保持只读）。
+     * 登记不存在（removed:false）时为 undefined（无变化）。
+     */
+    lockPersisted?: boolean;
+    /** 写名单失败时的告警（不移除回滚，提示手动补设） */
+    lockWarning?: string;
+  }
   | { ok: false; scope: string; code: string; error: string };
 
 /** 取消登记：只删 datasource.json；**不碰** group-index.json.source（Q-C） */
@@ -1249,7 +1263,32 @@ export async function removeDataSource(scopeInput: string, config: KiConfig = lo
       } catch (err) {
         return { ok: false, scope, code: 'REMOVE_FAILED', error: `删除 datasource.json 失败：${(err as Error).message}` };
       }
-      return { ok: true, scope, removed: true, legacySourceDir, managedCloneDir };
+      /*
+       * REQ-20261222-001：移除数据源后**保持只读** —— 把 scope 固定写入 scopeReadonly 名单。
+       * 写名单失败不回滚移除（登记已删除，回滚会让用户重试撞状态不一致），改为返回告警。
+       * 之后用户可手动解除（该时已无数据源，--off 放行）或配置 wiki 回写自动解除。
+       */
+      let lockPersisted = false;
+      let lockWarning: string | undefined;
+      try {
+        const applied = setScopeReadonlyInConfigFile(scope, true);
+        if (applied.ok) {
+          lockPersisted = true;
+        } else {
+          lockWarning = `数据源已移除，但保持只读未设置成功：${applied.error}；请执行 ki scope readonly ${scope}`;
+        }
+      } catch (err) {
+        lockWarning = `数据源已移除，但保持只读未设置成功：${(err as Error).message}；请执行 ki scope readonly ${scope}`;
+      }
+      return {
+        ok: true,
+        scope,
+        removed: true,
+        legacySourceDir,
+        managedCloneDir,
+        lockPersisted,
+        ...(lockWarning ? { lockWarning } : {}),
+      };
     });
   } catch (err) {
     return {

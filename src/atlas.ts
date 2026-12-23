@@ -19,7 +19,7 @@ import { Command } from 'commander';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig, resolveScope, isScopeReadonly } from './lib/config.js';
+import { loadConfig, resolveScope, isScopeReadonly, scopeReadonlyReason } from './lib/config.js';
 import { DEFAULT_MCP_HTTP_PORT } from './lib/constants.js';
 import { scopeDirExists, ensureScopeDir } from './lib/store.js';
 import { readViews, updateView } from './lib/scope-view.js';
@@ -110,7 +110,10 @@ function requireInstallTargets(mainScope: string, atlasScope: string): void {
   const config = loadConfig();
   if (scopeDirExists(atlasScope)) {
     if (isScopeReadonly(config, atlasScope)) {
-      fail(`图集库 ${atlasScope} 是只读库，不能写入图集。\n→ 换一个可写库，或由管理员解除只读。`, EXIT_SCOPE);
+      const hint = scopeReadonlyReason(config, atlasScope) === 'datasource'
+        ? `先移除数据源：ki datasource remove --scope ${atlasScope} --yes；移除后可手动解除只读，或配置 wiki 回写自动解除。`
+        : `由管理员解除只读：ki scope readonly ${atlasScope} --off。`;
+      fail(`图集库 ${atlasScope} 是只读库，不能写入图集。\n→ 换一个可写库，或${hint}`, EXIT_SCOPE);
     }
     return;
   }
@@ -253,8 +256,14 @@ program
   .action((opts: { scope?: string; atlasScope?: string; legacyScope?: boolean; yes?: boolean }) => {
     const { atlasScope } = resolveScopePair(opts.scope, opts);
     // 卸载不要求主库存在（可能只是清理图集库），只做只读保护
-    if (scopeDirExists(atlasScope) && isScopeReadonly(loadConfig(), atlasScope)) {
-      fail(`图集库 ${atlasScope} 是只读库，不能卸载图集。`, EXIT_SCOPE);
+    if (scopeDirExists(atlasScope)) {
+      const cfg = loadConfig();
+      if (isScopeReadonly(cfg, atlasScope)) {
+        const hint = scopeReadonlyReason(cfg, atlasScope) === 'datasource'
+          ? `先移除数据源：ki datasource remove --scope ${atlasScope} --yes；移除后可手动解除只读，或配置 wiki 回写自动解除。`
+          : `由管理员解除只读：ki scope readonly ${atlasScope} --off。`;
+        fail(`图集库 ${atlasScope} 是只读库，不能卸载图集。\n→ ${hint}`, EXIT_SCOPE);
+      }
     }
     const st = readStatus(atlasScope);
     if (!st.exists) {

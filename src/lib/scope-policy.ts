@@ -18,7 +18,7 @@
  *    它写的是配置文件（策略本身），若被自身门禁拦下，只读库将永远无法解除（自锁死锁）。
  */
 
-import { loadConfig, isScopeReadonly, type KiConfig } from './config.js';
+import { loadConfig, isScopeReadonly, scopeReadonlyReason, type KiConfig, type ScopeReadonlyReason } from './config.js';
 import { isViewName, getViewMembers } from './scope-view.js';
 
 /** 统一错误码（HTTP body / MCP 文本 / CLI 输出共用） */
@@ -35,7 +35,7 @@ export type OperationPolicy = 'exempt' | 'block' | 'unknown';
 export const EXEMPT_OPS: ReadonlySet<string> = new Set([
   // 批量更新通道
   'import',
-  // 数据源（同步/登记/计划）
+  // 数据源（同步/登记/计划/待删候选清理）
   'datasource-sync',
   'datasource-add',
   'datasource-add-remote',
@@ -43,6 +43,8 @@ export const EXEMPT_OPS: ReadonlySet<string> = new Set([
   'datasource-remove',
   'datasource-schedule',
   'datasource-schedule-reset',
+  // 数据源待删候选清理（REQ-20261222-001）：数据源 scope 自动只读后，清理必须仍可执行
+  'datasource-prune',
   // 运维
   'scope-delete',
   'scope-clear',
@@ -89,7 +91,8 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
    * 文档屏蔽 / 解除（REQ-20261210-002）：虽然只改本地元数据、不碰源文件，但 HTTP 通道的
    * 只读判定是**库级**（`assertHttpChannelWritable` 不看 op），只读库上这两条本来就会被 409。
    * 登记在 BLOCKED 才是如实表达 —— 放 EXEMPT 会让人以为"只读库可屏蔽"，与实际相反，
-   * 也违背"只读 = 禁止写入"的既有契约。数据源同步来的库不是 scope readonly，不受影响。
+   * 也违背"只读 = 禁止写入"的既有契约。数据源同步来的库在数据源存在期间同样派生只读
+   * （REQ-20261222-001），一并被拦。
    */
   'doc-block',
   'doc-unblock',
@@ -155,13 +158,43 @@ export class ScopeReadonlyError extends Error {
   readonly code: typeof SCOPE_READONLY = SCOPE_READONLY;
   readonly scope: string;
   readonly action: string;
+  /** 只读原因（REQ-20261222-001）：`datasource` = 有数据源锁定；`manual` = 手工只读名单 */
+  readonly reason: ScopeReadonlyReason;
 
-  constructor(scope: string, action: string) {
-    super(`scope "${scope}" 为只读（operation=${action}）。如确需写入，先执行：ki scope readonly ${scope} --off`);
+  constructor(scope: string, action: string, reason: ScopeReadonlyReason = 'manual') {
+    super(readonlyErrorMessage(scope, action, reason));
     this.name = 'ScopeReadonlyError';
     this.scope = scope;
     this.action = action;
+    this.reason = reason;
   }
+}
+
+/**
+ * 解锁出路文案（按原因，REQ-20261222-001）：
+ * 数据源锁定 → 先移除数据源，再手动解除或配置 wiki 回写；手动只读 → `ki scope readonly <scope> --off`。
+ */
+export function readonlyUnlockHint(scope: string, reason: ScopeReadonlyReason = 'manual'): string {
+  if (reason === 'datasource') {
+    return `先移除数据源（ki datasource remove --scope ${scope} --yes）；移除后可手动解除只读，或配置 wiki 回写自动解除`;
+  }
+  return `ki scope readonly ${scope} --off`;
+}
+
+/**
+ * 只读错误文案（按原因分流，REQ-20261222-001）：
+ * - 数据源锁定：数据源存在期间禁止解除，给「移除数据源」+「手动解除 / 配置 wiki 回写」两条出路；
+ * - 手动只读：保留既有 `ki scope readonly <scope> --off` 出路。
+ *
+ * 数据源锁定场景**不得**给出可执行的 `--off` 命令（该命令在有数据源时会被拒绝）。
+ */
+export function readonlyErrorMessage(scope: string, action: string, reason: ScopeReadonlyReason = 'manual'): string {
+  if (reason === 'datasource') {
+    return `scope "${scope}" 为只读（配置了数据源，数据源存在期间禁止逐条写入；operation=${action}）。`
+      + `如确需写入：先移除数据源（ki datasource remove --scope ${scope} --yes），`
+      + `移除后可手动解除只读，或配置 wiki 回写自动解除。`;
+  }
+  return `scope "${scope}" 为只读（operation=${action}）。如确需写入，先执行：ki scope readonly ${scope} --off`;
 }
 
 /** 类型守卫：HTTP 层据此映射 409，MCP 层据此透传文案 */
@@ -188,6 +221,18 @@ export function isScopeReadonlySafe(scope: string, config?: KiConfig): boolean {
 }
 
 /**
+ * 只读原因（安全读配置）：读失败按 `null`（可写）处理，与 {@link isScopeReadonlySafe} 同口径。
+ */
+export function scopeReadonlyReasonSafe(scope: string, config?: KiConfig): ScopeReadonlyReason | null {
+  const name = scope?.trim() || 'default';
+  try {
+    return scopeReadonlyReason(config ?? loadConfig(), name);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 第二段门禁：op 级判定（在 `withScopeWriteLock` 内、**取锁之前**调用）。
  *
  * @param config 可选，传入可避免重复 `loadConfig()`（每次调用含一次 statSync）
@@ -195,8 +240,9 @@ export function isScopeReadonlySafe(scope: string, config?: KiConfig): boolean {
 export function assertOperationWritable(scope: string, operation: string, config?: KiConfig): void {
   if (describeOperationPolicy(operation) === 'exempt') return;
   const name = scope?.trim() || 'default';
-  if (!isScopeReadonlySafe(name, config)) return;
-  throw new ScopeReadonlyError(name, operation);
+  const reason = scopeReadonlyReasonSafe(name, config);
+  if (!reason) return;
+  throw new ScopeReadonlyError(name, operation, reason);
 }
 
 /**
@@ -207,8 +253,9 @@ export function assertOperationWritable(scope: string, operation: string, config
  */
 export function assertHttpChannelWritable(scope: string, action: string, config?: KiConfig): void {
   const name = scope?.trim() || 'default';
-  if (!isScopeReadonlySafe(name, config)) return;
-  throw new ScopeReadonlyError(name, action);
+  const reason = scopeReadonlyReasonSafe(name, config);
+  if (!reason) return;
+  throw new ScopeReadonlyError(name, action, reason);
 }
 
 /** HTTP 409 响应体（三处 handler 共用，避免文案漂移） */
@@ -218,11 +265,26 @@ export function scopeReadonlyBody(err: ScopeReadonlyError): {
   scope: string;
   error: string;
   hint: string;
+  reason: ScopeReadonlyReason;
 } {
+  const reason: ScopeReadonlyReason = err.reason ?? 'manual';
+  if (reason === 'datasource') {
+    return {
+      ok: false,
+      code: SCOPE_READONLY,
+      scope: err.scope,
+      reason,
+      error: `该知识库配置了数据源，数据源存在期间为只读，禁止写入与导入。`
+        + `如确需写入：先移除数据源（ki datasource remove --scope ${err.scope} --yes），`
+        + `移除后可手动解除只读，或配置 wiki 回写自动解除。`,
+      hint: '只读库仍可通过数据源同步或 ki import 更新',
+    };
+  }
   return {
     ok: false,
     code: SCOPE_READONLY,
     scope: err.scope,
+    reason,
     error: `该知识库为只读，禁止写入与导入。如确需写入：ki scope readonly ${err.scope} --off`,
     hint: '只读库仍可通过数据源同步或 ki import 更新',
   };

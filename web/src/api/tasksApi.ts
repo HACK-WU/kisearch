@@ -124,7 +124,7 @@ export interface TaskResultSnapshot {
   };
   /** S-05：add-remote 成功后自动入队的首次同步任务 ID；null = 入队失败 */
   syncTaskId?: string | null;
-  /** S-05：登记成功但只读未设置成功（需按提示补设） */
+  /** 历史字段（S-05）：数据源 scope 现在自动派生只读，不再下发该告警；保留字段兼容旧任务记录 */
   readonlyWarning?: string;
   errorCode?: string;
 }

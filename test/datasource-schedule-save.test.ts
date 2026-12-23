@@ -140,7 +140,8 @@ describe('saveDataSourceSchedule', () => {
 
   it('写锁被占 → SCOPE_OPERATION_BUSY', async () => {
     let release: (() => void) | null = null;
-    const held = withScopeWriteLock(scope, 'test-hold', () => new Promise<void>((resolve) => { release = resolve; }));
+    // 该 scope 有数据源（派生只读），测试锁占用需用放行的 op（datasource-schedule 在 EXEMPT_OPS）
+    const held = withScopeWriteLock(scope, 'datasource-schedule', () => new Promise<void>((resolve) => { release = resolve; }));
     await new Promise((resolve) => setTimeout(resolve, 10));
     const res = await saveDataSourceSchedule({
       scope,

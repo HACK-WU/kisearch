@@ -23,6 +23,11 @@ export interface ScopeInfo {
    * 但导入与数据源同步仍可更新。旧版 daemon 不返回该字段 ⇒ 视为可写。
    */
   readonly?: boolean;
+  /**
+   * 只读原因（REQ-20261222-001）：`datasource` = 配置了数据源自动锁定；`manual` = 手工只读名单。
+   * 旧版 daemon 不返回该字段 ⇒ 按 `manual` 文案兜底。
+   */
+  readonlyReason?: 'datasource' | 'manual';
   wikiCount: number;
   /** 未向量化且 FTS-only 索引完整的文档数（按文档，不按 chunk/ID）。 */
   ftsOnlyDocCount: number;
@@ -275,6 +280,8 @@ export interface ViewMemberMeta {
   kb: boolean;
   vector: boolean;
   readonly: boolean;
+  /** 只读原因（REQ-20261222-001）：datasource / manual；旧 daemon 不下发 */
+  readonlyReason?: 'datasource' | 'manual';
   /** 向量集合维度状态；旧 daemon 不下发（与 viewsApi.ts 同口径） */
   dimensionState?: 'ok' | 'mismatch' | 'unknown';
 }

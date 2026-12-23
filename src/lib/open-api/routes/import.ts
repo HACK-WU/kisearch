@@ -12,7 +12,7 @@ import type http from 'node:http';
 import type { KiConfig } from '../../config.js';
 import type { WikiImportWritebackResult } from '../../wiki-sync.js';
 import { isScopeAuthorized } from '../../mcp-token.js';
-import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
+import { assertHttpChannelWritable, isScopeReadonlyError, readonlyUnlockHint } from '../../scope-policy.js';
 import { requireScopeAuthorized } from '../scope-guard.js';
 import { groupDisplayName, isUserAssignableGroup } from '../../import-path.js';
 import { DEFAULT_IMPORT_CONFLICT_MODE, type ImportConflictMode } from '../../import-conflict.js';
@@ -65,7 +65,16 @@ export async function handleOpenApiImportUpload(input: RouteInput): Promise<void
     assertHttpChannelWritable(scope, 'import');
   } catch (err) {
     if (isScopeReadonlyError(err)) {
-      sendOpenApiError(res, 403, 'OPEN_API_SCOPE_READONLY', `${scope} 是只读库，不能上传；请先取消其只读标记`);
+      const reason = err.reason ?? 'manual';
+      sendOpenApiError(
+        res,
+        403,
+        'OPEN_API_SCOPE_READONLY',
+        reason === 'datasource'
+          ? `${scope} 配置了数据源，数据源存在期间为只读，不能上传；请先移除数据源`
+          : `${scope} 是只读库，不能上传；请先取消其只读标记`,
+        { hint: readonlyUnlockHint(scope, reason) },
+      );
       return;
     }
     throw err;

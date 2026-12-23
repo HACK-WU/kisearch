@@ -49,7 +49,7 @@ test('只读 / 草稿 / 结果态置灰，且三者的 title 原因不同', () =
     '回写禁用必须与编辑共用 docWriteDisabled，并叠加「编辑器开着」',
   );
   for (const [needle, why] of [
-    ['if (scopeReadonly) return SCOPE_READONLY_BLOCKED_HINT;', '只读库要给统一提示'],
+    ['if (scopeReadonly) return scopeReadonlyTitle(docScope, scopeReadonlyReason);', '只读库要按原因给统一提示'],
     ['if (docActionsDisabled) return \'当前显示的是检索结果，没有可回写的正文\';', '结果态要说清为什么不能写'],
     ['if (editor.isOpen) return \'请先关闭编辑器再回写', '编辑器开着要给原因'],
   ]) {

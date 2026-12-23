@@ -37,9 +37,9 @@ import { groupPathSegment } from '@/lib/groupTree';
 import { selectHighlightTerms } from '@/lib/searchText';
 import { useDocumentEditor } from '@/lib/documentEditorContext';
 import { toast } from '@/components/Toast';
-import { useScopeReadonly, useViewMemberReadonly } from '@/lib/hooks';
+import { useScopeReadonly, useScopeReadonlyReason, useViewMemberReadonly, useViewMemberReadonlyReason } from '@/lib/hooks';
 import { useScope, useScopeValue } from '@/lib/scopeContext';
-import { SCOPE_READONLY_BLOCKED_HINT } from '@/lib/scopeReadonly';
+import { scopeReadonlyTitle } from '@/lib/scopeReadonly';
 import {
   DOC_FIND_DEBOUNCE_MS,
   DOC_FIND_MARK_LIMIT,
@@ -1403,6 +1403,9 @@ export function ModuleDrawer({
   const directReadonly = useScopeReadonly(docScope);
   const viewMemberReadonly = useViewMemberReadonly(topScope, docScope);
   const scopeReadonly = directReadonly || viewMemberReadonly;
+  const directReadonlyReason = useScopeReadonlyReason(docScope);
+  const viewMemberReadonlyReason = useViewMemberReadonlyReason(topScope, docScope);
+  const scopeReadonlyReason = directReadonly ? directReadonlyReason : viewMemberReadonlyReason;
 
   /*
    * 「AI 修复」入口（2026-12-11）：
@@ -1710,7 +1713,7 @@ export function ModuleDrawer({
   const wikiWritebackAvailable = wikiHint?.configured === true;
   const wikiWritebackDisabled = docWriteDisabled || editor.isOpen;
   const wikiWritebackTitle = (): string => {
-    if (scopeReadonly) return SCOPE_READONLY_BLOCKED_HINT;
+    if (scopeReadonly) return scopeReadonlyTitle(docScope, scopeReadonlyReason);
     if (docActionsDisabled) return '当前显示的是检索结果，没有可回写的正文';
     if (editor.isOpen) return '请先关闭编辑器再回写：编辑器里未保存的改动不会被写入 wiki';
     return '用知识库正文覆盖 wiki 里对应的 .md 文件（会丢弃 wiki 侧的手写内容）';
@@ -2119,7 +2122,7 @@ export function ModuleDrawer({
                 aria-pressed={linkArmed}
                 disabled={docWriteDisabled}
                 aria-disabled={docWriteDisabled}
-                title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : (linkArmed ? '已进入添加链接模式：在正文中选中片段（再点一次取消）' : '点击后在正文中选中片段，自动弹出链接设置')}
+                title={scopeReadonly ? scopeReadonlyTitle(docScope, scopeReadonlyReason) : (linkArmed ? '已进入添加链接模式：在正文中选中片段（再点一次取消）' : '点击后在正文中选中片段，自动弹出链接设置')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={openReaderLinkComposer}
               >{linkArmed ? '选择片段…' : '添加链接'}</button>
@@ -2130,7 +2133,7 @@ export function ModuleDrawer({
                 type="button"
                 disabled={docWriteDisabled}
                 aria-disabled={docWriteDisabled}
-                title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : undefined}
+                title={scopeReadonly ? scopeReadonlyTitle(docScope, scopeReadonlyReason) : undefined}
                 onClick={openEditor}
               >编辑文档</button>
             )}
@@ -2210,7 +2213,7 @@ export function ModuleDrawer({
                       disabled={docWriteDisabled}
                       aria-disabled={docWriteDisabled}
                       className="ki-drawer__overflow-item"
-                      title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : '屏蔽这篇文档（不再出现在检索与列表）'}
+                      title={scopeReadonly ? scopeReadonlyTitle(docScope, scopeReadonlyReason) : '屏蔽这篇文档（不再出现在检索与列表）'}
                       onClick={() => { setOverflowOpen(false); setBlockError(null); setBlockOpen(true); }}
                     >屏蔽</button>
                   )}
@@ -2311,7 +2314,7 @@ export function ModuleDrawer({
                 type="button"
                 className="ki-drawer__blocked-unblock"
                 disabled={docWriteDisabled}
-                title={scopeReadonly ? SCOPE_READONLY_BLOCKED_HINT : '解除屏蔽，恢复可检索'}
+                title={scopeReadonly ? scopeReadonlyTitle(docScope, scopeReadonlyReason) : '解除屏蔽，恢复可检索'}
                 onClick={() => onUnblock()}
               >解除屏蔽</button>
             ) : null}

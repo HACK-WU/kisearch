@@ -20,7 +20,7 @@ import { WriteTabs } from '@/components/WriteTabs';
 import { groupError, relationError, scopeError, tagError } from '@/lib/validators';
 import { resolveWriteGroup } from '@/lib/writeGroup';
 import { ROOT_GROUP_KEY } from '@/lib/rootGroup';
-import { humanizeHealthError, useScopeReadonly, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
+import { humanizeHealthError, useScopeReadonly, useScopeReadonlyReason, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
 import { Notice } from '@/components/Notice';
 import { SCOPE_READONLY_BLOCKED_HINT, scopeReadonlyNotice } from '@/lib/scopeReadonly';
 
@@ -41,6 +41,7 @@ export function WritePage(): JSX.Element {
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
   /** 只读 scope（REQ-20261029-001）：表单仍可填写（不遮罩），仅保存不可用 */
   const scopeReadonly = useScopeReadonly(scopeConfirmed ? scope : undefined);
+  const scopeReadonlyReason = useScopeReadonlyReason(scopeConfirmed ? scope : undefined);
   /** 「新建 Scope」模式下未回车确认的草稿；非空且与已确认 scope 不同 → 禁止静默写到旧 scope */
   const [scopeDraft, setScopeDraft] = useState('');
   /**
@@ -320,7 +321,7 @@ export function WritePage(): JSX.Element {
       {/* 只读 scope（REQ-20261029-001）：表单保持可填（不做只读遮罩），仅保存不可用 */}
       {scopeReadonly && scopeConfirmed && (
         <Notice tone="warn" title="该库为只读">
-          {scopeReadonlyNotice(scope)}
+          {scopeReadonlyNotice(scope, scopeReadonlyReason)}
         </Notice>
       )}
 

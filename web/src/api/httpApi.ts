@@ -1518,6 +1518,10 @@ export interface RemoveDataSourceResponse {
   cloneRemoveSkipped?: boolean;
   cloneRemoveReason?: string;
   cloneRemoveError?: string;
+  /** REQ-20261222-001：移除后是否已固定写入 scopeReadonly 名单（保持只读） */
+  lockPersisted?: boolean;
+  /** 写名单失败时的告警（不移除回滚） */
+  lockWarning?: string;
 }
 
 /**

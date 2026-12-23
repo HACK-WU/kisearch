@@ -35,7 +35,7 @@ import { vectorListScopes } from './vector-client.js';
 import { buildMemberMeta } from './view-member-meta.js';
 import { readViewDimensionState } from './view-dimension-state.js';
 import { listUsers } from './user-store.js';
-import { isScopeReadonly, type KiConfig } from './config.js';
+import { isScopeReadonly, scopeReadonlyReason, type KiConfig } from './config.js';
 import type { WebPrincipal } from './web-auth.js';
 import { readJsonBody } from './http-body.js';
 /*
@@ -140,6 +140,7 @@ function memberAvailability(
     kbScopes,
     vectorScopes,
     isReadonly: (scope) => isScopeReadonly(config, scope),
+    readonlyReasonOf: (scope) => scopeReadonlyReason(config, scope),
     dimensionStateOf,
     docCountOf: (scope) => {
       try {

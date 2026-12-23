@@ -10,8 +10,8 @@
  * CLI 看的（`请改用其中一个成员，例如 ki sync-relation --scope ro`），对话模型
  * 既不能传 `scope` 也不能传 `member`，只能反复重试。
  *
- * ★ 注意这与「只读」正交：`isScopeReadonly` 走 `config.scopeReadonly.includes(name)`
- *   精确匹配（`config.ts:1023`），**不存在**「视图成员只读传染视图」的路径。
+ * ★ 注意这与「只读」正交：`isScopeReadonly` 走 `scopeReadonlyReason` 精确匹配
+ *   （`config.ts` 的派生判定：数据源锁定 / 手工名单），**不存在**「视图成员只读传染视图」的路径。
  *   视图里一个只读库都没有时写入照样被拒（实测已证）。只读成员库只是让报错文案里
  *   出现「只读聚合」四个字，把排查方向带偏。
  *
@@ -236,7 +236,7 @@ export function writeTargetRejection(outcome: ChatWriteTargetRejected): Record<s
     + `本视图的成员库：${listed}。`;
   const hint = outcome.writable.length > 0
     ? `请用 member 参数指定目标库（可写：${outcome.writable.join('、')}），例如 "member": "${outcome.writable[0]}"；只需要指定一次，后续同类操作沿用。`
-    : '该视图的成员全部为只读：如确需写入，先在各成员库上解除只读（ki scope readonly <库名> --off），或改用可写的知识库。';
+    : '该视图的成员全部为只读：如确需写入，先在各成员库上解除只读（数据源锁定的库需先移除数据源，再执行 ki scope readonly <库名> --off 或配置 wiki 回写），或改用可写的知识库。';
 
   return {
     ok: false,

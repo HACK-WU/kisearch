@@ -307,7 +307,7 @@ export async function executeDatasourcePrune(input: ExecuteDatasourcePruneInput)
     return { ok: false, scope, code: 'PRUNE_EMPTY_SELECTION', error: '所选项均不在当前候选内', plan };
   }
 
-  const batch = await executeBatchDelete(scope, toDelete, { wikiDelete: false });
+  const batch = await executeBatchDelete(scope, toDelete, { wikiDelete: false, op: 'datasource-prune' });
   const deleted = batch.results.filter((item) => item.deleted).length;
   const failedResults = batch.results.filter((item) => !item.deleted);
 

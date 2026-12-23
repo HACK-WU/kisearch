@@ -10,6 +10,8 @@ export interface ViewMemberMeta {
   kb: boolean;
   vector: boolean;
   readonly: boolean;
+  /** 只读原因（REQ-20261222-001）：datasource / manual；旧 daemon 不下发 */
+  readonlyReason?: 'datasource' | 'manual';
   /**
    * 该成员库的文档数（与 scope 列表「N 篇」同一口径）。
    * `undefined` = 未统计（计数失败时后端不给 0，避免把统计失败误标成空库）。

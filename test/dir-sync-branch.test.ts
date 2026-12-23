@@ -184,7 +184,7 @@ describe('分支切换', { skip: SKIP }, () => {
     assert.equal(head(work), before);
   });
 
-  it('⑥ 非法分支名 / 只读库 → 直接拒绝且不建任务', async () => {
+  it('⑥ 非法分支名 → 直接拒绝且不建任务；只读库不拒绝切分支（REQ-20261222-001 / REQ-09）', async () => {
     const beforeTasks = tasksOf('mem').length;
     const bad = await runDirBranchSwitch({ config: cfg, scope: 'mem', dir: work, branch: '-rf' }, { kiDir });
     assert.equal(bad.ok, false);
@@ -193,10 +193,7 @@ describe('分支切换', { skip: SKIP }, () => {
     assert.equal(tasksOf('mem').length, beforeTasks, '非法输入不应占用任务台账');
 
     const ro = await runDirBranchSwitch({ config: cfg, scope: 'ro', dir: work, branch: 'main' }, { kiDir });
-    assert.equal(ro.ok, false);
-    if (ro.ok) return;
-    assert.equal(ro.code, 'SCOPE_READONLY');
-    assert.equal(tasksOf('ro').length, 0);
+    assert.equal(ro.ok, true, JSON.stringify(ro));
   });
 
   it('⑪ 浅克隆仓库：仅远端分支也能建跟踪并切换', async () => {

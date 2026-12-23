@@ -516,7 +516,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
 | 401 | `OPEN_API_TOKEN_INVALID` | Token 不存在、已删除或所属账号被禁用；用 `ki mcp token list` 核对 |
 | 403 | `OPEN_API_TOKEN_READONLY` | 只读 Token 不能上传；换一个读写 Token 或 `ki mcp token update <id> --read-write` |
 | 403 | `OPEN_API_SCOPE_FORBIDDEN` | Token 授权不含该库（或该任务属于别的库） |
-| 403 | `OPEN_API_SCOPE_READONLY` | 目标库被设为只读（`ki scope readonly <库名> --off` 可解） |
+| 403 | `OPEN_API_SCOPE_READONLY` | 目标库为只读：手工只读可 `ki scope readonly <库名> --off` 解除；配置了数据源的库在数据源存在期间禁止解除，需先移除数据源，再手动解除或配置 wiki 回写自动解除 |
 | 404 | `OPEN_API_NOT_FOUND` | 路径拼错，或上传接口已被关闭 |
 | 413 | `OPEN_API_PAYLOAD_TOO_LARGE` | 请求体超 `mcp.http.uploadMaxBytes` |
 | 415 | `OPEN_API_UNSUPPORTED_CONTENT_TYPE` | 只支持 `multipart/form-data` 与 `application/gzip` 两种形态 |

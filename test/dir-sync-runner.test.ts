@@ -130,12 +130,12 @@ describe('② 失败路径要留痕', { skip: GIT ? false : '本机没有 git' }
 });
 
 describe('③④ 前置校验不建任务', { skip: GIT ? false : '本机没有 git' }, () => {
-  it('只读库 → SCOPE_READONLY', async () => {
+  it('只读库 → 不因知识库只读拒绝（REQ-20261222-001 / REQ-09：代码目录操作与 KB 只读无关）', async () => {
     const readonlyCfg = { ...cfg, scopeReadonly: ['ro'], scopes: { ro: {} } } as unknown as KiConfig;
     const r = await runDirSync({ config: readonlyCfg, scope: 'ro', dir: work, trigger: 'manual' }, { kiDir });
-    assert.equal(r.ok, false);
-    assert.equal((r as { code: string }).code, 'SCOPE_READONLY');
-    assert.equal(tasksOf('ro').length, 0, '只读拒绝不得留任务记录');
+    // 进入 git 流程（本仓库上一步已制造分叉 → DIVERGED），但绝不再是 SCOPE_READONLY
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal((r as { code?: string }).code, 'DIVERGED', JSON.stringify(r));
   });
 
   it('普通目录 → NOT_GIT；不存在 → DIR_UNREADABLE', async () => {

@@ -55,6 +55,7 @@ const HANDLERS: Record<string, Handler> = {
   // 缺省 undefined ⇒ 既有调用方行为不变（默认硬删）。
   'batch-delete': (params) => executeBatchDelete(params?.scope, params?.items ?? [], {
     ...(typeof params?.wikiDelete === 'boolean' ? { wikiDelete: params.wikiDelete } : {}),
+    ...(params?.op === 'datasource-prune' ? { op: 'datasource-prune' as const } : {}),
   }),
   import: handleDirectImport,
   // 数据源同步：复用 handleDirectImport（不写 source 块、按 seenRels 收窄候选）。

@@ -25,7 +25,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getKiDir, getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, setScopeReadonlyInConfigFile, type KiConfig } from './config.js';
+import { getKiDir, getScopeImportConfig, loadConfig, resolveScope, runWithConfigSnapshot, type KiConfig } from './config.js';
 import { readDirAgents, writeDirAgents } from './dir-agents.js';
 import { describeDirSync, runDirBranchSwitch, runDirSync } from './dir-sync-runner.js';
 import {
@@ -1963,7 +1963,7 @@ export async function handleApiRequest(
         return;
       }
       if (rejectIfScopeView(res, scope, 'ai-resources-generate', requestConfig)) return;
-      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/agents/generate')) return;
+      // AI 生成描述是纯转换（不写 KB、不写目录），与知识库只读无关（REQ-20261222-001 / REQ-09）
       const resource = typeof body?.resource === 'string' ? body.resource.trim() : '';
       const instruction = typeof body?.instruction === 'string' ? body.instruction.trim() : '';
       const current = typeof body?.current === 'string' ? body.current : '';
@@ -2016,7 +2016,7 @@ export async function handleApiRequest(
         return;
       }
       if (rejectIfScopeView(res, scope, 'ai-resources-sync-run', requestConfig)) return;
-      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync')) return;
+      // 目录 git 同步只快进外部代码目录，与知识库只读无关（REQ-20261222-001 / REQ-09）
       const dir = typeof body?.dir === 'string' ? body.dir : '';
       if (!dir.trim()) {
         sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
@@ -2048,7 +2048,7 @@ export async function handleApiRequest(
         return;
       }
       if (rejectIfScopeView(res, scope, 'ai-resources-sync-run', requestConfig)) return;
-      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync/branch')) return;
+      // 切换分支同属代码目录操作，与知识库只读无关（REQ-20261222-001 / REQ-09）
       const dir = typeof body?.dir === 'string' ? body.dir : '';
       if (!dir.trim()) {
         sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
@@ -2081,7 +2081,7 @@ export async function handleApiRequest(
         return;
       }
       if (rejectIfScopeView(res, scope, 'ai-resources-sync-schedule', requestConfig)) return;
-      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync/schedule')) return;
+      // 同步计划属于代码目录操作，与知识库只读无关（REQ-20261222-001 / REQ-09）
       const dir = typeof body?.dir === 'string' ? body.dir : '';
       if (!dir.trim()) {
         sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
@@ -2114,7 +2114,7 @@ export async function handleApiRequest(
         return;
       }
       if (rejectIfScopeView(res, scope, 'ai-resources-sync-unschedule', requestConfig)) return;
-      if (rejectIfScopeReadonly(res, scope, 'http:/api/ai-resources/sync/unschedule')) return;
+      // 取消同步计划属于代码目录操作，与知识库只读无关（REQ-20261222-001 / REQ-09）
       const dir = typeof body?.dir === 'string' ? body.dir : '';
       if (!dir.trim()) {
         sendJson(res, 400, { ok: false, code: 'DIR_REQUIRED', error: '缺少目录' });
@@ -4868,7 +4868,7 @@ async function handleDatasourceAddRemote(
     /** 多映射（REQ-20261104-002）：`[{ subdir, group }]`，传了就以它为准 */
     mappings?: unknown;
     vector?: unknown; conflictMode?: unknown; conflictSuffix?: unknown;
-    /** 新建 scope 时同时设为只读（写 config.scopeReadonly；失败降级为任务警告） */
+    /** 兼容旧客户端：数据源 scope 现自动派生只读，该字段保留入参但不再处理 */
     readonly?: unknown;
   } = {};
   try {
@@ -5062,19 +5062,10 @@ async function handleDatasourceAddRemote(
           return;
         }
         task.update({ phase: 'queued-sync' });
-        // 只读：登记**成功后**才写配置 —— 添加失败不留"只读空库"；写失败不回滚登记（只给显式警告）
-        let readonlyWarning: string | undefined;
-        if (body.readonly === true) {
-          // 写配置**不得**把已成功的登记判失败（否则用户重试会撞 DATASOURCE_EXISTS）
-          try {
-            const applied = setScopeReadonlyInConfigFile(scope, true);
-            if (!applied.ok) {
-              readonlyWarning = `已登记，但只读未设置成功：${applied.error}；请执行 ki scope readonly ${scope}`;
-            }
-          } catch (err) {
-            readonlyWarning = `已登记，但只读未设置成功：${(err as Error).message}；请执行 ki scope readonly ${scope}`;
-          }
-        }
+        /*
+         * REQ-20261222-001：登记数据源的 scope **自动派生只读**（isScopeReadonly 判 datasource.json 存在），
+         * 不再需要把 scope 写入 scopeReadonly 名单。`body.readonly` 保留入参兼容（旧客户端仍可传，不再处理）。
+         */
         let syncTaskId: string | null = null;
         let syncWarning: string | undefined;
         try {
@@ -5083,7 +5074,7 @@ async function handleDatasourceAddRemote(
           syncWarning = `登记成功，但首次同步入队失败：${(err as Error).message}`;
         }
         task.finish('succeeded', {
-          result: { syncTaskId, ...(readonlyWarning ? { readonlyWarning } : {}) },
+          result: { syncTaskId },
           ...(syncWarning ? { errorCode: 'SYNC_ENQUEUE_FAILED', recoveryHint: `请执行 ki datasource sync --scope ${scope}` } : {}),
         });
       } catch (err) {
@@ -5278,7 +5269,13 @@ async function handleDatasourceRemove(
     return;
   }
 
-  const payload: Record<string, unknown> = { ok: true, scope, removed: result.removed };
+  const payload: Record<string, unknown> = {
+    ok: true,
+    scope,
+    removed: result.removed,
+    ...(result.lockPersisted !== undefined ? { lockPersisted: result.lockPersisted } : {}),
+    ...(result.lockWarning ? { lockWarning: result.lockWarning } : {}),
+  };
   // 托管 clone 只在 purge 且确属托管源时清理；引用计数 >0 一律保留（可能被其他 scope 复用）
   if (purge && result.managedCloneDir) {
     const managedDir = result.managedCloneDir;

@@ -15,7 +15,7 @@ import { appendCommitRecord } from '../../events/commits-store.js';
 import { readAllEvents } from '../../events/store.js';
 import { isGovernanceError } from '../../governance-errors.js';
 import { readBody } from '../../http-body.js';
-import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
+import { assertHttpChannelWritable, isScopeReadonlyError, readonlyUnlockHint } from '../../scope-policy.js';
 import { requireScopeAuthorized } from '../scope-guard.js';
 import { sendJson, sendOpenApiError, sendScopeOperationBusyError, sendScopeReadonlyError } from '../respond.js';
 import { availableEvents } from './events.js';
@@ -43,10 +43,13 @@ function sendGovernanceError(
     return true;
   }
   if (isScopeReadonlyError(err)) {
+    const reason = err.reason ?? 'manual';
     sendScopeReadonlyError(
       res,
-      `${scope} 是只读库，不能上报提交记录；请先取消其只读标记`,
-      `ki scope readonly ${scope} --off`,
+      reason === 'datasource'
+        ? `${scope} 配置了数据源，数据源存在期间为只读，不能上报提交记录；请先移除数据源`
+        : `${scope} 是只读库，不能上报提交记录；请先取消其只读标记`,
+      readonlyUnlockHint(scope, reason),
     );
     return true;
   }

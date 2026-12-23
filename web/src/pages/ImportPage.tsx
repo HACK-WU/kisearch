@@ -17,7 +17,7 @@ import { Icon } from '@/components/icons';
 import { groupError, scopeError, tagError } from '@/lib/validators';
 // 根散文件的 group 键（`__root__`）只用于存储：组标签显示「根」，路径段位置整段省略
 import { groupDisplayName, groupPathSegment } from '@/lib/groupTree';
-import { useScopeReadonly, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
+import { useScopeReadonly, useScopeReadonlyReason, useVectorAvailability, vectorAvailabilityHint, useWritableScope } from '@/lib/hooks';
 import {
   MAX_CHUNK_OVERLAP,
   MAX_CHUNK_SIZE,
@@ -466,6 +466,7 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
   /** 只读 scope（REQ-20261029-001）：页面仍可进入、可切库，但写入类动作全部不可用 */
   const scopeReadonly = useScopeReadonly(scopeConfirmed ? scope : undefined);
+  const scopeReadonlyReason = useScopeReadonlyReason(scopeConfirmed ? scope : undefined);
   const fileInput = useRef<HTMLInputElement>(null);
   /** 「开始导入」被阻塞时的引导目标：未确认 Scope → Scope 区；未选文件 → 拖拽区；切分参数非法 → 高级卡片 */
   const scopeFieldRef = useRef<HTMLDivElement>(null);
@@ -1361,9 +1362,11 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
       // Retry remains tied to this immutable upload plan, but a new start requires a fresh target confirmation.
       setScopeConfirmed(false);
       // 只读 409 降级（验收 12）：上传暂存同样被拒，给可读原因 + 刷新列表
-      if ((error as { code?: string }).code === 'SCOPE_READONLY') {
+      const uploadErrBody = (error as { body?: { code?: string; reason?: 'datasource' | 'manual' } }).body;
+      if ((error as { code?: string }).code === 'SCOPE_READONLY' || uploadErrBody?.code === 'SCOPE_READONLY') {
         void queryClient.invalidateQueries({ queryKey: ['scopeList'] });
-        setError(`${SCOPE_READONLY_BLOCKED_HINT}（已刷新该库状态）`);
+        const reason = uploadErrBody?.reason ?? (plan.scope === scope ? scopeReadonlyReason : undefined);
+        setError(`${SCOPE_READONLY_BLOCKED_HINT}（已刷新该库状态）。${scopeReadonlyNotice(plan.scope, reason)}`);
       } else {
         setError(`上传第 ${plan.currentBatch + 1}/${plan.batches.length} 批失败：${getErrorDetails(error)}`);
       }
@@ -1469,7 +1472,8 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
       } catch { /* 隐私模式 / 配额满：退回内存态，删除时会提示重新导入 */ }
     } catch (failure) {
       // REQ-20261019-002：同一 uploadId 已在跑且「跳过重复」设置不同 → 可纠正提示，不落失败红态
-      const code = (failure as { code?: string }).code;
+      const failureBody = (failure as { body?: { code?: string; reason?: 'datasource' | 'manual' } }).body;
+      const code = (failure as { code?: string }).code ?? failureBody?.code;
       /**
        * 只读 409 降级（REQ-20261029-001 验收 12）：前端列表可能 stale（30s 缓存），
        * 此时按钮还是可点的 —— 被后端拒绝后必须给**可读原因**并刷新 scope 列表，
@@ -1480,7 +1484,10 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
         setFailureStage('import');
         setPhase('failed');
         setScopeConfirmed(false);
-        setError(`${SCOPE_READONLY_BLOCKED_HINT}（已刷新该库状态）。${scopeReadonlyNotice(plan.scope)}`);
+        // 优先用 409 响应体的 reason（刚刷新缓存时前端 scopeList 仍是旧值）；
+        // 服务端未带 reason 时按当前 scope 的已知原因兜底，仍未知则不输出 --off 命令。
+        const reason = failureBody?.reason ?? (plan.scope === scope ? scopeReadonlyReason : undefined);
+        setError(`${SCOPE_READONLY_BLOCKED_HINT}（已刷新该库状态）。${scopeReadonlyNotice(plan.scope, reason)}`);
         return;
       }
       if (code === 'IMPORT_JOB_PARAMS_MISMATCH' && preflightSnapshotRef.current) {
@@ -2151,7 +2158,7 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
           页面仍可进入、可切换目标库，只把写入类动作置灰（设计 S04 屏 2）。 */}
       {scopeReadonly && scopeConfirmed && (
         <Notice tone="warn" title="该库为只读">
-          {scopeReadonlyNotice(scope)} {SCOPE_READONLY_INFLIGHT_HINT}
+          {scopeReadonlyNotice(scope, scopeReadonlyReason)} {SCOPE_READONLY_INFLIGHT_HINT}
         </Notice>
       )}
 

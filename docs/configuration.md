@@ -202,7 +202,7 @@ scopeReadonly:
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `scopeReadonly` | `string[]` | `[]` | 列出的 scope **禁止逐条写入**；批量更新与运维通道仍放行，读侧完全不受影响 |
+| `scopeReadonly` | `string[]` | `[]` | 列出的 scope **禁止逐条写入**；批量更新与运维通道仍放行，读侧完全不受影响。**配置了数据源（存在 `datasource.json`）的 scope 同样自动为只读**（原因 `datasource`），数据源存在期间禁止 `ki scope readonly --off`；存在可用 `wikiSync` 时否决只读（自动解除）。移除数据源后 scope 固定写入本名单保持只读。 |
 
 **边界（务必分清）**：
 

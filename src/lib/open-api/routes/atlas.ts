@@ -20,7 +20,7 @@
 import type http from 'node:http';
 
 import { isViewName } from '../../scope-view.js';
-import { assertHttpChannelWritable, isScopeReadonlyError } from '../../scope-policy.js';
+import { assertHttpChannelWritable, isScopeReadonlyError, readonlyUnlockHint } from '../../scope-policy.js';
 import { validateScope } from '../../scope.js';
 import { scopeDirExists } from '../../store.js';
 import { withScopeWriteLock } from '../../scope-write-lock.js';
@@ -129,6 +129,7 @@ function sendAtlasFailure(
   res: http.ServerResponse,
   err: unknown,
   atlas: typeof import('../../atlas/index.js'),
+  scope: string,
 ): void {
   if (err instanceof atlas.AtlasError) {
     sendOpenApiError(
@@ -154,7 +155,7 @@ function sendAtlasFailure(
     sendScopeReadonlyError(
       res,
       (err as Error).message,
-      '由运维解除该库的只读标记（ki scope readonly <库> --off）后重试',
+      `由运维执行：${readonlyUnlockHint(scope, err.reason ?? 'manual')} 后重试`,
     );
     return;
   }
@@ -209,7 +210,7 @@ export async function handleOpenApiAtlasStatus(input: RouteInput): Promise<void>
     // 字段摊平：与 `/api/atlas/status`、`ki atlas status --json` 三方同形（同一套字段名）
     sendJson(res, 200, st.exists && st.meta ? { ok: true, scope, exists: true, ...st.meta } : { ok: true, scope, exists: false });
   } catch (err) {
-    sendAtlasFailure(res, err, atlas);
+    sendAtlasFailure(res, err, atlas, scope);
   }
 }
 
@@ -255,7 +256,7 @@ export async function handleOpenApiAtlasMd(input: RouteInput): Promise<void> {
   try {
     status = atlas.readStatus(scope);
   } catch (err) {
-    sendAtlasFailure(res, err, atlas);
+    sendAtlasFailure(res, err, atlas, scope);
     return;
   }
   if (!status.exists) {
@@ -367,12 +368,15 @@ export async function handleOpenApiAtlasPackage(input: RouteInput): Promise<void
     assertHttpChannelWritable(scope, 'open-api:atlas');
   } catch (err) {
     if (isScopeReadonlyError(err)) {
+      const reason = err.reason ?? 'manual';
       sendOpenApiError(
         res,
         403,
         'OPEN_API_SCOPE_READONLY',
-        `${scope} 是只读库，不能安装图集；请先取消其只读标记`,
-        { hint: `由运维执行 ki scope readonly ${scope} --off 后重试` },
+        reason === 'datasource'
+          ? `${scope} 配置了数据源，数据源存在期间为只读，不能安装图集；请先移除数据源`
+          : `${scope} 是只读库，不能安装图集；请先取消其只读标记`,
+        { hint: `由运维执行：${readonlyUnlockHint(scope, reason)} 后重试` },
       );
       return;
     }
@@ -464,6 +468,6 @@ export async function handleOpenApiAtlasPackage(input: RouteInput): Promise<void
     );
     sendJson(res, 200, { ok: true, scope, exists: true, ...result.meta, archived: result.archived });
   } catch (err) {
-    sendAtlasFailure(res, err, atlas);
+    sendAtlasFailure(res, err, atlas, scope);
   }
 }

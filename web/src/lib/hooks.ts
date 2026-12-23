@@ -106,6 +106,19 @@ export function useScopeReadonly(scope: string | undefined): boolean {
 }
 
 /**
+ * 该 scope 的只读原因（REQ-20261222-001）：`datasource` / `manual`。
+ * 可写或旧版 daemon（不返回该字段）→ `undefined`，文案按 `manual` 兜底。
+ */
+export function useScopeReadonlyReason(scope: string | undefined): 'datasource' | 'manual' | undefined {
+  const { data } = useScopeList();
+  if (!scope) return undefined;
+  const entry = data?.scopes?.find((item) => item.scope === scope);
+  if (entry?.readonly !== true) return undefined;
+  // 旧版 daemon 不返回 readonlyReason → 按手工只读兼容（与改前文案一致）
+  return entry.readonlyReason ?? 'manual';
+}
+
+/**
  * 向量能力是否可用 —— 顶栏徽标与「导入 / 检索 / 写入」三处动作层保护**共用同一判据**。
  *
  * ★ 来源：windows 4e9d624 的 `useVectorAvailability`。2026-10-29 合并 66c3c19 时随 hooks.ts
@@ -363,6 +376,19 @@ export function useViewMemberReadonly(view: string | undefined, member: string |
   const entry = data?.views?.find((v) => v.view === view);
   const meta = entry?.memberMeta.find((m) => m.scope === member);
   return meta?.readonly === true;
+}
+
+/** 视图成员的只读原因（REQ-20261222-001）：旧 daemon 缺省按 manual 兼容 */
+export function useViewMemberReadonlyReason(
+  view: string | undefined,
+  member: string | undefined,
+): 'datasource' | 'manual' | undefined {
+  const { data } = useScopeList();
+  if (!view || !member) return undefined;
+  const entry = data?.views?.find((v) => v.view === view);
+  const meta = entry?.memberMeta.find((m) => m.scope === member);
+  if (meta?.readonly !== true) return undefined;
+  return meta.readonlyReason ?? 'manual';
 }
 
 /** 当前顶栏选中的名字是否是视图（旧版 daemon 无 views 字段时恒 false） */
