@@ -21,6 +21,10 @@ import { MEMBER_LIMIT } from '../src/lib/events/members.js';
 import { readRefs } from '../src/lib/events/refs-store.js';
 import { REF_LIMIT } from '../src/lib/events/refs-service.js';
 import { readAllEvents } from '../src/lib/events/store.js';
+import { installFindAutoTrigger, resetFindAutoTrigger } from '../src/lib/events/find-auto.js';
+import { resetFindConcurrencyForTest, type DeepFindDeps } from '../src/lib/events/find-runner.js';
+import type { KiConfig } from '../src/lib/config.js';
+import type { LlmStatus, StreamPart } from '../src/lib/chat/llm-client.js';
 import type { Relation } from '../src/lib/scoring.js';
 
 const scope = `create-event-refs-${Date.now()}`;
@@ -143,5 +147,42 @@ describe('⑥ 关联文档超上限 → 前置拒绝（不留半成品）', () =
       },
     );
     assert.equal(readAllEvents(scope).length, before, '校验必须在 writeEvent 之前，事件不得落盘');
+  });
+});
+
+describe('创建后自动查找不阻塞（REQ-20261222-003）', () => {
+  it('挂起流下 createEventWithBinding 立即返回（outcome.autoFind=started，HTTP 透传由路由逐字段挑选保证）', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const hanging = async function* (): AsyncGenerator<StreamPart> {
+      await gate;
+      yield { type: 'content', text: JSON.stringify({ summary: '慢', candidates: [] }) };
+    };
+    const okStatus = (): LlmStatus => ({
+      enabled: true, why: null, supportsImages: false, supportsTools: true, ackRequired: false,
+      model: 'fake-model', baseURL: 'http://localhost', contextChars: 1_000_000,
+      maxToolRounds: Infinity, askMaxRounds: 6, askSessionTtlMs: 600_000,
+    });
+    const cfg = {
+      dataDir: path.dirname(getKbDir(scope)),
+      chatDir: path.join(path.dirname(getKbDir(scope)), 'chat'),
+      llm: { baseURL: 'http://localhost', model: 'fake-model', apiKey: 'k' },
+    } as KiConfig;
+    const tool: NonNullable<DeepFindDeps['runTool']> = async () => ({ text: '{"results":[]}' });
+    installFindAutoTrigger({
+      enabled: () => true,
+      deps: { kiConfig: cfg, runTool: tool, llm: { stream: hanging, status: okStatus } },
+    });
+    try {
+      const started = Date.now();
+      const outcome = await createEventWithBinding(scope, { title: '不等待验证', typeId: 'et_1' });
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 2_000, `事件创建不得等待查找（实际 ${elapsed}ms）`);
+      assert.equal(outcome.autoFind?.status, 'started');
+    } finally {
+      release();
+      resetFindAutoTrigger();
+      resetFindConcurrencyForTest();
+    }
   });
 });

@@ -130,6 +130,9 @@ describe('② ki_event_create', () => {
     assert.equal(body.binding.refs.added, 1);
     assert.equal(body.visibility.mode, 'hidden');
     assert.match(body.hint, /不可检索/);
+    // 测试环境未安装自动查找钩子 → find 为 skipped/not-installed（REQ-20261222-003）
+    assert.deepEqual(body.find, { status: 'skipped', reason: 'not-installed' });
+    assert.match(body.hint, /服务未启用自动查找/);
   });
 
   it('type 不存在 → isError + TYPE_NOT_FOUND + available', async () => {

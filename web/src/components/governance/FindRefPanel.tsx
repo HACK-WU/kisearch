@@ -463,7 +463,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
           <span>
             {stopping
               ? '正在停止本次查找…'
-              : '正在深度查找（模型多轮检索，最长约 1 分半；同一事件会排队，离开本页不会中断）…'}
+              : '正在深度查找（模型多轮检索，最长按「AI 设置 → AI 查找 → 单次运行超时」设置；同一事件会排队，离开本页不会中断）…'}
           </span>
           <button
             type="button"

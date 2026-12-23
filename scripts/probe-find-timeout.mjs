@@ -2,19 +2,21 @@
 /**
  * 探测「AI 查找」深度通道在你的真实部署上能跑多久。
  *
- * 为什么要这个脚本：深度查找是**同步长请求**（服务端硬超时固定 45s，不可配），本机回环能跑通
+ * 为什么要这个脚本：深度查找是**同步长请求**（服务端硬超时按「AI 查找 → 单次运行超时」配置，默认 60s，
+ * 可填 10~300s，并受部署配置 `recall.hardTimeoutMs` 上限约束），本机回环能跑通
  * 不代表经过网关也能跑通 —— 网关常在自己的超时点直接断掉连接，服务端只会看到
  * "客户端提前断开"，前端看到的是一个没有错误码的失败。这件事没法在代码里推断，
  * 只能在目标环境实测一次。
  *
  * 用法：
- *   node scripts/probe-find-timeout.mjs --event <事件 id> --scope <库名> [--base URL] [--token T] [--repeat N]
+ *   node scripts/probe-find-timeout.mjs --event <事件 id> --scope <库名> [--base URL] [--token T] [--repeat N] [--limit 秒]
  *
  *   事件可以随手建一个（哪怕没关联文档），本脚本只关心**耗时**与**是否被断开**。
+ *   --limit 传当前「AI 查找 → 单次运行超时」设置值（秒，默认 60），仅用于余量判断，不改变服务端超时。
  *
  * 判读：
- *   · 成功 200  → 打印实际耗时；repeat 多次时取最大值，与 45s 硬超时比对给出余量判断
- *   · 502/504/000/连接被重置 → 大概率是网关超时（超时已不可配，只能放行网关或缩小范围）
+ *   · 成功 200  → 打印实际耗时；repeat 多次时取最大值，与「单次运行超时」设置值（--limit，默认 60s）比对给出余量判断
+ *   · 502/504/000/连接被重置 → 大概率是网关超时（需放行网关长请求，或在「AI 查找 → 单次运行超时」调小 / 缩小检索范围）
  *   · 503 FIND_LLM_UNAVAILABLE 等业务码 → 不是网关问题，按错误码去修配置
  */
 
@@ -30,6 +32,9 @@ const scope = arg('scope');
 const token = arg('token', '');
 const repeat = Math.max(1, Math.min(5, Number(arg('repeat', '1')) || 1));
 const mode = arg('mode', 'deep');
+/** 服务端实际生效的查找超时（秒）；缺省按页面默认 60s。仅用于余量提示，不影响请求本身 */
+const limitSec = Math.max(1, Number(arg('limit', '60')) || 60);
+const limitMs = limitSec * 1000;
 
 if (!event || !scope) {
   console.error('缺少参数：--event <事件 id> --scope <库名>');
@@ -87,16 +92,16 @@ if (ok.length === 0) {
   if (broken.length > 0) {
     console.log('结论：本次请求**没跑完**就被断开（网关超时 / 连接被重置）。');
     console.log(`· 断开前最长耗时：${Math.max(...results.map((r) => r.elapsed))}ms`);
-    console.log('· 处理：让网关放行长请求（深度查找的 45 秒硬超时不可配），或缩小检索范围改用快速查找。');
+    console.log('· 处理：让网关放行长请求（深度查找硬超时按「AI 查找 → 单次运行超时」配置），或缩小检索范围改用快速查找。');
   } else {
     console.log(`结论：请求被拒绝（${code ?? '无错误码'}），不是超时问题；按错误码先修配置。`);
   }
   process.exit(1);
 }
 
-console.log(`结论：深度查找在 ${base} 上可完成，最慢一次 ${slowestOk}ms（服务端硬超时 45s，不可配）。`);
-if (slowestOk > 30_000) {
-  console.log('· ⚠️ 已逼近 45 秒硬超时：再慢会被服务端掐断，建议缩小检索范围或减少额外库。');
+console.log(`结论：深度查找在 ${base} 上可完成，最慢一次 ${slowestOk}ms（服务端硬超时按「AI 查找 → 单次运行超时」配置，当前按 ${limitSec}s 判断余量，可用 --limit 指定实际设置值）。`);
+if (slowestOk > limitMs * 0.8) {
+  console.log(`· ⚠️ 已超过「单次运行超时」${limitSec}s 的 80%（${Math.round(limitMs * 0.8)}ms）：再慢会被服务端掐断，建议调高该设置、缩小检索范围或减少额外库。`);
 }
 if (broken.length > 0) {
   console.log(`· ⚠️ 另有 ${broken.length} 次被断开：该路径不稳定，需让网关放行长请求，或缩小检索范围。`);

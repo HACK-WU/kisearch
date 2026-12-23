@@ -314,7 +314,7 @@ export interface EmbeddingConfig {
 export interface RecallConfig {
   /** 每个调用方每分钟上限（1~120），默认 20 —— 唯一的护栏 */
   throttlePerMinute?: number;
-  /** 单次硬超时（毫秒，1000~45000），默认 45000（模型循环读 3~5 篇正文需要这个量级） */
+  /** 部署级硬超时上限（毫秒，10000~600000），默认 300000；与 `find.timeoutMs`（默认 60s）取 min 后生效 */
   hardTimeoutMs?: number;
 }
 

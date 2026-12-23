@@ -15,6 +15,7 @@
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { loadConfig, type KiConfig } from '../config.js';
 import { resolveLlmStatus } from '../chat/llm-client.js';
 import { GovernanceError } from '../governance-errors.js';
@@ -23,13 +24,14 @@ import { readViews } from '../scope-view.js';
 import { countDocsByTargets } from './find-targets.js';
 import {
   acquireFindSlot,
-  FIND_HARD_TIMEOUT_MS,
   releaseFindSlot,
   setFindLimitsForTest,
   type DeepFindDeps,
   type DeepFindResult,
   type UnconfirmedCandidate,
 } from './find-runner.js';
+import { resolveFindHardTimeoutMs } from './find-timeout.js';
+import { resolveRecallConfig } from '../recall/limits.js';
 import { runDeepFindCore } from './deep-find-core.js';
 import {
   defaultFindConfig,
@@ -41,7 +43,7 @@ import {
 import { findEnabledSkill } from '../chat/prompt-config.js';
 import { collectMembers } from './members.js';
 import { readRefs, saveLastFind } from './refs-store.js';
-import { findEventIn, readAllEvents } from './store.js';
+import { findEventIn, getEventPath, readAllEvents } from './store.js';
 import { addRefs, type RefSearchCall, type RefSearchResult, type RefSearchStep } from './refs-service.js';
 import type { FindRunViewDto, RefSearchResultDto } from '../governance-contract.js';
 import {
@@ -108,8 +110,9 @@ function assertFindReady(
  * 这里做**装配**（事件 → 用户消息所需的一切）、**门禁**、**并发槽**与**硬超时**，
  * 循环 / 工具 / 解析都在内核里。
  *
- * 2026-11-19：旧执行器 `runDeepFind` 删除时，门禁与 45s 硬超时一并搬到这里 ——
+ * 2026-11-19：旧执行器 `runDeepFind` 删除时，门禁与硬超时一并搬到这里 ——
  * 它们是对外错误码契约（`FIND_LLM_UNAVAILABLE` / `FIND_TIMEOUT` …），不能跟着旧函数消失。
+ * 2026-12-22：硬超时改为读取 `find.timeoutMs` 与部署 cap 取 min（见 find-timeout.ts）。
  */
 async function runDeepFindSharedCore(
   scope: string,
@@ -164,7 +167,9 @@ async function runDeepFindSharedCore(
   const queuedMs = await acquireFindSlot(queueKey, deps.signal);
 
   /*
-   * 硬超时（45s，不可配）：与前端断开的 signal 合成一路，靠 `timedOut` 区分终态。
+   * 硬超时：读取页面「AI 查找 → 单次运行超时」`find.timeoutMs`（默认 60s）并与部署级
+   * cap `config.recall.hardTimeoutMs` 取 min（REQ-20261222-003 · 与 ki_recall 同口径）。
+   * 与前端断开的 signal 合成一路，靠 `timedOut` 区分终态：
    * 前者 → FIND_TIMEOUT（504）；后者 → FIND_CANCELED（499）。
    */
   const controller = new AbortController();
@@ -175,7 +180,7 @@ async function runDeepFindSharedCore(
     if (outerSignal.aborted) controller.abort();
     else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
   }
-  const hardTimeoutMs = deps.hardTimeoutMs ?? FIND_HARD_TIMEOUT_MS;
+  const hardTimeoutMs = deps.hardTimeoutMs ?? resolveFindHardTimeoutMs(findCfg, resolveRecallConfig(cfg.recall));
   // 复用本函数开头已读的 promptCfg 快照，避免同一次查找重复读盘
   const effectiveLlm = resolveEffectiveLlm(cfg, promptCfg);
   const hardTimer = setTimeout(() => {
@@ -337,6 +342,24 @@ interface ActiveFindRun {
 
 const activeRuns = new Map<string, ActiveFindRun>();
 /**
+ * 查找终态完成通知（REQ-20261222-003 · S-02）。
+ *
+ * `waitEventFindTerminal` 等待同一 `(scope, eventId)` 的后台查找收尾；后台任务在
+ * `executeFindBackground` 的 finally 里（`updateFindIfMatch` 终态已落盘、`activeRuns`
+ * 已清之后）触发，避免等待方靠纯轮询读盘。监听器异常一律吞掉，不能影响收尾。
+ */
+const finishListeners = new Map<string, Set<() => void>>();
+
+function notifyFindFinished(scope: string, eventId: string): void {
+  const set = finishListeners.get(runKey(scope, eventId));
+  if (!set) return;
+  for (const fn of [...set]) {
+    try { fn(); } catch (err) {
+      console.warn(`[find] 完成通知回调失败（${eventId}）：${(err as Error)?.message ?? err}`);
+    }
+  }
+}
+/**
  * 正在「启动中」的 key（2026-12-10）。
  *
  * `startEventFind` 从「检查是否在跑」到 `writeFindStart` 落盘之间有一个 await 窗口：
@@ -380,6 +403,133 @@ export function readNormalizedFindDoc(scope: string, eventId: string): ReturnTyp
 /** 对外视图：无草稿返回 null；`result` 已把 `steps` 合并回去 */
 export function getFindView(scope: string, eventId: string): FindRunViewDto | null {
   return toFindView(readNormalizedFindDoc(scope, eventId));
+}
+
+export interface WaitEventFindOptions {
+  /** 等待上限（毫秒，必填；由调用方按自身预算传入） */
+  timeoutMs: number;
+  /** 只认这一轮查找的终态（自动查找启动时拿到的 runId）；缺省时首次读到非空视图即锁定 */
+  runId?: string;
+  /** 前台调用方中止（客户端断开）：按 timeout 收口并清理监听器，不取消后台查找 */
+  signal?: AbortSignal;
+  /** 兜底轮询间隔（默认 200ms；覆盖事件删除 / 漏通知） */
+  pollIntervalMs?: number;
+  nowFn?: () => number;
+}
+
+export type FindWaitOutcome =
+  | { kind: 'terminal'; view: FindRunViewDto }
+  | { kind: 'timeout'; view: FindRunViewDto | null }
+  | { kind: 'missing' };
+
+/**
+ * 等待事件当前查找进入终态（REQ-20261222-003 · S-02）。
+ *
+ * 判定顺序固定（见设计 §3.1）：
+ *   ① 事件文件不存在 → missing
+ *   ② 事件存在但 `.find.json` 无有效 draft（view===null）→ missing
+ *   ③ runId 不匹配 / 被新一轮覆盖 → missing
+ *   ④ view.status !== 'running' → terminal
+ *   ⑤ running → 注册完成通知 + 200ms 兜底轮询；到 timeoutMs 或 signal 中止 → timeout（不取消查找）
+ *
+ * 读取只用 `getFindView` 与 `getEventPath` 单文件 `existsSync`，不扫全量事件目录。
+ */
+export function waitEventFindTerminal(
+  scope: string,
+  eventId: string,
+  opts: WaitEventFindOptions,
+): Promise<FindWaitOutcome> {
+  const nowFn = opts.nowFn ?? (() => Date.now());
+  const deadline = nowFn() + Math.max(0, Math.trunc(opts.timeoutMs));
+  const pollMs = Math.max(10, Math.trunc(opts.pollIntervalMs ?? 200));
+  const key = runKey(scope, eventId);
+  let lockedRunId: string | undefined = opts.runId;
+
+  return new Promise<FindWaitOutcome>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let listener: (() => void) | undefined;
+    let abortListener: (() => void) | undefined;
+
+    const cleanup = (): void => {
+      if (timer !== undefined) { clearInterval(timer); timer = undefined; }
+      if (listener) {
+        const set = finishListeners.get(key);
+        if (set) {
+          set.delete(listener);
+          if (set.size === 0) finishListeners.delete(key);
+        }
+        listener = undefined;
+      }
+      if (abortListener && opts.signal) opts.signal.removeEventListener('abort', abortListener);
+    };
+    const settle = (outcome: FindWaitOutcome): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(outcome);
+    };
+
+    /** 返回 true 表示已收口（settled）。 */
+    const check = (): boolean => {
+      if (settled) return true;
+      try {
+        // ① 事件文件不存在
+        if (!fs.existsSync(getEventPath(scope, eventId))) {
+          settle({ kind: 'missing' });
+          return true;
+        }
+        // ② 无有效 draft（文件丢失 / 损坏）
+        const view = getFindView(scope, eventId);
+        if (!view) {
+          settle({ kind: 'missing' });
+          return true;
+        }
+        // ③ runId 锁定：传入的或首次读到的
+        if (lockedRunId === undefined) lockedRunId = view.runId;
+        else if (view.runId !== lockedRunId) {
+          settle({ kind: 'missing' });
+          return true;
+        }
+        // ④ 非 running 即终态
+        if (view.status !== 'running') {
+          settle({ kind: 'terminal', view });
+          return true;
+        }
+        // ⑤ running：调用方中止 / 超时
+        if (opts.signal?.aborted || nowFn() >= deadline) {
+          settle({ kind: 'timeout', view });
+          return true;
+        }
+        return false;
+      } catch {
+        // 瞬时读盘异常：不提前判 missing，等下一轮轮询 / 超时兜底
+        return false;
+      }
+    };
+
+    if (check()) return;
+
+    listener = (): void => {
+      if (settled) return;
+      check();
+    };
+    let set = finishListeners.get(key);
+    if (!set) { set = new Set(); finishListeners.set(key, set); }
+    set.add(listener);
+
+    abortListener = (): void => { settle({ kind: 'timeout', view: getFindView(scope, eventId) }); };
+    opts.signal?.addEventListener('abort', abortListener, { once: true });
+
+    /*
+     * 兜底轮询定时器**不能 unref**：等待期间若进程只剩这个定时器（如 CLI / 单测），
+     * unref 会让事件循环提前结束、超时永不触发。所有收口路径都经 cleanup 清掉它，
+     * 不存在句柄泄漏。
+     */
+    timer = setInterval(() => {
+      if (check()) return;
+    }, pollMs);
+  });
 }
 
 /** 仅测试：收窄并发 / 队列（与 `DeepFindDeps.limits` 同源，不引入第二套开关） */
@@ -799,6 +949,8 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
       updatedAt: finishedAt,
     })));
   } finally {
+    // 先通知等待者、再移除 activeRuns：唤醒后立刻查 listActiveFindIds / isFindActive 不会看到"终态已落盘但仍在跑"的残留
+    notifyFindFinished(scope, eventId);
     const cur = activeRuns.get(key);
     if (cur?.runId === runId) activeRuns.delete(key);
   }

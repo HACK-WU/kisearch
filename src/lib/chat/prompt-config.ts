@@ -322,8 +322,8 @@ function defaultAnalysisTools(): Record<string, boolean> {
 
 // ─── AI 查找专属工具分组（REQ-20261116-005）──────────────
 //
-// 2026-11-18：轮次 / 候选数预算整体取消；检索仍受 `find-runner` 内硬编码的
-// 45s 硬超时保护（防挂死），不可配、不进设置页。
+// 2026-11-18：轮次 / 候选数预算整体取消；
+// 2026-12-22：事件「AI 查找」与 `ki_recall` 共用 `find.timeoutMs`（默认 60s，与部署级 cap 取 min）。
 
 /**
  * 「AI 查找」专属工具分组：知识库只读五件套。
@@ -827,7 +827,7 @@ export interface FindConfig {
    *
    * 为什么放进 find 域：两个入口本就是同一份配置；此前超时只在 `config.yaml` 的
    * `recall.hardTimeoutMs`（1000~45000 硬顶）里，用户既看不到也调不动，而唯一的预算是
-   * 工具调用次数（默认 15 次 ≈ 45s），两者天生顶牛 → 真机出现过 `RECALL_TIMEOUT`。
+   * 工具调用次数（默认 15 次），两者天生顶牛 → 真机出现过 `RECALL_TIMEOUT`。
    *
    * 与 `config.recall.hardTimeoutMs` 的关系：后者降级为**部署级上限（cap）**，
    * 实际生效 = `min(find.timeoutMs, cap)` —— 运维仍可一刀压住，用户在小范围内自调。

@@ -306,6 +306,60 @@ describe('⑤ 真实 HTTP 冒烟（body 只读一次）', () => {
     }
   });
 
+  it('POST /api/governance/events 不等待自动查找且响应不透出 autoFind（REQ-20261222-003）', { timeout: 10_000 }, async () => {
+    const createScope = `gov-http-create-${Date.now()}`;
+    registerTestScope(createScope);
+    created.push(createScope);
+    initScope(createScope);
+    const { installFindAutoTrigger, resetFindAutoTrigger } = await import('../src/lib/events/find-auto.js');
+    const { resetFindConcurrencyForTest } = await import('../src/lib/events/find-runner.js');
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const hanging = async function* (): AsyncGenerator<import('../src/lib/chat/llm-client.js').StreamPart> {
+      await gate;
+      yield { type: 'content', text: JSON.stringify({ summary: '慢', candidates: [] }) };
+    };
+    installFindAutoTrigger({
+      enabled: () => true,
+      deps: {
+        kiConfig: {
+          dataDir: path.dirname(getKbDir(createScope)),
+          chatDir: path.join(path.dirname(getKbDir(createScope)), 'chat'),
+          llm: { baseURL: 'http://localhost', model: 'fake-model', apiKey: 'k' },
+        } as never,
+        llm: {
+          stream: hanging,
+          status: () => ({
+            enabled: true, why: null, supportsImages: false, supportsTools: true, ackRequired: false,
+            model: 'fake-model', baseURL: 'http://localhost', contextChars: 1_000_000,
+            maxToolRounds: Infinity, askMaxRounds: 6, askSessionTtlMs: 600_000,
+          }),
+        },
+        runTool: async () => ({ text: '{"results":[]}' }),
+      },
+    });
+    const { base, close } = await startServer(null);
+    try {
+      const started = Date.now();
+      const res = await fetch(`${base}/api/governance/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: createScope, title: 'HTTP 创建不等待', typeId: 'et_1' }),
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(res.status, 201);
+      const payload = await res.json() as Record<string, unknown>;
+      assert.equal('autoFind' in payload, false, 'HTTP 创建响应不得透出 autoFind');
+      assert.equal('find' in payload, false, 'HTTP 创建响应不得带 find');
+      assert.ok(elapsed < 2_000, `HTTP 创建不得等待自动查找（实际 ${elapsed}ms）`);
+    } finally {
+      await close();
+      release();
+      resetFindAutoTrigger();
+      resetFindConcurrencyForTest();
+    }
+  });
+
   it('越权 scope → 403 且码为 FORBIDDEN_SCOPE（不是数据源锁）', { timeout: 10_000 }, async () => {
     const other = `gov-http-other-${Date.now()}`;
     registerTestScope(other);

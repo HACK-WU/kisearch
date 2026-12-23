@@ -11,6 +11,10 @@
  *      钩子 await 到 running 落盘，事件页的 `meta=1` 探测才不会漏掉“查找中”；
  *   3. **失败不影响创建**：这里吞掉所有异常，只写一条 `lastFind` 失败汇总与日志。
  *
+ * 2026-12-22（REQ-20261222-003 · S-02）：钩子按三种结局返回结构化触发结果
+ * （`started` / `skipped` / `failed`），`notifyEventCreated` 回填到 `CreateEventOutcome.autoFind`；
+ * MCP `ki_event_create` 据此决定「不等待 / 等待本轮查找终态 / 直接报未触发或启动失败」。
+ *
  * 自动加入（前 10 篇）由 `startEventFind({ autoAdd })` 在后台终态完成，不在此文件轮询。
  */
 
@@ -19,7 +23,7 @@ import { readPromptConfig } from '../chat/prompt-config.js';
 import { GovernanceError } from '../governance-errors.js';
 import { findEventIn, readAllEvents } from './store.js';
 import { saveLastFind } from './refs-store.js';
-import { setEventCreatedHook } from './event-service.js';
+import { setEventCreatedHook, type EventCreatedHookResult } from './event-service.js';
 import { startEventFind, type FindServiceDeps, type StartFindOptions } from './find-service.js';
 
 export interface InstallFindAutoOptions {
@@ -37,10 +41,10 @@ export function installFindAutoTrigger(opts?: InstallFindAutoOptions): void {
   enabledFn = opts?.enabled ?? (() => true);
   runnerDeps = opts?.deps;
 
-  setEventCreatedHook(async ({ scope, event, authScopes }) => {
-    if (!enabledFn()) return;
+  setEventCreatedHook(async ({ scope, event, authScopes }): Promise<EventCreatedHookResult> => {
+    if (!enabledFn()) return { autoFind: { status: 'skipped', reason: 'disabled' } };
     try {
-      await startEventFind(scope, event.id, {
+      const started = await startEventFind(scope, event.id, {
         // 自动查找的起点恒为事件所在库；跨库由模型按 authScopes 逐次鉴权
         targets: [scope],
         ...(authScopes !== undefined ? { authScopes } : {}),
@@ -48,6 +52,14 @@ export function installFindAutoTrigger(opts?: InstallFindAutoOptions): void {
         origin: 'auto',
         ...(runnerDeps ? { deps: runnerDeps } : {}),
       } satisfies StartFindOptions);
+      const runId = started.view?.runId;
+      return {
+        autoFind: {
+          status: 'started',
+          ...(runId ? { runId } : {}),
+          reused: started.reused,
+        },
+      };
     } catch (err) {
       /*
        * 启动阶段失败（模型未配置 / 未确认外发 / 工具全关 / 事件刚被删）：
@@ -68,6 +80,7 @@ export function installFindAutoTrigger(opts?: InstallFindAutoOptions): void {
       } catch {
         /* 失败汇总本身失败不再冒泡 */
       }
+      return { autoFind: { status: 'failed', code, message } };
     }
   });
 }

@@ -67,7 +67,7 @@ export class GovernanceApiError extends Error {
 
 async function req<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
   /**
-   * 可取消 + 可超时（REQ-20261116-005）：深度查找要等 10–45s，
+   * 可取消 + 可超时（REQ-20261116-005）：深度查找要等 10s~查找超时（find.timeoutMs，默认 60s），
    * 没有 signal 的话"关弹窗 / 点停止"根本中断不了请求，用户只能干等。
    *
    * 超时与主动 abort **必须可区分**：超时要提示（可能改用快速查找），
@@ -1567,7 +1567,7 @@ export function findRefCandidates(
     threshold?: number;
     /** 可取消：关弹窗 / 点停止 / 切模式 */
     signal?: AbortSignal;
-    /** 客户端超时。fast 缺省 15s；deep 应覆盖「排队 20s + 服务端 45s 硬超时」再留余量 */
+    /** 客户端超时。fast 缺省 15s；deep 应覆盖「排队 20s + 服务端查找超时（find.timeoutMs，默认 60s）」再留余量 */
     timeoutMs?: number;
   } = {},
 ): Promise<RefSearchResult> {
@@ -1670,7 +1670,7 @@ export async function findRefCandidatesStream(
   opts: {
     signal?: AbortSignal;
     /**
-     * 客户端超时（毫秒）。**流式也必须保留**：服务端 45s 硬顶 + 排队 20s，
+     * 客户端超时（毫秒）。**流式也必须保留**：服务端查找超时（find.timeoutMs，默认 60s）+ 排队 20s，
      * 客户端不设上限时，一旦网关半开或服务端卡死，面板会永远转圈。
      */
     timeoutMs?: number;
