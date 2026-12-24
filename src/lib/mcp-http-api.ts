@@ -170,7 +170,7 @@ import { logicalDocPath, matchDocQuery } from './doc-path.js';
 import { resolveVisibilityBatch, resolveVisibilityOfRelation } from './visibility-index.js';
 import type { Visibility } from './events/types.js';
 import { filterVisibleDocList } from './visibility-filter.js';
-import { isEventClosed, readAllEvents } from './events/store.js';
+import { getEventPath, isEventClosed, readAllEvents } from './events/store.js';
 // 筛选（REQ-20261120-001）：解析 + 匹配纯函数（只读 URL ⇒ 视图逐成员生效）
 import {
   BadFilterError,
@@ -3358,6 +3358,31 @@ function docVisibilityField(scope: string, group: string, relation: string): { v
   }
 }
 
+/**
+ * 正文附带「当前已挂的关联文档事件」摘要（REQ-20261224-001）：阅读器「关联事件」弹窗据此提示防重复。
+ *
+ * 与 docVisibilityField 同口径：只读目标组的分片找 rel，**仅当 rel.eventId 存在**才读取事件文件，
+ * 且按 getEventPath 单文件直读（O(1)，不全量 readAllEvents 扫整个事件目录）。
+ * 事件已删除 / 路径非法 / 文件损坏 / 读取异常时返回 `{}` 省略字段，沿用「缺字段 ⇒ 前端不提示，不阻断正文」约定。
+ */
+function docEventBindingField(scope: string, group: string, relation: string): {
+  event?: { id: string; shortId: number; title: string };
+} {
+  try {
+    const g = group.trim().replace(/^\/+|\/+$/g, '');
+    const rel = loadGroupCache(scope, g)?.hot_relations.find((r) => r.text === relation.trim());
+    if (!rel?.eventId) return {};
+    if (path.basename(rel.eventId) !== rel.eventId) return {};
+    const raw = JSON.parse(fs.readFileSync(getEventPath(scope, rel.eventId), 'utf-8')) as Partial<{
+      id: unknown; shortId: unknown; title: unknown;
+    }>;
+    if (!raw || raw.id !== rel.eventId || typeof raw.shortId !== 'number' || typeof raw.title !== 'string') return {};
+    return { event: { id: rel.eventId, shortId: raw.shortId, title: raw.title } };
+  } catch {
+    return {};
+  }
+}
+
 async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
   const scopeRaw = url.searchParams.get('scope') ?? '';
   const group = url.searchParams.get('group') ?? '';
@@ -3427,6 +3452,7 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
         // 回写判定必须落在**真实库**上（only.scope），视图名不算
         wiki: wikiWritebackHint(only.scope, group, relation),
         ...docVisibilityField(only.scope, group, relation),
+        ...docEventBindingField(only.scope, group, relation),
       });
       return;
     }
@@ -3484,6 +3510,7 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
       ...result,
       wiki: wikiWritebackHint(scope, group, relation),
       ...docVisibilityField(scope, group, relation),
+      ...docEventBindingField(scope, group, relation),
     });
     return;
   }

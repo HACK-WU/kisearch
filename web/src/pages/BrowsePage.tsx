@@ -18,6 +18,7 @@ import {
 } from '@/lib/browseUrl';
 import { chatOpenFromSearch, withChatOpenParam } from '@/lib/chatOpenUrl';
 import { useScope } from '@/lib/scopeContext';
+import type { EventLinkResultInfo } from '@/lib/eventLinkRules';
 import { useDocList, useGroupDocs, fetchGroupDocsAll } from '@/lib/hooks';
 // 移动文档的返回体（REQ-20261112-002）：页面据此把 URL / 目录选中 / 列表一起搬过去
 import type { BlockDocumentResponse, DeleteDocumentResponse, MoveDocumentResponse } from '@/api/httpApi';
@@ -1598,6 +1599,19 @@ export function BrowsePage(): JSX.Element {
     closeDocument();
   }, [closeDocument, queryClient]);
 
+  /**
+   * 「关联事件」挂为关联文档（member）后的页面侧刷新（REQ-20261224-001）：
+   * 文档本身未被删除，阅读器保持当前正文不跳动；失效 docList 列表查询，并放开已加载组叶子缓存供下次进入时重拉。
+   * 参考文档（ref）不改文档字段，不刷 docList。
+   */
+  const handleEventLinked = useCallback((info: EventLinkResultInfo): void => {
+    if (info.mode !== 'member' || info.boundCount <= 0) return;
+    void queryClient.invalidateQueries({ queryKey: ['docList'] });
+    for (const key of Array.from(loadedGroupsRef.current)) {
+      if (key === info.group || key.endsWith(`/${info.group}`) || (info.group === '__root__' && key === info.eventScope)) loadedGroupsRef.current.delete(key);
+    }
+  }, [queryClient]);
+
   const renderViewer = (asDrawer: boolean, slot?: ReactNode): JSX.Element | null => {
     if (!currentViewing) return null;
     return (
@@ -1611,6 +1625,8 @@ export function BrowsePage(): JSX.Element {
         scope={currentViewing.scope ?? scope}
         /* 视图模式下正文要从来源库读：只传 scope（视图名）会 409 AMBIGUOUS_VIEW_DOC */
         member={currentViewing.member}
+        memberScopes={viewMembers}
+        onEventLinked={handleEventLinked}
         module={currentViewing.module}
         /*
          * 后端只认真实 group。视图模式下 `currentViewing.group` 是**树路径**：

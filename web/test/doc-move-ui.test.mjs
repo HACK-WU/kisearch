@@ -47,10 +47,10 @@ test('移动入口与「编辑文档」同一门禁，且窄屏「⋯」菜单�
 
 test('窄屏收起集合包含移动按钮（阈值上调而不是硬塞）', () => {
   // 阈值随新动作单调上调：620（初版）→ 700（加「移动」）→ 820（加「删除」）→ 880（加「下载」）
-  // → 980（加「回写 Wiki」）。
+  // → 980（加「回写 Wiki」）→ 952（2026-12-24 内联撤下添加链接/回写直排后按容器查询 rAF 逐像素实测上界校准）。
   // 断言「当前阈值块内包含移动」+「旧阈值已不存在」，避免每加一个动作就要改死数字。
-  const current = css.indexOf('@container reader-drawer (max-width: 980px)');
-  assert.ok(current > 0, '窄屏收起阈值块必须存在（当前 980）');
+  const current = css.indexOf('@container reader-drawer (max-width: 952px)');
+  assert.ok(current > 0, '窄屏收起阈值块必须存在（当前 952，实测双向导航平铺底线）');
   const block = css.slice(current, current + 1400);
   assert.ok(block.includes('ki-drawer__copy--move'), '「移动」要一起收进 ⋯，否则窄窗会把这排挤成两行');
   for (const stale of ['620', '700', '820', '880']) {

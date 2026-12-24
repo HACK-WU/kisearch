@@ -541,6 +541,12 @@ export interface DocContentResponse {
    * 旧 daemon 不返回该字段 ⇒ 不提示（宁缺提示，不说错话）。
    */
   visibility?: 'full' | 'fts-only' | 'hidden';
+  /**
+   * 当前文档已绑定的关联文档事件摘要（REQ-20261224-001，`/api/doc/get` 增量可选字段）：
+   * 供阅读器「关联事件」弹窗提示「当前已关联到事件 #N」防重复操作。
+   * 旧 daemon 或文档未绑定事件时不返回 ⇒ 前端不显示该提示，不阻断关联流程。
+   */
+  event?: { id: string; shortId: number; title: string };
 }
 
 /**

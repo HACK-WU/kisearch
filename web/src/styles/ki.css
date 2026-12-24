@@ -2456,10 +2456,12 @@ button.ki-tree-heat-legend__item:hover { background: var(--ki-color-hover); colo
    早收起只是多一次点击，晚收起会把这排折成两行
    —— 那两个方向的手感差距，错误库「AI 面板挤压下头部工具栏折两行」有实测记录。
    880 → 980（2026-12-07）：加「回写 Wiki」（约 +92px，四字标签比两字按钮宽）。 */
-@container reader-drawer (max-width: 980px) {
-  .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--link,
+/* 阈值 980 → 952（2026-12-24，REQ-20261224-001）：内联态「添加链接 / 回写 Wiki」已由 JSX 固定收进 ⋯
+   不再直排（故移出本隐藏清单）；新增一级「关联事件」后，按 rAF 等待容器查询生效后逐像素扫描实测：
+   直排平铺在容器外宽 ≥953px 时全区间零折行（双向导航 + 搜索 240px 下限最坏组合；942 档曾在 944~951
+   因窄档 230 / 宽档 240 的 min-width 跳变产生 8px 死区），故阈值取实测上界 952。 */
+@container reader-drawer (max-width: 952px) {
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--edit,
-  .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--wiki,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--move,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--download,
   .ki-drawer--inline .ki-drawer__head--bar .ki-drawer__copy--danger,

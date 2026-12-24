@@ -4057,3 +4057,20 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
   .gov-workspace-field { grid-template-columns: 1fr; gap: 2px; }
   .gov-workspace-commit__title { flex-basis: 100%; }
 }
+/* ── 阅读器「关联事件」弹窗（REQ-20261224-001）：专用宽度与固定候选高度，避免异步态切换整窗上下跳 ── */
+.event-link-modal { width: min(640px, 100%); }
+.gov-cand-list--event-link { height: 260px; max-height: 260px; overflow-y: auto; }
+.event-link-search-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.event-link-search-row .gov-input { flex: 1; min-width: 0; }
+.event-link-closed-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-muted); }
+.event-link-current-bar { margin: 4px 0 8px; }
+.event-link-scope-head { position: sticky; top: 0; z-index: 1; background: var(--ki-color-surface); padding: 6px 10px 4px; font-size: var(--ki-font-size-xs); font-weight: 600; color: var(--ki-color-text-muted); }
+.event-link-group-error { padding: 2px 10px 6px; font-size: var(--ki-font-size-xs); color: var(--ki-color-danger-ink); }
+.event-link-empty { padding: 24px 12px; text-align: center; color: var(--ki-color-text-muted); }
+.event-link-selected-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: var(--ki-font-size-sm); }
+.event-link-mode-box { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.event-link-mode-option { padding: 6px 8px; border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-sm); }
+.event-link-mode-option label { display: flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.event-link-mode-option--disabled { opacity: 0.72; }
+.event-link-mode-option--disabled label { cursor: not-allowed; }
+.event-link-block-reason { margin-top: 6px; color: var(--ki-color-danger-ink); }

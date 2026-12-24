@@ -29,6 +29,16 @@ import { ReaderLinkComposer, type ReaderLinkSelection } from '@/components/Reade
 import { DocMoveDialog } from '@/components/DocMoveDialog';
 import { DocDeleteDialog } from '@/components/DocDeleteDialog';
 import { WikiWritebackDialog } from '@/components/WikiWritebackDialog';
+import { EventLinkModal, type EventLinkSubmitPayload } from '@/components/governance/EventLinkModal';
+import {
+  buildMemberDocInput,
+  buildRefDocInput,
+  formatMemberLinkReceipt,
+  formatRefLinkReceipt,
+  type BoundEventSummary,
+  type EventLinkResultInfo,
+} from '@/lib/eventLinkRules';
+import { addMembers, addRefs } from '@/api/governanceApi';
 import type { BlockDocumentResponse, DeleteDocumentResponse, DocTrashHit, MoveDocumentResponse } from '@/api/httpApi';
 import { anchorBlock, findAnchorBlocks } from '@/lib/kiLinks';
 import { docDirectoryHref } from '@/lib/docLocation';
@@ -37,7 +47,7 @@ import { groupPathSegment } from '@/lib/groupTree';
 import { selectHighlightTerms } from '@/lib/searchText';
 import { useDocumentEditor } from '@/lib/documentEditorContext';
 import { toast } from '@/components/Toast';
-import { useScopeReadonly, useScopeReadonlyReason, useViewMemberReadonly, useViewMemberReadonlyReason } from '@/lib/hooks';
+import { useIsViewName, useScopeList, useScopeReadonly, useScopeReadonlyReason, useViewMemberReadonly, useViewMemberReadonlyReason } from '@/lib/hooks';
 import { useScope, useScopeValue } from '@/lib/scopeContext';
 import { scopeReadonlyTitle } from '@/lib/scopeReadonly';
 import {
@@ -399,6 +409,8 @@ interface ModuleDrawerProps {
     wiki?: { configured: boolean; file?: string };
     /** 当前检索档位（后端 doc/get 下发）：`hidden` = 不可检索，正文上方给常驻提示 */
     visibility?: 'full' | 'fts-only' | 'hidden';
+    /** 当前已绑的关联文档事件摘要（/api/doc/get 增量可选字段）：旧 daemon 不下发则不提示 */
+    event?: { id: string; shortId: number; title: string };
   }>;
   /**
    * 正文重载信号（浏览页「刷新」按钮递增）。值变化时重新拉取一次正文，用于刷新目录时同步刷新当前文档。
@@ -413,6 +425,16 @@ interface ModuleDrawerProps {
    * 单库模式不传，`scope` 自己就是真实库。
    */
   member?: string;
+  /**
+   * 视图成员库列表（浏览页内联态传入，供「关联事件」按顶栏视图逐成员取事件候选）。
+   * 可选：缺省 `[]` 表示单库模式，其它 7 个调用方不传时行为完全不变。
+   */
+  memberScopes?: string[];
+  /**
+   * 关联事件绑定完成回调（REQ-20261224-001）：由 BrowsePage 刷新 docList 与组叶子缓存。
+   * 可选：未传时不刷新页面缓存，不影响绑定本身。
+   */
+  onEventLinked?: (info: EventLinkResultInfo) => void;
   onLocalLink?: (href: string) => boolean;
   canGoBack?: boolean;
   onBack?: () => void;
@@ -585,6 +607,8 @@ export function ModuleDrawer({
   fetcher,
   reloadSignal,
   member,
+  memberScopes = [],
+  onEventLinked,
   onLocalLink,
   canGoBack = false,
   onBack,
@@ -646,6 +670,8 @@ export function ModuleDrawer({
    * 成员库通常不在里面），宁可不显示也不要给一个点了就 404 的入口。
    */
   const [wikiHint, setWikiHint] = useState<{ configured: boolean; file?: string } | null>(null);
+  /** 当前已绑的关联文档事件摘要（/api/doc/get 增量下发；旧 daemon 不返回则 null ⇒ 不提示） */
+  const [docEvent, setDocEvent] = useState<BoundEventSummary | null>(null);
   /**
    * 写路径（编辑/移动/删除/添加链接）唯一认的真实库。
    *
@@ -701,6 +727,7 @@ export function ModuleDrawer({
    * 宽容器下 `⋯` 按钮自身 `display: none`（菜单不可达），动作照旧平铺 —— 模式切换纯由容器宽度决定。
    */
   const [overflowOpen, setOverflowOpen] = useState(false);
+  const [eventLinkOpen, setEventLinkOpen] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
   const editor = useDocumentEditor();
   const [internalFullscreen, setInternalFullscreen] = useState(false);
@@ -980,6 +1007,7 @@ export function ModuleDrawer({
     setMoveOpen(false);
     setDeleteOpen(false);
     setWikiWritebackOpen(false);
+    setEventLinkOpen(false);
     if (controlledFullscreen === undefined) setInternalFullscreen(next);
     updateOutlineCollapsed(!next);
     onFullscreenChange?.(next);
@@ -1005,6 +1033,7 @@ export function ModuleDrawer({
         if (res.scope && res.scope !== scope) setResolvedScope(res.scope);
         // 回写判定随正文一起回来（后端按真实库算）；字段缺失 = 旧 daemon ⇒ 保持 null
         setWikiHint(res.wiki ?? null);
+        setDocEvent(res.content ? (res.event ?? null) : null);
         // 档位也随正文回来：只在拿到正文时记录（失败态不提示档位，避免盖住真正的错误）
         if (res.content) setDocVisibility(res.visibility ?? null);
         if (res.content) setContent(res.content);
@@ -1406,6 +1435,10 @@ export function ModuleDrawer({
   const directReadonlyReason = useScopeReadonlyReason(docScope);
   const viewMemberReadonlyReason = useViewMemberReadonlyReason(topScope, docScope);
   const scopeReadonlyReason = directReadonly ? directReadonlyReason : viewMemberReadonlyReason;
+  const { isSuccess: scopeListReady } = useScopeList();
+  const isScopeViewName = useIsViewName(scope);
+  // 可安全用于写绑定的真实文档库：视图下 member / 正文回填 scope 优先；回退 scope 必须在 scopeList 就绪且确认非视图名后
+  const resolvedDocScope = member || resolvedScope || (scopeListReady && !isScopeViewName ? scope : '');
 
   /*
    * 「AI 修复」入口（2026-12-11）：
@@ -1494,8 +1527,11 @@ export function ModuleDrawer({
       return;
     }
     setLinkArmed(true);
-    showSelectionWarning('已进入「添加链接」模式：在正文中选中片段即自动弹出设置面板；再点一次按钮可取消');
-  }, [captureReaderSelection, clearSelectionWarning, linkArmed, scopeReadonly, showSelectionWarning]);
+    const cancelHint = inline && !fullscreen && Boolean(inlineSearch)
+      ? '再点一次「⋯ → 添加链接」或按 Esc 可取消'
+      : '再点一次按钮可取消';
+    showSelectionWarning(`已进入「添加链接」模式：在正文中选中片段即自动弹出设置面板；${cancelHint}`);
+  }, [captureReaderSelection, clearSelectionWarning, fullscreen, inline, inlineSearch, linkArmed, scopeReadonly, showSelectionWarning]);
 
   useEffect(() => {
     if (readerLinkComposerOpen || !editable || content === null || editor.isOpen) return;
@@ -1549,7 +1585,7 @@ export function ModuleDrawer({
     document.body.style.overflow = 'hidden';
     const handler = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return;
-      if (editor.isOpen || readerLinkComposerOpen || moveOpen || deleteOpen || blockOpen || wikiWritebackOpen) return;
+      if (eventLinkOpen || editor.isOpen || readerLinkComposerOpen || moveOpen || deleteOpen || blockOpen || wikiWritebackOpen) return;
       // 浮层最先关（⋯ 菜单排在查找栏之前）：否则一次 Esc 会连抽屉一起收掉
       if (overflowOpen) { setOverflowOpen(false); return; }
       // 查找栏优先：Esc 只关查找栏，再按一次才退全屏 / 关抽屉（Q3：三个 Esc 语义不能撞车）
@@ -1564,7 +1600,7 @@ export function ModuleDrawer({
       document.body.style.overflow = prev;
       window.removeEventListener('keydown', handler);
     };
-  }, [blockOpen, clearSelectionWarning, closeFindBar, deleteOpen, editor.isOpen, findOpen, fullscreen, linkArmed, moveOpen, onClose, overflowOpen, readerLinkComposerOpen, updateFullscreen, wikiWritebackOpen]);
+  }, [blockOpen, clearSelectionWarning, closeFindBar, deleteOpen, editor.isOpen, eventLinkOpen, findOpen, fullscreen, linkArmed, moveOpen, onClose, overflowOpen, readerLinkComposerOpen, updateFullscreen, wikiWritebackOpen]);
 
   /** 「⋯」菜单：点面板外关闭（与 ScopeSelect 同款做法；ESC 由上面的统一链处理） */
   useEffect(() => {
@@ -1719,6 +1755,67 @@ export function ModuleDrawer({
     return '用知识库正文覆盖 wiki 里对应的 .md 文件（会丢弃 wiki 侧的手写内容）';
   };
 
+  const canWriteKnowledge = can('knowledge.write');
+  /** 「关联事件」入口门禁：写权限 + 单篇正文态 + 正文已加载 + 真实 group + 真实来源库已解析（弹窗内再按目标库判只读） */
+  const eventLinkEntryDisabled =
+    !canWriteKnowledge || docActionsDisabled || loading || content === null || !group || !resolvedDocScope;
+  const eventLinkEntryTitle = ((): string => {
+    if (!canWriteKnowledge) return '当前账号没有知识写权限（需要 knowledge.write）';
+    if (docActionsDisabled) return '当前显示的是检索结果，请先打开一篇文档';
+    if (loading || content === null) return '文档正文尚未加载完成';
+    if (!group) return '无法确定文档所属 Group';
+    if (!resolvedDocScope) return '正在确认文档所属库，请稍候';
+    if (scopeReadonly) return '当前文档所在库只读：可跨库挂参考到未只读事件库（目标库只读时弹窗内会禁用确认）';
+    return '将当前文档关联到事件（先选事件，再选参考文档或关联文档）';
+  })();
+
+  /**
+   * 关联事件提交（在弹窗关闭后异步执行，回执走统一 Toast）：
+   * - ref：addRefs 到事件所属真实库，跨库带 sourceScope，不改文档字段；
+   * - member：addMembers 限同库（弹窗已禁跨库），成功后更新本地 docEvent 并回调 BrowsePage 刷新列表缓存。
+   */
+  const handleEventLinkSubmit = useCallback(async (payload: EventLinkSubmitPayload): Promise<void> => {
+    try {
+      if (payload.mode === 'ref') {
+        const r = await addRefs(
+          payload.eventScope,
+          payload.eventId,
+          [buildRefDocInput({ docScope: payload.docScope, eventScope: payload.eventScope, group: payload.group, name: payload.name })],
+        );
+        const spec = formatRefLinkReceipt(r);
+        toast.push({ tone: spec.tone, text: spec.text, autoDismiss: spec.autoDismiss });
+        return;
+      }
+      const r = await addMembers(
+        payload.eventScope,
+        payload.eventId,
+        [buildMemberDocInput({ group: payload.group, name: payload.name })],
+      );
+      const spec = formatMemberLinkReceipt(r);
+      toast.push({ tone: spec.tone, text: spec.text, autoDismiss: spec.autoDismiss });
+      if (r.bound.length > 0) {
+        setDocEvent({ id: payload.eventId, shortId: payload.eventShortId, title: payload.eventTitle });
+        if (r.visibility?.mode) setDocVisibility(r.visibility.mode);
+        onEventLinked?.({
+          mode: 'member',
+          eventScope: payload.eventScope,
+          eventId: payload.eventId,
+          eventShortId: payload.eventShortId,
+          eventTitle: payload.eventTitle,
+          boundCount: r.bound.length,
+          group: payload.group,
+          name: payload.name,
+        });
+      }
+    } catch (err) {
+      toast.push({
+        tone: 'danger',
+        text: `关联事件失败：${(err as Error).message || '请求未成功'}`,
+        autoDismiss: false,
+      });
+    }
+  }, [onEventLinked]);
+
   /*
    * 正文的资产基址必须**引用稳定**：它每次渲染新建对象会让 `MemoMarkdownPreview`
    * 的浅比较失效，等于没做隔离（点 ⋯ 依旧重渲染长正文）。
@@ -1841,6 +1938,93 @@ export function ModuleDrawer({
     const anchor = selection.anchorNode;
     if (anchor && event.currentTarget.contains(anchor)) event.preventDefault();
   };
+
+  // ⋯ 菜单项节点（定义一次、按形态排顺序，避免两份 JSX 条件漂移）：非内联态保持原顺序；内联态按确认 ASCII 上段 link/wiki → 分隔线 → 管理动作，窄屏补位排最后不拆散上段
+  const overflowLinkNode = editable && group && content !== null ? (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={docWriteDisabled}
+      aria-disabled={docWriteDisabled}
+      className={`ki-drawer__overflow-item${inlineBarMode ? '' : ' ki-drawer__overflow-item--narrow'}${linkArmed ? ' ki-drawer__overflow-item--armed' : ''}`}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => { setOverflowOpen(false); openReaderLinkComposer(); }}
+    >{linkArmed ? '选择片段…' : '添加链接'}</button>
+  ) : null;
+  const overflowWikiNode = wikiWritebackAvailable && group && content !== null ? (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={wikiWritebackDisabled}
+      aria-disabled={wikiWritebackDisabled}
+      className={inlineBarMode ? 'ki-drawer__overflow-item' : 'ki-drawer__overflow-item ki-drawer__overflow-item--narrow'}
+      title={wikiWritebackTitle()}
+      onClick={() => { setOverflowOpen(false); setWikiWritebackOpen(true); }}
+    >回写 Wiki</button>
+  ) : null;
+  const overflowEditNode = editable && group && content !== null ? (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={docWriteDisabled}
+      aria-disabled={docWriteDisabled}
+      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
+      onClick={() => { setOverflowOpen(false); openEditor(); }}
+    >编辑文档</button>
+  ) : null;
+  const overflowCopyNode = displayedContent ? (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={docActionsDisabled}
+      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
+      onClick={() => { setOverflowOpen(false); void handleCopy(); }}
+    >{copied ? '已复制' : '复制'}</button>
+  ) : null;
+  const overflowDownloadNode = displayedContent ? (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={docActionsDisabled}
+      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
+      onClick={() => { setOverflowOpen(false); handleDownload(); }}
+    >下载</button>
+  ) : null;
+  const overflowManageNodes = (
+    <>
+      {editable && group && content !== null && onMoved && (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={docWriteDisabled}
+          aria-disabled={docWriteDisabled}
+          className="ki-drawer__overflow-item"
+          onClick={() => { setOverflowOpen(false); setMoveOpen(true); }}
+        >移动</button>
+      )}
+      {editable && group && content !== null && onBlocked && !blocked && (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={docActionsDisabled}
+          aria-disabled={docActionsDisabled}
+          className="ki-drawer__overflow-item"
+          title="屏蔽这篇文档（不再出现在检索与列表；只读库同样可屏蔽本地黑名单元数据）"
+          onClick={() => { setOverflowOpen(false); setBlockError(null); setBlockOpen(true); }}
+        >屏蔽</button>
+      )}
+      {editable && group && content !== null && onDeleted && (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={docWriteDisabled || editor.isOpen}
+          aria-disabled={docWriteDisabled || editor.isOpen}
+          className="ki-drawer__overflow-item ki-drawer__overflow-item--danger"
+          onClick={() => { setOverflowOpen(false); setDeleteOpen(true); }}
+        >删除</button>
+      )}
+    </>
+  );
 
   return (
     <>
@@ -2115,7 +2299,7 @@ export function ModuleDrawer({
             )}
             {/* 这三个动作在**窄容器**下会收进右侧「⋯」菜单（同一批节点渲染两版，由容器宽度互斥显示）——
                 它们各自带一个角色类名供 CSS 定位，状态类（--armed / --done）语义不变 */}
-            {editable && group && content !== null && (
+            {!inlineBarMode && editable && group && content !== null && (
               <button
                 className={`ki-drawer__copy ki-drawer__copy--link${linkArmed ? ' ki-drawer__copy--armed' : ''}`}
                 type="button"
@@ -2141,7 +2325,7 @@ export function ModuleDrawer({
                 ★ 只在**该库配了 wiki 回写**时渲染（未配置的库不该看到永远失败的按钮）；
                   与「编辑文档」共用写门禁，另加一条「编辑器开着时不许回写」——
                   那时 KB 正文 ≠ 用户眼前那份，写出去等于把旧内容刷进 wiki。 */}
-            {wikiWritebackAvailable && group && content !== null && (
+            {!inlineBarMode && wikiWritebackAvailable && group && content !== null && (
               <button
                 className="ki-drawer__copy ki-drawer__copy--wiki"
                 type="button"
@@ -2179,7 +2363,18 @@ export function ModuleDrawer({
                 onClick={handleDownload}
               >下载</button>
             )}
-            {/* 窄容器的「⋯」入口：宽容器里按钮自身 display:none（菜单不可达），动作照旧平铺 */}
+            {/* 内联一行头部专属「关联事件」入口（拍板 1A）：放在 ⋯ 左侧腾出的位置；抽屉/全屏不渲染 */}
+            {inlineBarMode && (
+              <button
+                type="button"
+                className="ki-drawer__copy ki-drawer__copy--event-link"
+                disabled={eventLinkEntryDisabled}
+                aria-disabled={eventLinkEntryDisabled}
+                title={eventLinkEntryTitle}
+                onClick={() => { setOverflowOpen(false); setEventLinkOpen(true); }}
+              >关联事件</button>
+            )}
+            {/* 「⋯」更多动作入口：内联态常驻收纳添加链接/回写 Wiki，其余日常动作仍按窄容器互斥补位 */}
             <div className="ki-drawer__overflow" ref={overflowRef}>
               <button
                 type="button"
@@ -2192,94 +2387,27 @@ export function ModuleDrawer({
               >⋯</button>
               {overflowOpen && (
                 <div className="ki-drawer__overflow-menu" role="menu" aria-label="更多文档动作">
-                  {/*
-                    管理动作（REQ-20261210-002）：移动 / 屏蔽 / 删除统一收进 ⋯ 菜单，且 ⋯ 常驻 ——
-                    直排只留日常动作（添加链接/编辑文档/回写/复制/下载），避免误触破坏性操作。
-                  */}
-                  {editable && group && content !== null && onMoved && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docWriteDisabled}
-                      aria-disabled={docWriteDisabled}
-                      className="ki-drawer__overflow-item"
-                      onClick={() => { setOverflowOpen(false); setMoveOpen(true); }}
-                    >移动</button>
-                  )}
-                  {editable && group && content !== null && onBlocked && !blocked && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docActionsDisabled}
-                      aria-disabled={docActionsDisabled}
-                      className="ki-drawer__overflow-item"
-                      title="屏蔽这篇文档（不再出现在检索与列表；只读库同样可屏蔽本地黑名单元数据）"
-                      onClick={() => { setOverflowOpen(false); setBlockError(null); setBlockOpen(true); }}
-                    >屏蔽</button>
-                  )}
-                  {editable && group && content !== null && onDeleted && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docWriteDisabled || editor.isOpen}
-                      aria-disabled={docWriteDisabled || editor.isOpen}
-                      className="ki-drawer__overflow-item ki-drawer__overflow-item--danger"
-                      onClick={() => { setOverflowOpen(false); setDeleteOpen(true); }}
-                    >删除</button>
-                  )}
-                  {/* 窄屏才出现：分隔线 + 日常动作的收纳项（宽屏直排已有，不重复展示） */}
-                  <div className="ki-drawer__overflow-sep ki-drawer__overflow-item--narrow" role="separator" />
-                  {editable && group && content !== null && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docWriteDisabled}
-                      aria-disabled={docWriteDisabled}
-                      className={`ki-drawer__overflow-item ki-drawer__overflow-item--narrow${linkArmed ? ' ki-drawer__overflow-item--armed' : ''}`}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => { setOverflowOpen(false); openReaderLinkComposer(); }}
-                    >{linkArmed ? '选择片段…' : '添加链接'}</button>
-                  )}
-                  {editable && group && content !== null && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docWriteDisabled}
-                      aria-disabled={docWriteDisabled}
-                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
-                      onClick={() => { setOverflowOpen(false); openEditor(); }}
-                    >编辑文档</button>
-                  )}
-                  {/* 窄屏同款入口：与宽工具条是**同一批节点渲染两版**，条件必须完全一致
-                      （只改一处的表现是"窄屏根本点不到这个功能"） */}
-                  {wikiWritebackAvailable && group && content !== null && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={wikiWritebackDisabled}
-                      aria-disabled={wikiWritebackDisabled}
-                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
-                      title={wikiWritebackTitle()}
-                      onClick={() => { setOverflowOpen(false); setWikiWritebackOpen(true); }}
-                    >回写 Wiki</button>
-                  )}
-                  {displayedContent && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docActionsDisabled}
-                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
-                      onClick={() => { setOverflowOpen(false); void handleCopy(); }}
-                    >{copied ? '已复制' : '复制'}</button>
-                  )}
-                  {displayedContent && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={docActionsDisabled}
-                      className="ki-drawer__overflow-item ki-drawer__overflow-item--narrow"
-                      onClick={() => { setOverflowOpen(false); handleDownload(); }}
-                    >下载</button>
+                  {inlineBarMode ? (
+                    <>
+                      {overflowLinkNode}
+                      {overflowWikiNode}
+                      {(overflowLinkNode || overflowWikiNode) && <div className="ki-drawer__overflow-sep" role="separator" />}
+                      {overflowManageNodes}
+                      <div className="ki-drawer__overflow-sep ki-drawer__overflow-item--narrow" role="separator" />
+                      {overflowEditNode}
+                      {overflowCopyNode}
+                      {overflowDownloadNode}
+                    </>
+                  ) : (
+                    <>
+                      {overflowManageNodes}
+                      <div className="ki-drawer__overflow-sep ki-drawer__overflow-item--narrow" role="separator" />
+                      {overflowLinkNode}
+                      {overflowEditNode}
+                      {overflowWikiNode}
+                      {overflowCopyNode}
+                      {overflowDownloadNode}
+                    </>
                   )}
                 </div>
               )}
@@ -2434,6 +2562,19 @@ export function ModuleDrawer({
              `✓` 前缀与全站成功态一致（GroupPathSelect / TasksPage / ImportPage 同款）——
              淡绿底在白底上不抢眼，靠符号把语义从配色里解耦出来。 */
           onWritten={() => { showSavedNotice('✓ 回写成功'); }}
+        />
+      )}
+      {/* 关联事件弹窗（仅浏览页内联阅读态；真实 group 与 resolvedDocScope 就绪后挂载） */}
+      {inlineBarMode && eventLinkOpen && group && content !== null && resolvedDocScope && (
+        <EventLinkModal
+          navigationScope={topScope}
+          memberScopes={memberScopes}
+          docScope={resolvedDocScope}
+          group={group}
+          relation={module}
+          currentEvent={docEvent}
+          onClose={() => setEventLinkOpen(false)}
+          onSubmit={(payload) => { void handleEventLinkSubmit(payload); }}
         />
       )}
       {/* 删除文档（2026-11-13）：成功与否都由页面接手 —— 删除成功会连这篇一起从列表消失，

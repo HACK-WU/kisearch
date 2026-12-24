@@ -37,10 +37,11 @@ test('按钮只在「该库配了 wiki 回写」时渲染（未配置的库不�
     drawer.includes('const wikiWritebackAvailable = wikiHint?.configured === true;'),
     '可见性必须由正文接口下发的 wiki.configured 决定（后端按真实库算，前端不得自行推算）',
   );
-  // 两处渲染条件都必须带 wikiWritebackAvailable：缺失就会在没配回写的库上冒出按钮
-  const renderGuards = drawer.match(/\{wikiWritebackAvailable && group && content !== null && \(/g) ?? [];
-  assert.equal(renderGuards.length, 2,
-    '宽工具条与「⋯」菜单两处渲染都必须以 wikiWritebackAvailable 为前提（实际命中数不符）');
+  // REQ-20261224-001（拍板 1A）：浏览页内联态平铺撤下回写 Wiki（仅非 inlineBarMode 平铺），⋯ 菜单节点定义一次并带原显隐前提
+  const flatGuards = drawer.match(/\{!inlineBarMode && wikiWritebackAvailable && group && content !== null && \(/g) ?? [];
+  const menuNodeDefs = drawer.match(/const overflowWikiNode = wikiWritebackAvailable && group && content !== null \?/g) ?? [];
+  assert.equal(flatGuards.length, 1, '非内联态平铺回写入口必须保留 1 处且以 wikiWritebackAvailable 为前提');
+  assert.equal(menuNodeDefs.length, 1, '菜单回写节点必须定义 1 次且以 wikiWritebackAvailable 为前提（菜单内引用，不重复定义 JSX）');
 });
 
 test('只读 / 草稿 / 结果态置灰，且三者的 title 原因不同', () => {
@@ -60,13 +61,13 @@ test('只读 / 草稿 / 结果态置灰，且三者的 title 原因不同', () =
 test('窄屏「⋯」菜单必须有入口（隐藏平铺版不等于功能可达）', () => {
   const menuBlock = drawer.slice(drawer.indexOf('ki-drawer__overflow-menu'));
   assert.ok(
-    menuBlock.includes('回写 Wiki</button>'),
-    '窄屏菜单必须提供回写入口 —— 只加宽工具条会让窄屏彻底点不到',
+    menuBlock.includes('{overflowWikiNode}') && drawer.includes('>回写 Wiki</button>'),
+    '菜单必须渲染回写节点且存在回写文案 —— 只加宽工具条会让窄屏彻底点不到',
   );
-  assert.ok(
-    menuBlock.includes('setWikiWritebackOpen(true)'),
-    '菜单项必须打开同一个确认弹窗（不得另走一条路径）',
-  );
+  const wikiNodeStart = drawer.indexOf('const overflowWikiNode');
+  const wikiNodeBlock = drawer.slice(wikiNodeStart, wikiNodeStart + 600);
+  assert.ok(wikiNodeBlock.includes('setOverflowOpen(false); setWikiWritebackOpen(true);'),
+    '菜单回写节点必须关菜单并打开同一个确认弹窗（不得另走一条路径）');
 });
 
 test('二次确认先预检，且草稿未收口时不许提交', () => {
