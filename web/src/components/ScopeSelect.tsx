@@ -10,10 +10,32 @@ import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 export interface ScopeSelectProps {
   /** AI 对话生成中：禁止切换 scope（REQ-20261130-001），只影响交互，不改变当前值 */
   locked?: boolean;
+  /**
+   * 受控模式（REQ-20261224-003）：当前值。不传 = 绑定全局顶栏 scope（现状行为不变）。
+   * 供 AI 对话侧边栏切换「对话 scope」——不写回全局 scopeContext（不联动顶栏）。
+   */
+  value?: string;
+  /** 受控模式选择回调；不传则回落到全局 setScope */
+  onChange?: (nextScope: string) => void;
+  /** 底部「回到跟随」入口文案（如「跟随顶栏（default）」）；不传则不渲染该入口 */
+  followLabel?: string;
+  /** 点「回到跟随」回调 */
+  onFollow?: () => void;
+  /** 容器附加类名（尺寸/定位微调，如对话侧边栏的紧凑样式） */
+  className?: string;
 }
 
-export function ScopeSelect({ locked = false }: ScopeSelectProps): JSX.Element {
-  const { scope, setScope } = useScope();
+export function ScopeSelect({
+  locked = false,
+  value,
+  onChange,
+  followLabel,
+  onFollow,
+  className,
+}: ScopeSelectProps): JSX.Element {
+  const { scope: globalScope, setScope: setGlobalScope } = useScope();
+  const scope = value ?? globalScope;
+  const controlled = value !== undefined || onChange !== undefined;
   const { data, isLoading } = useScopeList();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
@@ -67,7 +89,8 @@ export function ScopeSelect({ locked = false }: ScopeSelectProps): JSX.Element {
   const pick = (nextScope: string): void => {
     // 锁定的双保险：面板理论上已收起，但异步态残留时也不能写入
     if (locked) return;
-    setScope(nextScope);
+    if (onChange) onChange(nextScope);
+    else setGlobalScope(nextScope);
     setFilter('');
     setOpen(false);
   };
@@ -95,7 +118,11 @@ export function ScopeSelect({ locked = false }: ScopeSelectProps): JSX.Element {
      * 宽度固定，不随库名长短变化 —— 否则切 scope 时顶栏右侧（服务健康 / 本机管理员）
      * 会跟着左右跳动，比留白更难接受。收起/展开同宽，也避免打开时抖一下。
      */
-    <div className={`ki-scope-picker${open ? ' ki-scope-picker--open' : ''}${locked ? ' ki-scope-picker--locked' : ''}`} ref={rootRef}>
+    <div
+      className={`ki-scope-picker${open ? ' ki-scope-picker--open' : ''}${locked ? ' ki-scope-picker--locked' : ''}${className ? ` ${className}` : ''}`}
+      ref={rootRef}
+      data-controlled={controlled ? 'true' : undefined}
+    >
       <div className="ki-scope-picker__input-wrap">
         {/*
           收起态不再用 <input>：名字后面的「· 视图」要**紧贴名字**，
@@ -242,6 +269,19 @@ export function ScopeSelect({ locked = false }: ScopeSelectProps): JSX.Element {
               </button>
             );
           })()}
+          {followLabel && onFollow ? (
+            <button
+              type="button"
+              className="ki-scope-picker__back"
+              onClick={() => {
+                onFollow();
+                setFilter('');
+                setOpen(false);
+              }}
+            >
+              {followLabel}
+            </button>
+          ) : null}
         </div>
       )}
     </div>

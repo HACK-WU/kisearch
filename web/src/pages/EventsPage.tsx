@@ -40,6 +40,8 @@ import { useAuth } from '@/lib/authContext';
 import { useLlmAvailability } from '@/lib/llmAvailability';
 import { LlmGateNotice } from '@/components/LlmGateNotice';
 import { useChatStore } from '@/chat/chatStoreContext';
+import { hasAnyStreaming } from '@/chat/chatStore';
+import { SCOPE_SWITCH_LOCKED_REASON } from '@/lib/scopeSwitchLock';
 import { aiSettingsHref, LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { FindRefPanel } from '@/components/governance/FindRefPanel';
 import { getFindStatus, getFindSummary, saveFindSummary } from '@/api/governanceApi';
@@ -2611,12 +2613,31 @@ export function EventsPage(): JSX.Element {
                   )}
                   onDiscuss={active ? () => {
                     const evScope = active.scope ?? eventScope;
-                    chatStore.dispatch({
-                      type: 'setEventRefs',
-                      eventRefs: [{ scope: evScope, eventId: active.id, shortId: `#${active.shortId}`, title: active.title }],
-                    });
+                    const ref = { scope: evScope, eventId: active.id, shortId: `#${active.shortId}`, title: active.title };
+                    const cs = chatStore.getState();
+                    const effScope = cs.convScope ?? topScope;
+                    const needsSwitch = evScope !== effScope;
+                    // 生成中且需切 scope → 拦截并提示（切 scope 会中止在途流）
+                    if (needsSwitch && hasAnyStreaming(cs)) {
+                      toast.push({ tone: 'warn', text: SCOPE_SWITCH_LOCKED_REASON, autoDismiss: true, durationMs: EVENTS_TOAST_MS });
+                      return;
+                    }
+                    // 侧边栏已打开且同库 → 复用当前对话，事件引用进待发区（保留文档引用）
+                    if (cs.open && !needsSwitch) {
+                      chatStore.dispatch({ type: 'setEventRefs', eventRefs: [ref] });
+                      return;
+                    }
+                    // 侧边栏关闭，或对话 scope 与事件所属库不一致 → 打开侧边栏并新建会话
                     chatStore.dispatch({ type: 'setOpen', open: true });
-                    if (!window.location.pathname.startsWith('/chat')) navigate('/chat');
+                    if (needsSwitch) {
+                      toast.push({
+                        tone: 'info',
+                        text: `对话 scope 与事件所属库不一致，已切到「${evScope}」并新建对话`,
+                        autoDismiss: true,
+                        durationMs: EVENTS_TOAST_MS,
+                      });
+                    }
+                    chatStore.dispatch({ type: 'setDiscussRequest', request: { ref, targetScope: evScope } });
                   } : undefined}
                   onSink={() => {
                     /*

@@ -81,6 +81,8 @@ import {
 } from '@/lib/contextUsage';
 import { useScopeValue } from '@/lib/scopeContext';
 import { useScopeList } from '@/lib/hooks';
+import { SCOPE_SWITCH_LOCKED_REASON, canSwitchScope } from '@/lib/scopeSwitchLock';
+import { ScopeSelect } from '@/components/ScopeSelect';
 import {
   CHAT_PANEL_DEFAULT_WIDTH,
   CHAT_PANEL_MIN_WIDTH,
@@ -102,7 +104,7 @@ import { ChatToggleButton } from './ChatToggleButton';
 import { ReaderLinkComposer } from '@/components/ReaderLinkComposer';
 import { MarkdownPreview, renderMarkdownBlocks, type MarkdownBlock } from '@/components/MarkdownPreview';
 import type { ChatStore, DegradedMark, ProgressStep, ReasoningSegment } from './chatStore';
-import { INITIAL_STREAMING_STATE, messageSideKey, streamingConvIds, streamingOf } from './chatStore';
+import { INITIAL_STREAMING_STATE, hasAnyStreaming, messageSideKey, streamingConvIds, streamingOf } from './chatStore';
 import { buildTimeline, mergeInterleaveItems, layoutAnswerFlow, type TimelineNode } from './answerFlow';
 import { SourcesList } from './SourcesList';
 import { clearStreamError, getStreamError, skillStep, toolEndStep, toolStartStep, useChatStream } from './useChatStream';
@@ -200,7 +202,8 @@ const CONV_REJECT_NOTICE_MS = 6000;
 
 export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelProps): JSX.Element | null {
   const isPage = variant === 'page';
-  const scope = useScopeValue();
+  /** 顶栏 scope（全局）；只有对话 scope 处于跟随态时才生效（REQ-20261224-003） */
+  const topScope = useScopeValue();
   /**
    * scope 列表（顶栏 `ScopeSelect` 常驻预热、`staleTime` 30s → 这里通常命中缓存，不额外发请求）。
    *
@@ -219,6 +222,14 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
 
   // ── 订阅常驻 store（订阅式而非快照：流式推进需要组件重渲染）──
   const state = useSyncExternalStoreCompat(store);
+  /**
+   * 生效的对话 scope（REQ-20261224-003）：`convScope` 为 null = 跟随顶栏；
+   * 手动切换后保持独立（顶栏再变也不跟随）。全链（会话列表 / 新建 / 发送 / 引用 / 深链守卫）
+   * 一律读这份派生值，不各自读顶栏。
+   */
+  const scope = state.convScope ?? topScope;
+  const scopeIsView = (scopeList.data?.views ?? []).some((v) => v.view === scope);
+  const streamingAny = hasAnyStreaming(state);
 
   const [config, setConfig] = useState<ChatConfigOk | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -547,6 +558,11 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
    *   "消费即清零"的写法第二次执行时会把旧 URL 又当深链，问题照旧。
    */
   const staleUrlConvRef = useRef<string | null>(null);
+  /**
+   * 深链跨库打开时标记「本次 scope 变化由该深链主动发起」（REQ-20261224-003）：
+   * 让切 scope 副作用不要把地址栏会话判成过期，否则新 scope 初始选中会先落到其它会话再跳回。
+   */
+  const keepUrlConvRef = useRef(false);
   /** scope 列表的实时值（同上，供守卫在异步回调里判「视图 / 知识库」） */
   const scopeListRef = useRef(scopeList.data);
   scopeListRef.current = scopeList.data;
@@ -596,8 +612,15 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     //   只会把结果写进新 scope 的会话（数据错位），所以这里是唯一"必须一刀切"的时机。
     //   首次挂载保留全局态：用户从别的页面进入 /chat 要能接着看正在生成的回答。
     if (scopeChanged) {
-      // 地址栏里的会话属于即将离开的 scope：不再是有效深链（见 staleUrlConvRef 注释）
-      staleUrlConvRef.current = urlConvIdRef.current;
+      // 地址栏里的会话属于即将离开的 scope：不再是有效深链（见 staleUrlConvRef 注释）。
+      // 例外：深链主动触发的切 scope 要保留它，好让新 scope 的初始选中直接打开该会话。
+      staleUrlConvRef.current = keepUrlConvRef.current ? null : urlConvIdRef.current;
+      keepUrlConvRef.current = false;
+      // 切 scope 不是由讨论请求发起的（用户手动切了）→ 丢弃悬空请求，避免随后被拉回目标库
+      const pendingDiscuss = store.getState().discussRequest;
+      if (pendingDiscuss && pendingDiscuss.targetScope !== scope) {
+        store.dispatch({ type: 'setDiscussRequest', request: null });
+      }
       // abort() 不传参 = 停全部会话的流（分桶后语义），跨库不续流
       stream.abort();
       // ★ 清掉所有会话的流式桶（REQ-20261202-004）：这些桶属于即将离开的 scope，
@@ -715,12 +738,17 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     async (id: string): Promise<void> => {
       const d = await getConversation(id);
       if (d.conv.scope !== scopeRef.current) {
-        // 视图与知识库共用 scope 命名空间 → 按名字归类，不把「视图 demo-view」说成知识库
-        throw new Error(`该会话属于${scopeLabel(d.conv.scope)}，当前处于${scopeLabel(scopeRef.current)}，已拒绝打开`);
+        // REQ-20261224-003：深链跨库 → 以服务端会话 scope 为准切换「对话 scope」后再打开（方案 A）。
+        // 生成中不得切 scope（会 abort 在途流）→ 拒绝并提示。
+        if (hasAnyStreaming(store.getState())) throw new Error(SCOPE_SWITCH_LOCKED_REASON);
+        keepUrlConvRef.current = true;
+        store.dispatch({ type: 'setConvScope', scope: d.conv.scope });
+        // scope 变化后列表 effect 会按新 scope 重新加载并按地址栏深链打开该会话
+        return;
       }
       await openConversation(id);
     },
-    [openConversation, scopeLabel]
+    [openConversation, store]
   );
 
   /** 新建会话并切过去（首次发送时若当前无会话会调用）。**并发调用复用同一次创建**。 */
@@ -1654,6 +1682,49 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     void ensureSkills();
   }, [draft, skillList, ensureSkills]);
 
+  /**
+   * 消费事件页下发的一次性讨论请求（REQ-20261224-003）。
+   *
+   * 只由常驻 dock 实例处理（page 忽略，dock 关闭时仍挂载在树中）。
+   * 时序硬约束：异 scope 时先切对话 scope 并等新 scope 列表就绪（readyScope === target），
+   * 再新建会话并预置事件引用 —— 早一步会被 scopeChanged 的清理抹掉，晚于列表就绪
+   * 会被旧列表的「最近一条」回写抢走 activeConvId。
+   */
+  const discussRunningRef = useRef(false);
+  useEffect(() => {
+    if (isPage) return;
+    const req = state.discussRequest;
+    if (!req) return;
+    if (scope !== req.targetScope) {
+      if (!canSwitchScope()) {
+        store.dispatch({ type: 'setDiscussRequest', request: null });
+        return;
+      }
+      store.dispatch({ type: 'setConvScope', scope: req.targetScope });
+      return;
+    }
+    if (readyScope !== req.targetScope) return;
+    if (!open) return;
+    // 每次只跑一份（deps 变化 / StrictMode 重跑时用 ref 挡住重复创建）
+    if (discussRunningRef.current) return;
+    discussRunningRef.current = true;
+    void (async () => {
+      try {
+        await createNewConversation();
+        if (scopeRef.current !== req.targetScope) return;
+        store.dispatch({ type: 'setEventRefs', eventRefs: [req.ref] });
+        store.dispatch({ type: 'setDiscussRequest', request: null });
+      } catch (err) {
+        if (scopeRef.current === req.targetScope) {
+          store.dispatch({ type: 'setDiscussRequest', request: null });
+          showConvError(err instanceof Error ? err.message : '新建会话失败');
+        }
+      } finally {
+        discussRunningRef.current = false;
+      }
+    })();
+  }, [isPage, state.discussRequest, scope, readyScope, open, store, createNewConversation, showConvError]);
+
   // ★ 硬约束：隐藏而非卸载（返回 null 不触发组件卸载，store 状态与进行中的流均保留）
   if (!open) return null;
 
@@ -2294,6 +2365,11 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
         {isPage ? (
           <>
             <span className="ki-chatpage__ctx-spacer" />
+            {/* 对话 scope 只读展示（REQ-20261224-003）：独立页不是侧边栏，不做切换控件 */}
+            <span className="ki-chat-ctx__scope ki-chat-ctx__scope--readonly" title={`对话 scope：${scopeLabel(scope)}`}>
+              <span className="ki-chat-ctx__scopeName">{scope}</span>
+              {scopeIsView ? <span className="ki-chat-ctx__scopeKind">· 视图</span> : null}
+            </span>
             {/* 内容宽度：居中 / 铺满（REQ-20261016-004）。
                 窄屏由 CSS 隐藏 —— 该区间两种模式等价（可用宽度 < 880），不存在可切换的差异。 */}
             <div className="ki-chatpage__widthseg" role="group" aria-label="对话内容宽度">
@@ -2335,7 +2411,24 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               <span>配置</span>
             </button>
           </>
-        ) : null}
+        ) : (
+          /* 对话 scope 切换（REQ-20261224-003，仅 dock）：复用公共 ScopeSelect 的受控模式，
+             不写回全局顶栏；生成中由 locked 与 canSwitchScope 双重拦截 */
+          <ScopeSelect
+            className="ki-chat-ctx__scope"
+            value={scope}
+            locked={streamingAny}
+            onChange={(next) => {
+              if (!canSwitchScope()) return;
+              store.dispatch({ type: 'setConvScope', scope: next });
+            }}
+            followLabel={state.convScope === null ? undefined : `↩ 跟随顶栏（${topScope}）`}
+            onFollow={() => {
+              if (!canSwitchScope()) return;
+              store.dispatch({ type: 'setConvScope', scope: null });
+            }}
+          />
+        )}
       </div>
 
         {/* 未配置模型 → fail-loud（R12/N3：不静默失败、不伪装成"模型没答"） */}

@@ -113,9 +113,25 @@ export interface StreamingState {
   context: { chars: number; parts: ContextCharsParts } | null;
 }
 
+/**
+ * 事件页「在对话中讨论」的一次性请求（REQ-20261224-003）。
+ * 由常驻 dock 实例消费：切到 targetScope（若不一致）→ 等列表就绪 → 新建会话 → 预置事件引用。
+ */
+export interface ChatDiscussRequest {
+  ref: ChatEventRef;
+  targetScope: string;
+}
+
 export interface ChatUiState {
   /** 面板是否展开（D15：false 仅代表隐藏，不代表卸载） */
   open: boolean;
+  /**
+   * 对话 scope（REQ-20261224-003）：null = 跟随顶栏 scope；字符串 = 手动切换后保持独立。
+   * 放 store 而非组件 state：事件页、dock 与 /chat 三处需要读同一份。
+   */
+  convScope: string | null;
+  /** 事件页下发的一次性讨论请求；dock 消费后清空 */
+  discussRequest: ChatDiscussRequest | null;
   activeConvId: string | null;
   /** 已落盘的消息（当前会话） */
   messages: ChatMessage[];
@@ -245,6 +261,8 @@ export const INITIAL_STREAMING_STATE: StreamingState = {
 
 export const INITIAL_CHAT_STATE: ChatUiState = {
   open: false,
+  convScope: null,
+  discussRequest: null,
   activeConvId: null,
   messages: [],
   streamingByConv: {},
@@ -261,6 +279,10 @@ export const INITIAL_CHAT_STATE: ChatUiState = {
 /** 动作（视图层只通过这些动作改状态） */
 export type ChatAction =
   | { type: 'setOpen'; open: boolean }
+  /** 设置对话 scope（null = 跟随顶栏；REQ-20261224-003） */
+  | { type: 'setConvScope'; scope: string | null }
+  /** 设置 / 清空一次性讨论请求（REQ-20261224-003） */
+  | { type: 'setDiscussRequest'; request: ChatDiscussRequest | null }
   | { type: 'setActiveConv'; convId: string | null }
   | { type: 'setMessages'; messages: ChatMessage[] }
   /** 整体替换待发送引用（加入 / 删除 / 清空共用：UI 侧算好新数组，reducer 保持纯净） */
@@ -316,6 +338,10 @@ export function chatReducer(state: ChatUiState, action: ChatAction): ChatUiState
   switch (action.type) {
     case 'setOpen':
       return { ...state, open: action.open };
+    case 'setConvScope':
+      return { ...state, convScope: action.scope };
+    case 'setDiscussRequest':
+      return { ...state, discussRequest: action.request };
     case 'setActiveConv':
       // ★ 只换"正在看哪个会话"：**不清任何流式桶**（REQ-20261202-004）。
       //   旧语义会在这里把 streaming 重置为初值 —— 那正是"切会话即打断"的另一半成因

@@ -204,14 +204,15 @@ describe('事件页「在对话中讨论」入口', () => {
     assert.match(summaryCard, /\{onDiscuss \? \(/);
   });
 
-  it('EventsPage：传入 onDiscuss，预置事件引用（setEventRefs + setOpen + navigate /chat），scope 用事件所属库', () => {
+  it('EventsPage：传入 onDiscuss，三分支（复用 / 新建 + 讨论请求），不跳 /chat（REQ-20261224-003）', () => {
     assert.match(eventsPage, /onDiscuss=\{active \? \(\) => \{/);
     assert.match(eventsPage, /type: 'setEventRefs',/);
     assert.match(eventsPage, /eventId: active\.id/);
     assert.match(eventsPage, /title: active\.title/);
     assert.match(eventsPage, /scope: evScope/);
     assert.match(eventsPage, /type: 'setOpen', open: true/);
-    assert.match(eventsPage, /navigate\('\/chat'\)/);
+    assert.match(eventsPage, /type: 'setDiscussRequest'/);
+    assert.doesNotMatch(eventsPage, /navigate\('\/chat'\)/);
     assert.match(eventsPage, /useChatStore/);
   });
 });
