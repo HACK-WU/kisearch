@@ -317,7 +317,7 @@ describe('① 计划层判定与指纹（REQ-01）', () => {
       blockedAt: undefined,
     });
     const created = await eventService.createEvent(writableScope, { title: '跨库引用事件', typeId: 'et_1' });
-    refsService.addRefs(writableScope, created.id, {
+    await refsService.addRefs(writableScope, created.id, {
       docs: [{ sourceScope: crossRefRoScope, group: GROUP, name: crossDoc.text }],
       addedBy: 'manual',
     });
@@ -375,7 +375,7 @@ describe('② 执行层转屏蔽与不变量（REQ-02、NEG-01/05/06）', () => 
   it('本事件上传参考文档（createdByEvent=true）若变 isImported 且显式 hidden → 转 block', async () => {
     const doc = seedDoc(writableScope, '参考-上传变托管');
     const created = await eventService.createEvent(writableScope, { title: '参考转屏蔽事件', typeId: 'et_1' });
-    refsService.addRefs(writableScope, created.id, {
+    await refsService.addRefs(writableScope, created.id, {
       docs: [{ group: GROUP, name: doc.text }],
       addedBy: 'manual',
       createdByEvent: true,
@@ -404,7 +404,7 @@ describe('② 执行层转屏蔽与不变量（REQ-02、NEG-01/05/06）', () => 
   it('跨事件引用告警（NEG-01）：转屏蔽文档被其他事件引用时预览与真删 warnings 均提示按名读被拒', async () => {
     const { eventId, docName } = await makeClosedImportedHiddenEvent('跨事件引用源事件', '跨事件-托管显式hidden');
     const other = await eventService.createEvent(writableScope, { title: '引用方未收口事件', typeId: 'et_1' });
-    refsService.addRefs(writableScope, other.id, {
+    await refsService.addRefs(writableScope, other.id, {
       docs: [{ group: GROUP, name: docName }],
       addedBy: 'manual',
     });
@@ -417,7 +417,7 @@ describe('② 执行层转屏蔽与不变量（REQ-02、NEG-01/05/06）', () => 
 
     // 转 blockedAt 后，其他未引用过它的事件也不能再把它加为参考文档（黑名单收敛）
     const third = await eventService.createEvent(writableScope, { title: '第三引用方事件', typeId: 'et_1' });
-    assert.throws(
+    await assert.rejects(
       () => refsService.addRefs(writableScope, third.id, {
         docs: [{ group: GROUP, name: docName }],
         addedBy: 'manual',
@@ -525,7 +525,7 @@ describe('③ 进站失败兜底与 docAction（REQ-04，D2=B）', () => {
     });
     // 被另一个未收口事件引用为参考文档
     const other = await eventService.createEvent(writableScope, { title: 'wiki告警引用方', typeId: 'et_1' });
-    refsService.addRefs(writableScope, other.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
+    await refsService.addRefs(writableScope, other.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
     await closeEvent(writableScope, created.id);
 
     const autoPreview = await eventService.deleteEvent(writableScope, { event: created.id, docAction: 'auto', dryRun: true });

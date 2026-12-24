@@ -716,7 +716,7 @@ async function autoAddCandidates(
   for (const c of candidates.slice(0, Math.max(0, max))) {
     outcome.attempted += 1;
     try {
-      const r = addRefs(scope, eventId, {
+      const r = await addRefs(scope, eventId, {
         docs: [{
           ...(c.scope && c.scope !== scope ? { sourceScope: c.scope } : {}),
           group: c.group,
@@ -879,7 +879,7 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
      */
     if (summaryText && findEventIn(readAllEvents(scope), eventId)) {
       try {
-        saveLastFind(scope, eventId, {
+        await saveLastFind(scope, eventId, {
           summary: summaryText.slice(0, 2000),
           ...(result.uncertainties && result.uncertainties.length > 0
             ? { uncertainties: result.uncertainties.slice(0, 8) }
@@ -929,7 +929,7 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
     if (args.autoAdd && !canceled) {
       try {
         if (findEventIn(readAllEvents(scope), eventId)) {
-          saveLastFind(scope, eventId, {
+          await saveLastFind(scope, eventId, {
             summary: `自动查找失败：${message}；事件已正常创建`,
             origin: 'auto',
             at: finishedAt,

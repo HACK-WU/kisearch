@@ -29,6 +29,7 @@ import { resolveVisibilityBatch, resolveVisibilityOfRelation, applyVisibility } 
 import { GovernanceError } from '../governance-errors.js';
 import { isSinkBypassActive } from './sink-run-registry.js';
 import { isChatEventBypassActive } from './event-chat-bypass.js';
+import { withScopeWriteLockRetry } from '../scope-write-lock.js';
 import type { EventRefDoc, Visibility } from './types.js';
 import { docSearchKey, searchDocsInScope } from '../doc-search.js';
 
@@ -635,7 +636,17 @@ export interface AddRefsInput {
   tokenScopes?: string[];
 }
 
-export function addRefs(scope: string, eventRef: string, input: AddRefsInput): { added: number; skipped: string[] } {
+export async function addRefs(
+  scope: string,
+  eventRef: string,
+  input: AddRefsInput,
+): Promise<{ added: number; skipped: string[] }> {
+  /*
+   * `.refs.json` 的读改写必须持 scope 写锁（与 members / commits / issues 同锁
+   * `event-update`）：既防并发添加丢引用，也继承只读库拦截（BLOCKED_OPS）。
+   * 统一在服务层加锁，HTTP / MCP / chat / 自动查找 / 上传后绑定全部覆盖。
+   */
+  return withScopeWriteLockRetry(scope, 'event-update', async () => {
   const event = mustFindEvent(scope, eventRef);
   /*
    * ★ 已收口事件不允许再挂参考文档（2026-12-08 用户拍板）。
@@ -742,6 +753,7 @@ export function addRefs(scope: string, eventRef: string, input: AddRefsInput): {
   const result = addRefDocs(scope, event.id, accepted, now);
   for (const dup of result.skipped) skipped.push(`${dup.group}/${dup.name}`);
   return { added: result.added.length, skipped };
+  });
 }
 
 /**
@@ -779,6 +791,7 @@ export async function removeRef(
   const target = typeof targetOrGroup === 'string'
     ? { group: targetOrGroup, name: name ?? '' }
     : targetOrGroup;
+  return withScopeWriteLockRetry(scope, 'event-update', async () => {
   const event = mustFindEvent(scope, eventRef);
   /*
    * ★ 已收口事件不允许再移除参考文档（2026-12-08 用户拍板：关闭后不可增删）。
@@ -851,6 +864,7 @@ export async function removeRef(
   }
 
   return { releasedVisibility };
+  });
 }
 
 /**

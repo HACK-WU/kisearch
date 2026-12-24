@@ -232,7 +232,7 @@ describe('chatDeleteSinkDoc · 自主删除与护栏', () => {
     const eventB = await makeEvent('事件B');
     seedDoc('事件沉淀', '共享沉淀');
     seedSink(eventA, { group: '事件沉淀', name: '共享沉淀' });
-    addRefs(scope, eventB, { docs: [{ group: '事件沉淀', name: '共享沉淀' }], addedBy: 'ai' });
+    await addRefs(scope, eventB, { docs: [{ group: '事件沉淀', name: '共享沉淀' }], addedBy: 'ai' });
     registerChatEventBypassRun('run_unlink', scope, eventA);
     try {
       const key = `${scope}\u0000事件沉淀\u0000共享沉淀`;

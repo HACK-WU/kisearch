@@ -334,7 +334,7 @@ describe('自动触发与自动加入', () => {
     const ev = await createEvent(scope, { title: '部分已存在验证', typeId: 'et_1' });
     await toolStarted;
     // 模拟查找期间用户/别的入口已加入第一篇：自动加入应跳过它、保留其余
-    addRefs(scope, ev.id, {
+    await addRefs(scope, ev.id, {
       docs: [{ group: GROUP, name: NAMES[0] }],
       addedBy: 'manual',
     });

@@ -71,7 +71,7 @@ export function installFindAutoTrigger(opts?: InstallFindAutoOptions): void {
       console.warn(`[find-auto] 自动查找启动失败 (${scope}/${event.id})：${code} ${message}`);
       try {
         if (findEventIn(readAllEvents(scope), event.id)) {
-          saveLastFind(scope, event.id, {
+          await saveLastFind(scope, event.id, {
             summary: `自动查找失败：${message}；事件已正常创建`,
             origin: 'auto',
             at: Date.now(),

@@ -104,7 +104,7 @@ describe('已收口事件：普通调用仍拒，旁路内放行', () => {
     await assert.rejects(() => bindMembers(scope, eventId, { docs: [{ group: 'g', name: 'm1' }] }), /已收口/);
     await assert.rejects(() => unbindMember(scope, eventId, 'g', 'm1'), /已收口/);
     await assert.rejects(() => setMemberVisibility(scope, eventId, { group: 'g', name: 'm1' }, 'hidden'), /已收口/);
-    assert.throws(() => addRefs(scope, eventId, { docs: [{ group: 'g', name: 'm1' }], addedBy: 'ai' }), /已收口/);
+    await assert.rejects(() => addRefs(scope, eventId, { docs: [{ group: 'g', name: 'm1' }], addedBy: 'ai' }), /已收口/);
     await assert.rejects(() => removeRef(scope, eventId, { group: 'g', name: 'm1' }), /已收口/);
   });
 
@@ -121,7 +121,7 @@ describe('已收口事件：普通调用仍拒，旁路内放行', () => {
         assert.equal(vis.visibility.mode, 'hidden', '旁路内可改档');
         const unbound = await unbindMember(scope, eventId, 'g', 'm2');
         assert.equal(unbound.removed.name, 'm2', '旁路内可解绑');
-        const added = addRefs(scope, eventId, { docs: [{ group: 'g', name: 'r2' }], addedBy: 'ai' });
+        const added = await addRefs(scope, eventId, { docs: [{ group: 'g', name: 'r2' }], addedBy: 'ai' });
         assert.equal(added.added, 1, '旁路内可加参考');
         const removed = await removeRef(scope, eventId, { group: 'g', name: 'r2' });
         assert.equal(typeof removed.releasedVisibility, 'boolean', '旁路内可移参考');

@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { getEventsDir } from './store.js';
 import { readJson, writeJson } from '../store.js';
+import { withScopeWriteLockRetry } from '../scope-write-lock.js';
 import type { EventRefDoc, RefsDoc } from './types.js';
 
 export function getRefsPath(scope: string, eventId: string): string {
@@ -49,23 +50,27 @@ export function readLastFind(scope: string, eventId: string): RefsDoc['lastFind'
  * 写最近一次「AI 查找」的结论。
  *
  * **保留既有 refs**：这两个字段共用同一个文件，覆盖写会把参考文档一起清掉。
+ * 与 addRefs/removeRef 共用同一把 scope 写锁（`event-update`）：同一 `.refs.json`
+ * 的读改写必须串行，且只读库统一拒绝写入。
  */
-export function saveLastFind(
+export async function saveLastFind(
   scope: string,
   eventId: string,
   find: NonNullable<RefsDoc['lastFind']>,
-): void {
-  const dir = getEventsDir(scope);
-  fs.mkdirSync(dir, { recursive: true });
-  const refs = readRefs(scope, eventId);
-  const doc: RefsDoc = {
-    version: 1,
-    eventId,
-    refs,
-    updatedAt: Date.now(),
-    lastFind: find,
-  };
-  writeJson(getRefsPath(scope, eventId), doc as unknown as Record<string, unknown>);
+): Promise<void> {
+  await withScopeWriteLockRetry(scope, 'event-update', async () => {
+    const dir = getEventsDir(scope);
+    fs.mkdirSync(dir, { recursive: true });
+    const refs = readRefs(scope, eventId);
+    const doc: RefsDoc = {
+      version: 1,
+      eventId,
+      refs,
+      updatedAt: Date.now(),
+      lastFind: find,
+    };
+    writeJson(getRefsPath(scope, eventId), doc as unknown as Record<string, unknown>);
+  });
 }
 
 function writeRefs(scope: string, eventId: string, refs: EventRefDoc[], now: number): EventRefDoc[] {

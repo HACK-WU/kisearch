@@ -411,11 +411,11 @@ describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
      */
     const hiddenDoc = seedDoc('不可检索参考', { visibilityOverride: 'hidden', lifecycle: 'event', eventId: 'ev_missing' });
     const created = await createEvent(scope, { title: '不可检索参考', typeId: 'et_1' });
-    const added = addRefs(scope, created.id, { docs: [{ group: GROUP, name: hiddenDoc.text }], addedBy: 'manual' });
+    const added = await addRefs(scope, created.id, { docs: [{ group: GROUP, name: hiddenDoc.text }], addedBy: 'manual' });
     assert.equal(added.added, 1);
 
     const blockedDoc = seedDoc('屏蔽参考', { visibilityOverride: 'hidden', blockedAt: Date.now(), blockedReason: '内容已过时' });
-    assert.throws(
+    await assert.rejects(
       () => addRefs(scope, created.id, { docs: [{ group: GROUP, name: blockedDoc.text }], addedBy: 'manual' }),
       (err: { code?: string }) => err.code === 'REF_DOC_NOT_SEARCHABLE',
       '人工屏蔽文档按名读被拒，加进来只会得到坏链接',
@@ -425,7 +425,7 @@ describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
   it('addRefs 不传 createdByEvent → 引用条目不带该标记（已有文档）', async () => {
     const doc = seedDoc('已有参考文档');
     const created = await createEvent(scope, { title: '已有参考', typeId: 'et_1' });
-    addRefs(scope, created.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
+    await addRefs(scope, created.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
 
     const stored = readRefs(scope, created.id);
     assert.equal(stored.length, 1);
@@ -435,7 +435,7 @@ describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
   it('createdByEvent=true → 条目带标记（本事件上传）', async () => {
     const doc = seedDoc('本事件上传');
     const created = await createEvent(scope, { title: '本事件上传', typeId: 'et_1' });
-    addRefs(scope, created.id, {
+    await addRefs(scope, created.id, {
       docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual', createdByEvent: true,
     });
 
@@ -445,7 +445,7 @@ describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
   it('移除本事件上传的孤立文档 → 释放 override（恢复可检索）', async () => {
     const doc = seedDoc('释放指定', { visibilityOverride: 'hidden' });
     const created = await createEvent(scope, { title: '释放指定', typeId: 'et_1' });
-    addRefs(scope, created.id, {
+    await addRefs(scope, created.id, {
       docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual', createdByEvent: true,
     });
 
@@ -457,7 +457,7 @@ describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
   it('移除已有文档的引用 → 不动被引文档（A13 红线）', async () => {
     const doc = seedDoc('已有文档不动', { visibilityOverride: 'hidden' });
     const created = await createEvent(scope, { title: 'A13', typeId: 'et_1' });
-    addRefs(scope, created.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
+    await addRefs(scope, created.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
 
     const out = await removeRef(scope, created.id, { group: GROUP, name: doc.text });
     assert.equal(out.releasedVisibility, false);
@@ -468,8 +468,8 @@ describe('⑦ 参考文档：createdByEvent 与可见性释放', () => {
     const doc = seedDoc('跨事件共享', { visibilityOverride: 'hidden' });
     const a = await createEvent(scope, { title: '事件A', typeId: 'et_1' });
     const b = await createEvent(scope, { title: '事件B', typeId: 'et_1' });
-    addRefs(scope, a.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual', createdByEvent: true });
-    addRefs(scope, b.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
+    await addRefs(scope, a.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual', createdByEvent: true });
+    await addRefs(scope, b.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
 
     const out = await removeRef(scope, a.id, { group: GROUP, name: doc.text });
     assert.equal(out.releasedVisibility, false, 'B 还在引用它，不能释放');
@@ -498,10 +498,10 @@ describe('⑧ 已关闭事件：增删一律拒绝', () => {
     const ref = seedDoc('关闭前已加参考');
     const fresh = seedDoc('关闭后新参考');
     const created = await createEvent(scope, { title: '关闭后参考', typeId: 'et_1' });
-    addRefs(scope, created.id, { docs: [{ group: GROUP, name: ref.text }], addedBy: 'manual' });
+    await addRefs(scope, created.id, { docs: [{ group: GROUP, name: ref.text }], addedBy: 'manual' });
     await closeEvent(created.id);
 
-    assert.throws(
+    await assert.rejects(
       () => addRefs(scope, created.id, { docs: [{ group: GROUP, name: fresh.text }], addedBy: 'manual' }),
       (err: { code?: string }) => err.code === 'EVENT_CLOSED',
     );
@@ -536,7 +536,7 @@ describe('⑨ 删除计划：纯函数与跨事件告警', () => {
   it('已有参考文档判 unlink（只解引用，正文保留）', async () => {
     const doc = seedDoc('已有参考-unlink');
     const created = await createEvent(scope, { title: 'unlink', typeId: 'et_1' });
-    addRefs(scope, created.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
+    await addRefs(scope, created.id, { docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual' });
     await closeEvent(created.id);
 
     const plan = planEventDeletion(scope, created.id);
@@ -548,7 +548,7 @@ describe('⑨ 删除计划：纯函数与跨事件告警', () => {
   it('本事件上传且不可检索的参考文档判 trash', async () => {
     const doc = seedDoc('本事件上传-进站', { visibilityOverride: 'hidden' });
     const created = await createEvent(scope, { title: 'ref trash', typeId: 'et_1' });
-    addRefs(scope, created.id, {
+    await addRefs(scope, created.id, {
       docs: [{ group: GROUP, name: doc.text }], addedBy: 'manual', createdByEvent: true,
     });
     await closeEvent(created.id);
@@ -571,7 +571,7 @@ describe('⑨ 删除计划：纯函数与跨事件告警', () => {
 
       const type = listTypes(otherScope)[0]!;
       const other = await createEvent(otherScope, { title: '跨库引用方', typeId: type.id });
-      addRefs(otherScope, other.id, {
+      await addRefs(otherScope, other.id, {
         docs: [{ sourceScope: scope, group: GROUP, name: doc.text }], addedBy: 'manual',
       });
 

@@ -204,7 +204,7 @@ describe('S-04 异步分析 Pipeline', () => {
       typeId: 'et_1',
     });
     seedDoc('排查记录', '登录故障笔记');
-    addRefs(scope, ev.id, { docs: [{ group: '排查记录', name: '登录故障笔记' }], addedBy: 'manual' });
+    await addRefs(scope, ev.id, { docs: [{ group: '排查记录', name: '登录故障笔记' }], addedBy: 'manual' });
     // 收口后仍应允许分析（Q4 拍板）
     await transitionEvent(scope, { event: ev.id, stage: '已关闭' });
 

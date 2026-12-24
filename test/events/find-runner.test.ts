@@ -438,7 +438,7 @@ describe('② ③ 三重校验', () => {
 describe('③b 已用过的文档', () => {
   it('已经在参考文档里的再出现 → unconfirmed: already-used', async () => {
     const ev = await createEvent(scope, { title: '是否已加入验证', typeId: 'et_1' });
-    addRefs(scope, ev.id, { docs: [{ group: GROUP, name: ART_A }], addedBy: 'manual' });
+    await addRefs(scope, ev.id, { docs: [{ group: GROUP, name: ART_A }], addedBy: 'manual' });
     const script = scriptedStream([
       { calls: [{ name: 'ki_get_module_info', args: { scope, group: GROUP, relation: ART_A } }] },
       { text: JSON.stringify({ summary: '重复', candidates: [{ scope: scope, group: GROUP, name: ART_A, why: '重复' }] }) },

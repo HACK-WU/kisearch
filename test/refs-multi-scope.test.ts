@@ -186,14 +186,14 @@ describe('② 跨库引用', () => {
     seed(scopeB, GROUP, '双库手册');
     const event = await createEvent(scopeA, { title: '跨库引用验证', typeId: 'et_1' });
 
-    const r1 = addRefs(scopeA, event.id, {
+    const r1 = await addRefs(scopeA, event.id, {
       docs: [{ group: GROUP, name: '双库手册' }],
       addedBy: 'manual',
       tokenScopes: [scopeA, scopeB],
     });
     assert.equal(r1.added, 1);
 
-    const r2 = addRefs(scopeA, event.id, {
+    const r2 = await addRefs(scopeA, event.id, {
       docs: [{ sourceScope: scopeB, group: GROUP, name: '双库手册' }],
       addedBy: 'manual',
       tokenScopes: [scopeA, scopeB],
@@ -210,7 +210,7 @@ describe('② 跨库引用', () => {
   it('无权访问的源库 → FIND_TARGET_NOT_AUTHORIZED', async () => {
     seed(scopeA, GROUP, '鉴权手册');
     const event = await createEvent(scopeA, { title: '越权引用验证', typeId: 'et_1' });
-    assert.throws(
+    await assert.rejects(
       () => addRefs(scopeA, event.id, {
         docs: [{ sourceScope: scopeB, group: GROUP, name: '鉴权手册' }],
         addedBy: 'manual',
@@ -222,7 +222,7 @@ describe('② 跨库引用', () => {
 
   it('源库不存在的文档 → REF_DOC_NOT_FOUND（不写脏引用）', async () => {
     const event = await createEvent(scopeA, { title: '不存在文档验证', typeId: 'et_1' });
-    assert.throws(
+    await assert.rejects(
       () => addRefs(scopeA, event.id, {
         docs: [{ group: GROUP, name: '从未存在过的手册' }],
         addedBy: 'manual',
@@ -239,7 +239,7 @@ describe('② 跨库引用', () => {
     seed(scopeB, GROUP, '时间手册B', { createdAt: t0 + 3_600_000, updatedAt: t0 + 7_200_000 });
 
     const event = await createEvent(scopeA, { title: '时间透出验证', typeId: 'et_1' });
-    addRefs(scopeA, event.id, {
+    await addRefs(scopeA, event.id, {
       docs: [
         { group: GROUP, name: '时间手册A' },
         { sourceScope: scopeB, group: GROUP, name: '时间手册B' },

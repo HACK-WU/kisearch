@@ -77,7 +77,7 @@ after(() => {
 });
 
 describe('① A13：引用操作不碰被引文档', () => {
-  it('加入 + 移除之后，分片文件字节不变', () => {
+  it('加入 + 移除之后，分片文件字节不变', async () => {
     seed(GROUP_OTHER, 'cookie 作用域配置说明');
     seed(GROUP_MAIN, '关联文档甲');
     const shardPath = getGroupCachePath(scope, GROUP_OTHER);
@@ -91,7 +91,7 @@ describe('① A13：引用操作不碰被引文档', () => {
       const before = fs.readFileSync(shardPath);
       const beforeMain = fs.readFileSync(getGroupCachePath(scope, GROUP_MAIN));
 
-      addRefs(scope, event.id, {
+      await addRefs(scope, event.id, {
         docs: [{ group: GROUP_OTHER, name: 'cookie 作用域配置说明', score: 0.88 }],
         addedBy: 'manual',
       });
@@ -117,7 +117,7 @@ describe('② 候选检索', () => {
       typeId: 'et_1',
       docs: [{ group: GROUP_MAIN, name: '关联文档乙' }],
     });
-    addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: 'cookie 登录态排查 SOP' }], addedBy: 'ai' });
+    await addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: 'cookie 登录态排查 SOP' }], addedBy: 'ai' });
 
     const result = await searchRefCandidates(scope, event.id, {
       search: fakeSearch([
@@ -171,7 +171,7 @@ describe('③ 悬空引用', () => {
   it('被引文档被删除后标 stale，且不自动清理', async () => {
     seed(GROUP_OTHER, '将被删除的文档');
     const event = await createEvent(scope, { title: '悬空引用', typeId: 'et_1' });
-    addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: '将被删除的文档' }], addedBy: 'manual' });
+    await addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: '将被删除的文档' }], addedBy: 'manual' });
 
     // 删掉文档（只改分片，模拟删除链路）
     const doc = loadGroupCache(scope, GROUP_OTHER)!;
@@ -188,8 +188,8 @@ describe('④ 校验与边界', () => {
   it('重复加入 → skipped（不报错）', async () => {
     seed(GROUP_OTHER, '重复引用文档');
     const event = await createEvent(scope, { title: '重复加入', typeId: 'et_1' });
-    addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: '重复引用文档' }], addedBy: 'manual' });
-    const second = addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: '重复引用文档' }], addedBy: 'manual' });
+    await addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: '重复引用文档' }], addedBy: 'manual' });
+    const second = await addRefs(scope, event.id, { docs: [{ group: GROUP_OTHER, name: '重复引用文档' }], addedBy: 'manual' });
     assert.equal(second.added, 0);
     assert.equal(second.skipped.length, 1);
   });
@@ -199,7 +199,7 @@ describe('④ 校验与边界', () => {
     const event = await createEvent(scope, {
       title: '已关联', typeId: 'et_1', docs: [{ group: GROUP_MAIN, name: '已关联文档丙' }],
     });
-    assert.throws(
+    await assert.rejects(
       () => addRefs(scope, event.id, { docs: [{ group: GROUP_MAIN, name: '已关联文档丙' }], addedBy: 'ai' }),
       (err: { code?: string }) => err.code === 'REF_ALREADY_ASSOCIATED',
     );
@@ -217,7 +217,7 @@ describe('④ 校验与边界', () => {
   it('超过 50 条上限 → 拒绝', async () => {
     const event = await createEvent(scope, { title: '上限', typeId: 'et_1' });
     const docs = Array.from({ length: 51 }, (_, i) => ({ group: GROUP_OTHER, name: `批量文档${i}` }));
-    assert.throws(() => addRefs(scope, event.id, { docs, addedBy: 'manual' }));
+    await assert.rejects(() => addRefs(scope, event.id, { docs, addedBy: 'manual' }));
   });
 });
 

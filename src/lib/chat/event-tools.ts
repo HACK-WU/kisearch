@@ -497,12 +497,12 @@ export function createEventScopedToolEntries(
           const src = doc.sourceScope ?? ctx.scope;
           assertScopeAllowed(ctx, src);
           const res = await submitEventToolWrite('event_refs_add', ctx, () => withTimeout(
-            Promise.resolve().then(() => addRefs(ctx.scope, ctx.eventId, {
+            addRefs(ctx.scope, ctx.eventId, {
               docs: [doc],
               addedBy: 'ai',
               // 跨库鉴权：与 HTTP / MCP 同口径（缺省不传 = 只允许事件库）
               ...(ctx.authScopes !== undefined ? { tokenScopes: ctx.authScopes === null ? [ALL_SCOPES] : [...ctx.authScopes] } : {}),
-            })),
+            }),
             TOOL_TIMEOUT.WRITE,
             'event_refs_add',
           ));

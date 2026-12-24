@@ -24,9 +24,10 @@ import { initScope, readJson, writeJson } from '../src/lib/store.js';
 import { getKbDir, getLocalKbDir } from '../src/lib/scope.js';
 import { loadGroupCache, writeGroupCache } from '../src/lib/group-cache.js';
 import { createEvent } from '../src/lib/events/event-service.js';
-import { addRefs } from '../src/lib/events/refs-service.js';
+import { addRefs, removeRef } from '../src/lib/events/refs-service.js';
 import { getRefsPath, saveLastFind } from '../src/lib/events/refs-store.js';
 import { handleGovernanceRoutes } from '../src/lib/governance-http.js';
+import { setScopeReadonlyInConfigFile, resetConfigCache } from '../src/lib/config.js';
 import type { Relation } from '../src/lib/scoring.js';
 
 const scope = `gov-refs-route-${Date.now()}`;
@@ -38,7 +39,8 @@ function mkReq(method: string, payload?: unknown): IncomingMessage {
   (req as unknown as { method: string }).method = method;
   const raw = payload === undefined ? '' : JSON.stringify(payload);
   setImmediate(() => {
-    if (raw) req.emit('data', raw);
+    // upload 路由走 http-body.readJsonBody（Buffer 拼接），桩统一发 Buffer
+    if (raw) req.emit('data', Buffer.from(raw, 'utf-8'));
     req.emit('end');
   });
   return req;
@@ -124,7 +126,7 @@ describe('② docs/search 的排除在服务端', () => {
       typeId: 'et_1',
       docs: [{ group: GROUP, name: '路由搜索目标甲' }],
     });
-    addRefs(scope, event.id, { docs: [{ group: GROUP, name: '路由搜索目标乙' }], addedBy: 'manual' });
+    await addRefs(scope, event.id, { docs: [{ group: GROUP, name: '路由搜索目标乙' }], addedBy: 'manual' });
 
     const body = await call(
       'GET',
@@ -205,7 +207,7 @@ describe('⑤ find-summary 写回的 origin 保留（#140）', () => {
     const event = await createEvent(scope, { title: 'origin 保留验证', typeId: 'et_1' });
     const summary = '自动查找完成：加入 3 篇';
     // 模拟服务端自动触发落盘的终态
-    saveLastFind(scope, event.id, { summary, origin: 'auto', at: Date.now() });
+    await saveLastFind(scope, event.id, { summary, origin: 'auto', at: Date.now() });
 
     const post = await call('POST', `/api/governance/events/${event.id}/refs/find-summary`, {
       scope,
@@ -236,5 +238,92 @@ describe('⑤ find-summary 写回的 origin 保留（#140）', () => {
     assert.ok(get2);
     const last2 = get2.lastFind as { summary: string; origin?: string } | null;
     assert.equal(last2?.origin, 'manual', '文本变了才是新一轮手动结论');
+  });
+});
+
+/*
+ * 事件 #4 回归：参考文档 sidecar（refs / find-summary / upload）走 scope 写锁与只读门禁。
+ * 修复前：只读库 POST/DELETE refs 返回 200 并落盘；并发 addRefs 读改写丢引用。
+ */
+describe('⑥ 只读库：refs / find-summary / upload 一律 409 SCOPE_READONLY', () => {
+  it('HTTP 三入口在只读库被拒且不落盘', async () => {
+    const event = await createEvent(scope, { title: '只读 refs 验证', typeId: 'et_1' });
+    await addRefs(scope, event.id, { docs: [{ group: GROUP, name: '路由搜索目标丙' }], addedBy: 'manual' });
+    const before = fs.readFileSync(getRefsPath(scope, event.id), 'utf-8');
+
+    const toggled = setScopeReadonlyInConfigFile(scope, true);
+    assert.equal(toggled.ok, true);
+    resetConfigCache();
+    try {
+      const add = await call('POST', `/api/governance/events/${encodeURIComponent(event.id)}/refs`, {
+        scope, docs: [{ group: GROUP, name: '路由搜索目标甲' }],
+      });
+      assert.ok(add);
+      assert.equal(add.ok, false);
+      assert.equal(add.code, 'SCOPE_READONLY');
+
+      const del = await call(
+        'DELETE',
+        `/api/governance/events/${encodeURIComponent(event.id)}/refs?scope=${encodeURIComponent(scope)}&group=${encodeURIComponent(GROUP)}&name=${encodeURIComponent('路由搜索目标丙')}`,
+      );
+      assert.ok(del);
+      assert.equal(del.code, 'SCOPE_READONLY');
+
+      const summary = await call('POST', `/api/governance/events/${encodeURIComponent(event.id)}/refs/find-summary`, {
+        scope, summary: '只读库不应落盘',
+      });
+      assert.ok(summary);
+      assert.equal(summary.code, 'SCOPE_READONLY');
+
+      const upload = await call('POST', `/api/governance/events/${encodeURIComponent(event.id)}/refs/upload`, {
+        scope, files: [{ name: 'x.md', content: Buffer.from('# x').toString('base64') }],
+      });
+      assert.ok(upload);
+      assert.equal(upload.code, 'SCOPE_READONLY');
+
+      assert.equal(fs.readFileSync(getRefsPath(scope, event.id), 'utf-8'), before, '只读被拒后 refs.json 不得变化');
+    } finally {
+      const restored = setScopeReadonlyInConfigFile(scope, false);
+      assert.equal(restored.ok, true);
+      resetConfigCache();
+    }
+  });
+
+  it('直接服务层调用（MCP / chat / 自动查找共用路径）同样被只读拦截', async () => {
+    const event = await createEvent(scope, { title: '只读服务层验证', typeId: 'et_1' });
+    const toggled = setScopeReadonlyInConfigFile(scope, true);
+    assert.equal(toggled.ok, true);
+    resetConfigCache();
+    try {
+      await assert.rejects(
+        () => addRefs(scope, event.id, { docs: [{ group: GROUP, name: '路由搜索目标甲' }], addedBy: 'ai' }),
+        (err: { code?: string }) => err.code === 'SCOPE_READONLY',
+      );
+      await assert.rejects(
+        () => removeRef(scope, event.id, { group: GROUP, name: '路由搜索目标甲' }),
+        (err: { code?: string }) => err.code === 'SCOPE_READONLY',
+      );
+      await assert.rejects(
+        () => saveLastFind(scope, event.id, { summary: 'x', origin: 'manual', at: Date.now() }),
+        (err: { code?: string }) => err.code === 'SCOPE_READONLY',
+      );
+    } finally {
+      const restored = setScopeReadonlyInConfigFile(scope, false);
+      assert.equal(restored.ok, true);
+      resetConfigCache();
+    }
+  });
+});
+
+describe('⑦ 并发 addRefs 不丢引用（scope 写锁串行化）', () => {
+  it('同一事件两个并发加入：两条都落盘', async () => {
+    const event = await createEvent(scope, { title: '并发 refs 验证', typeId: 'et_1' });
+    const [r1, r2] = await Promise.all([
+      addRefs(scope, event.id, { docs: [{ group: GROUP, name: '路由搜索目标甲' }], addedBy: 'manual' }),
+      addRefs(scope, event.id, { docs: [{ group: GROUP, name: '路由搜索目标乙' }], addedBy: 'manual' }),
+    ]);
+    assert.equal(r1.added + r2.added, 2, '并发读改写不得丢更新');
+    const refs = JSON.parse(fs.readFileSync(getRefsPath(scope, event.id), 'utf-8')).refs as Array<{ name: string }>;
+    assert.deepEqual(refs.map((r) => r.name).sort(), ['路由搜索目标乙', '路由搜索目标甲'].sort());
   });
 });

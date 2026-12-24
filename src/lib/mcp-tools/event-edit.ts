@@ -460,7 +460,7 @@ async function handleReferences(args: EditArgs) {
     for (const doc of docs) {
       try {
         const res = await withTimeout(
-          Promise.resolve().then(() => addRefs(args.scope, args.event, { docs: [doc], addedBy: 'ai' })),
+          addRefs(args.scope, args.event, { docs: [doc], addedBy: 'ai' }),
           TOOL_TIMEOUT.WRITE,
           'ki_event_edit',
         );

@@ -205,7 +205,7 @@ describe('④ 手动搜索的事件级排除（R31）', () => {
     const event = await createEvent(scope, {
       title: '手动搜索排除', typeId: 'et_1', docs: [{ group: GROUP_A, name: '手动搜索目标甲' }],
     });
-    addRefs(scope, event.id, { docs: [{ group: GROUP_A, name: '手动搜索目标乙' }], addedBy: 'manual' });
+    await addRefs(scope, event.id, { docs: [{ group: GROUP_A, name: '手动搜索目标乙' }], addedBy: 'manual' });
 
     const names = searchDocsForAdd(scope, '手动搜索', 20, { eventId: event.id }).map((h) => h.name);
     assert.equal(names.includes('手动搜索目标甲'), false, '已关联必须排除');

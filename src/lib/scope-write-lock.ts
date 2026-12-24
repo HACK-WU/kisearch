@@ -119,6 +119,32 @@ function releaseLockFile(key: string, token: string, operation: string): void {
   }
 }
 
+/**
+ * 带短暂等待的 scope 写锁（仅用于 refs 这类短写）：同 scope 并发短写时，
+ * `withScopeWriteLock` 是 fail-fast（抛 SCOPE_OPERATION_BUSY），调用方拿不到重试机会；
+ * 读改写 sidecar 若直接失败会表现为「并发添加丢引用」。因此遇到 busy 时轮询等待，
+ * 直到拿到锁或超过 maxWaitMs（长任务占锁时仍快速失败，不无限等待）。
+ * 只读 / 视图等门禁错误不重试，原样抛出。
+ */
+export async function withScopeWriteLockRetry<T>(
+  scope: string,
+  operation: string,
+  run: () => Promise<T>,
+  opts: { maxWaitMs?: number; intervalMs?: number } = {},
+): Promise<T> {
+  const maxWaitMs = opts.maxWaitMs ?? 3000;
+  const intervalMs = opts.intervalMs ?? 10;
+  const deadline = Date.now() + maxWaitMs;
+  for (;;) {
+    try {
+      return await withScopeWriteLock(scope, operation, run);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'SCOPE_OPERATION_BUSY' || Date.now() >= deadline) throw err;
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+}
+
 /** 跨进程 scope 写锁；同一异步调用链内允许 restore → rebuild 嵌套。 */
 export async function withScopeWriteLock<T>(scope: string, operation: string, run: () => Promise<T>): Promise<T> {
   /**

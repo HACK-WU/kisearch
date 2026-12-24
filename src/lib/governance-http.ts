@@ -52,6 +52,7 @@ import { matchDocQuery, normalizeSearchQuery } from './doc-path.js';
 import { isAggregateTargets, resolveGovernanceTargets } from './governance-scope.js';
 import {
   assertNotScopeView,
+  assertOperationWritable,
   isScopeViewWriteError,
   isScopeReadonlyError,
   scopeReadonlyBody,
@@ -688,6 +689,12 @@ async function uploadEventRefDocs(args: {
 }): Promise<true> {
   const { res, scope, eventRef, body, authScopes } = args;
 
+  /*
+   * 只读门禁前置：上传入口会先建暂存目录 + 起导入 job，若等到后台 addRefs 才抛
+   * SCOPE_READONLY，文件已落库却没人认领（与「先校验后落盘」硬约束同口径）。
+   */
+  assertOperationWritable(scope, 'event-update');
+
   const allEvents = readAllEvents(scope);
   const event = findEventIn(allEvents, eventRef);
   if (!event) {
@@ -894,7 +901,7 @@ async function uploadEventRefDocs(args: {
         }
         try {
           // 逐篇加入：一篇被拒（已关联 / 被已收口事件锁定）不该连累其余文件
-          const r = addRefs(scope, bindEventId, {
+          const r = await addRefs(scope, bindEventId, {
             docs: [{ group: t.group, name: t.relation }],
             addedBy: 'manual',
             /* 本事件上传产生的引用：删除事件时这类文档才可随事件清理（已有文档只解引用） */
@@ -2380,7 +2387,7 @@ export async function handleGovernanceRoutes(
             const prev = readLastFind(scope, event.id);
             const cut = summary.slice(0, 2000);
             const sameText = prev !== null && prev.summary === cut;
-            saveLastFind(scope, event.id, {
+            await saveLastFind(scope, event.id, {
               summary: cut,
               ...(uncertainties.length > 0 ? { uncertainties } : {}),
               origin: sameText && prev.origin === 'auto' ? 'auto' : 'manual',
@@ -2583,7 +2590,7 @@ export async function handleGovernanceRoutes(
           const docs = Array.isArray(b.docs)
             ? (b.docs as Array<{ sourceScope?: string; group: string; name: string; score?: number }>)
             : [{ group: String(b.group ?? ''), name: String(b.name ?? '') }];
-          const result = addRefs(scope, id, {
+          const result = await addRefs(scope, id, {
             docs,
             addedBy: (str(b.addedBy) as 'ai' | 'manual') ?? 'manual',
             // 跨库引用必须逐库鉴权（缺省不传 = 只允许事件库，由 addRefs 内部按 scope 归一）
