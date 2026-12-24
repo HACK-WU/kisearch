@@ -39,7 +39,7 @@ import { removeFindFile } from './find-store.js';
 import { removeAskFile } from './analysis-ask-store.js';
 import { getType, listTypes, resolveStageVisibility } from './type-service.js';
 import { applyVisibility, applyVisibilityBatch, buildLookups, resolveVisibility, resolveVisibilityOfRelation, type IndexKind } from '../visibility-index.js';
-import { planEventDeletion, computeDeletionPlanHash, type DeletionAction, type DeletionPlan, type DeletionPlanItem } from './deletion-plan.js';
+import { planEventDeletion, computeDeletionPlanHash, buildCrossEventWarnings, type DeletionAction, type DeletionPlan, type DeletionPlanItem } from './deletion-plan.js';
 import {
   EVENT_DESCRIPTION_MAX_CHARS,
   EVENT_EXPECTED_EFFECT_MAX_CHARS,
@@ -970,14 +970,14 @@ function applyTerminalAction(
 export interface DeleteEventInput {
   event: string;
   /**
-   * 成员文档去向（REQ-20261207-001）。
+   * 成员文档去向（REQ-20261207-001；2026-12-23 REQ-20261223-001 增转屏蔽）。
    *
-   *   · `'auto'`（**缺省**）= 按逐篇有效档位判定：可检索解绑保留、不可检索进回收站
-   *   · `'wiki'`  = 整批强制改长期保留（老的逃生口）
-   *   · `'trash'` = 整批强制进回收站（老的逃生口）
+   *   · `'auto'`（**缺省**）= 按逐篇有效档位判定：可检索解绑保留、普通不可检索进回收站、
+   *     显式不可检索（override='hidden'）且受限不搬正文的转屏蔽黑名单（`block`）
+   *   · `'wiki'`  = 尽量解绑保留为普通文档，但**显式 `override='hidden'` 的文档不豁免仍转屏蔽**（D2=B）
+   *   · `'trash'` = 整批强制进回收站（计划已判 `block` 的受限/已屏蔽项保持 `block` 不进站）
    *
-   * 为什么保留强制值：删除是破坏性操作，`auto` 之外需要一个人工兜底手段；
-   * 老调用方传 wiki/trash 时行为与改造前一致。
+   * 为什么保留强制值：删除是破坏性操作，`auto` 之外需要一个人工兜底手段。
    */
   docAction?: 'auto' | 'wiki' | 'trash';
   /**
@@ -1001,12 +1001,14 @@ export interface DeleteEventOutcome {
   /** 本次是预览（未删除任何数据）；消费方必须先看这个字段再决定怎么读 affected */
   dryRun?: true;
   /**
-   * 处置计数。
+   * 处置计数（按真删「实际落点」统计）。
    *
-   * `docs` 保留为「实际处置的文档数」（= retained + trashed），**不含仅解引用的参考文档**
-   * —— 老消费方（`ki_event_delete` 的 hint、页面回执）读的是它，删除会变成 undefined。
+   * `retained` = 实际解绑普通保留、`blocked` = 最终带 `blockedAt` 黑名单屏蔽（含原已屏蔽保持与
+   * 运行期降级转屏蔽）、`trashed` = 实际进回收站；`docs` = retained + trashed + blocked
+   * （实际落点处置总数，不含仅解引用的参考文档）。
+   * `failed` 沿用独立告警语义（首选计划未完成或索引摘除失败的告警数，可与落点桶重叠）。
    */
-  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number };
+  affected: { docs: number; failed: number; retained: number; trashed: number; unlinked: number; blocked: number };
   /** 逐篇计划（dry_run 与执行同源）；调用方可据此向用户说明每篇的去向 */
   plan: DeletionPlan;
   shortIdReleased: false;
@@ -1053,8 +1055,8 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
        * 的文档；无条件改写会把它们一起删掉。这里在改写前收集冲突并拒绝，
        * 要求调用方改用 auto（逐篇判定）或先解除指定。
        *
-       * 只处理 trash 方向：`docAction='wiki'` 保留既有的「整批强制保留」逃生口语义
-       * （现有测试明确断言 hidden 文档可被强制保留），镜像问题需单独拍板。
+       * trash 方向仍做显式「可检索」冲突保护；wiki 方向按 D2=B 不豁免显式「不可检索」
+       * （REQ-20261223-001：显式 override='hidden' 一律转 block，不被强制保留洗回可检索）。
        */
       if (requested === 'trash') {
         const conflicts = [...plan.members, ...plan.refs].filter((item) => (
@@ -1081,19 +1083,30 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
         }
       }
       for (const item of plan.members) {
-        item.action = requested === 'trash' && item.isImported !== true ? 'trash' : 'retain';
+        if (requested === 'trash') {
+          item.action = item.action === 'block' ? 'block' : (item.isImported !== true ? 'trash' : 'retain');
+        } else {
+          item.action = item.visibilitySource === 'override' && item.visibility === 'hidden' ? 'block' : 'retain';
+        }
       }
       for (const item of plan.refs) {
         if (item.createdByEvent !== true) { item.action = 'unlink'; continue; }
-        item.action = requested === 'trash' && item.isImported !== true ? 'trash' : 'retain';
+        if (requested === 'trash') {
+          item.action = item.action === 'block' ? 'block' : (item.isImported !== true ? 'trash' : 'retain');
+        } else {
+          item.action = item.visibilitySource === 'override' && item.visibility === 'hidden' ? 'block' : 'retain';
+        }
       }
       const recount = (list: DeletionPlanItem[], a: DeletionAction): number => list.filter((i) => i.action === a).length;
       plan.summary = {
         retain: recount(plan.members, 'retain') + recount(plan.refs, 'retain'),
         trash: recount(plan.members, 'trash') + recount(plan.refs, 'trash'),
         unlink: recount(plan.refs, 'unlink'),
+        block: recount(plan.members, 'block') + recount(plan.refs, 'block'),
         failed: 0,
       };
+      // 动作被强制改写后同步重算跨事件引用告警（去掉旧动作残留告警、补齐新 block/trash 告警）
+      plan.warnings = buildCrossEventWarnings([...plan.members, ...plan.refs], event.id, scope);
     }
 
     /*
@@ -1123,7 +1136,14 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
       return {
         event,
         docAction: requested,
-        affected: { docs: 0, failed: 0, retained: plan.summary.retain, trashed: plan.summary.trash, unlinked: plan.summary.unlink },
+        affected: {
+          docs: 0,
+          failed: 0,
+          retained: plan.summary.retain,
+          trashed: plan.summary.trash,
+          unlinked: plan.summary.unlink,
+          blocked: plan.summary.block,
+        },
         plan,
         dryRun: true as const,
         shortIdReleased: false as const,
@@ -1139,10 +1159,21 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     const docs = loadFullDocs(scope, byGroup.keys());
     let retained = 0;
     let trashed = 0;
+    let blocked = 0;
     let unlinked = 0;
     let failed = 0;
 
-    /* 关联文档：按计划执行（retain 解绑 / trash 进站） */
+    /*
+     * 实际落点跟踪（REQ-20261223-001）：
+     *   · `item.action` 恒为「用户确认的计划快照」，绝不在执行期改写 —— 否则回执里的
+     *     `item.action` 会与已算好的 `planHash` 不一致；
+     *   · 实际落点写 `finalAction`，仅在与计划不同时额外回显 `item.executedAction`；
+     *   · `settled` 记录「已定位成功、落入确定处置桶」的项，未定位/未完成的只计 `failed`。
+     */
+    const finalAction = new Map<DeletionPlanItem, DeletionAction>();
+    const settled = new Set<DeletionPlanItem>();
+
+    /* 关联文档：按最终落点执行（trash 进站 / retain 解绑 / block 转屏蔽） */
     /*
      * ★ `moveToTrash` **只写回收站条目、不碰分片**（`trash-service.ts:86-123`），
      *   从库中删条目必须由调用方自己做。因此这里必须**记录真正搬成功的名字**：
@@ -1186,50 +1217,85 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
         });
         if (moved.ok) {
           trashed += 1;
+          settled.add(item);
+          finalAction.set(item, 'trash');
           const set = trashedNames.get(item.group) ?? new Set<string>();
           set.add(item.name);
           trashedNames.set(item.group, set);
         } else {
-          // 进站失败 → **保留在库**（后续按 retain 处理，不能从分片删掉）
+          /*
+           * 进站失败兜底（NEG-03 / REQ-04③）：显式 override='hidden' 绝不能解绑补回 full 暴露，
+           * 改走转屏蔽保护（保留在库）；非显式 hidden 维持原「解绑保留」兜底以限范围。
+           */
           failed += 1;
-          retained += 1;
-          item.action = 'retain';
+          settled.add(item);
+          if (item.visibilitySource === 'override' && item.visibility === 'hidden') {
+            finalAction.set(item, 'block');
+            item.executedAction = 'block';
+            item.reason += '（运行期降级：进回收站未成功，已转屏蔽保留）';
+            blocked += 1;
+          } else {
+            finalAction.set(item, 'retain');
+            item.executedAction = 'retain';
+            retained += 1;
+          }
         }
+      } else if (item.action === 'block') {
+        settled.add(item);
+        finalAction.set(item, 'block');
+        blocked += 1;
       } else {
+        settled.add(item);
+        finalAction.set(item, 'retain');
         retained += 1;
       }
     }
 
-    /* 关联文档：落字段（retain 解绑并清 override；trash 的已由 moveToTrash 摘走） */
+    /* 关联文档：落字段（retain / block 解绑清事件字段；trash 的已由 moveToTrash 摘走） */
     for (const [group] of byGroup) {
       const doc = docs.get(group);
       if (!doc) continue;
       const trashNames = trashedNames.get(group) ?? new Set<string>();
-      const retainNames = new Set(
-        plan.members.filter((i) => i.action === 'retain' && i.group === group).map((i) => i.name),
-      );
+      const keepItems = new Map<string, DeletionPlanItem>();
+      for (const item of plan.members) {
+        if (item.group !== group || !settled.has(item)) continue;
+        const act = finalAction.get(item);
+        if (act === 'retain' || act === 'block') keepItems.set(item.name, item);
+      }
       for (const rel of doc.hot_relations) {
         if (rel.eventId !== event.id) continue;
         if (trashNames.has(rel.text)) continue;      // 已搬进回收站，条目整体消失
-        if (!retainNames.has(rel.text)) continue;
+        const item = keepItems.get(rel.text);
+        if (!item) continue;
         delete rel.lifecycle;
         delete rel.eventId;
         delete rel.expiresAt;
         delete rel.ttlDays;
-        /* ★ 解绑必须清 override，否则留下永久搜不到的孤儿（界面显示为普通 wiki，无法自愈） */
-        delete rel.visibilityOverride;
+        if (finalAction.get(item) === 'block') {
+          /*
+           * ★ block 必须保留 visibilityOverride='hidden' 不可清（硬不变量）：
+           * 它既是 resolveVisibility 的 override 最高优先级保证，也是 import.ts hidden 守卫
+           * 在文档已非 lifecycle='event' 后仍能于下次数据源同步后摘回索引的门控条件。
+           */
+          rel.visibilityOverride = 'hidden';
+          if (rel.blockedAt === undefined) rel.blockedAt = now;
+          if (!rel.blockedReason) rel.blockedReason = `事件 #${event.shortId} 删除转屏蔽（原显式不可检索）`;
+        } else {
+          /* ★ retain 解绑必须清 override，否则留下永久搜不到的孤儿 */
+          delete rel.visibilityOverride;
+        }
       }
       /* 只剔除**确实搬进回收站**的条目；失败的留在库里 */
       doc.hot_relations = doc.hot_relations.filter((r) => !(r.eventId === event.id && trashNames.has(r.text)));
     }
 
     /*
-     * ★ 顺序：**先把成员字段落盘，再补索引**。
+     * ★ 顺序：**先把成员字段落盘，再补/摘索引**。
      *
      * `applyVisibility` 只读自己的分片快照、且摘除成功后会 `clearDenseIdsInCache`
      * 回写分片。若在落盘前调用，它会读到「仍带 eventId 的旧条目」并把这批旧 id 写回，
      * 随后我的 `writeGroupCacheBatch` 又会用内存快照（含旧 memoryIds）覆盖一次 ——
-     * 结果是「已解绑但 memoryIds 仍非空」的谎报状态。
+     * 结果是「已解绑但 memoryIds 仍非空」或「block 字段被旧快照覆盖」的谎报状态。
      */
     if (docs.size > 0) writeGroupCacheBatch(scope, docs);
 
@@ -1239,10 +1305,13 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
      * 「库里能读到、语义检索搜不到」。
      */
     const toRestore: Array<{ group: string; name: string; from: Visibility }> = [];
+    const toBlock: Array<{ group: string; name: string }> = [];
     for (const item of plan.members) {
-      if (item.action !== 'retain') continue;
-      if (item.visibility !== 'full') {
+      if (!settled.has(item)) continue;
+      if (finalAction.get(item) === 'retain' && item.visibility !== 'full') {
         toRestore.push({ group: item.group, name: item.name, from: item.visibility });
+      } else if (finalAction.get(item) === 'block') {
+        toBlock.push({ group: item.group, name: item.name });
       }
     }
     if (toRestore.length > 0) {
@@ -1256,10 +1325,66 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
         console.warn(`[events] 解绑后补索引失败：${(err as Error).message}`);
       }
     }
+    if (toBlock.length > 0) {
+      /*
+       * block 强摘：强制 from='full'（避免 hidden→hidden 短路空摘）。
+       * ★ applyVisibilityBatch 的摘除失败放在返回值的 failed 数组而非抛异常，必须显式读取！
+       */
+      try {
+        const blockApplied = await applyVisibilityBatch(
+          scope,
+          toBlock.map((r) => ({ group: r.group, relation: r.name, from: 'full' as Visibility })),
+          'hidden',
+        );
+        if (blockApplied.failed.length > 0) {
+          const failedNames = new Set(blockApplied.failed.map((f) => `${f.group}::${f.relation}`));
+          failed += failedNames.size;
+          plan.warnings.push(
+            `${failedNames.size} 篇转屏蔽文档的索引摘除未完成（屏蔽标记已落盘、保持不可检索），请检查向量/全文服务或运行 visibility-rebuild 修复`,
+          );
+        }
+      } catch (err) {
+        console.warn(`[events] 转屏蔽摘索引异常：${(err as Error).message}`);
+        failed += toBlock.length;
+        plan.warnings.push('转屏蔽索引摘除执行异常，屏蔽标记已落盘，请检查向量/全文服务或运行 visibility-rebuild 修复');
+      }
+    }
 
-    /* 参考文档：本事件上传的可随事件清理；已有文档只解引用（正文一律保留） */
+    /* 参考文档：本事件上传的可随事件清理/转屏蔽；已有文档只解引用（正文一律保留） */
     for (const item of plan.refs) {
       if (item.action === 'unlink') { unlinked += 1; continue; }
+      if (item.action === 'block') {
+        /*
+         * 本事件上传参考文档转屏蔽：先写字段落盘（保留 visibilityOverride='hidden' + 写 blockedAt），
+         * 再按 from='full' 强摘 dense/FTS。参考文档 lifecycle 本来就是 wiki，不动 lifecycle。
+         */
+        const cache = loadGroupCache(item.scope, item.group);
+        const rel = cache?.hot_relations.find((r) => r.text === item.name);
+        if (!cache || !rel) {
+          failed += 1;
+          plan.warnings.push(`参考文档「${item.name}」转屏蔽时未在库中定位到条目，未做处置`);
+          continue;
+        }
+        rel.visibilityOverride = 'hidden';
+        if (rel.blockedAt === undefined) rel.blockedAt = now;
+        if (!rel.blockedReason) rel.blockedReason = `事件 #${event.shortId} 删除转屏蔽（本事件上传参考文档）`;
+        writeGroupCache(item.scope, item.group, cache);
+        try {
+          const applied = await applyVisibility({
+            scope: item.scope, group: item.group, relation: item.name, from: 'full', to: 'hidden', now,
+          });
+          if (applied.failed.length > 0) {
+            failed += 1;
+            plan.warnings.push(`参考文档「${item.name}」转屏蔽后索引摘除未完成（已保持屏蔽标记），请运行 visibility-rebuild 修复`);
+          }
+        } catch (err) {
+          failed += 1;
+          console.warn(`[events] 参考文档转屏蔽摘索引失败（${item.group}/${item.name}）：${(err as Error).message}`);
+          plan.warnings.push(`参考文档「${item.name}」转屏蔽摘索引异常（已保持屏蔽标记），请运行 visibility-rebuild 修复`);
+        }
+        blocked += 1;
+        continue;
+      }
       if (item.action === 'retain') {
         /* 转普通文档：清 override 并补索引（它已不属于任何事件上下文） */
         const rel = loadGroupCache(item.scope, item.group)?.hot_relations.find((r) => r.text === item.name);
@@ -1318,8 +1443,8 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     return {
       event,
       docAction: requested,
-      // 保留旧字段（`docs` = 实际处置的文档数，不含仅解引用的），避免老消费方读到 undefined
-      affected: { docs: retained + trashed, failed, retained, trashed, unlinked },
+      // `docs` = 实际落点处置总数（retained + trashed + blocked），不含仅解引用的参考文档
+      affected: { docs: retained + trashed + blocked, failed, retained, trashed, unlinked, blocked },
       plan,
       shortIdReleased: false as const,
     };

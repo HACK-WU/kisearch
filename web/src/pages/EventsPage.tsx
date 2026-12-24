@@ -2663,6 +2663,7 @@ export function EventsPage(): JSX.Element {
                          * 真正的删留在弹窗的「确认删除」里执行。
                          */
                         return `已生成删除计划：保留 ${p.plan.summary.retain} 篇 / 进回收站 ${p.plan.summary.trash} 篇`
+                          + ((p.plan.summary.block ?? 0) > 0 ? ` / 转屏蔽 ${p.plan.summary.block} 篇` : '')
                           + (p.plan.summary.unlink > 0 ? ` / 仅解除引用 ${p.plan.summary.unlink} 篇` : '')
                           + '（确认后才会真正删除）';
                       } catch (e) {
@@ -3278,6 +3279,7 @@ export function EventsPage(): JSX.Element {
                   `已删除事件；保留 ${r.affected.retained} 篇`,
                   `进回收站 ${r.affected.trashed} 篇`,
                 ];
+                if ((r.affected.blocked ?? 0) > 0) parts.push(`转屏蔽 ${r.affected.blocked} 篇`);
                 if (r.affected.unlinked > 0) parts.push(`解除引用 ${r.affected.unlinked} 篇`);
                 if (r.affected.failed > 0) parts.push(`${r.affected.failed} 篇处理失败`);
                 return parts.join('、');

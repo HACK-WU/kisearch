@@ -25,6 +25,7 @@ import { resolveVisibilityBatch, applyVisibilityBatch } from '../visibility-inde
 import type { Relation } from '../scoring.js';
 import type { Visibility } from '../events/types.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
+import { withScopeWriteLock } from '../scope-write-lock.js';
 
 /** 单次屏蔽上限：屏蔽本身不贵，但一次几十篇通常是 AI 误判"整组都过时" */
 export const DOC_BLOCK_MAX_ITEMS = 20;
@@ -215,6 +216,7 @@ export function registerDocBlockTool(server: McpServer): void {
       + '文档列表 / ki_get_module_info 都不再返回它；需要重写时请用**新名称**另建一篇（同名会被拒绝）。'
       + '★ 本工具**只做屏蔽**：不提供解除、不列出已屏蔽文档。解除只能由人工在 Web「分类」页完成'
       + '（屏蔽后的文档对 Agent 不可见，本工具已无法定位）。'
+      + '只读知识库也可屏蔽与人工解除（仅写本地黑名单元数据，不改正文与源文件）。'
       + '可选填写原因（reason），会显示在分类页便于日后判断。',
     {
       scope: z.string().optional().default('default').describe('知识库名（省略则用 default；strict 模式下必须传且须在白名单内）'),
@@ -227,8 +229,13 @@ export function registerDocBlockTool(server: McpServer): void {
     },
     async (args) => {
       try {
+        const targetScope = resolveScope(loadConfig(), args.scope);
         const result = await withTimeout(
-          executeDocBlock({ scope: args.scope, docs: args.docs, reason: args.reason }),
+          withScopeWriteLock(targetScope, 'doc-block', () => executeDocBlock({
+            scope: targetScope,
+            docs: args.docs,
+            reason: args.reason,
+          })),
           TOOL_TIMEOUT.WRITE,
           'ki_doc_block',
         );

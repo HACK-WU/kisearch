@@ -988,8 +988,10 @@ export interface DeletionPlanItemDto {
   /** 有效档位（override 优先，否则末位阶段） */
   visibility: VisibilityDto;
   visibilitySource: VisibilitySourceDto;
-  /** 处置动作：保留 / 进回收站 / 仅解除引用 */
-  action: 'retain' | 'trash' | 'unlink';
+  /** 处置动作（计划快照）：保留 / 进回收站 / 仅解除引用 / 转屏蔽黑名单 */
+  action: 'retain' | 'trash' | 'unlink' | 'block';
+  /** 真删运行期实际落点（仅在运行期降级/变化与计划 action 不同时回显；`action` 不改以保证与 planHash 一致） */
+  executedAction?: 'retain' | 'trash' | 'unlink' | 'block';
   /** 为什么是这个动作（给页面与 AI 看的一句话） */
   reason: string;
   /** 数据源文档不搬回收站 */
@@ -1003,7 +1005,7 @@ export interface DeletionPlanDto {
   closed: boolean;
   members: DeletionPlanItemDto[];
   refs: DeletionPlanItemDto[];
-  summary: { retain: number; trash: number; unlink: number; failed: number };
+  summary: { retain: number; trash: number; unlink: number; block: number; failed: number };
   /** 计划指纹（#137）：预览拿到后，真删时回传给服务端比对 */
   planHash?: string;
   /** 需要用户知情但不阻断的告警（如「N 篇文档还被其他事件引用」） */

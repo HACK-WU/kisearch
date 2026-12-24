@@ -567,7 +567,7 @@ description: 初始化或刷新项目根目录 AGENTS.md 的结构、索引缓�
 |---|---|---|
 | 属某个已有主题 | 并进该主记忆（必要时按 §2.5 八 外置详细文档） | 新建且组无默认 → 缺省 `wiki`；**覆盖已有条目 = 保持原分类**（原为 `temp` 则仍是 `temp`，要转长期须显式传 `lifecycle: "wiki"`） |
 | 独立成篇（跨模块 / 无主题可归） | `专题记忆/{模块名}/文档` 或 `决策记录/文档`，走 `use_skill("ki-client")` 上传 | 缺省 `wiki`；**不要**传 `--lifecycle temp` |
-| 挂在某事件下 | 事件产物文档（`--lifecycle event --event '#N' --visibility hidden\|searchable\|stage`） | **可见性必须显式给**（不给则首阶段 `hidden` 静默搜不到；默认表见 `use_skill("event-report")` §1.1）；收口只改档位、不搬文档；去留在删除事件时按逐篇可见性判定（可检索保留 / 不可检索回收站） |
+| 挂在某事件下 | 事件产物文档（`--lifecycle event --event '#N' --visibility hidden\|searchable\|stage`） | **可见性必须显式给**（不给则首阶段 `hidden` 静默搜不到；默认表见 `use_skill("event-report")` §1.1）；收口只改档位、不搬文档；去留在删除事件时按逐篇可见性判定（可检索保留 / 普通不可检索回收站 / 显式 `hidden` 的受限或已屏蔽文档转黑名单屏蔽，REQ-20261223-001） |
 
 > **别顺手用 `temp`**：临时分类是给"过程材料"的，功能沉淀一旦标 `temp` 就会到期进回收站，等于白写。**写入前先 `ki_lifecycle_list(scope, group)` 看该组 `effectiveDefault`**——组若配了默认 `temp`，新建条目不传参就会落成 `temp`，此时必须显式传 `lifecycle: "wiki"`。
 

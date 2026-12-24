@@ -66,7 +66,7 @@ export function DocVisibilityChoice(props: DocVisibilityChoiceProps): JSX.Elemen
   const options: Array<{ v: DocVisibilityChoiceDto; label: string; desc: string }> = [
     { v: 'stage', label: '跟随阶段', desc: `当前：${stageText}` },
     { v: 'searchable', label: '可检索', desc: '语义+全文可搜；删除事件后保留' },
-    { v: 'hidden', label: '不可检索', desc: '都搜不到；删除事件时一并进回收站' },
+    { v: 'hidden', label: '不可检索', desc: '检索与列表不显示；删除事件时普通文档进回收站、受限文档转屏蔽' },
   ];
 
   return (
