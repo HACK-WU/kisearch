@@ -285,7 +285,7 @@ export interface CreateEventOutcome {
 /** 创建后自动查找的触发结果（REQ-20261222-003 · S-02） */
 export type EventAutoFindTrigger =
   | { status: 'started'; runId?: string; reused: boolean }
-  | { status: 'skipped'; reason: 'disabled' | 'not-installed' }
+  | { status: 'skipped'; reason: 'disabled' | 'not-installed' | 'llm-not-ready' }
   | { status: 'failed'; code: string; message: string };
 
 function normalizeEventDescription(raw: string | undefined): string | undefined {
@@ -690,7 +690,7 @@ function isValidAutoFindTrigger(v: unknown): v is EventAutoFindTrigger {
   if (o.status === 'started') {
     return (o.runId === undefined || typeof o.runId === 'string') && typeof o.reused === 'boolean';
   }
-  if (o.status === 'skipped') return o.reason === 'disabled' || o.reason === 'not-installed';
+  if (o.status === 'skipped') return o.reason === 'disabled' || o.reason === 'not-installed' || o.reason === 'llm-not-ready';
   if (o.status === 'failed') return typeof o.code === 'string' && typeof o.message === 'string';
   return false;
 }

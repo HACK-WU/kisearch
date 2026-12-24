@@ -90,6 +90,8 @@ export interface EventSummaryCardProps {
   canWrite: boolean;
   busy: boolean;
   delConfirm: boolean;
+  /** LLM 是否已配置（REQ-20261224-002，缺省 true 兼容既有调用/测试）：false 时 AI 沉淀与 AI 分析按钮置灰禁用 */
+  llmReady?: boolean;
   descEdit: { open: boolean; draft: string; saving: boolean };
   /**
    * 「预期效果」内联编辑态（2026-11-24）：形状与 `descEdit` 完全同构，

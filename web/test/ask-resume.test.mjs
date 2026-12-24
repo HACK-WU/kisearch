@@ -93,7 +93,9 @@ describe('④ 渲染与门禁', () => {
      * 约束不变（运行态没有发送入口），断言跟着实现走。
      */
     assert.match(block, /\{asking \|\| remote \? \(/);
-    assert.match(block, /disabled=\{!canAsk \|\| !question\.trim\(\)\}/);
+    assert.match(block, /disabled=\{!canAsk \|\| !question\.trim\(\) \|\| !llmReady\}/, '发送键同时受 LLM 门禁约束');
+    assert.match(block, /if \(!text \|\| asking \|\| !canAsk \|\| remote\) return;\s*if \(!llmReady\) \{ setError\(LLM_GATE_HINT\); return; \}/, '空输入先静默返回；Enter/按钮路径 LLM 门禁 guard 在后且不与 notice 叠加');
+    assert.match(block, /disabled=\{!canAsk \|\| stopping\}/, '停止键不受 LLM 门禁影响');
   });
 
   it('运行态期间不能清空记录', () => {

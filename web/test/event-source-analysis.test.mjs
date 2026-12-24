@@ -86,7 +86,15 @@ describe('S-05 · AiAnalyzeModal 辅助逻辑与前端守卫', () => {
     const sinkClick = summaryCardSrc.indexOf('onClick={onSink}');
     assert.ok(sinkClick > 0 && sinkClick < analyzeClick, '「AI 沉淀」应排在「AI 分析」之前');
     assert.match(summaryCardSrc.slice(summaryCardSrc.lastIndexOf('gov-btn--ai"', sinkClick), sinkClick), /gov-btn--ai/, '沉淀按钮复用 AI 分析的按钮样式');
-    assert.match(aiBtnBlock, /disabled=\{busy \|\| !canWrite \|\| terminated === true\}/, 'AI 分析按钮必须受 canWrite 与已终止门禁（REQ-20261217-004：终止后 AI 分析不可用）');
+    const sinkBtnBlock = summaryCardSrc.slice(summaryCardSrc.lastIndexOf('<button', sinkClick), summaryCardSrc.indexOf('</button>', sinkClick));
+    assert.match(sinkBtnBlock, /disabled=\{busy \|\| !canWrite \|\| terminated === true \|\| !llmReady\}/, 'AI 沉淀按钮同样必须受 LLM 门禁');
+    assert.match(sinkBtnBlock, /!llmReady \? LLM_GATE_HINT/, 'AI 沉淀按钮未配置提示原因');
+    assert.match(aiBtnBlock, /disabled=\{busy \|\| !canWrite \|\| terminated === true \|\| !llmReady\}/, 'AI 分析按钮必须受 canWrite、已终止与 LLM 未配置门禁（REQ-20261217-004 / REQ-20261224-002）');
+    assert.match(aiBtnBlock, /!llmReady \? LLM_GATE_HINT/, 'LLM 未配置时按钮提示原因');
+    const discussClick = summaryCardSrc.indexOf('onClick={onDiscuss}');
+    assert.ok(discussClick > 0, '保留「在对话中讨论」按钮');
+    const discussBlock = summaryCardSrc.slice(summaryCardSrc.lastIndexOf('<button', discussClick), summaryCardSrc.indexOf('</button>', discussClick));
+    assert.doesNotMatch(discussBlock, /!llmReady/, '「在对话中讨论」属于对话入口，按拍板 2A 不被 LLM 门禁置灰');
     assert.match(aiBtnBlock, /AI 分析/);
     assert.match(summaryCardSrc, /事件描述/, '概要卡需包含事件描述区块（C-06：描述并入概要卡）');
     assert.match(eventsSrc, /代码位置/, '详情页需保留代码位置区（批 2 再并入分析卡）');
@@ -557,5 +565,34 @@ describe('过程折叠头必须共用（2026-12-09）', () => {
     assert.match(processHeadSrc, /disabled\?: boolean/, '加载中禁用（查找面板）');
     assert.match(processHeadSrc, /toggleText\?: string/, '「查看过程 / 收起」入口可选（查找面板没有）');
     assert.match(processHeadSrc, /titleAttr\?: string/, '原生 title 可选（查找面板没有）');
+  });
+});
+
+describe('LLM 门禁补齐卡片内二次触发入口（REQ-20261224-002 · F-06）', () => {
+  const readSrc = (rel) => fs.readFileSync(path.join(webRoot, 'src', rel), 'utf8');
+
+  it('分析卡 AiAnalyzePanel：重新分析/重试/继续分析 5 处 disabled 与 triggerStart guard 都受 !llmReady 约束', () => {
+    const src = readSrc('components/governance/AiAnalyzePanel.tsx');
+    assert.equal((src.match(/disabled=\{starting \|\| !canWrite \|\| !llmReady\}/g) ?? []).length, 5, '5 处启动/重试按钮全部受 !llmReady 禁用');
+    assert.match(src, /if \(!canWrite \|\| !llmReady \|\| startingRef\.current\) return;/, 'triggerStart 函数级拒绝启动');
+    assert.doesNotMatch(src, /disabled=\{busy \|\| stopping\}[^>]*!llmReady/, '停止类按钮不受 !llmReady 约束');
+    assert.match(readSrc('components/governance/event-detail/EventAnalysisCard.tsx'), /<AiAnalyzePanel[\s\S]{0,200}llmReady=\{llmReady\}/, 'EventAnalysisCard 向 AiAnalyzePanel 下传 llmReady');
+  });
+
+  it('沉淀卡 SinkCard：start 函数 guard、重新沉淀与覆盖确认禁用，且 EventSinkCard 透传 llmReady', () => {
+    const src = readSrc('components/governance/event-detail/SinkCard.tsx');
+    assert.match(src, /const start = useCallback\(async \(forceOverwrite\?: boolean\): Promise<void> => \{\s*if \(!llmReady\) return;/, 'start 函数级拒绝 LLM 未配置时发起沉淀');
+    assert.match(src, /disabled=\{busy \|\| !llmReady\}[\s\S]{0,120}onStart\(false\)/, '重新沉淀按钮受 llmReady 禁用');
+    assert.match(src, /disabled=\{busy \|\| !llmReady\}[\s\S]{0,60}onClick=\{onConfirmOverwrite\}/, '覆盖确认按钮同样受禁用');
+    assert.match(readSrc('pages/EventsPage.tsx'), /<EventSinkCard[\s\S]{0,260}llmReady=\{llmReady\}/, 'EventsPage 向 EventSinkCard 下传 llmReady');
+  });
+
+  it('AI 查找面板 FindRefPanel（Q12）：未配置时不自动发起也不卡 loading，3 处重查按钮受 llmReady 禁用且透传自 EventsPage', () => {
+    const src = readSrc('components/governance/FindRefPanel.tsx');
+    assert.match(src, /if \(!llmReady\) \{ setState\('error'\); setError\(LLM_GATE_HINT\); return; \}/, 'start() guard 置 error 态而非停 loading');
+    assert.match(src, /if \(!llmReady\) \{\s*setState\('error'\);\s*setError\(LLM_GATE_HINT\);/, '打开 effect 中 llmReady=false 分支置错误提示不发起');
+    assert.match(src, /disabled=\{stopping \|\| !llmReady\}/, '已停止态重新查找受禁用');
+    assert.equal((src.match(/disabled=\{!llmReady\} title=\{!llmReady \? LLM_GATE_HINT : undefined\}/g) ?? []).length, 2, 'noStored 与 error 重试两处按钮也受禁用');
+    assert.match(readSrc('pages/EventsPage.tsx'), /<FindRefPanel[\s\S]{0,220}llmReady=\{llmReady\}/, 'EventsPage 向 FindRefPanel 透传 llmReady');
   });
 });

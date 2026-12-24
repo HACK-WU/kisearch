@@ -2,8 +2,10 @@
  * App.tsx —— 应用根：QueryClient + ScopeProvider + 路由
  */
 
+import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter } from 'react-router-dom';
+import { subscribeLlmConfigSync } from '@/lib/llmAvailability';
 import { ScopeProvider } from '@/lib/scopeContext';
 import { AuthProvider } from '@/lib/authContext';
 import { AppRoutes } from '@/router/routes';
@@ -22,6 +24,8 @@ const queryClient = new QueryClient({
 });
 
 export function App(): JSX.Element {
+  // LLM 状态缓存全局单订阅（只挂一份，避免多实例各监听一次保存事件发出 N 个并发 GET）
+  useEffect(() => subscribeLlmConfigSync(queryClient), []);
   return (
     <QueryClientProvider client={queryClient}>
       <ScopeProvider>

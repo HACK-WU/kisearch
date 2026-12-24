@@ -74,7 +74,7 @@ export interface FindContext {
   uncertainties?: string[];
   partial?: { reason: 'timeout' | 'budget'; usedRounds: number; usedCalls?: number };
   error?: { code?: string; message: string };
-  reason?: 'disabled' | 'not-installed';
+  reason?: 'disabled' | 'not-installed' | 'llm-not-ready';
   summarySaveError?: string;
 }
 
@@ -108,6 +108,7 @@ export function registerEventCreateTool(
       + '使用前请把 MCP 客户端单次调用超时调到 ≥ 查找超时 + 20 秒，默认 80 秒）。'
       + '入参 waitFind（默认 true）或「AI 设置 → AI 查找 → 运行行为 → 创建事件后等待查找结果」可关闭等待，'
       + '立即返回 find.status=pending（查找仍在后台继续）；'
+      + '未配置 LLM 模型时不触发自动查找，立即返回 find.status=skipped（reason=llm-not-ready）；'
       + '创建的事件只需后续处理、当前任务不关心查找结果时建议传 waitFind=false',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
@@ -345,6 +346,9 @@ const START_GATE_CODES = new Set([
 /** 负向状态的固定 hint 追加句（与设计 §3.1 映射表一致）。 */
 function findHint(find: FindContext): string {
   if (find.status === 'skipped') {
+    if (find.reason === 'llm-not-ready') {
+      return '未配置 LLM 模型，未触发自动查找（到「AI 设置 → AI 资源」配置模型后自动触发可恢复），本次只创建事件，未查找参考文档';
+    }
     return find.reason === 'not-installed'
       ? '服务未启用自动查找（AI 查找自动触发未安装），本次只创建事件，未查找参考文档'
       : '自动查找已关闭（AI 设置 → AI 查找 → 运行行为），本次只创建事件，未查找参考文档';

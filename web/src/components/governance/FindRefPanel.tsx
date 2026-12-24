@@ -23,6 +23,7 @@
  * 打开方式由 `resume` 区分：`start` = 新一轮，`resume` = 恢复上次运行/结果。
  */
 
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addRefs,
@@ -53,6 +54,8 @@ export interface FindRefPanelProps {
   scope: string;
   eventId: string;
   canWrite: boolean;
+  /** LLM 是否已配置（缺省 true）：false 时不自动发起查找，显示未配置原因并禁用重查按钮（不卡 loading，不锁停止） */
+  llmReady?: boolean;
   context: AiProcessContext;
   /** 面板显隐（受控）：false 时不请求也不渲染 */
   open: boolean;
@@ -109,7 +112,7 @@ function errorText(err: unknown): string {
 }
 
 export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
-  const { scope, eventId, canWrite, context, open, onOpenChange, resume = false } = args;
+  const { scope, eventId, canWrite, llmReady = true, context, open, onOpenChange, resume = false } = args;
   const [state, setState] = useState<'loading' | 'done' | 'error'>('loading');
   const [result, setResult] = useState<RefSearchResultDto | null>(null);
   const [error, setError] = useState('');
@@ -260,6 +263,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
   /** 启动新一轮（服务端有在跑会复用，不重复烧模型） */
   const start = useCallback(async (): Promise<void> => {
     stopPolling();
+    if (!llmReady) { setState('error'); setError(LLM_GATE_HINT); return; }
     const seq = ++seqRef.current;
     setState('loading');
     setError('');
@@ -281,7 +285,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
       setError(errorText(err));
       setState('error');
     }
-  }, [scope, eventId, applyView, beginPolling, stopPolling]);
+  }, [scope, eventId, llmReady, applyView, beginPolling, stopPolling]);
 
   /** 恢复：先读运行态；没有记录时给出可操作的退路，而不是直接重跑 */
   const restore = useCallback(async (): Promise<void> => {
@@ -312,6 +316,12 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
   useEffect(() => {
     aliveRef.current = true;
     if (!open) return () => { stopPolling(); };
+    // 未配置 LLM：不自动发起也不停在 loading 转圈（不放入依赖数组以免中途打断在途轮询）；llmReady 恢复后「重试/重新查找」即可用
+    if (!llmReady) {
+      setState('error');
+      setError(LLM_GATE_HINT);
+      return () => { stopPolling(); };
+    }
     if (resume) void restore();
     else void start();
     /*
@@ -482,7 +492,8 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
           <button
             type="button"
             className="gov-btn gov-btn--ghost gov-btn--sm"
-            disabled={stopping}
+            disabled={stopping || !llmReady}
+            title={!llmReady ? LLM_GATE_HINT : undefined}
             onClick={() => void start()}
           >
             重新查找
@@ -493,7 +504,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
       {noStored ? (
         <p className="gov-hint" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px' }}>
           <span>没有可恢复的候选（可能来自旧版本或结果文件损坏），请重新查找。</span>
-          <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={() => void start()}>
+          <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" disabled={!llmReady} title={!llmReady ? LLM_GATE_HINT : undefined} onClick={() => void start()}>
             重新查找
           </button>
         </p>
@@ -503,7 +514,7 @@ export function FindRefPanel(args: FindRefPanelProps): JSX.Element | null {
         <div className="gov-ai-error">
           <span>{error}</span>
           <div className="gov-ai-error__actions">
-            <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={() => void start()}>
+            <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" disabled={!llmReady} title={!llmReady ? LLM_GATE_HINT : undefined} onClick={() => void start()}>
               重试
             </button>
             <button type="button" className="gov-btn gov-btn--ghost gov-btn--sm" onClick={args.onSwitchToManual}>

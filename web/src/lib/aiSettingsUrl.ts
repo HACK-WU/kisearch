@@ -9,13 +9,18 @@
  * 否则返回按钮就成了开放重定向。
  */
 
+import type { CapabilitySection } from '@/chat/PromptConfigLayer';
+
 export const AI_SETTINGS_PATH = '/settings/ai';
 
 /** 无 `from` 时的返回目标（用户从地址栏直接进入 / 刷新后的兜底） */
 export const AI_SETTINGS_DEFAULT_BACK = '/governance/events';
 
-/** 能力分组（与页面左栏、`?cap=` 取值同源） */
-export type AiCapability = 'chat' | 'analysis' | 'find';
+/** 能力分组（复用 CapabilitySection 单一类型源，与 CAPABILITIES 六项一致，避免双份联合漂移） */
+export type AiCapability = CapabilitySection;
+
+/** LLM 未配置门禁的统一提示文案（横幅、行 title、按钮 disabled 提示共用，防多处字面量漂移） */
+export const LLM_GATE_HINT = 'LLM 未配置，AI 功能无法使用';
 
 export function isAiSettingsPath(pathname: string): boolean {
   return pathname === AI_SETTINGS_PATH || pathname.startsWith(`${AI_SETTINGS_PATH}/`);

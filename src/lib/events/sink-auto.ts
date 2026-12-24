@@ -25,21 +25,37 @@ import type { SinkRunnerDeps } from './sink-runner.js';
 export interface InstallSinkAutoOptions {
   /** 全局自动开关（默认开）。B7 接入 `prompt-config.sink.autoRun` 后改由配置提供 */
   enabled?: () => boolean;
+  /**
+   * LLM 是否已配置（REQ-20261224-002，生产安装桥注入 `resolveLlmStatus().enabled`）：
+   * 未配置时不自动沉淀（避免界面显示关闭却仍触发、并写出 failed 产物）；
+   * 缺省恒 true 保持既有单测与调用方行为不变。
+   */
+  llmReady?: () => boolean;
   /** 单测注入（真实链路走默认 deps） */
   deps?: SinkRunnerDeps;
 }
 
 let installed = false;
 let enabledFn: () => boolean = () => true;
+let llmReadyFn: () => boolean = () => true;
 let runnerDeps: SinkRunnerDeps | undefined;
 
 export function isSinkAutoInstalled(): boolean {
   return installed;
 }
 
-/** 当前自动开关值（供状态查询/文档说明用） */
+/** 调用注入的 llmReady 判定，异常时 fail-open 为 true（不影响事件流转） */
+function safeLlmReady(): boolean {
+  try {
+    return llmReadyFn();
+  } catch {
+    return true;
+  }
+}
+
+/** 当前是否真的会触发自动沉淀（配置开关开 且 LLM 已配置）——供关闭事件返回 sinkAutoEnabled 使用 */
 export function isSinkAutoEnabled(): boolean {
-  return installed && enabledFn();
+  return installed && enabledFn() && safeLlmReady();
 }
 
 /**
@@ -47,10 +63,12 @@ export function isSinkAutoEnabled(): boolean {
  */
 export function installSinkAutoTrigger(opts?: InstallSinkAutoOptions): void {
   enabledFn = opts?.enabled ?? (() => true);
+  llmReadyFn = opts?.llmReady ?? (() => true);
   runnerDeps = opts?.deps;
 
   setEventClosedHook(({ scope, event }) => {
     if (!enabledFn()) return;
+    if (!safeLlmReady()) return;
     void startSinkRun(scope, event.id, {
       mode: 'auto',
       actor: 'auto',
@@ -94,6 +112,7 @@ export function installSinkAutoTrigger(opts?: InstallSinkAutoOptions): void {
 export function resetSinkAutoTrigger(): void {
   installed = false;
   enabledFn = () => true;
+  llmReadyFn = () => true;
   runnerDeps = undefined;
   setEventClosedHook(null);
   setEventReopenedHook(null);

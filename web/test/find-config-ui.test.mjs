@@ -118,7 +118,12 @@ describe('② 渲染标记', () => {
     assert.match(layerSrc, /AI 查找自动触发/, '开关名称');
     assert.match(layerSrc, /autoRun/, '要写进 find 配置域');
     assert.match(layerSrc, /waitOnCreate/, '新增「创建事件后等待查找结果」写同一配置域');
-    assert.match(layerSrc, /llmReady/, 'AI 不可用时两开关一并置灰（读服务端下发的 llmReady）');
+    assert.match(layerSrc, /useLlmAvailability\(\)/, 'LLM 状态统一读公共 Hook useLlmAvailability（不再读 prompt-config 的 llmReady）');
+    const autoIdx = layerSrc.indexOf("name: 'AI 查找自动触发'");
+    const waitIdx = layerSrc.indexOf("name: '创建事件后等待查找结果'");
+    assert.ok(autoIdx > 0 && waitIdx > autoIdx, '两个运行行为开关都在');
+    assert.match(layerSrc.slice(autoIdx, autoIdx + 320), /on: llmReady && findCfg\.autoRun !== false,\s*\.\.\.\(llmReady \? \{\} : \{ disabled: true, disabledHint: LLM_GATE_HINT \}\)/, '自动触发开关按关且 disabled');
+    assert.match(layerSrc.slice(waitIdx, waitIdx + 340), /on: llmReady && findCfg\.waitOnCreate !== false,\s*\.\.\.\(llmReady \? \{\} : \{ disabled: true, disabledHint: LLM_GATE_HINT \}\)/, '创建后等待开关同样按关且 disabled');
     assert.equal(/前\s*10\s*篇/.test(layerSrc), false, '设置页说明不写内部截断数');
   });
 
@@ -179,5 +184,13 @@ describe('④ 查找面板：只有模型通道（REQ-20261118-004 取消 fast�
     assert.equal(guarded, 0, '只读账号也应能查看 skill 正文（保存由弹窗自己拦）');
     const openers = (s.match(/onEdit=\{\(id\) => setModal\(\{ kind: '/g) ?? []).length;
     assert.equal(openers, 3, `对话 / 分析 / 查找三处 onEdit 都要能打开编辑弹窗，实际 ${openers} 处`);
+  });
+});
+
+describe('analysis 分析前预取的 LLM 门禁', () => {
+  const layerSrc = fs.readFileSync(path.join(webRoot, 'src/chat/PromptConfigLayer.tsx'), 'utf8');
+  it('analysis.recall 裸开关：aria-checked 按关、disabled 与 readOnly 正交叠加', () => {
+    assert.match(layerSrc, /aria-checked=\{llmReady && \(analysisCfg\.recall\?\.enabled !== false\)\}/);
+    assert.match(layerSrc, /disabled=\{readOnly \|\| !llmReady\}/);
   });
 });

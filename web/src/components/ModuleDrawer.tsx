@@ -16,9 +16,9 @@ import {
   type ReactNode,
 } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import { MemoMarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
-import { getChatConfig } from '@/api/chatApi';
+import { useLlmAvailability } from '@/lib/llmAvailability';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { getEditableDocument, requestDiagramFix, blockDocument } from '@/api/httpApi';
 import { kiSyncRelation } from '@/api/mcpClient';
 import { useAuth } from '@/lib/authContext';
@@ -1449,10 +1449,9 @@ export function ModuleDrawer({
    */
   const { can } = useAuth();
   const docTheme = useDocumentTheme();
-  const chatConfigQuery = useQuery({ queryKey: ['chatConfig'], queryFn: getChatConfig, retry: false });
-  const aiReady = chatConfigQuery.data ? chatConfigQuery.data.enabled !== false : true;
+  const { llmReady: aiReady, ackRequired } = useLlmAvailability();
   // 与对话面板同口径：未确认「知识库内容外发」时不允许把正文发给模型（后端也会 403 兜底）
-  const aiDisclosureOk = chatConfigQuery.data ? chatConfigQuery.data.ackRequired !== true : true;
+  const aiDisclosureOk = !ackRequired;
   const diagramFix = useMemo<DiagramFixOptions | undefined>(() => {
     if (!editable || scopeReadonly || editor.isOpen || !can('knowledge.write') || !group) return undefined;
     return {
@@ -1460,7 +1459,7 @@ export function ModuleDrawer({
       ...(aiReady && aiDisclosureOk ? {} : {
         disabledReason: aiReady
           ? '需先在 AI 对话面板确认「知识库内容外发」，才能用 AI 修复'
-          : '未配置模型（config.yaml 的 llm 段），暂时无法使用 AI 修复',
+          : LLM_GATE_HINT,
       }),
       onFix: async ({ kind, source, error, onRound }) => {
         // 点击那一刻的正文作为基线：修复可能持续数秒，越晚取基线越能避免覆盖他人改动

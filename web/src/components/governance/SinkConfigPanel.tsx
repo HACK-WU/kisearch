@@ -16,12 +16,18 @@ import {
   type SinkConfig,
 } from '@/api/chatContract';
 import { BehaviorSection, PromptSection, ToolsSection, type ToolGroupView } from '@/chat/promptConfigSections';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 export interface SinkConfigPanelProps {
   /** 旧版 daemon 不下发 `sink` 域 → 传 undefined，面板只给说明，不渲染可写控件 */
   config?: SinkConfig;
   /** 内置提示词正文（来自 `defaults.sink.prompt.content`），用于「默认 / 已修改」判定 */
   defaultPromptContent?: string;
   readOnly: boolean;
+  /**
+   * LLM 是否已配置（REQ-20261224-002）：缺省 true 兼容旧调用/测试。
+   * false 时「事件关闭后自动沉淀」与工具开关按关置灰（不改磁盘值），「删除需人工确认」保持不动。
+   */
+  llmReady?: boolean;
   /** 第二个参数为 true 表示文本输入（防抖落盘）；这里只用于开关（即时落盘） */
   onPatch: (mutate: (current: SinkConfig) => SinkConfig) => void;
   /** 打开提示词编辑弹窗（由 PromptConfigLayer 提供，与其它能力共用同一个 Modal） */
@@ -32,6 +38,7 @@ export function SinkConfigPanel({
   config,
   defaultPromptContent = '',
   readOnly,
+  llmReady = true,
   onPatch,
   onEditPrompt,
 }: SinkConfigPanelProps): JSX.Element {
@@ -83,9 +90,10 @@ export function SinkConfigPanel({
 
       <ToolsSection
         groups={toolGroups}
-        badge={`${onCount} / ${allNames.length} 已开`}
+        badge={llmReady ? `${onCount} / ${allNames.length} 已开` : 'LLM 未配置'}
         hint="全部为沉淀可用的工具；关闭后该工具不会出现在本次沉淀的可用工具里。"
         readOnly={readOnly}
+        disabled={!llmReady}
         onToggle={(name, next) => {
           onPatch((cur) => ({ ...cur, tools: { ...cur.tools, [name]: next } }));
         }}
@@ -103,13 +111,17 @@ export function SinkConfigPanel({
 
       <BehaviorSection
         label="运行行为"
-        hint="两个开关即时生效；删除仍受 provenance 护栏约束。"
+        hint={llmReady
+          ? '两个开关即时生效；删除仍受 provenance 护栏约束。'
+          : `${LLM_GATE_HINT}：「事件关闭后自动沉淀」已按关闭置灰（原设置保留，配置模型后恢复）；「删除需人工确认」不受影响。`}
         readOnly={readOnly}
         rows={[
           {
             name: '事件关闭后自动沉淀',
             desc: '关闭后只能在事件详情里手动触发',
-            on: config.autoRun !== false,
+            on: llmReady && config.autoRun !== false,
+            disabled: !llmReady,
+            ...(llmReady ? {} : { disabledHint: LLM_GATE_HINT }),
             onToggle: () => onPatch((cur) => ({ ...cur, autoRun: cur.autoRun === false })),
           },
           {

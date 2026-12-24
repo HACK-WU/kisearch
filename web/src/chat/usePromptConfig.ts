@@ -87,14 +87,7 @@ export function usePromptConfig(active: boolean, scope?: string): UsePromptConfi
       const res = await savePromptConfig(draft);
       if (!aliveRef.current) return true;
       // 用服务端回传（含服务端打的时间戳）重置基线：之后"是否已保存"以它为准
-      // 顺带刷新 llmReady：本次保存可能刚改完模型配置，否则「运行行为」开关的置灰态会停在旧值
-      setData((prev) => (prev
-        ? {
-          ...prev,
-          config: res.config,
-          ...(res.llmReady !== undefined ? { llmReady: res.llmReady } : {}),
-        }
-        : prev));
+      setData((prev) => (prev ? { ...prev, config: res.config } : prev));
       setSavedAt(Date.now());
       return true;
     } catch (err) {

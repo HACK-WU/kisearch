@@ -26,8 +26,8 @@
 import type { ChatConfigOk, RetrievalMode } from './chat-contract.js';
 import { CHAT_BUDGET } from './chat-contract.js';
 import { ASK_MAX_ROUNDS_DEFAULT, ASK_SESSION_TTL_DEFAULT_MS } from './ask/ask-contract.js';
-import type { KiConfig } from '../config.js';
-import { resolveEffectiveLlm, type PromptConfig } from './prompt-config.js';
+import { loadConfig, type KiConfig } from '../config.js';
+import { readPromptConfig, resolveEffectiveLlm, type PromptConfig } from './prompt-config.js';
 
 // ─────────────────────────────────────────────────────────────
 // 配置状态
@@ -94,6 +94,23 @@ const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
  * `tool-rounds-exhausted` warning 均不再触发；循环仍受模型自然停手 / 用户中止 / 超时保护。
  */
 const DEFAULT_MAX_TOOL_ROUNDS = Number.POSITIVE_INFINITY;
+
+/**
+ * 供后端自动触发安装桥（`mcp-http.ts`）读取「当前 LLM 是否已配置」（REQ-20261224-002）。
+ *
+ * 与运行时门禁同源（`resolveLlmStatus().enabled`），同一次 `readPromptConfig` 快照喂给判定避免重复读盘；
+ * 缓存新鲜度：同链路先于它执行的 `enabled` 回调已调 `invalidateConfigFreshness()` 并重读（只失效 mtime、
+ * 不清 `_configLoadIssue`），这里直接读同一缓存快照，避免二次解析及两次读盘之间配置漂移；单独调用时
+ * `loadConfig` 自身的 mtime 检测也会感知文件改动。读取异常 fail-open 返回 true。
+ */
+export function readLlmReadyFromConfig(loadImpl: typeof loadConfig = loadConfig): boolean {
+  try {
+    const cfg = loadImpl();
+    return resolveLlmStatus(cfg, cfg._configPath ?? '', readPromptConfig(cfg).config).enabled;
+  } catch {
+    return true;
+  }
+}
 
 /** 未就绪时的统一形状（v2 字段仍需返回，前端据以统一渲染禁用态） */
 function notReady(reason: string, maxToolRounds = DEFAULT_MAX_TOOL_ROUNDS): LlmStatus {

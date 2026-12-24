@@ -18,7 +18,7 @@
  * 自动加入（前 10 篇）由 `startEventFind({ autoAdd })` 在后台终态完成，不在此文件轮询。
  */
 
-import { loadConfig, resetConfigCache } from '../config.js';
+import { invalidateConfigFreshness, loadConfig } from '../config.js';
 import { readPromptConfig } from '../chat/prompt-config.js';
 import { GovernanceError } from '../governance-errors.js';
 import { findEventIn, readAllEvents } from './store.js';
@@ -29,20 +29,38 @@ import { startEventFind, type FindServiceDeps, type StartFindOptions } from './f
 export interface InstallFindAutoOptions {
   /** 全局自动开关（默认读 `prompt-config.find.autoRun`，缺省开） */
   enabled?: () => boolean;
+  /**
+   * LLM 是否已配置（REQ-20261224-002，生产安装桥注入 `resolveLlmStatus().enabled`）：
+   * 未配置时返回 `skipped` + `reason: 'llm-not-ready'`，不写失败汇总，调用方也不等待；
+   * 缺省恒 true 保持既有单测与调用方行为不变。
+   */
+  llmReady?: () => boolean;
   /** 单测注入（真实链路走默认 deps） */
   deps?: FindServiceDeps;
 }
 
 let enabledFn: () => boolean = () => true;
+let llmReadyFn: () => boolean = () => true;
 let runnerDeps: FindServiceDeps | undefined;
+
+/** 调用注入的 llmReady 判定，异常时 fail-open 为 true（不误阻断任务、也不落入失败汇总分支） */
+function safeLlmReady(): boolean {
+  try {
+    return llmReadyFn();
+  } catch {
+    return true;
+  }
+}
 
 /** 安装桥（幂等）。HTTP 服务启动时调用一次；单测可重复调用以覆盖上一次。 */
 export function installFindAutoTrigger(opts?: InstallFindAutoOptions): void {
   enabledFn = opts?.enabled ?? (() => true);
+  llmReadyFn = opts?.llmReady ?? (() => true);
   runnerDeps = opts?.deps;
 
   setEventCreatedHook(async ({ scope, event, authScopes }): Promise<EventCreatedHookResult> => {
     if (!enabledFn()) return { autoFind: { status: 'skipped', reason: 'disabled' } };
+    if (!safeLlmReady()) return { autoFind: { status: 'skipped', reason: 'llm-not-ready' } };
     try {
       const started = await startEventFind(scope, event.id, {
         // 自动查找的起点恒为事件所在库；跨库由模型按 authScopes 逐次鉴权
@@ -88,6 +106,7 @@ export function installFindAutoTrigger(opts?: InstallFindAutoOptions): void {
 /** 单测收尾：卸掉钩子，避免影响后续用例 */
 export function resetFindAutoTrigger(): void {
   enabledFn = () => true;
+  llmReadyFn = () => true;
   runnerDeps = undefined;
   setEventCreatedHook(null);
 }
@@ -95,7 +114,7 @@ export function resetFindAutoTrigger(): void {
 /** 生产安装用的默认开关读取（配置读取失败按默认开，与 AI 沉淀同口径） */
 export function readFindAutoEnabledFromConfig(): boolean {
   try {
-    resetConfigCache();
+    invalidateConfigFreshness();
     return readPromptConfig(loadConfig()).config.find?.autoRun !== false;
   } catch {
     return true;

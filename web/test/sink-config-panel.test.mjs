@@ -99,3 +99,25 @@ describe('SinkConfigPanel · 复用共享卡片', () => {
     assert.equal((html.match(/disabled=""/g) ?? []).length, 12);
   });
 });
+
+describe('SinkConfigPanel · LLM 未配置门禁（REQ-20261224-002 F-03）', () => {
+  it('llmReady=false：autoRun 与工具开关按关置灰，但 confirmDelete（删除需人工确认）保持原值且可交互', () => {
+    const html = render({ config: { ...CONFIG, autoRun: true, confirmDelete: true }, llmReady: false });
+    const buttonTag = (label) => {
+      const m = html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
+      assert.ok(m, `找到开关 ${label}`);
+      return m[0];
+    };
+    assert.match(buttonTag('事件关闭后自动沉淀'), /aria-checked="false"/);
+    assert.match(buttonTag('事件关闭后自动沉淀'), /disabled=""/);
+    assert.match(buttonTag('删除需人工确认'), /aria-checked="true"/, 'confirmDelete 原值为 true 不被门禁改成关');
+    assert.doesNotMatch(buttonTag('删除需人工确认'), /disabled=""/, 'confirmDelete 不被 LLM 门禁置灰');
+
+    const toolSwitches = html.match(/<button[^>]*role="switch"[^>]*>/g) ?? [];
+    // 10 个工具/组开关（9 行 + 1 组）+ 2 个行为开关 = 12；其中 10 工具 + 1 autoRun = 11 个按关置灰
+    const offDisabled = toolSwitches.filter((t) => /disabled=""/.test(t) && /aria-checked="false"/.test(t));
+    assert.equal(toolSwitches.length, 12, '10 个工具类开关 + 2 个运行行为开关');
+    assert.equal(offDisabled.length, 11, '除 confirmDelete 外其余 11 个开关全部按关置灰');
+    assert.match(html, /LLM 未配置，AI 功能无法使用/);
+  });
+});

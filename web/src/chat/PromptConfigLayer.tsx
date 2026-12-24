@@ -53,6 +53,8 @@ import { clonePromptConfig } from '@/chat/promptConfigClone';
 import { EMPTY_MODEL_FORM, buildModelForm, modelFormFromEntry, type ModelFormState } from '@/chat/modelConfigForm';
 import { collectGroupDependents } from '@/chat/toolGroupDeps';
 import { usePromptConfig } from '@/chat/usePromptConfig';
+import { useLlmAvailability } from '@/lib/llmAvailability';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
 import { useScopeList } from '@/lib/hooks';
 import { useScopeValue } from '@/lib/scopeContext';
@@ -1021,11 +1023,11 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   // 2026-11-25（批 3）：范围白名单（find.ranges）已删除 —— 模型按问题自己换库，逐次鉴权
   const findCfg: FindConfig = draft?.find ?? data?.defaults.find ?? EMPTY_FIND_CONFIG;
   /**
-   * AI 是否可用（2026-12-24，服务端 `resolveLlmStatus().enabled`）：
-   * 不可用时「运行行为」两个开关一并置灰、值按关呈现（与运行时门禁一致）。
-   * 缺字段 = 旧版 daemon → 按可用处理，不误置灰。
+   * LLM 是否已配置（REQ-20261224-002，公共 Hook `useLlmAvailability`：与运行时门禁 `resolveLlmStatus().enabled` 同源）。
+   * 未配置时各能力的运行/预取开关、工具开关与 Skill 启停统一按关呈现并置灰；磁盘原值不改写，配好后自动恢复。
+   * 未知态 / 接口失败 fail-open 为 true（不误锁）。
    */
-  const findLlmReady = data?.llmReady !== false;
+  const { llmReady } = useLlmAvailability();
   /**
    * 工具调用次数上限的边界与默认值（2026-11-19）。
    *
@@ -1991,10 +1993,11 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
 
             <SkillSection
               skills={chatSkillViews}
-              badge={`${draft.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用`}
+              badge={llmReady ? `${draft.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用` : 'LLM 未配置'}
               hint="启用的 skill 只把「名称 + 描述」列给 AI（正文不常驻），由 AI 判断需要时加载；停用的不会出现在清单里，AI 也调不到。"
               canAdd={draft.skills.length < data.limits.maxSkills}
               readOnly={readOnly}
+              disabled={!llmReady}
               onToggle={toggleSkill}
               onEdit={(id) => setModal({ kind: 'skill', id })}
               onNoteClick={revealTool}
@@ -2178,6 +2181,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               groups={chatToolGroups}
               hint="开关即时生效（下一次提问即按新开关暴露工具）。默认只开只读工具；写入 / 删除开启即授权 AI 执行，请谨慎。源码只读（fs_*）整组一个开关：开即四个工具全开、关即全关；「AI 分析」与「AI 对话」两组各自独立；MCP 问答由 ki_ask 的 read_source 单次整体控制。"
               readOnly={readOnly}
+              disabled={!llmReady}
               afterGroupHeader={(key) => (key === 'code' ? <CodeRootsBlock codeRoots={data.codeRoots} /> : null)}
               onToggleGroup={(g, next) => {
                 // 事件 #143：组开关一次写四键；仍走 commit 串行队列，不新增并发写路径。
@@ -2244,6 +2248,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 资源目录 / 描述 / 同步状态后端未接入，面板内用前端 mock 并明确标注。 */}
             <AiResourcesPanel
               readOnly={readOnly}
+              llmReady={llmReady}
               rows={analysisByScopeRows}
               scopes={scopeListData?.scopes ?? []}
               badge={analysisDirsBadge}
@@ -2895,10 +2900,11 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             {/* 3. Skill（AI 分析专属） */}
             <SkillSection
               skills={analysisSkillViews}
-              badge={`${analysisCfg.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用`}
+              badge={llmReady ? `${analysisCfg.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用` : 'LLM 未配置'}
               hint="仅作用于「AI 分析」，与「AI 对话」的 Skill 互相独立；启用的 skill 由 AI 按需加载正文。"
               canAdd={analysisCfg.skills.length < data.limits.maxSkills}
               readOnly={readOnly}
+              disabled={!llmReady}
               onToggle={toggleAnalysisSkill}
               onEdit={(id) => setModal({ kind: 'analysis-skill', id })}
               onNoteClick={revealTool}
@@ -2936,9 +2942,10 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={analysisCfg.recall?.enabled !== false}
+                  aria-checked={llmReady && (analysisCfg.recall?.enabled !== false)}
                   aria-label="分析前预取"
-                  disabled={readOnly}
+                  disabled={readOnly || !llmReady}
+                  title={!llmReady ? LLM_GATE_HINT : undefined}
                   className="ki-chat-cfg__sw"
                   onClick={() => mutateAnalysis((a) => ({
                     ...a,
@@ -2959,6 +2966,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
                 </>
               )}
               readOnly={readOnly}
+              disabled={!llmReady}
               onToggle={(name, next, g, anchor) => {
                 const dependents = analysisCfg.skills.filter(
                   (s) => s.enabled && ANALYSIS_SKILL_REQUIRED_TOOLS[s.id] === name,
@@ -3029,6 +3037,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             config={draft.sink}
             defaultPromptContent={data.defaults.sink?.prompt.content ?? ''}
             readOnly={readOnly}
+            llmReady={llmReady}
             onEditPrompt={() => setModal({ kind: 'sink' })}
             onPatch={(mutate) => commit((d) => (d.sink ? { ...d, sink: mutate(d.sink) } : d))}
           />
@@ -3049,7 +3058,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             {/* 3. Skill（AI 查找专属） */}
             <SkillSection
               skills={findSkillViews}
-              badge={`${findCfg.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用`}
+              badge={llmReady ? `${findCfg.skills.filter((s) => s.enabled).length} / ${data.limits.maxSkills} 可调用` : 'LLM 未配置'}
               hint={(
                 <>
                   作用于「AI 查找」<b>与 MCP 工具 ki_recall</b>（同一套配置、同一条链路，只是过程可见性不同：
@@ -3061,6 +3070,7 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               // 查找侧的 skill 是服务端内置、不开放自建 —— 不传 onAdd 即不渲染新增按钮
               canAdd={false}
               readOnly={readOnly}
+              disabled={!llmReady}
               onToggle={toggleFindSkill}
               onEdit={(id) => setModal({ kind: 'find-skill', id })}
               onNoteClick={revealTool}
@@ -3198,9 +3208,10 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             {/* 6. 工具与权限 */}
             <ToolsSection
               groups={findToolGroupViews}
-              badge={`${Object.values(findCfg.tools).filter(Boolean).length} / ${Object.keys(findCfg.tools).length} 已开`}
+              badge={llmReady ? `${Object.values(findCfg.tools).filter(Boolean).length} / ${Object.keys(findCfg.tools).length} 已开` : 'LLM 未配置'}
               hint="全部为只读工具；文件工具（fs_*）仅在「AI 分析」「AI 对话」提供，查找不提供。"
               readOnly={readOnly}
+              disabled={!llmReady}
               onToggle={(name, next) => {
                 mutateFind((f) => ({ ...f, tools: { ...f.tools, [name]: next } }));
               }}
@@ -3209,23 +3220,23 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             {/* 7. 运行行为（2026-12-10）：与 AI 沉淀共用同一块公共组件 */}
             <BehaviorSection
               label="运行行为"
-              hint={findLlmReady
+              hint={llmReady
                 ? '开关即时生效；关闭「自动触发」后新建事件不再自动查找，「等待查找结果」只控制 MCP ki_event_create 是否等返回。'
-                : '未配置模型，AI 查找不可用，以下开关已置灰并按关闭生效；到「AI 资源」配置模型后恢复。'}
+                : 'LLM 未配置，AI 查找不可用：以下开关已置灰并按关闭呈现（原设置保留，配置模型后恢复）。'}
               readOnly={readOnly}
               rows={[
                 {
                   name: 'AI 查找自动触发',
                   desc: '新建事件后自动查找并加入参考文档',
-                  on: findLlmReady && findCfg.autoRun !== false,
-                  ...(findLlmReady ? {} : { disabled: true }),
+                  on: llmReady && findCfg.autoRun !== false,
+                  ...(llmReady ? {} : { disabled: true, disabledHint: LLM_GATE_HINT }),
                   onToggle: () => mutateFind((f) => ({ ...f, autoRun: f.autoRun === false })),
                 },
                 {
                   name: '创建事件后等待查找结果',
                   desc: 'MCP ki_event_create 等待本轮自动查找终态再返回；关闭则立即返回 find.status=pending',
-                  on: findLlmReady && findCfg.waitOnCreate !== false,
-                  ...(findLlmReady ? {} : { disabled: true }),
+                  on: llmReady && findCfg.waitOnCreate !== false,
+                  ...(llmReady ? {} : { disabled: true, disabledHint: LLM_GATE_HINT }),
                   onToggle: () => mutateFind((f) => ({ ...f, waitOnCreate: f.waitOnCreate === false })),
                 },
               ]}

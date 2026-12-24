@@ -37,8 +37,10 @@ import {
   type GovFailedMember,
 } from '@/lib/governanceView';
 import { useAuth } from '@/lib/authContext';
+import { useLlmAvailability } from '@/lib/llmAvailability';
+import { LlmGateNotice } from '@/components/LlmGateNotice';
 import { useChatStore } from '@/chat/chatStoreContext';
-import { aiSettingsHref } from '@/lib/aiSettingsUrl';
+import { aiSettingsHref, LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { FindRefPanel } from '@/components/governance/FindRefPanel';
 import { getFindStatus, getFindSummary, saveFindSummary } from '@/api/governanceApi';
 import { DocPickerModal, type DocPickerRef } from '@/components/governance/DocPickerModal';
@@ -149,6 +151,8 @@ function relTime(ms?: number | null): string {
  */
 
 export function EventsPage(): JSX.Element {
+  // LLM 是否已配置（REQ-20261224-002）：统一门禁事件详情的手动 AI 入口（对话入口不在此列）
+  const { llmReady } = useLlmAvailability();
   // 顶栏 scope：全局选择；默认的「展示范围」跟随它，但页内可临时圈定别的库集合
   const topScope = useScopeValue();
   const scopeListQuery = useScopeList();
@@ -2563,7 +2567,9 @@ export function EventsPage(): JSX.Element {
               <div className="gov-cell-muted" style={{ padding: 24 }}>左侧选择一个事件查看详情</div>
             ) : (
               <div className="gov-dcard-flow">
+                <LlmGateNotice llmReady={llmReady} compact />
                 <EventSummaryCard
+                  llmReady={llmReady}
                   event={active}
                   typeName={type?.name ?? active.typeId}
                   stageName={type?.stages[stageIdx]?.name ?? '未知'}
@@ -2749,6 +2755,7 @@ export function EventsPage(): JSX.Element {
                   /* 分析读写都要落在事件所属库：视图名下读不到草稿 */
                   scope={eventScope}
                   event={active}
+                  llmReady={llmReady}
                   analysis={activeAnalysis}
                   canWrite={canWrite}
                   /* 追问会落询问记录（写）：视图下与写入口同样禁用，避免往视图名目录写 */
@@ -2795,6 +2802,7 @@ export function EventsPage(): JSX.Element {
                   closed={closed}
                   terminated={terminated}
                   canWrite={canWrite}
+                  llmReady={llmReady}
                   startSignal={sinkLaunch?.eventId === active.id ? sinkLaunch.signal : 0}
                   extraPrompt={sinkLaunch?.eventId === active.id ? sinkLaunch.extraPrompt : ''}
                   onSinkStateChange={handleSinkStateChange}
@@ -2933,6 +2941,7 @@ export function EventsPage(): JSX.Element {
                       scope={eventScope}
                       eventId={active.id}
                       canWrite={canWrite}
+                      llmReady={llmReady}
                       context={{
                         title: active.title,
                         shortId: active.shortId,
@@ -3021,7 +3030,8 @@ export function EventsPage(): JSX.Element {
                       ) : null}
                       <button
                         className="gov-btn gov-btn--sm"
-                        disabled={busy}
+                        disabled={busy || !llmReady}
+                        title={!llmReady ? LLM_GATE_HINT : undefined}
                         onClick={() => {
                           setFindRefEventId(active.id);
                           // 面板已开时再点不重跑（与后台化前的手感一致）；只在收起态启动新一轮

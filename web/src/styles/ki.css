@@ -5525,6 +5525,31 @@ body.ki-resizing * { cursor: col-resize !important; user-select: none !important
 /* 单行禁用（2026-12-24 · AI 不可用时「运行行为」置灰）：只读靠整卡 data-readonly，不靠这里 */
 .ki-chat-cfg__sw:disabled { cursor: not-allowed; opacity: 0.5; }
 
+/* LLM 未配置统一提示条（REQ-20261224-002 · LlmGateNotice）：与 ai-set__ro 同一套 warning 视觉令牌 */
+.ki-llm-gate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ki-space-3);
+  margin: 0 0 var(--ki-space-3);
+  padding: var(--ki-space-2) var(--ki-space-3);
+  border: 1px solid color-mix(in srgb, var(--ki-color-warning) 20%, transparent);
+  border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-warning-soft);
+  font-size: var(--ki-font-size-sm);
+  color: var(--ki-color-warning);
+}
+.ki-llm-gate--compact { margin: var(--ki-space-2) 0; }
+.ki-llm-gate__text { line-height: 1.5; }
+.ki-llm-gate__link {
+  flex-shrink: 0;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ki-llm-gate__link:hover { text-decoration-thickness: 2px; }
+
 /* 对话面板样式不改写 body、主布局或 Markdown 标题。 */
 :focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 2px; border-radius: var(--ki-radius-sm); }
 /* ── 列表层条目卡片（提示词 / Skill）── */

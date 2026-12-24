@@ -19,6 +19,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { PromptConfigLayer, type CapabilitySection } from '@/chat/PromptConfigLayer';
 import { RulesPanel } from '@/chat/RulesPanel';
+import { LlmGateNotice } from '@/components/LlmGateNotice';
 import { Icon } from '@/components/icons';
 import { resolveAiSettingsBack } from '@/lib/aiSettingsUrl';
 import { useAuth } from '@/lib/authContext';
@@ -109,6 +110,9 @@ export function AiSettingsPage(): JSX.Element {
           当前账号为只读：可以查看全部 AI 配置，修改全局 AI 配置需要管理员写权限（<code>ops.write</code>）。
         </p>
       )}
+
+      {/* AI 规则不依赖本地 LLM、AI 资源是模型配置入口本身，这两个分区不显示门禁横幅（防死锁/不误报） */}
+      {section !== 'rules' && section !== 'shared' && <LlmGateNotice />}
 
       <div className="ai-set__body">
         <nav className="ai-set__nav" aria-label="AI 能力">

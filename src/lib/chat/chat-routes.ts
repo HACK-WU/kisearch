@@ -805,8 +805,6 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
   // 上下文上限的**部署默认**（config.yaml 的 llm.contextChars，缺省回落内置 1000K）：
   // 前端只写覆盖值、不改 config.yaml，故「恢复默认」需要一个明确的目标值 ——
   // 运维把默认设成 500K 时，恢复默认就该回到 500K（REQ-20261014-001）
-  // 复用上面已读的 prompt-config 快照：分两次读会在保存瞬间让 status 与 config 取自不同版本
-  const status = resolveLlmStatus(cfg, ctx.configPath ?? cfg._configPath ?? '~/.ki/config.yaml', config);
   sendOk(res, 200, {
     config: redactPromptConfigModels(config) as unknown as Record<string, unknown>,
     defaults: defaultPromptConfig() as unknown as Record<string, unknown>,
@@ -885,12 +883,7 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
     llmApiKeySetIds: (config.shared?.models ?? [])
       .filter((m) => typeof m.apiKey === 'string' && m.apiKey.trim().length > 0)
       .map((m) => m.id),
-    /**
-     * AI 是否可用（2026-12-24）：与运行时门禁同源（`resolveLlmStatus().enabled`）。
-     * 前端「AI 查找 → 运行行为」据此把自动触发 / 创建后等待两个开关置灰；
-     * 缺字段 = 旧版 daemon → 前端按「可用」处理（不误置灰）。
-     */
-    llmReady: status.enabled,
+    // LLM 是否已配置统一走 GET /api/chat/config 的 enabled（REQ-20261224-002 收敛双源）
     issue,
   });
 }
@@ -1018,12 +1011,7 @@ export async function handlePromptConfigPut(
     throw new ChatApiError(500, CHAT_ERROR_CODES.CHAT_WRITE_FAILED, `对话配置写入失败：${(err as Error).message}`);
   }
   // 回给前端的 config 必须脱敏：`shared.models[*].apiKey` 永不回显（REQ-20261217-001 · REQ-04）
-  // 同时回传 llmReady：保存可能刚改完模型配置，前端不重新拉取也能把开关置灰态刷新到最新
-  const status = resolveLlmStatus(cfg, ctx.configPath ?? cfg._configPath ?? '~/.ki/config.yaml', saved);
-  sendOk(res, 200, {
-    config: redactPromptConfigModels(saved) as unknown as Record<string, unknown>,
-    llmReady: status.enabled,
-  });
+  sendOk(res, 200, { config: redactPromptConfigModels(saved) as unknown as Record<string, unknown> });
 }
 
 // ─────────────────────────────────────────────────────────────

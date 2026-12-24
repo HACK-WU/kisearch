@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useQuery } from '@tanstack/react-query';
 import {
   getEditableDocument, requestDiagramFix, saveEditableDocument,
   type EditableDocument, type SaveDocumentResponse,
 } from '@/api/httpApi';
-import { getChatConfig } from '@/api/chatApi';
+import { useLlmAvailability } from '@/lib/llmAvailability';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { MarkdownPreview, type DiagramFixOptions } from '@/components/MarkdownPreview';
 import { editorVectorizeHint, useVectorAvailability } from '@/lib/hooks';
 import { useDocumentTheme } from '@/lib/theme';
@@ -45,10 +45,9 @@ export function DocumentEditor({ scope, group, relation, readerSelection, onSave
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const docTheme = useDocumentTheme();
-  const chatConfigQuery = useQuery({ queryKey: ['chatConfig'], queryFn: getChatConfig, retry: false });
-  const aiReady = chatConfigQuery.data ? chatConfigQuery.data.enabled !== false : true;
+  const { llmReady: aiReady, ackRequired } = useLlmAvailability();
   // 未确认「知识库内容外发」时不把正文发给模型（后端同口径 403）
-  const aiDisclosureOk = chatConfigQuery.data ? chatConfigQuery.data.ackRequired !== true : true;
+  const aiDisclosureOk = !ackRequired;
   /**
    * 编辑器预览里的「AI 修复」（2026-12-11）：只改**草稿**，不直接写 KB。
    *
@@ -61,7 +60,7 @@ export function DocumentEditor({ scope, group, relation, readerSelection, onSave
     ...(aiReady && aiDisclosureOk ? {} : {
       disabledReason: aiReady
         ? '需先在 AI 对话面板确认「知识库内容外发」，才能用 AI 修复'
-        : '未配置模型（config.yaml 的 llm 段），暂时无法使用 AI 修复',
+        : LLM_GATE_HINT,
     }),
     onFix: async ({ kind, source, error, onRound }) => {
       const fixed = await requestFixedDiagram({

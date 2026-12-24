@@ -318,7 +318,10 @@ describe('接线守卫', () => {
     assert.match(panelSrc, /const closeDrawer = \(\): void => \{ setDrawer\(null\); \}/);
     assert.match(panelSrc, /\{generating \? '收起' : '取消'\}/);
     // 保存中禁用 AI 生成 / 修改，避免与保存返回抢同一份草稿
-    assert.match(panelSrc, /disabled=\{readOnly \|\| generating \|\| saving \|\| drawerIsLocal\} onClick=\{aiGenerate\}/);
+    assert.match(panelSrc, /disabled=\{readOnly \|\| generating \|\| saving \|\| drawerIsLocal \|\| !llmReady\}[^>]*onClick=\{aiGenerate\}/, 'AI 生成受保存中与 LLM 未配置双重门禁');
+    assert.match(panelSrc, /disabled=\{readOnly \|\| generating \|\| saving \|\| drawerIsLocal \|\| !llmReady\}[^>]*onClick=\{\(\) => setReviseOpen/, 'AI 修改按钮也受 LLM 门禁');
+    assert.match(panelSrc, /disabled=\{!llmReady\} onClick=\{aiRevise\}>开始修改/, '开始修改按钮受 LLM 门禁');
+    assert.equal((panelSrc.match(/if \(!llmReady\) \{ showToast\(LLM_GATE_HINT, true\); return; \}/g) ?? []).length, 2, 'aiGenerate 与 aiRevise 的 !llmReady 分支均提示原因后拦截');
   });
 
   it('保存清草稿带修订号守卫（旧保存不误清新草稿）', () => {

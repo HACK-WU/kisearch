@@ -566,23 +566,47 @@ describe('模型配置列表 shared.models（2026-12-17 · REQ-20261217-001）',
   });
 });
 
-describe('find.waitOnCreate 与 llmReady（2026-12-24）', () => {
-  it('GET 下发 llmReady；PUT 回传 llmReady；waitOnCreate 落盘并可读回', async () => {
+describe('find.waitOnCreate 与统一 LLM 状态源（2026-12-24 · REQ-20261224-002 收敛）', () => {
+  it('waitOnCreate 落盘并可读回；prompt-config 不再重复下发 llmReady，统一由 /api/chat/config.enabled 提供', async () => {
     const got = await api('GET', '/api/chat/prompt-config');
     assert.equal(got.status, 200);
-    assert.equal(typeof got.json?.llmReady, 'boolean', 'GET 必须下发 llmReady（前端据此置灰两个运行行为开关）');
-    assert.equal(got.json?.llmReady, false, '临时配置未填 llm 段 → AI 不可用');
+    assert.equal(got.json?.llmReady, undefined, '已收敛双源：prompt-config 不再下发 llmReady（统一走 /api/chat/config.enabled）');
 
     const put = await api('PUT', '/api/chat/prompt-config', {
       prompt: { content: '你是 kisearch 助手。' },
       find: { waitOnCreate: false },
     });
     assert.equal(put.status, 200, put.text);
-    assert.equal(typeof put.json?.llmReady, 'boolean', 'PUT 响应也回传 llmReady（保存可能刚改完模型）');
+    assert.equal(put.json?.llmReady, undefined, 'PUT 响应同样不再回传 llmReady');
     const saved = put.json?.config as { find?: { waitOnCreate?: boolean } };
     assert.equal(saved.find?.waitOnCreate, false, '显式 false 必须写回');
 
     const back = await api('GET', '/api/chat/prompt-config');
     assert.equal((back.json?.config as { find?: { waitOnCreate?: boolean } }).find?.waitOnCreate, false);
+
+    const chatCfg = await api('GET', '/api/chat/config');
+    assert.equal(chatCfg.status, 200);
+    assert.equal(chatCfg.json?.enabled, false, '公共 Hook 读的 /api/chat/config.enabled 在未配模型时为 false');
+  });
+});
+
+describe('readLlmReadyFromConfig（生产自动触发桥读取函数，REQ-20261224-002）', () => {
+  it('无模型 → false；启用界面模型三要素齐全 → true；读配置抛错 → fail-open true（不污染真实配置）', async () => {
+    const { readLlmReadyFromConfig } = await import('../../src/lib/chat/llm-client.js');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-ready-unit-'));
+    const fakeCfg = { chatDir: tmpDir, dataDir: tmpDir, _configPath: path.join(tmpDir, 'config.yaml') };
+    try {
+      assert.equal(readLlmReadyFromConfig((() => fakeCfg) as never), false, '无 llm 段且无界面模型 → 未配置');
+      fs.writeFileSync(path.join(tmpDir, 'prompt-config.json'), JSON.stringify({
+        shared: {
+          models: [{ id: 'm1', model: 'test-llm', baseURL: 'http://127.0.0.1:11434/v1', apiKey: 'sk-test-0000' }],
+          activeModelId: 'm1',
+        },
+      }), 'utf-8');
+      assert.equal(readLlmReadyFromConfig((() => fakeCfg) as never), true, '界面启用模型三要素齐全 → 已配置');
+      assert.equal(readLlmReadyFromConfig((() => { throw new Error('boom'); }) as never), true, '读盘异常 fail-open true');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

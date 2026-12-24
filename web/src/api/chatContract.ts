@@ -939,12 +939,6 @@ export interface PromptConfigOk {
   llmDefault?: LlmConfigView;
   /** 已设置 API 密钥的模型条目 id 列表（明文不回传） */
   llmApiKeySetIds?: string[];
-  /**
-   * AI 是否可用（2026-12-24，= 服务端 `resolveLlmStatus().enabled`）。
-   * 前端「AI 查找 → 运行行为」据此把自动触发 / 创建后等待两个开关置灰；
-   * 缺字段 = 旧版 daemon → 按「可用」处理（不误置灰）。
-   */
-  llmReady?: boolean;
   /** 模型条数上界（服务端 `SHARED_MODELS_MAX` 下发；缺省按 20 兜底） */
   modelsMax?: number;
   // ── AI 查找（REQ-20261116-005）：全部可选，旧版 daemon 不返回 ──
@@ -961,8 +955,6 @@ export interface PromptConfigOk {
 export interface PromptConfigSaveOk {
   ok: true;
   config: PromptConfig;
-  /** AI 是否可用（2026-12-24）；缺字段 = 旧版 daemon → 按可用处理 */
-  llmReady?: boolean;
 }
 
 // ─────────────────────────────────────────────────────────────

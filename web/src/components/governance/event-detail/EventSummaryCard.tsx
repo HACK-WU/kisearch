@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import type { EventSummaryCardProps } from './types';
 
 /**
@@ -16,7 +17,7 @@ import type { EventSummaryCardProps } from './types';
  */
 export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
-    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, canWrite, busy, delConfirm,
+    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, canWrite, busy, delConfirm, llmReady = true,
     descEdit, expectEdit, stageSlot, workspace, showAnalyzeGuide, sinkStatus,
     onAnalyze, onSink, onDiscuss, onTogglePin, onReopen, onContinue, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
@@ -28,6 +29,8 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
   const sinkFailed = sinkStatus?.status === 'failed';
 
   const readOnlyTitle = canWrite ? undefined : '只读账号无法修改事件';
+  const sinkTitleBase = terminated === true ? '事件已终止：AI 沉淀不可用' : (readOnlyTitle ?? 'AI 沉淀：先填写补充提示词（可留空）并确认，再把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）');
+  const analyzeTitleBase = terminated === true ? '事件已终止：AI 分析不可用' : (readOnlyTitle ?? '基于事件描述与类型，分析并定位相关代码位置');
 
   /**
    * 「事件描述」编辑框高度跟随内容（2026-11-24 用户反馈：读态整段展开，点「编辑」后塌成 4 行）。
@@ -147,8 +150,8 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             <button
               type="button"
               className="gov-btn gov-btn--sm gov-btn--ai"
-              disabled={busy || !canWrite || terminated === true}
-              title={terminated === true ? '事件已终止：AI 沉淀不可用' : (readOnlyTitle ?? 'AI 沉淀：先填写补充提示词（可留空）并确认，再把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）')}
+              disabled={busy || !canWrite || terminated === true || !llmReady}
+              title={!llmReady ? LLM_GATE_HINT : sinkTitleBase}
               onClick={onSink}
             >
               <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -161,8 +164,8 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
           <button
             type="button"
             className="gov-btn gov-btn--sm gov-btn--ai"
-            disabled={busy || !canWrite || terminated === true}
-            title={terminated === true ? '事件已终止：AI 分析不可用' : (readOnlyTitle ?? '基于事件描述与类型，分析并定位相关代码位置')}
+            disabled={busy || !canWrite || terminated === true || !llmReady}
+            title={!llmReady ? LLM_GATE_HINT : analyzeTitleBase}
             onClick={onAnalyze}
           >
             <svg className="gov-btn--ai__icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">

@@ -509,6 +509,22 @@ describe('③ skipped 与超时预算', () => {
     assert.match(body.hint, /自动查找已关闭/);
   });
 
+  it('LLM 未配置（磁盘 autoRun 仍开）→ skipped/llm-not-ready：不被 isValidAutoFindTrigger 改写成 failed、不空等、提示模型未配置而非已关闭', async () => {
+    let waitCalls = 0;
+    const waitEventFind = async (): Promise<FindWaitOutcome> => {
+      waitCalls += 1;
+      return { kind: 'timeout', view: null };
+    };
+    installFindAutoTrigger({ enabled: () => true, llmReady: () => false, deps: { kiConfig: cfg } });
+    const { call } = makeServer({ loadKiConfig: () => cfg, findConfig: fakeFindConfig(), waitEventFind });
+    const res = await call({ scope, title: '未配模型', type: 'bug 排查' });
+    const body = parse(res);
+    assert.deepEqual(body.find, { status: 'skipped', reason: 'llm-not-ready' }, 'isValidAutoFindTrigger 必须放行 llm-not-ready，不得改写为 failed');
+    assert.equal(waitCalls, 0, '未启动查找绝不进入等待分支（即使 waitFind 默认 true）');
+    assert.match(body.hint, /未配置 LLM 模型/);
+    assert.doesNotMatch(body.hint, /自动查找已关闭/);
+  });
+
   it('未装钩子 → skipped/not-installed 且不调用等待', async () => {
     let waitCalls = 0;
     const waitEventFind = async (): Promise<FindWaitOutcome> => {

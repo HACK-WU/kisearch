@@ -1456,21 +1456,24 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
    * （沉淀是附加能力，装不上不该让 HTTP 服务起不来）。
    */
   try {
-    const [{ installSinkAutoTrigger }, { loadConfig, resetConfigCache }, { readPromptConfig }] = await Promise.all([
+    const [{ installSinkAutoTrigger }, { invalidateConfigFreshness, loadConfig }, { readPromptConfig }, { readLlmReadyFromConfig }] = await Promise.all([
       import('./events/sink-auto.js'),
       import('./config.js'),
       import('./chat/prompt-config.js'),
+      import('./chat/llm-client.js'),
     ]);
     // 全局自动开关来自 `prompt-config.sink.autoRun`（缺省开）；失败按默认开处理
     installSinkAutoTrigger({
       enabled: () => {
         try {
-          resetConfigCache();
+          invalidateConfigFreshness();
           return readPromptConfig(loadConfig()).config.sink?.autoRun !== false;
         } catch {
           return true;
         }
       },
+      // LLM 未配置时自动沉淀不触发（REQ-20261224-002）：统一读盘辅助函数，与运行时门禁同源
+      llmReady: readLlmReadyFromConfig,
     });
   } catch (err) {
     process.stderr.write(`警告：AI 沉淀自动触发未安装（检索与页面不受影响）：${(err as Error).message}\n`);
@@ -1481,8 +1484,15 @@ export async function startHttpMcpServer(opts: HttpServerOptions): Promise<void>
    * 与沉淀同样显式安装、失败降级；开关读 `prompt-config.find.autoRun`（缺省开）。
    */
   try {
-    const { installFindAutoTrigger, readFindAutoEnabledFromConfig } = await import('./events/find-auto.js');
-    installFindAutoTrigger({ enabled: readFindAutoEnabledFromConfig });
+    const [{ installFindAutoTrigger, readFindAutoEnabledFromConfig }, { readLlmReadyFromConfig }] = await Promise.all([
+      import('./events/find-auto.js'),
+      import('./chat/llm-client.js'),
+    ]);
+    installFindAutoTrigger({
+      enabled: readFindAutoEnabledFromConfig,
+      // LLM 未配置时不自动查找并返回 skipped('llm-not-ready')（REQ-20261224-002）
+      llmReady: readLlmReadyFromConfig,
+    });
   } catch (err) {
     process.stderr.write(`警告：AI 查找自动触发未安装（事件创建与页面不受影响）：${(err as Error).message}\n`);
   }

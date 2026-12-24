@@ -82,6 +82,8 @@ export interface AiAnalyzePanelProps {
   event: EventView;
   analysis: EventAnalysis | null;
   canWrite: boolean;
+  /** LLM 是否已配置（缺省 true）：false 时重新分析 / 重试 / 继续分析禁用且 triggerStart 拒绝启动（不影响停止） */
+  llmReady?: boolean;
   /** 递增触发一次 start；0 = 不启动（挂载时不会误触发） */
   startSignal: number;
   onUpdated: (next: EventAnalysis) => void;
@@ -91,7 +93,7 @@ export interface AiAnalyzePanelProps {
 }
 
 export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
-  const { scope, event, analysis, canWrite, startSignal, onOpenSettings } = args;
+  const { scope, event, analysis, canWrite, llmReady = true, startSignal, onOpenSettings } = args;
   const onReloadDetailRef = useRef(args.onReloadDetail);
   onReloadDetailRef.current = args.onReloadDetail;
 
@@ -163,7 +165,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
   /** 在途守卫：连点「AI 分析」或 effect 与按钮同时触发时，只发一次 start */
   const startingRef = useRef(false);
   const triggerStart = useCallback(async (forceOverwrite = false, resume = false): Promise<void> => {
-    if (!canWrite || startingRef.current) return;
+    if (!canWrite || !llmReady || startingRef.current) return;
     startingRef.current = true;
     setStarting(true);
     setStartError(null);
@@ -186,7 +188,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
       startingRef.current = false;
       setStarting(false);
     }
-  }, [canWrite, scope, event.id, syncFromAnalysis]);
+  }, [canWrite, llmReady, scope, event.id, syncFromAnalysis]);
 
   // 只有 startSignal **变化**才启动；挂载时 signal 未变 → 不启动
   /*
@@ -377,7 +379,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
             <button
               type="button"
               className="gov-btn gov-btn--ghost gov-btn--sm"
-              disabled={starting || !canWrite}
+              disabled={starting || !canWrite || !llmReady}
               onClick={() => void triggerStart(false)}
             >
               重试
@@ -400,7 +402,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
             <button
               type="button"
               className="gov-btn gov-btn--sm gov-btn--primary"
-              disabled={starting || !canWrite}
+              disabled={starting || !canWrite || !llmReady}
               onClick={() => {
                 setOverwritePrompt(false);
                 void triggerStart(true);
@@ -646,7 +648,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
             <button
               type="button"
               className="gov-btn gov-btn--sm"
-              disabled={starting || !canWrite}
+              disabled={starting || !canWrite || !llmReady}
               title={readOnlyTitle ?? '丢弃上次进度，从头重新分析'}
               onClick={() => void triggerStart(true)}
             >
@@ -655,7 +657,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
             <button
               type="button"
               className="gov-btn gov-btn--sm gov-btn--primary"
-              disabled={starting || !canWrite}
+              disabled={starting || !canWrite || !llmReady}
               title={readOnlyTitle ?? '带着上次已完成的排查进度继续（不再重复读过的文件）'}
               onClick={() => void triggerStart(false, true)}
             >
@@ -667,7 +669,7 @@ export function AiAnalyzePanel(args: AiAnalyzePanelProps): JSX.Element {
           <button
             type="button"
             className="gov-btn gov-btn--sm gov-btn--primary"
-            disabled={starting || !canWrite}
+            disabled={starting || !canWrite || !llmReady}
             title={readOnlyTitle ?? '重新分析会覆盖未处理的草稿（已确认位置不受影响）'}
             onClick={() => void triggerStart(false)}
           >

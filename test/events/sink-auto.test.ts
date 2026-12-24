@@ -25,7 +25,7 @@ import { createEvent, deleteEvent, reopenEvent, transitionEvent } from '../../sr
 import { listTypes } from '../../src/lib/events/type-service.js';
 import { getSinkDoc, listFinishedSinks, startSinkRun } from '../../src/lib/events/sink-service.js';
 import { getSinkPath, readSinkDoc, writeSinkDocUnlocked, CURRENT_BOOT_ID } from '../../src/lib/events/sink-store.js';
-import { installSinkAutoTrigger, resetSinkAutoTrigger } from '../../src/lib/events/sink-auto.js';
+import { installSinkAutoTrigger, isSinkAutoEnabled, resetSinkAutoTrigger } from '../../src/lib/events/sink-auto.js';
 import { handleGovernanceRoutes } from '../../src/lib/governance-http.js';
 import { EventEmitter } from 'node:events';
 import type { SinkRunnerDeps } from '../../src/lib/events/sink-runner.js';
@@ -169,6 +169,21 @@ describe('自动触发', () => {
     await closeEvent(ev.id);
     await new Promise<void>((r) => setTimeout(r, 300));
     assert.equal(getSinkDoc(scope, ev.id), null);
+  });
+
+  it('LLM 未配置（桥 llmReady=false，磁盘 autoRun 仍开）→ 不触发不写 failed 产物，isSinkAutoEnabled=false；llmReady 恢复后 isSinkAutoEnabled 复原', async () => {
+    installSinkAutoTrigger({ enabled: () => true, llmReady: () => false, deps: skipDeps() });
+    assert.equal(isSinkAutoEnabled(), false, 'isSinkAutoEnabled 须反映实际不会触发（供关闭事件 sinkAutoEnabled / toast 使用）');
+
+    const type = listTypes(scope)[0]!;
+    const ev = await createEvent(scope, { title: '未配模型不自动沉淀', typeId: type.id });
+    await closeEvent(ev.id);
+    await new Promise<void>((r) => setTimeout(r, 300));
+    assert.equal(getSinkDoc(scope, ev.id), null, '不触发也不写 failed 沉淀产物');
+
+    // 下一用例若改 install 自带注入会覆盖，这里只验证函数随注入函数变化
+    installSinkAutoTrigger({ enabled: () => true, llmReady: () => true, deps: skipDeps() });
+    assert.equal(isSinkAutoEnabled(), true);
   });
 
   it('自动开关开启但 LLM 不可用 → 落 failed，列表终态可读（不能当没触发过）', async () => {

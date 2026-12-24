@@ -13,6 +13,7 @@
  *   已有 `ready` 产物时重新沉淀要二次确认（覆盖上一版 wiki，不可恢复）；
  * · 待删除列表只在 `ready` 且有 `pendingDelete` 时出现（其它状态没有可确认的东西）。
  */
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PendingDeleteCard } from '@/components/governance/PendingDeleteCard';
@@ -107,6 +108,8 @@ export interface SinkCardViewProps {
   onCancelOverwrite: () => void;
   onConfirmOverwrite: () => void;
   onStart: (forceOverwrite?: boolean) => void;
+  /** LLM 是否已配置（缺省 true）：false 时重新沉淀与覆盖确认禁用（不影响停止） */
+  llmReady?: boolean;
   onCancel: () => void;
   onConfirmDeletion: (selected: PendingDeleteItemView[]) => void;
   onCancelPlan?: () => void;
@@ -219,6 +222,7 @@ export function SinkCardView({
   onCancelOverwrite,
   onConfirmOverwrite,
   onStart,
+  llmReady = true,
   onCancel,
   onConfirmDeletion,
   onCancelPlan,
@@ -308,9 +312,9 @@ export function SinkCardView({
             <button
               type="button"
               className="gov-btn gov-btn--sm"
-              disabled={busy}
+              disabled={busy || !llmReady}
               onClick={() => (sink.status === 'ready' ? onRequestOverwrite() : onStart(false))}
-              title={sink.status === 'ready' ? '重新沉淀会覆盖该事件上一版 wiki' : undefined}
+              title={!llmReady ? LLM_GATE_HINT : (sink.status === 'ready' ? '重新沉淀会覆盖该事件上一版 wiki' : undefined)}
             >
               重新沉淀
             </button>
@@ -439,7 +443,7 @@ export function SinkCardView({
             <button
               type="button"
               className="ki-btn ki-btn--danger ki-btn--small"
-              disabled={busy}
+              disabled={busy || !llmReady}
               onClick={onConfirmOverwrite}
             >
               确认重新沉淀
@@ -472,6 +476,8 @@ export interface EventSinkCardProps {
   /** 已终止（REQ-20261217-004）：跳过收口后的自动沉淀探测 */
   terminated?: boolean;
   canWrite: boolean;
+  /** LLM 是否已配置（缺省 true）：false 时 start 拒绝发起新的沉淀（不影响取消） */
+  llmReady?: boolean;
   /** 递增触发一次沉淀（顶栏「AI 沉淀」驱动；与 AI 分析的 startSignal 同款） */
   startSignal?: number;
   /** 本次启动附带的补充提示词（顶栏弹窗确认后传入；与 startSignal 成对出现） */
@@ -497,6 +503,7 @@ export function EventSinkCard({
   closed,
   terminated = false,
   canWrite,
+  llmReady = true,
   startSignal = 0,
   extraPrompt = '',
   onNotify,
@@ -590,6 +597,7 @@ export function EventSinkCard({
   }, [sink, load]);
 
   const start = useCallback(async (forceOverwrite?: boolean): Promise<void> => {
+    if (!llmReady) return;
     genRef.current += 1; // 作废在途的旧读取（挂载时的 load 可能还没回来）
     setBusy(true);
     const extra = extraPromptRef.current;
@@ -619,7 +627,7 @@ export function EventSinkCard({
       // 成功 / 失败都重读一次：409 后要把已有产物读回来（确认条旁要看得见"会覆盖哪一版"）
       void load();
     }
-  }, [scope, eventId, onNotify, load]);
+  }, [scope, eventId, llmReady, onNotify, load]);
 
   // 顶栏「AI 沉淀」：信号递增即启动一次；卡片随产物 / 信号出现（见 shouldRenderSinkCard）
   useEffect(() => {
@@ -705,6 +713,7 @@ export function EventSinkCard({
       terminated={terminated}
       canWrite={canWrite}
       busy={busy}
+      llmReady={llmReady}
       starting={busy || startPending}
       confirmOverwrite={confirmOverwrite}
       onRequestOverwrite={() => setConfirmOverwrite(true)}

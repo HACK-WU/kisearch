@@ -15,6 +15,7 @@ import {
 } from '@/api/governanceApi';
 import type { AnalysisAskRunningDto } from '@/api/governanceContract';
 import { MarkdownPreview } from '@/components/MarkdownPreview';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { ThinkingBlock } from '../ToolCallRow';
 import { AiProcessHead } from './AiProcessHead';
 import { AnalysisProposalModal } from './AnalysisProposalModal';
@@ -63,6 +64,8 @@ export interface AskBlockProps {
   eventId: string;
   canAsk: boolean;
   canWrite: boolean;
+  /** LLM 是否已配置（缺省 true）：false 时禁用发送（含 Enter 快捷键），不影响停止已有追问 */
+  llmReady?: boolean;
   /** 当前草稿的 runId：用于分组与"拿新结论回答老问题"的防护 */
   activeRunId: string | null;
   /**
@@ -84,7 +87,7 @@ export interface AskBlockProps {
 }
 
 export function AskBlock(props: AskBlockProps): JSX.Element {
-  const { scope, eventId, canAsk, canWrite, activeRunId, reloadSignal = 0, onAnalysisUpdated, onReloadDetail } = props;
+  const { scope, eventId, canAsk, canWrite, llmReady = true, activeRunId, reloadSignal = 0, onAnalysisUpdated, onReloadDetail } = props;
   const [turns, setTurns] = useState<AnalysisAskTurn[]>([]);
   /**
    * 服务端认为「还在跑」的那一轮（#82）：
@@ -218,6 +221,7 @@ export function AskBlock(props: AskBlockProps): JSX.Element {
     const text = question.trim();
     // `remote` 非空 = 上一轮还在服务端跑（切页回来会走这里）：再发会并出两条追问
     if (!text || asking || !canAsk || remote) return;
+    if (!llmReady) { setError(LLM_GATE_HINT); return; }
     const seq = seqRef.current + 1;
     seqRef.current = seq;
     setAsking(true);
@@ -561,8 +565,8 @@ export function AskBlock(props: AskBlockProps): JSX.Element {
           <button
             type="button"
             className="gov-btn gov-btn--sm gov-btn--primary"
-            disabled={!canAsk || !question.trim()}
-            title={askTitle}
+            disabled={!canAsk || !question.trim() || !llmReady}
+            title={!llmReady ? LLM_GATE_HINT : askTitle}
             onClick={() => void send()}
           >
             发送

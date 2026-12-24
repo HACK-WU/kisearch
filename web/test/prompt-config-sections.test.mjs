@@ -432,3 +432,65 @@ describe('⑥ PromptSection 外壳', () => {
     assert.doesNotMatch(html, /role="switch"/);
   });
 });
+
+describe('⑦ LLM 未配置门禁（disabled 按关置灰，不写原值，REQ-20261224-002）', () => {
+  const groups = [
+    { key: 'fs', label: '源码只读', atomic: true, danger: false, rows: [{ name: 'fs_read', on: true }, { name: 'fs_list', on: true }] },
+    { key: 'kb', label: '知识库工具', danger: false, rows: [{ name: 'ki_search', on: true }, { name: 'ki_store', on: false }] },
+  ];
+
+  it('ToolsSection：disabled 时原子组 GroupSwitch 与逐行 SwitchRow 全部 aria-checked=false 且 disabled，计数显示关闭', () => {
+    const html = render(React.createElement(ToolsSection, {
+      groups,
+      badge: 'LLM 未配置',
+      hint: 'h',
+      readOnly: false,
+      disabled: true,
+      onToggle: () => { throw new Error('禁用态不得触发 onToggle'); },
+      onToggleGroup: () => { throw new Error('禁用态不得触发 onToggleGroup'); },
+    }));
+    const switches = [...html.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map((m) => m[0]);
+    assert.equal(switches.length, 3, '1 个原子组开关 + 2 个逐行工具开关');
+    for (const tag of switches) {
+      assert.match(tag, /aria-checked="false"/, '所有开关按关闭态呈现');
+      assert.match(tag, /disabled=""/, '所有开关原生 disabled 拦截点击');
+      assert.match(tag, /LLM 未配置/, '开关附 LLM 未配置原因');
+    }
+    assert.match(html, /已关闭（LLM 未配置）/);
+  });
+
+  it('ToolsSection：disabled 缺省/false 时恢复原开关状态（磁盘原值未被改写）', () => {
+    const html = render(React.createElement(ToolsSection, {
+      groups, hint: 'h', readOnly: false,
+      onToggle: () => {},
+      onToggleGroup: () => {},
+    }));
+    const switches = [...html.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map((m) => m[0]);
+    assert.match(switches[0], /aria-checked="true"/, 'fs 组原全开恢复为开');
+    assert.match(switches[1], /aria-checked="true"/, 'ki_search 原开恢复为开');
+    assert.match(switches[2], /aria-checked="false"/, 'ki_store 原关保持关');
+    assert.doesNotMatch(html, /role="switch"[^>]*disabled=""/, '无门禁时开关可正常交互');
+  });
+
+  it('SkillSection：disabled 时启停开关按关置灰，但不把卡片标成用户「已停用」（data-disabled 保持 false）', () => {
+    const mkSkills = (enabled) => [{
+      id: 's1', name: '演示 skill', content: '正文', enabled, isDefault: true, stale: false,
+    }];
+    const gated = render(React.createElement(SkillSection, {
+      skills: mkSkills(true), badge: 'LLM 未配置', hint: 'h', canAdd: true, readOnly: false,
+      disabled: true,
+      onToggle: () => { throw new Error('不得触发 onToggle'); },
+      onEdit: () => {}, onNoteClick: () => {},
+    }));
+    assert.match(gated, /role="switch"[^>]*aria-checked="false"/, '原启用的 skill 开关按关呈现');
+    assert.match(gated, /data-disabled="false"/, 'ItemCard 的 disabled（用户停用）未被门禁污染');
+    assert.doesNotMatch(gated, /已停用：AI 的可用清单里没有它/, '门禁态不显示「已停用」误导文案');
+    assert.match(gated, /LLM 未配置，AI 功能无法使用/, 'title/aria-label 说明真实原因');
+
+    const normal = render(React.createElement(SkillSection, {
+      skills: mkSkills(true), badge: '1 / 20 可调用', hint: 'h', canAdd: true, readOnly: false,
+      onToggle: () => {}, onEdit: () => {}, onNoteClick: () => {},
+    }));
+    assert.match(normal, /role="switch"[^>]*aria-checked="true"/, 'LLM 恢复后 skill 开关回到原开启态');
+  });
+});

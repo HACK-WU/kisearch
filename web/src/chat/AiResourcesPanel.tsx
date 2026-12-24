@@ -14,6 +14,8 @@ import { useCallback, useEffect, useRef, useState, type JSX, type ReactElement }
 
 import { Icon } from '@/components/icons';
 import { IconTip } from '@/components/IconTip';
+import { LlmGateNotice } from '@/components/LlmGateNotice';
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import { copyText } from '@/lib/clipboard';
 import { toast as globalToast } from '@/components/Toast';
 import { ScopeMultiPicker } from '@/components/ScopeMultiPicker';
@@ -41,6 +43,8 @@ export interface AiResourceDirRow {
 
 export interface AiResourcesPanelProps {
   readOnly: boolean;
+  /** LLM 是否已配置（缺省 true）：false 时目录描述的「AI 生成 / AI 修改」禁用并提示（不影响手写与保存） */
+  llmReady?: boolean;
   /** 按 scope 的目录映射（来自 `shared.targetDirs.byScope`，由外层维护草稿） */
   rows: AiResourceDirRow[];
   /** 全部可选库（`ki_scope_list` 的清单） */
@@ -161,7 +165,7 @@ function LockIcon(): JSX.Element {
 
 export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const {
-    readOnly, rows, scopes, badge, onRemove, onAdd,
+    readOnly, llmReady = true, rows, scopes, badge, onRemove, onAdd,
     scopeMeta, scopeOptionTitle, errors = [],
     resources, onAddResource, onRemoveResource,
   } = props;
@@ -372,12 +376,14 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
   const aiGenerate = (): void => {
     const target = targetOfDrawer();
     if (!target || readOnly) return;
+    if (!llmReady) { showToast(LLM_GATE_HINT, true); return; }
     startDirAgentsGenerate(target, { mode: 'generate' });
   };
 
   const aiRevise = (): void => {
     const target = targetOfDrawer();
     if (!target || readOnly) return;
+    if (!llmReady) { showToast(LLM_GATE_HINT, true); return; }
     const cmd = reviseText.trim();
     if (!cmd) { showToast('先写一句想改什么', true); return; }
     startDirAgentsGenerate(target, {
@@ -1210,16 +1216,17 @@ export function AiResourcesPanel(props: AiResourcesPanelProps): JSX.Element {
                     onChange={(e) => setReviseText(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') aiRevise(); }}
                   />
-                  <button type="button" className="ar-btn" onClick={aiRevise}>开始修改</button>
+                  <button type="button" className="ar-btn" disabled={!llmReady} onClick={aiRevise}>开始修改</button>
                 </div>
               )}
+              <LlmGateNotice llmReady={llmReady} compact />
             </div>
             <div className="ar-drawer__foot">
               <button type="button" className="ar-btn" disabled={generating || descLoading} onClick={toggleDrawerPreview}>
                 {drawerPreviewing ? '编辑' : '预览'}
               </button>
-              <button type="button" className="ar-btn" disabled={readOnly || generating || saving || drawerIsLocal} onClick={aiGenerate}>AI 生成</button>
-              <button type="button" className="ar-btn" disabled={readOnly || generating || saving || drawerIsLocal} onClick={() => setReviseOpen((v) => !v)}>AI 修改</button>
+              <button type="button" className="ar-btn" disabled={readOnly || generating || saving || drawerIsLocal || !llmReady} title={!llmReady ? LLM_GATE_HINT : undefined} onClick={aiGenerate}>AI 生成</button>
+              <button type="button" className="ar-btn" disabled={readOnly || generating || saving || drawerIsLocal || !llmReady} title={!llmReady ? LLM_GATE_HINT : undefined} onClick={() => setReviseOpen((v) => !v)}>AI 修改</button>
               {drawerIsLocal && (
                 <button type="button" className="ar-btn ar-btn--ghost" disabled={readOnly} onClick={() => { setDrawerSource('kb'); showToast('已切换为可编辑：点「保存」即把本地内容写入知识库副本'); }}>以本地内容覆盖知识库</button>
               )}

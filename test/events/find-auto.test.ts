@@ -196,6 +196,16 @@ describe('自动触发与自动加入', () => {
     assert.equal(readLastFind(scope, ev.id), null);
   });
 
+  it('LLM 未配置（enabled() 仍 true）：不触发、不写失败汇总，返回 llm-not-ready 语义', async () => {
+    installFindAutoTrigger({ enabled: () => true, llmReady: () => false, deps: deps() });
+
+    const ev = await createEvent(scope, { title: '未配模型不触发验证', typeId: 'et_1' });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(getFindView(scope, ev.id), null, '未启动任何查找（不产 running/failed 运行记录）');
+    assert.equal(readRefs(scope, ev.id).length, 0);
+    assert.equal(readLastFind(scope, ev.id), null, '不写「自动查找失败」的 lastFind 汇总，避免关着开关却报失败');
+  });
+
   it('启动失败：事件创建成功，只写一条失败汇总', async () => {
     installFindAutoTrigger({
       enabled: () => true,

@@ -15,6 +15,7 @@
 
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 
+import { LLM_GATE_HINT } from '@/lib/aiSettingsUrl';
 import type { EffortOption, EffortView } from '@/lib/reasoningEffort';
 
 /** 条目类型图标（与 demo 同一套，纯装饰） */
@@ -83,6 +84,13 @@ export function ItemCard(props: {
   onToggleEnabled?: (e: ReactMouseEvent<HTMLButtonElement>) => void;
   /** 只读账号：开关不可点（逻辑层兜底；`commit` 与后端 PUT 仍是最终闸门） */
   toggleDisabled?: boolean;
+  /**
+   * 仅覆盖开关拨杆的展示状态（不传 = `!disabled`）。用于 LLM 未配置门禁「按关呈现」——
+   * 不改动 `disabled`（它代表用户停用，同时驱动卡片 data-disabled 弱化与 meta），避免污染草稿语义。
+   */
+  switchOn?: boolean;
+  /** 仅覆盖开关的提示原因（门禁态显示「LLM 未配置…」，不再显示「已停用」误导文案） */
+  switchTitle?: string;
   /** note 的点击动作（依赖未满足时直接跳到目标工具行 —— 只写一句话不给路，等于没写） */
   onNoteClick?: () => void;
   /**
@@ -95,8 +103,9 @@ export function ItemCard(props: {
 }) {
   const {
     group, name, description, content, isDefault, stale,
-    disabled, note, onToggleEnabled, toggleDisabled, onNoteClick, onClick,
+    disabled, note, onToggleEnabled, toggleDisabled, switchOn, switchTitle, onNoteClick, onClick,
   } = props;
+  const switchChecked = switchOn !== undefined ? switchOn : !disabled;
   const mod = !isDefault;
   const desc = (description ?? '').trim();
   return (
@@ -157,10 +166,10 @@ export function ItemCard(props: {
         <button
           type="button"
           role="switch"
-          aria-checked={!disabled}
-          aria-label={`${disabled ? '启用' : '停用'} skill ${name}`}
+          aria-checked={switchChecked}
+          aria-label={switchTitle ? `${name}：${switchTitle}` : `${disabled ? '启用' : '停用'} skill ${name}`}
           disabled={toggleDisabled}
-          title={disabled ? '已停用：AI 的可用清单里没有它，也调不到' : '可被 AI 调用（清单里只有名称与描述，正文按需加载）'}
+          title={switchTitle ?? (disabled ? '已停用：AI 的可用清单里没有它，也调不到' : '可被 AI 调用（清单里只有名称与描述，正文按需加载）')}
           // ★ 复用工具开关的既有类（`__sw`）：同一层里两个开关必须是同一种外观语言
           //   （auto-review 一致性问题，原先新造 `__switch` 会有两套样式）
           className="ki-chat-cfg__sw"
@@ -244,6 +253,10 @@ export function SkillSection(props: {
   /** 还能不能新增（已达上限时为 false；只读另由 `readOnly` 拦） */
   canAdd: boolean;
   readOnly: boolean;
+  /** 整块开关门禁禁用（如 LLM 未配置）：启停开关按关显示且不可点，不影响卡片编辑与原设置值 */
+  disabled?: boolean;
+  /** 门禁态开关提示原因 */
+  disabledHint?: string;
   onToggle: (id: string, anchor: HTMLElement) => void;
   onEdit: (id: string) => void;
   onNoteClick: (tool: string) => void;
@@ -253,7 +266,8 @@ export function SkillSection(props: {
    */
   onAdd?: () => void;
 }): JSX.Element {
-  const { skills, badge, hint, canAdd, readOnly, onToggle, onEdit, onNoteClick, onAdd } = props;
+  const { skills, badge, hint, canAdd, readOnly, disabled: sectionDisabled, disabledHint, onToggle, onEdit, onNoteClick, onAdd } = props;
+  const gateTitle = disabledHint ?? `${LLM_GATE_HINT}（原启用设置已保留，配置模型后恢复）`;
   return (
     <SectionShell label="Skill" badge={badge} hint={hint}>
       <div className="ki-chat-cfg__list">
@@ -269,7 +283,8 @@ export function SkillSection(props: {
             disabled={!s.enabled}
             {...(s.note !== undefined ? { note: s.note.text } : {})}
             {...(s.note !== undefined ? { onNoteClick: () => onNoteClick(s.note!.tool) } : {})}
-            toggleDisabled={readOnly}
+            toggleDisabled={readOnly || sectionDisabled === true}
+            {...(sectionDisabled ? { switchOn: false, switchTitle: gateTitle } : {})}
             onToggleEnabled={(e) => onToggle(s.id, e.currentTarget)}
             onClick={() => onEdit(s.id)}
           />
@@ -302,12 +317,14 @@ export function SwitchRow(props: {
    * 不影响同能力下的提示词 / 工具开关；只控制这一行按钮的 disabled，不渲染额外反馈。
    */
   disabled?: boolean;
+  /** 单行禁用原因（hover title 提示，如「LLM 未配置，AI 功能无法使用」） */
+  disabledHint?: string;
   /** `anchor` 供危险确认浮层定位 */
   onToggle: (anchor: HTMLElement) => void;
   /** data-tool 锚点（skill 依赖跳转用）；不传则不写 */
   anchorName?: string;
 }): JSX.Element {
-  const { name, desc, on, danger, readOnly, disabled, onToggle, anchorName } = props;
+  const { name, desc, on, danger, readOnly, disabled, disabledHint, onToggle, anchorName } = props;
   const locked = readOnly || disabled === true;
   return (
     <div className="ki-chat-cfg__tool" {...(anchorName ? { 'data-tool': anchorName } : {})}>
@@ -322,6 +339,7 @@ export function SwitchRow(props: {
         aria-checked={on}
         aria-label={name}
         disabled={locked}
+        {...(disabled && disabledHint ? { title: disabledHint } : {})}
         className={`ki-chat-cfg__sw${danger ? ' ki-chat-cfg__sw--danger' : ''}`}
         onClick={(e) => onToggle(e.currentTarget)}
       />
@@ -337,6 +355,8 @@ export interface BehaviorRow {
   danger?: boolean;
   /** 单行禁用（如 AI 不可用时置灰，值按关闭呈现） */
   disabled?: boolean;
+  /** 单行禁用原因（hover title 提示，透传给 SwitchRow） */
+  disabledHint?: string;
   anchorName?: string;
   onToggle: (anchor: HTMLElement) => void;
 }
@@ -362,6 +382,7 @@ export function BehaviorSection(props: {
           on={r.on}
           {...(r.danger !== undefined ? { danger: r.danger } : {})}
           {...(r.disabled !== undefined ? { disabled: r.disabled } : {})}
+          {...(r.disabledHint !== undefined ? { disabledHint: r.disabledHint } : {})}
           readOnly={readOnly}
           onToggle={r.onToggle}
           {...(r.anchorName ? { anchorName: r.anchorName } : {})}
@@ -410,13 +431,18 @@ export function GroupSwitch(props: {
   onCount: number;
   total: number;
   readOnly: boolean;
+  /** 外部条件禁用（如 LLM 未配置）：按钮置灰不可点，state 由调用方传按关后的值 */
+  disabled?: boolean;
+  /** 禁用原因（拼进 aria-label 说明） */
+  disabledHint?: string;
   /** `anchor` 供确认浮层定位（与 `SwitchRow` 同约定） */
   onChange: (anchor: HTMLElement) => void;
 }): JSX.Element {
-  const { label, state, onCount, total, readOnly, onChange } = props;
-  const ariaLabel = state === 'partial'
+  const { label, state, onCount, total, readOnly, disabled, disabledHint, onChange } = props;
+  const baseLabel = state === 'partial'
     ? `${label}，已开启 ${onCount}/${total}，点击开启全部`
     : (state === 'on' ? `${label}，已开启 ${onCount}/${total}` : `${label}，已关闭`);
+  const ariaLabel = disabled ? `${label}，${disabledHint ?? LLM_GATE_HINT}` : baseLabel;
   return (
     <button
       type="button"
@@ -424,7 +450,8 @@ export function GroupSwitch(props: {
       aria-checked={state === 'on'}
       aria-label={ariaLabel}
       data-partial={state === 'partial' ? 'true' : 'false'}
-      disabled={readOnly}
+      disabled={readOnly || disabled === true}
+      {...(disabled ? { title: disabledHint ?? LLM_GATE_HINT } : {})}
       className="ki-chat-cfg__sw ki-chat-cfg__group-sw"
       onClick={(e) => onChange(e.currentTarget)}
     />
@@ -444,6 +471,10 @@ export function ToolsSection(props: {
   badge?: ReactNode;
   hint: ReactNode;
   readOnly: boolean;
+  /** 整块工具开关门禁禁用（如 LLM 未配置）：组开关与行开关统一按关显示并置灰，不写草稿 */
+  disabled?: boolean;
+  /** 门禁态提示原因 */
+  disabledHint?: string;
   onToggle: (name: string, next: boolean, group: ToolGroupView, anchor: HTMLElement) => void;
   /**
    * 组开关（`atomic` 组专用，2026-12-11 · 事件 #143）：`next` = 目标整组状态。
@@ -455,12 +486,14 @@ export function ToolsSection(props: {
   /** 分组标题后插入的只读清单（对话页的源码目录块） */
   afterGroupHeader?: (groupKey: string) => ReactNode;
 }): JSX.Element {
-  const { groups, badge, hint, readOnly, onToggle, onToggleGroup, afterGroupHeader } = props;
+  const { groups, badge, hint, readOnly, disabled: sectionDisabled, disabledHint, onToggle, onToggleGroup, afterGroupHeader } = props;
+  const gateHint = disabledHint ?? LLM_GATE_HINT;
   return (
     <SectionShell label="工具与权限" badge={badge} hint={hint}>
       {groups.map((g) => {
         const total = g.rows.length;
-        const onCount = g.rows.filter((r) => r.on).length;
+        // 门禁态按关呈现（仅显示层，不触碰 rows[i].on 的磁盘原值）
+        const onCount = sectionDisabled ? 0 : g.rows.filter((r) => r.on).length;
         // 组开关只对 `atomic` 组生效，且必须由调用方给出写入通道；任一缺失即保持逐行（零回归）。
         // `danger` 组即使被误标 atomic 也退回逐行：组开关只有一个 onChange，无法像 `SwitchRow`
         // 那样按行弹「后台无人值守写库」的危险确认，开组会静默绕过该确认。
@@ -476,11 +509,13 @@ export function ToolsSection(props: {
               <span className="ki-chat-cfg__group-dot" aria-hidden="true" />
               {g.label}
               <span className="ki-chat-cfg__group-n">
-                {groupHandler !== undefined
-                  ? (state === 'on'
-                    ? `${total} / ${total} 已开`
-                    : (state === 'partial' ? `部分开启 ${onCount}/${total}` : '已关闭'))
-                  : `${total} 个${g.danger ? ' · 危险 · 默认关' : ' · 默认开'}`}
+                {sectionDisabled
+                  ? '已关闭（LLM 未配置）'
+                  : (groupHandler !== undefined
+                    ? (state === 'on'
+                      ? `${total} / ${total} 已开`
+                      : (state === 'partial' ? `部分开启 ${onCount}/${total}` : '已关闭'))
+                    : `${total} 个${g.danger ? ' · 危险 · 默认关' : ' · 默认开'}`)}
               </span>
               {groupHandler !== undefined ? (
                 <GroupSwitch
@@ -489,6 +524,8 @@ export function ToolsSection(props: {
                   onCount={onCount}
                   total={total}
                   readOnly={readOnly}
+                  disabled={sectionDisabled === true}
+                  disabledHint={gateHint}
                   onChange={(anchor) => groupHandler(g, state !== 'on', anchor)}
                 />
               ) : null}
@@ -511,7 +548,9 @@ export function ToolsSection(props: {
                 key={r.name}
                 name={r.name}
                 {...(r.desc ? { desc: r.desc } : {})}
-                on={r.on}
+                on={sectionDisabled ? false : r.on}
+                disabled={sectionDisabled === true}
+                disabledHint={sectionDisabled ? gateHint : undefined}
                 danger={g.danger}
                 readOnly={readOnly}
                 anchorName={r.name}

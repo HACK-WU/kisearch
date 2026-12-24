@@ -25,6 +25,8 @@ export interface EventAnalysisCardProps {
   canAsk: boolean;
   busy: boolean;
   readOnlyHint?: string;
+  /** LLM 是否已配置（缺省 true）：false 时追问发送入口禁用，不锁停止 */
+  llmReady?: boolean;
   /** 递增触发一次分析（由概要卡「AI 分析」按钮驱动） */
   startSignal: number;
   /**
@@ -121,7 +123,7 @@ function chipOf(analysis: EventAnalysis | null): { tone: ChipTone; text: string;
 
 export function EventAnalysisCard(props: EventAnalysisCardProps): JSX.Element | null {
   const {
-    scope, event, analysis, canWrite, canAsk, busy, readOnlyHint, startSignal,
+    scope, event, analysis, canWrite, canAsk, busy, readOnlyHint, startSignal, llmReady = true,
     reloadSignal = 0, onUpdated, onOpenSettings, onRemoveLocation, onReset, onDirtyChange, onReloadDetail,
   } = props;
   const draft = analysis?.draft ?? null;
@@ -427,6 +429,7 @@ export function EventAnalysisCard(props: EventAnalysisCardProps): JSX.Element | 
                 event={event}
                 analysis={analysis}
                 canWrite={canWrite}
+                llmReady={llmReady}
                 startSignal={startSignal}
                 onUpdated={onUpdated}
                 onOpenSettings={onOpenSettings}
@@ -441,6 +444,7 @@ export function EventAnalysisCard(props: EventAnalysisCardProps): JSX.Element | 
                 eventId={event.id}
                 canAsk={canAsk}
                 canWrite={canWrite}
+                llmReady={llmReady}
                 reloadSignal={reloadSignal}
                 activeRunId={draft.runId}
                 {...(onReloadDetail ? { onReloadDetail } : {})}
