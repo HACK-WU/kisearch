@@ -281,16 +281,27 @@ describe('SinkCardView · 终态', () => {
     assert.match(html, /一次性配置调整/);
   });
 
-  it('失败：错误原因 + 错误码', () => {
+  it('失败：错误原因 + 错误码；若有已执行的部分改动，如实展示并提示不回滚', () => {
     const html = render({ sink: base({ status: 'failed', errorCode: 'SINK_OUTPUT_INVALID', errorMessage: '模型输出不是合法 JSON' }) });
     assert.match(html, /沉淀失败/);
     assert.match(html, /SINK_OUTPUT_INVALID/);
+    assert.match(html, /已实际执行以下改动/);
+    assert.match(html, /不会自动回滚/);
+    assert.match(html, /本次改动 1 项/);
+    // 无已执行改动（未调写工具即失败）时不渲染改动区
+    const emptyHtml = render({ sink: base({ status: 'failed', errorCode: 'SINK_LLM_UNAVAILABLE', errorMessage: '未配置模型', changes: [] }) });
+    assert.match(emptyHtml, /沉淀失败/);
+    assert.doesNotMatch(emptyHtml, /本次改动/);
   });
 
-  it('已停止：可重新沉淀', () => {
+  it('已停止：可重新沉淀；停止前已改写的旧文档仍展示在改动清单', () => {
     const html = render({ sink: base({ status: 'cancelled' }) });
     assert.match(html, /已停止/);
     assert.match(html, /重新沉淀/);
+    assert.match(html, /本次改动/);
+    assert.match(html, /不会自动回滚/);
+    const emptyHtml = render({ sink: base({ status: 'cancelled', changes: [] }) });
+    assert.doesNotMatch(emptyHtml, /本次改动/);
   });
 });
 

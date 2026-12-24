@@ -735,7 +735,7 @@ export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; descrip
   },
   'wiki-write': {
     label: '写入沉淀 wiki',
-    description: '写/改建沉淀 wiki 与新建分组',
+    description: '写沉淀 wiki、原地修正过期旧文档与新建分组',
     tools: ['ki_sync_relation', 'ki_group_create'],
   },
   'event-edit': {
@@ -761,7 +761,7 @@ export const SINK_TOOL_DESCRIPTIONS: Record<string, string> = {
   ki_group_list: '查看 Group 树结构与文档清单',
   ki_tag_list: '查看知识库标签',
   ki_get_image: '查看文档内图片的实际内容',
-  ki_sync_relation: '写入 / 更新沉淀 wiki（新建默认 lifecycle=wiki）',
+  ki_sync_relation: '写入 / 更新目标库文档：新建沉淀 wiki，或原地修正过期旧文档',
   ki_group_create: '在沉淀库内新建分组',
   ki_event_edit: '增删本事件的关联 / 参考文档（关闭后经旁路）',
   ki_sink_delete: '提出删除（进待确认列表；不会物理删除）',
@@ -772,8 +772,15 @@ export const SINK_ALL_TOOL_NAMES: readonly string[] = SINK_TOOL_GROUP_KEYS.flatM
   (key) => SINK_TOOL_GROUPS[key].tools,
 );
 
-/** 内置沉淀提示词（用户可在设置页覆盖） */
-export const DEFAULT_SINK_PROMPT = [
+/**
+ * 旧版内置沉淀提示词（2026-12-24 前的内置默认）。
+ *
+ * 用途仅限 `applyBuiltinRefresh` 识别「历史配置无 `edited` 字段、但正文从未被用户改过」的内置快照
+ * 并自动升级到新默认：本版旧文案「1. 只写 1 篇独立 wiki」与「4. 删除或改写…」字面冲突，
+ * 导致模型面对部分过期的旧文档时只另起一篇写「以本条为准」，既不原地改写也不调 `ki_sink_delete`
+ * （事件 #4 真机实证，跟踪事件 #9）。用户自定义过的正文不在此列表中，不会被覆盖。
+ */
+export const LEGACY_DEFAULT_SINK_PROMPT_V1 = [
   '你是知识库的事件沉淀助手。事件已收口，请判断它的结论是否值得写进**永久 wiki**，并整理相关文档。',
   '',
   '判断门槛：值得沉淀 = 有可复用的结论（根因 / 方案 / 决策 / 踩坑），且对未来检索有价值。',
@@ -785,6 +792,27 @@ export const DEFAULT_SINK_PROMPT = [
   '3. 证据只能来自本轮读到的内容，不得编造路径、结论或文档名。',
   '4. hidden（阶段不可检索）≠ 过时；删除或改写必须有内容证据，不能只写「搜不到」。',
   '5. 被其他事件引用的文档只解绑、不删除；数据源文档只读。',
+].join('\n');
+
+/** 已知的历史内置沉淀提示词清单（仅供未标 `edited` 的快照识别升级，绝不覆盖用户自定义文案） */
+export const LEGACY_DEFAULT_SINK_PROMPTS: readonly string[] = [LEGACY_DEFAULT_SINK_PROMPT_V1];
+
+/** 内置沉淀提示词（用户可在设置页覆盖） */
+export const DEFAULT_SINK_PROMPT = [
+  '你是知识库的事件沉淀助手。事件已收口，请把可复用结论写进永久 wiki，并把因本次结论而过期或错误的已有文档一并改掉。',
+  '',
+  '判断门槛：值得沉淀 = 有可复用的结论（根因 / 方案 / 决策 / 踩坑），且对未来检索有价值。',
+  '纯配置变更、一次性操作、没有明确结论的事件可以 skip，并在 reason 里说清理由。',
+  '',
+  '写入与维护要求：',
+  '1. 新建沉淀 wiki 限 1 篇（写到沉淀落点的独立 wiki：首段事件摘要，随后结论、证据链、关键代码位置、来源文档、时间）。「只新建 1 篇」只限制新建沉淀 wiki 的数量，不限制你原地改写库里已有的旧文档。',
+  '2. 发现已有文档的结论被本次结果推翻或部分过期时，必须先用工具直接处置旧文档，而不是只在新 wiki 里写一句「以本条为准」：',
+  '   - 部分过期（只有个别结论失效，其余内容仍有效）**且该旧文档就在本次落点库内**：先用 `ki_get_module_info` 读全文，再用 `ki_sync_relation` 把改写后的完整正文写回原 group 和原 relation（保留仍有效的段落、更新失效结论）。',
+  '   - 整篇失效或重复、没有保留价值：调用 `ki_sink_delete` 提议删除（scope 填旧文档实际所在库名，reason 写清被哪条结论取代的内容证据）。默认只进「待确认删除」列表由用户勾选确认，不会当场删掉。',
+  '3. 只有旧文档确实不能直接原地改写时，才在新 wiki 里注明旧结论已失效，并在 reason 里说明原因：① 旧文档不在本次落点库内（`ki_sync_relation` 只能写落点库，跨库旧文档不要对它写同名副本）；② 数据源托管 `isImported`、目标库只读或无 wiki 回写目录（写/删工具会直接拒绝）。',
+  '4. 不粘贴大段代码；引用文档用 group/name。证据只能来自本轮读到的内容，不得编造路径、结论或文档名。',
+  '5. hidden（阶段不可检索）≠ 过时；删除或改写必须有内容证据，不能只写「搜不到」。',
+  '6. 「被其他事件引用的文档只解绑、不删除」只限制删除动作：被其他事件引用的普通记忆文档不要整篇删（调 `ki_sink_delete` 也只会解绑本事件引用），但其中过期的正文仍可用 `ki_sync_relation` 原地修正；数据源托管文档（`isImported`）才既不能删也不能改。',
 ].join('\n');
 
 /**
@@ -1422,15 +1450,23 @@ function applyBuiltinRefresh(
     return { ...p, edited: true };
   };
 
-  const prompt = (p: PromptLike, def: string, prev?: PromptLike): PromptLike => {
-    if (mode === 'save') return markPrompt(p, def, prev);
+  const prompt = (p: PromptLike, def: string, prev?: PromptLike, legacyDefs: readonly string[] = []): PromptLike => {
+    if (mode === 'save') {
+      // 命中已知旧版内置文案且未显式标 edited:true ⇒ 仍是内置快照而非用户自定义，保持跟随升级
+      if (legacyDefs.includes(p.content) && p.edited !== true && prev?.edited !== true) return { ...p, edited: false };
+      return markPrompt(p, def, prev);
+    }
+    if (p.edited === true) return p;
     if (p.edited === false) return p.content === def ? p : { ...p, content: def };
     /*
-     * 历史配置（没有 edited）但内容**恰好等于当前默认** ⇒ 可以确定用户没改过，
-     * 就地补上 `edited: false`：下次保存即持久化，从此跟随代码升级。
-     * 内容与默认不同则不动（可能真被改过，不能猜）。
+     * 历史配置（没有 edited）但内容**等于当前默认或已知旧版内置文案** ⇒ 可确定是内置快照而非用户改过，
+     * 就地升级并补上 `edited: false`（下次保存即持久化，此后一直跟随代码升级）。
+     * 不在已知内置清单内的自定义正文一律不动，绝不覆盖用户改过的提示词。
      */
-    return p.edited === undefined && p.content === def ? { ...p, edited: false } : p;
+    if (p.edited === undefined && (p.content === def || legacyDefs.includes(p.content))) {
+      return { ...p, content: def, edited: false };
+    }
+    return p;
   };
 
   const skills = (
@@ -1487,6 +1523,14 @@ function applyBuiltinRefresh(
           ...config.find,
           prompt: prompt(config.find.prompt, snap.find.prompt, previous?.find?.prompt) as FindConfig['prompt'],
           skills: skills(config.find.skills, snap.find.skills, previous?.find?.skills),
+        },
+      }
+      : {}),
+    ...(config.sink
+      ? {
+        sink: {
+          ...config.sink,
+          prompt: prompt(config.sink.prompt, DEFAULT_SINK_PROMPT, previous?.sink?.prompt, LEGACY_DEFAULT_SINK_PROMPTS) as SinkConfig['prompt'],
         },
       }
       : {}),
@@ -1731,7 +1775,13 @@ function normalizeSinkSection(
       } else if (content.length > PROMPT_MAX_CHARS) {
         failField('sink.prompt.content', `不得超过 ${PROMPT_MAX_CHARS} 字，实际 ${content.length}`);
       } else {
-        out.prompt = { content, at: BUILTIN_AT };
+        // 透传 `edited`：保存路径由 `applyBuiltinRefresh` 计算，读取路径据它判断是否跟随内置升级
+        const editedRaw = (p as Record<string, unknown>).edited;
+        out.prompt = {
+          content,
+          at: BUILTIN_AT,
+          ...(typeof editedRaw === 'boolean' ? { edited: editedRaw } : {}),
+        };
       }
     }
   }

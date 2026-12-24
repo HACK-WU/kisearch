@@ -772,7 +772,7 @@ export const SINK_TOOL_GROUPS: Record<SinkToolGroupKey, { label: string; descrip
   },
   'wiki-write': {
     label: '写入沉淀 wiki',
-    description: '写/改建沉淀 wiki 与新建分组',
+    description: '写沉淀 wiki、原地修正过期旧文档与新建分组',
     tools: ['ki_sync_relation', 'ki_group_create'],
   },
   'event-edit': {
@@ -798,7 +798,7 @@ export const SINK_TOOL_DESCRIPTIONS: Record<string, string> = {
   ki_group_list: '查看 Group 树结构与文档清单',
   ki_tag_list: '查看知识库标签',
   ki_get_image: '查看文档内图片的实际内容',
-  ki_sync_relation: '写入 / 更新沉淀 wiki（新建默认 lifecycle=wiki）',
+  ki_sync_relation: '写入 / 更新目标库文档：新建沉淀 wiki，或原地修正过期旧文档',
   ki_group_create: '在沉淀库内新建分组',
   ki_event_edit: '增删本事件的关联 / 参考文档（关闭后经旁路）',
   ki_sink_delete: '提出删除（进待确认列表；不会物理删除）',

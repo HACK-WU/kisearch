@@ -22,19 +22,26 @@ import path from 'node:path';
 
 import { registerTestScope, cleanupTestConfig } from '../test-config.js';
 import { initScope } from '../../src/lib/store.js';
-import { getKbDir } from '../../src/lib/scope.js';
+import { getKbDir, getLocalKbDir } from '../../src/lib/scope.js';
 import { loadGroupCache, writeGroupCache } from '../../src/lib/group-cache.js';
 import { loadConfig, setScopeWikiSyncInConfigFile, resetConfigCache, type KiConfig } from '../../src/lib/config.js';
 import { createEvent, transitionEvent } from '../../src/lib/events/event-service.js';
 import { listTypes } from '../../src/lib/events/type-service.js';
-import { cancelSinkRun, getSinkDoc, listActiveSinkIds, listFinishedSinks, startSinkRun } from '../../src/lib/events/sink-service.js';
+import { addRefs } from '../../src/lib/events/refs-service.js';
+import { executeSyncRelation } from '../../src/sync-relation.js';
+import {
+  cancelSinkRun, getSinkDoc, listActiveSinkIds, listFinishedSinks, mergeSinkAuditChanges, startSinkRun,
+} from '../../src/lib/events/sink-service.js';
 import {
   normalizeSinkExtraPrompt,
   SINK_EXTRA_PROMPT_MAX_CHARS,
+  buildSinkChangesFromTools,
   buildSinkOutputTail,
   validateSinkOutput,
   type SinkRunnerDeps,
+  type SinkToolFact,
 } from '../../src/lib/events/sink-runner.js';
+import type { SinkChange } from '../../src/lib/events/sink-store.js';
 import type { ChatTurn, LlmStreamPart, StreamChatOptions } from '../../src/lib/chat/llm-client.js';
 
 /*
@@ -127,7 +134,6 @@ const SINK_OK = JSON.stringify({
   summary: '登录超时的根因是 token 缺失未兜底',
   wiki: { group: '事件沉淀/故障', name: '登录超时', written: true },
   changes: [{ scope, group: '事件沉淀/故障', name: '登录超时', action: 'create', reason: '事件结论' }],
-  pendingDeletions: [],
 });
 
 async function waitSettled(eventId: string, timeoutMs = 4000, targetScope = scope) {
@@ -182,9 +188,20 @@ after(() => {
 });
 
 describe('SinkService · 正常收尾', () => {
-  it('decision=sink：ready + wiki + metrics 落盘', async () => {
+  it('decision=sink：真实工具写主 wiki → ready + wiki + changes + metrics 落盘', async () => {
     const ev = await createEvent(scope, { title: '沉淀正常路径', typeId: 'et_1' });
-    const started = await startSinkRun(scope, ev.id, { deps: depsWith([SINK_OK]) });
+    const wikiName = `登录超时-新wiki-${ev.shortId ?? Date.now()}`;
+    const okJson = JSON.stringify({
+      decision: 'sink', confidence: 0.8, reason: '有可复用根因', summary: '登录超时的根因是 token 缺失未兜底',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      changes: [{ scope, group: '事件沉淀/故障', name: wikiName, action: 'create', reason: '事件结论' }],
+    });
+    const started = await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'w1', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '登录超时根因正文', vector: false }) }] },
+        { type: 'content', text: okJson },
+      ])),
+    });
     assert.equal(started.reused, false);
     assert.equal(started.doc.status, 'queued');
 
@@ -192,13 +209,25 @@ describe('SinkService · 正常收尾', () => {
     assert.equal(doc.status, 'ready');
     assert.equal(doc.decision, 'sink');
     assert.equal(doc.wiki?.group, '事件沉淀/故障');
-    assert.equal(doc.wiki?.name, '登录超时');
+    assert.equal(doc.wiki?.name, wikiName);
     assert.equal(doc.changes.length, 1);
-    assert.equal(doc.metrics?.tokens, 14);
-    assert.equal(doc.metrics?.toolCalls, 0);
+    assert.equal(doc.changes[0]?.action, 'create');
+    assert.equal(doc.changes[0]?.reason, '事件结论', '模型自报的 reason 作为说明补充保留');
+    assert.equal(doc.metrics?.tokens, 28, '两轮 stream 的 usage 累加');
+    assert.equal(doc.metrics?.toolCalls, 1);
     // 执行过程落盘：上下文步骤（前端复用 AnalysisStepsList 渲染）
     assert.equal(doc.steps?.[0]?.name, 'context');
     assert.match(doc.steps?.[0]?.title ?? '', /组装事件上下文/);
+  });
+
+  it('只输出 JSON 自报 changes 未调任何写工具 → changes 为空（防止空口声称已改/已写）', async () => {
+    const ev = await createEvent(scope, { title: '只自报不动手', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, { deps: depsWith([SINK_OK]) });
+    const doc = await waitSettled(ev.id);
+    assert.equal(doc.status, 'ready', '目标 wiki 已由前置种子存在，存在性校验通过');
+    assert.equal(doc.changes.length, 0, '模型未调用 ki_sync_relation，自报的 create 不得进改动清单');
+    assert.equal(doc.metrics?.toolCalls, 0);
+    assert.equal(doc.metrics?.tokens, 14);
   });
 
   it('decision=skip：skipped（无 changes 时合法）', async () => {
@@ -210,7 +239,6 @@ describe('SinkService · 正常收尾', () => {
         summary: '',
         wiki: null,
         changes: [],
-        pendingDeletions: [],
       })]),
     });
     const doc = await waitSettled(ev.id);
@@ -225,7 +253,7 @@ describe('SinkService · 输出协议硬规则', () => {
     await startSinkRun(scope, ev.id, {
       deps: depsWith([JSON.stringify({
         decision: 'sink', reason: 'r', summary: 's',
-        wiki: { group: 'g', name: 'n', written: false }, changes: [], pendingDeletions: [],
+        wiki: { group: 'g', name: 'n', written: false }, changes: [],
       })]),
     });
     const doc = await waitSettled(ev.id);
@@ -240,7 +268,6 @@ describe('SinkService · 输出协议硬规则', () => {
         decision: 'skip', reason: 'r', summary: 's',
         wiki: null,
         changes: [{ scope, group: 'g', name: 'n', action: 'create', reason: 'x' }],
-        pendingDeletions: [],
       })]),
     });
     const doc = await waitSettled(ev.id);
@@ -303,7 +330,7 @@ describe('SinkService · 输出协议硬规则', () => {
     const bad = JSON.stringify({
       decision: 'sink', reason: 'r', summary: 's',
       wiki: { group: '事件沉淀/故障', name: '登录超时', written: false },
-      changes: [], pendingDeletions: [],
+      changes: [],
     });
     await startSinkRun(scope, ev.id, { deps: depsWith([bad, SINK_OK], seen) });
     const doc = await waitSettled(ev.id);
@@ -366,7 +393,7 @@ describe('SinkService · 输出协议硬规则', () => {
       deps: depsWith([JSON.stringify({
         decision: 'sink', reason: 'r', summary: 's',
         wiki: { group: '事件沉淀/故障', name: '根本不存在', written: true },
-        changes: [], pendingDeletions: [],
+        changes: [],
       })]),
     });
     const doc = await waitSettled(ev.id);
@@ -576,16 +603,17 @@ describe('SinkService · changes[].scope 归一（假库名修复）', () => {
       summary: 's',
       wiki: { group: 'g', name: 'n', written: true },
       changes: [{ scope: 'kisearch-wiki', group: 'g', name: 'n', action: 'create', reason: 'r' }],
-      pendingDeletions: [],
     });
     assert.equal(out.changes[0]!.scope, 'kisearch-wiki');
   });
 
-  it('输出协议示例使用本次 writeScope，不再出现硬编码的 kisearch-wiki', () => {
+  it('输出协议示例使用本次 writeScope，不再出现硬编码的 kisearch-wiki，且不含未消费的 pendingDeletions 字段', () => {
     const tail = buildSinkOutputTail('kisearch-memory');
     assert.match(tail, /"scope": "kisearch-memory"/);
     assert.doesNotMatch(tail, /kisearch-wiki/);
     assert.match(tail, /本次沉淀写入库是 `kisearch-memory`/);
+    assert.doesNotMatch(tail, /"pendingDeletions"/, '协议 JSON 不再承诺 pendingDeletions（删除统一走 ki_sink_delete 工具）');
+    assert.match(tail, /ki_sink_delete/);
     // 非法字符回退占位符，避免示例 JSON 破形
     assert.match(buildSinkOutputTail('bad"scope`'), /<本次写入库>/);
     assert.doesNotMatch(buildSinkOutputTail('bad"scope`'), /bad"scope/);
@@ -593,39 +621,368 @@ describe('SinkService · changes[].scope 归一（假库名修复）', () => {
 
   it('全流程：模型输出假 scope → 落盘 changes[0].scope 等于 targetScope', async () => {
     const ev = await createEvent(scope, { title: '假 scope 归一', typeId: 'et_1' });
+    const name = `登录超时-假scope-${ev.shortId ?? Date.now()}`;
     const fakeScopeOk = JSON.stringify({
       decision: 'sink',
       confidence: 0.8,
       reason: '有可复用根因',
       summary: '登录超时的根因是 token 缺失未兜底',
-      wiki: { group: '事件沉淀/故障', name: '登录超时', written: true },
-      changes: [{ scope: 'kisearch-wiki', group: '事件沉淀/故障', name: '登录超时', action: 'create', reason: '照抄示例' }],
-      pendingDeletions: [],
+      wiki: { group: '事件沉淀/故障', name, written: true },
+      changes: [{ scope: 'kisearch-wiki', group: '事件沉淀/故障', name, action: 'create', reason: '照抄示例' }],
     });
-    await startSinkRun(scope, ev.id, { deps: depsWith([fakeScopeOk]) });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'w1', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: name, module_info: '正文', vector: false }) }] },
+        { type: 'content', text: fakeScopeOk },
+      ])),
+    });
     const doc = await waitSettled(ev.id);
     assert.equal(doc.status, 'ready');
     assert.equal(doc.targetScope, scope);
-    assert.equal(doc.changes[0]!.scope, scope, 'create 的 scope 必须归到 targetScope');
+    assert.equal(doc.changes[0]!.scope, scope, '真实工具写入本落点库，scope 必为 targetScope');
   });
 
-  it('全流程（{原库}-wiki 分支）：落点库不是事件库时，假 scope 也归到 targetScope', async () => {
+  it('全流程（{原库}-wiki 分支）：落点库不是事件库时，真实工具写入落在 targetScope', async () => {
     const ev = await createEvent(noWikiScope, { title: '假 scope 归一-自动建库', typeId: 'et_1' });
+    const name = `登录超时-自动库-${ev.shortId ?? Date.now()}`;
     const fakeScopeOk = JSON.stringify({
       decision: 'sink',
       confidence: 0.8,
       reason: '有可复用根因',
       summary: '登录超时的根因是 token 缺失未兜底',
-      wiki: { group: '事件沉淀/故障', name: '登录超时', written: true },
-      changes: [{ scope: 'kisearch-wiki', group: '事件沉淀/故障', name: '登录超时', action: 'create', reason: '照抄示例' }],
-      pendingDeletions: [],
+      wiki: { group: '事件沉淀/故障', name, written: true },
+      changes: [{ scope: 'kisearch-wiki', group: '事件沉淀/故障', name, action: 'create', reason: '照抄示例' }],
     });
-    const started = await startSinkRun(noWikiScope, ev.id, { deps: depsWith([fakeScopeOk]) });
+    const started = await startSinkRun(noWikiScope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'w1', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: name, module_info: '正文', vector: false }) }] },
+        { type: 'content', text: fakeScopeOk },
+      ])),
+    });
     const expectedTarget = `${noWikiScope}-wiki`;
     assert.equal(started.doc.targetScope, expectedTarget);
-    seedWikiDoc(started.doc.targetScope);
-    const doc = await waitSettled(ev.id, 4000, noWikiScope);
+    const doc = await waitSettled(ev.id, 6000, noWikiScope);
+    assert.equal(doc.status, 'ready', `沉淀失败原因：${doc.errorMessage ?? ''}`);
+    assert.equal(doc.changes[0]!.scope, expectedTarget, '自动建库分支真实工具写入也归到 targetScope');
+  });
+});
+
+describe('SinkService · 过期文档处置闭环（事件 #9）', () => {
+  function readKbBody(group: string, name: string): string | undefined {
+    const file = getLocalKbDir(scope, group);
+    const map = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, string>;
+    return map[name];
+  }
+
+  async function seedOldDoc(group: string, name: string, body: string): Promise<void> {
+    const res = await executeSyncRelation({ scope, group, relation: name, moduleInfo: body, vector: false });
+    assert.equal(res.ok, true, `种子文档写入失败：${res.error ?? ''}`);
+  }
+
+  it('事件 #4 场景回归：部分过期旧文档被 ki_sync_relation 原地改写，即使模型 JSON 漏报 update，卡片 changes 仍展示更新', async () => {
+    const group = '专题记忆/事件治理';
+    const name = `事件文档绑定门禁-${Date.now()}`;
+    const wikiName = `参考文档新沉淀-${Date.now()}`;
+    await seedOldDoc(group, name, '旧结论：refs 直调 addRefs 不经写锁。\n前端防坑 ①②③④（仍有效）。');
+
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: '修复结论值得沉淀', summary: 'refs 已统一加锁',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      // 模型只申报了新 wiki，漏报了旧文档的 update
+      changes: [{ scope, group: '事件沉淀/故障', name: wikiName, action: 'create', reason: '事件结论' }],
+      // 模型即使在 JSON 里塞一个没人执行的 pendingDeletions 也必须被忽略（协议已移除该字段）
+      pendingDeletions: [{ scope, group, name, reason: '已被新结论取代' }],
+    });
+    const ev = await createEvent(scope, { title: '事件 #4 部分过期旧文档改写回归', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'r1', name: 'ki_get_module_info', arguments: JSON.stringify({ scope, group, relation: name }) }] },
+        {
+          type: 'tool_calls',
+          calls: [{ id: 'w1', name: 'ki_sync_relation', arguments: JSON.stringify({ group, relation: name, module_info: '新结论：refs 已统一走 withScopeWriteLock。\n前端防坑 ①②③④（仍有效）。', vector: false }) }],
+        },
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '事件 #4 新沉淀正文', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'ready', `沉淀失败原因：${doc.errorMessage ?? ''}`);
+
+    const oldBody = readKbBody(group, name) ?? '';
+    assert.match(oldBody, /已统一走 withScopeWriteLock/, '旧文档已被原地改写');
+    assert.doesNotMatch(oldBody, /直调 addRefs 不经写锁/, '失效结论已移除');
+    assert.match(oldBody, /前端防坑 ①②③④（仍有效）/, '仍有效的前端防坑段落被保留');
+
+    const oldChange = doc.changes.find((c) => c.group === group && c.name === name);
+    assert.ok(oldChange, '模型 JSON 漏报时，后端仍按真实工具轨迹把旧文档补进本次改动');
+    assert.equal(oldChange!.action, 'update');
+    assert.equal(oldChange!.scope, scope);
+    assert.equal(doc.changes.filter((c) => c.action === 'create' || c.action === 'update').length, 2, '一新一旧共 2 篇写入');
+    assert.equal(doc.pendingDelete, null, 'JSON 自报的 pendingDeletions 不会进删除计划');
+  });
+
+  it('只写新 wiki 加「时效提醒」但未改未删旧文档 → changes 只含新 wiki，不伪造对旧文档的处置', async () => {
+    const group = '专题记忆/事件治理';
+    const name = `只提醒不改-${Date.now()}`;
+    const wikiName = `带时效提醒的新wiki-${Date.now()}`;
+    const staleBody = '旧结论原文：不经写锁（模型没改它）。';
+    await seedOldDoc(group, name, staleBody);
+
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      changes: [
+        { scope, group: '事件沉淀/故障', name: wikiName, action: 'create', reason: '事件结论' },
+        { scope, group, name, action: 'update', reason: '自报已更新' },
+        { scope, group, name: `${name}-删`, action: 'delete', reason: '自报删除提议' },
+      ],
+    });
+    const ev = await createEvent(scope, { title: '只写新 wiki 未处置旧文档', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '新正文（含时效提醒）', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
     assert.equal(doc.status, 'ready');
-    assert.equal(doc.changes[0]!.scope, expectedTarget, '自动建库分支也要归到 targetScope');
+    assert.equal(doc.changes.length, 1, '未真实执行的 update / delete 自报项全部剔除');
+    assert.equal(doc.changes[0]!.name, wikiName);
+    assert.equal(readKbBody(group, name), staleBody, '旧文档未被模型触碰时保持原样');
+    assert.equal(doc.pendingDelete, null);
+  });
+
+  it('整篇失效旧文档调 ki_sink_delete → 入 pendingDelete 待确认区，且 changes 展示「删除提议」', async () => {
+    const group = '部署运维';
+    const name = `整篇失效手册-${Date.now()}`;
+    const wikiName = `取代手册的新wiki-${Date.now()}`;
+    await seedOldDoc(group, name, '整篇都是旧架构的部署步骤，已被本次事件完全推翻。');
+
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      changes: [{ scope, group: '事件沉淀/故障', name: wikiName, action: 'create', reason: '新方案' }],
+    });
+    const ev = await createEvent(scope, { title: '提议删除整篇过期文档', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'r1', name: 'ki_get_module_info', arguments: JSON.stringify({ scope, group, relation: name }) }] },
+        { type: 'tool_calls', calls: [{ id: 'd1', name: 'ki_sink_delete', arguments: JSON.stringify({ scope, group, name, reason: '已被新部署方案取代（content 证据充分）' }) }] },
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '新部署方案正文', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'ready', `沉淀失败原因：${doc.errorMessage ?? ''}`);
+    assert.ok(doc.pendingDelete, 'ki_sink_delete 提议必须落进 pendingDelete');
+    assert.equal(doc.pendingDelete!.executed, false);
+    assert.equal(doc.pendingDelete!.items.length, 1);
+    assert.equal(doc.pendingDelete!.items[0]!.name, name);
+    assert.equal(readKbBody(group, name)?.length > 0, true, 'confirmDelete=true 时未经确认不得真删');
+
+    const delChange = doc.changes.find((c) => c.name === name);
+    assert.ok(delChange, '删除提议也体现在本次改动清单中');
+    assert.equal(delChange!.action, 'delete');
+    assert.match(delChange!.reason, /已被新部署方案取代/);
+  });
+
+  it('本事件引用了且被其他事件引用的文档调 ki_sink_delete → 真解绑本事件引用、本体保留，changes 记 unlink', async () => {
+    const group = '项目踩坑点';
+    const name = `跨事件共享旧结论-${Date.now()}`;
+    const wikiName = `共享结论处理沉淀-${Date.now()}`;
+    await seedOldDoc(group, name, '被事件 A 引用的旧结论，部分过时但本体需保留。');
+    const other = await createEvent(scope, { title: `其他引用事件-${Date.now()}`, typeId: 'et_1' });
+    await addRefs(scope, other.id, { docs: [{ group, name }], addedBy: 'manual' });
+
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      changes: [],
+    });
+    const ev = await createEvent(scope, { title: '跨事件只解绑测试', typeId: 'et_1' });
+    await addRefs(scope, ev.id, { docs: [{ group, name }], addedBy: 'manual' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'r1', name: 'ki_get_module_info', arguments: JSON.stringify({ scope, group, relation: name }) }] },
+        { type: 'tool_calls', calls: [{ id: 'd1', name: 'ki_sink_delete', arguments: JSON.stringify({ scope, group, name, reason: '部分结论过期但被其他事件引用' }) }] },
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '修正后的新 wiki', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'ready', `沉淀失败原因：${doc.errorMessage ?? ''}`);
+    assert.equal(doc.pendingDelete, null, '跨事件引用不进入删除计划');
+    assert.ok(readKbBody(group, name), '文档本体保留未删');
+    const unlinkRow = doc.changes.find((c) => c.name === name);
+    assert.ok(unlinkRow, '工具写入的 unlink 审计在收尾合并后不丢');
+    assert.equal(unlinkRow!.action, 'unlink');
+    // 本事件的 ref 被解绑，其他事件的 ref 仍在（refs-store 用 sourceScope 或本库匹配）
+    const refsStore = await import('../../src/lib/events/refs-store.js');
+    assert.equal(refsStore.readRefs(scope, ev.id).some((r) => r.name === name), false, '本事件的引用已移除');
+    assert.equal(refsStore.readRefs(scope, other.id).some((r) => r.name === name), true, '其他事件的引用保留');
+  });
+
+  it('仅被其他事件引用、本事件未引用时调 ki_sink_delete → 无实际解绑，不伪造「解绑」改动行', async () => {
+    const group = '项目踩坑点';
+    const name = `仅他事件引用-${Date.now()}`;
+    const wikiName = `无操作沉淀-${Date.now()}`;
+    await seedOldDoc(group, name, '只被别的事件引用，本事件没引用它。');
+    const other = await createEvent(scope, { title: `外部引用方-${Date.now()}`, typeId: 'et_1' });
+    await addRefs(scope, other.id, { docs: [{ group, name }], addedBy: 'manual' });
+
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      changes: [],
+    });
+    const ev = await createEvent(scope, { title: '本事件未引用不解绑测试', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'r1', name: 'ki_get_module_info', arguments: JSON.stringify({ scope, group, relation: name }) }] },
+        { type: 'tool_calls', calls: [{ id: 'd1', name: 'ki_sink_delete', arguments: JSON.stringify({ scope, group, name, reason: '以为旧了但本事件未引用' }) }] },
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '新 wiki 正文', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'ready', `沉淀失败原因：${doc.errorMessage ?? ''}`);
+    assert.equal(doc.changes.some((c) => c.name === name), false, '本事件未发生任何解绑/删除/改写，changes 不得出现该文档');
+    assert.equal(doc.changes.length, 1);
+    assert.ok(readKbBody(group, name), '文档本体保留');
+  });
+
+  it('数据源托管文档（isImported）被写前闸门拒绝 → 不记 write 事实，正文不被覆盖', async () => {
+    const group = '专题记忆/事件治理';
+    const name = `数据源托管文档-${Date.now()}`;
+    await seedOldDoc(group, name, '数据源托管原文，不可改。');
+    // 标记 isImported = true（模拟数据源同步文档）
+    const prev = (loadGroupCache(scope, group)?.hot_relations ?? []) as Array<Record<string, unknown>>;
+    writeGroupCache(scope, group, {
+      version: 1,
+      scope,
+      hot_relations: prev.map((r) => (r.text === name ? { ...r, isImported: true } : r)) as never,
+      keywords: [],
+      updatedAt: null,
+    });
+
+    const wikiName = `拦截测试新wiki-${Date.now()}`;
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      wiki: { group: '事件沉淀/故障', name: wikiName, written: true },
+      changes: [{ scope, group, name, action: 'update', reason: '尝试覆盖数据源文档' }],
+    });
+    const ev = await createEvent(scope, { title: '数据源闸门拦截', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        {
+          type: 'tool_calls',
+          calls: [
+            { id: 'badw1', name: 'ki_sync_relation', arguments: JSON.stringify({ group, relation: name, scope: 'nonexistent-bypass-scope', module_info: '绕过尝试A', vector: false }) },
+            { id: 'badw2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: `/${group}/`, relation: name, module_info: '绕过尝试B', vector: false }) },
+          ],
+        },
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '新 wiki 正文', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'ready', `沉淀失败原因：${doc.errorMessage ?? ''}`);
+    assert.equal(doc.changes.some((c) => c.name === name), false, '被 isImported 闸门拒绝的写入不得进入 changes');
+    assert.equal(readKbBody(group, name), '数据源托管原文，不可改。', '数据源文档正文未被绕过覆盖');
+  });
+
+  it('带首尾斜杠的 group 原地改写旧文档 → 事实按真实落盘 group 归集且判为 update（不误报 create）', async () => {
+    const group = '专题记忆/事件治理';
+    const name = `斜杠路径旧文档-${Date.now()}`;
+    await seedOldDoc(group, name, '原文：旧规则。');
+    const wikiName = `斜杠测试主wiki-${Date.now()}`;
+    const outJson = JSON.stringify({
+      decision: 'sink', reason: 'r', summary: 's',
+      // wiki.group 也故意带首尾斜杠：后端存在性回查与落盘都按真实存储键归一
+      wiki: { group: '/事件沉淀/故障/', name: wikiName, written: true },
+      changes: [],
+    });
+    const ev = await createEvent(scope, { title: '斜杠 group 归一测试', typeId: 'et_1' });
+    await startSinkRun(scope, ev.id, {
+      deps: depsWithStream(scriptedStream([
+        { type: 'tool_calls', calls: [{ id: 'w1', name: 'ki_sync_relation', arguments: JSON.stringify({ group: `/${group}/`, relation: name, module_info: '新文：已修正规则。', vector: false }) }] },
+        { type: 'tool_calls', calls: [{ id: 'w2', name: 'ki_sync_relation', arguments: JSON.stringify({ group: '事件沉淀/故障', relation: wikiName, module_info: '主 wiki 正文', vector: false }) }] },
+        { type: 'content', text: outJson },
+      ])),
+    });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'ready', `斜杠 wiki.group 不应误判 SINK_WIKI_MISSING：${doc.errorMessage ?? ''}`);
+    assert.equal(doc.wiki?.group, '事件沉淀/故障');
+    const oldChange = doc.changes.find((c) => c.name === name);
+    assert.ok(oldChange, '斜杠 group 写入也计入改动清单');
+    assert.equal(oldChange!.group, group, 'changes 记录真实落盘 group（无多余斜杠），前端可定位');
+    assert.equal(oldChange!.action, 'update');
+  });
+
+  it('模型改写旧文档后中途被停止（cancelled）→ 已发生的改写不回滚且仍保留在 changes 审计中', async () => {
+    const group = '专题记忆/事件治理';
+    const name = `取消前已改写旧文档-${Date.now()}`;
+    await seedOldDoc(group, name, '停止前的旧正文。');
+    const ev = await createEvent(scope, { title: '中途停止保留改动审计', typeId: 'et_1' });
+
+    let calls = 0;
+    const cancelStream: StreamFn = async function* () {
+      calls += 1;
+      if (calls === 1) {
+        yield { type: 'tool_calls', calls: [{ id: 'w1', name: 'ki_sync_relation', arguments: JSON.stringify({ group, relation: name, module_info: '停止前已落盘的新正文', vector: false }) }] };
+      } else {
+        // 第 1 轮工具已真实写盘：此刻触发取消，让 runToolRounds 回到循环头时 signal.aborted=true → aborted
+        await cancelSinkRun(scope, ev.id);
+        yield { type: 'tool_calls', calls: [{ id: 'noop', name: 'fs_ls', arguments: '{}' }] };
+      }
+      yield { type: 'usage', promptTokens: 5, completionTokens: 2 };
+    };
+    await startSinkRun(scope, ev.id, { deps: depsWithStream(cancelStream) });
+    const doc = await waitSettled(ev.id, 8000);
+    assert.equal(doc.status, 'cancelled');
+    assert.equal(readKbBody(group, name), '停止前已落盘的新正文', '已写入的文档确实在库中未被回滚');
+    const change = doc.changes.find((c) => c.name === name);
+    assert.ok(change, '取消收口必须保留取消前已发生的写操作审计，不能落 changes:[] 误导用户');
+    assert.equal(change!.action, 'update');
+  });
+});
+
+describe('SinkChanges 合并纯函数口径', () => {
+  it('buildSinkChangesFromTools：真实工具事实为准、reason 合并、同一文档多次写归一行', () => {
+    const facts: SinkToolFact[] = [
+      { kind: 'write', scope: 's1', group: 'g', name: '旧文档', preExists: true },
+      { kind: 'write', scope: 's1', group: 'g', name: '旧文档', preExists: false },
+      { kind: 'write', scope: 's1', group: 'g', name: '新文档', preExists: false },
+      { kind: 'write', scope: 's1', group: 'g', name: '先建后删', preExists: false },
+      { kind: 'delete-queued', scope: 's1', group: 'g', name: '先建后删', reason: '后发现重复' },
+      { kind: 'delete-done', scope: 's1', group: 'g', name: '直删文档', reason: '护栏全过直删' },
+    ];
+    const reported: SinkChange[] = [
+      { scope: 's1', group: 'g', name: '旧文档', action: 'update', reason: '修正写锁结论' },
+      { scope: 's1', group: 'g', name: '幻觉文档', action: 'update', reason: '没调工具瞎报' },
+    ];
+    const out = buildSinkChangesFromTools(facts, reported);
+    assert.equal(out.length, 4, '幻觉自报的「幻觉文档」剔除；同文档多次写合并为一行');
+    assert.deepEqual(out.map((c) => [c.name, c.action]), [
+      ['旧文档', 'update'],
+      ['新文档', 'create'],
+      ['先建后删', 'delete'],
+      ['直删文档', 'delete'],
+    ]);
+    assert.equal(out[0]!.reason, '修正写锁结论');
+    assert.match(out[3]!.reason, /已移入回收站/);
+  });
+
+  it('mergeSinkAuditChanges：computed 优先，cur.changes 中未覆盖的工具审计追加保留且不重复', () => {
+    const computed: SinkChange[] = [{ scope: 's', group: 'g', name: 'a', action: 'update', reason: '真实改写' }];
+    const existing: SinkChange[] = [
+      { scope: 's', group: 'g', name: 'a', action: 'unlink', reason: '同文档旧审计不抢占首行' },
+      { scope: 's', group: 'g', name: 'b', action: 'unlink', reason: '解绑审计保留' },
+    ];
+    const out = mergeSinkAuditChanges(existing, computed);
+    assert.equal(out.length, 2);
+    assert.equal(out[0]!.name, 'a');
+    assert.equal(out[1]!.name, 'b');
+    assert.equal(out[1]!.action, 'unlink');
   });
 });

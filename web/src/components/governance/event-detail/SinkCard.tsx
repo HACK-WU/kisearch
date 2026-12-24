@@ -47,9 +47,10 @@ const STATUS_TEXT: Record<SinkDto['status'], string> = {
 /**
  * 改动清单的动作徽标文案。
  *
- * `delete` 刻意写成「删除提议」而不是「删除」：真正的删除只发生在「待确认删除」区
- * 用户确认之后（后端删除只走 sink-tools 的提议工具），模型在 `changes` 里写 delete
- * 既不代表已经删了、也不代表一定会删 —— 标成「删除」会让人以为文档已经没了。
+ * `delete` 刻意写成「删除提议」：默认（confirmDelete=true）下 `ki_sink_delete` 只把候选
+ * 放进「待确认删除」区，由用户勾选确认后才真删；只有显式关掉「删除需人工确认」且三道护栏
+ * 全过时才会直接进回收站（此时该行 reason 会写明「已移入回收站」）。`changes` 由后端按真实
+ * 工具执行轨迹归集，模型光在 JSON 里自报动作不会进入清单。
  */
 export const SINK_CHANGE_ACTION_TEXT: Record<SinkChangeDto['action'], string> = {
   create: '新增',
@@ -405,6 +406,18 @@ export function SinkCardView({
       ) : null}
 
       {sink?.status === 'cancelled' ? <p className="ki-sink-card__hint">已停止；可重新沉淀。</p> : null}
+
+      {/* 中断/失败前已真实写入或处置的文档不回滚，必须如实展示，不能让用户以为「失败/停止 = 没动文档」 */}
+      {(sink?.status === 'failed' || sink?.status === 'cancelled') && sink.changes.length > 0 ? (
+        <div className="ki-sink-card__body">
+          <p className="ki-sink-card__hint">本次在{sink.status === 'cancelled' ? '停止' : '失败'}前已实际执行以下改动（不会自动回滚，可点文档名核对正文）：</p>
+          <SinkChangesList
+            changes={sink.changes}
+            deletionsPending={Boolean(pending)}
+            {...(onOpenDoc ? { onOpenDoc } : {})}
+          />
+        </div>
+      ) : null}
 
       {sink?.metrics ? (
         <p className="ki-sink-card__metrics">

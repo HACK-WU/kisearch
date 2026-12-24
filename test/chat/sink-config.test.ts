@@ -160,6 +160,66 @@ describe('isSinkToolOn', () => {
     }
   });
 
+  it('新默认提示词不再含误导性的「只写 1 篇独立 wiki」，明确原地改写旧文档与 ki_sink_delete 分工', () => {
+    assert.doesNotMatch(pc.DEFAULT_SINK_PROMPT, /只写 1 篇独立 wiki/);
+    assert.match(pc.DEFAULT_SINK_PROMPT, /ki_sink_delete/);
+    assert.match(pc.DEFAULT_SINK_PROMPT, /原地/);
+    assert.ok(pc.LEGACY_DEFAULT_SINK_PROMPTS.includes(pc.LEGACY_DEFAULT_SINK_PROMPT_V1));
+    assert.notEqual(pc.LEGACY_DEFAULT_SINK_PROMPT_V1, pc.DEFAULT_SINK_PROMPT);
+  });
+
+  describe('sink 内置提示词跟随升级（事件 #9）', () => {
+    const writeDiskSinkPrompt = (promptObj: Record<string, unknown>) => {
+      const file = path.join(tmpDir, 'chat', 'prompt-config.json');
+      const disk = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : {};
+      disk.sink = { ...(disk.sink ?? {}), prompt: promptObj };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(disk), 'utf-8');
+    };
+
+    it('历史无 edited 但正文精确等于旧版内置文案 → 自动升级到新默认并补 edited:false', () => {
+      writeDiskSinkPrompt({ content: pc.LEGACY_DEFAULT_SINK_PROMPT_V1, at: '1970-01-01T00:00:00.000Z' });
+      const got = read().config.sink!.prompt;
+      assert.equal(got.content, pc.DEFAULT_SINK_PROMPT);
+      assert.equal(got.edited, false);
+    });
+
+    it('用户自定义提示词（edited:true）→ 不被默认覆盖；保存往返保留 edited', () => {
+      pc.savePromptConfig(cfgLib.loadConfig(), { sink: { prompt: { content: '用户自定义的沉淀提示词 v2' } } });
+      assert.equal(read().config.sink?.prompt.content, '用户自定义的沉淀提示词 v2');
+      const file = path.join(tmpDir, 'chat', 'prompt-config.json');
+      const disk = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      assert.equal(disk.sink.prompt.edited, true, '写盘持久化 edited 标记，下次读取靠它保护自定义文案');
+    });
+
+    it('历史无 edited 且内容不在已知内置清单 → 保守保留，不猜成内置快照', () => {
+      writeDiskSinkPrompt({ content: '手工写入但未标 edited 的非内置提示词', at: '1970-01-01T00:00:00.000Z' });
+      assert.equal(read().config.sink?.prompt.content, '手工写入但未标 edited 的非内置提示词');
+    });
+
+    it('旧标签页回传旧内置正文但只改开关 → 不把 edited 钉成 true，读取仍是新默认且开关生效', () => {
+      writeDiskSinkPrompt({ content: pc.LEGACY_DEFAULT_SINK_PROMPT_V1, at: '1970-01-01T00:00:00.000Z' });
+      const readFresh = read().config; // 服务端 GET 已刷新成新默认（edited:false）
+      const staleTabPrompt = { content: pc.LEGACY_DEFAULT_SINK_PROMPT_V1 }; // 旧标签页手里的旧正文
+      pc.savePromptConfig(cfgLib.loadConfig(), {
+        sink: { ...readFresh.sink!, prompt: staleTabPrompt, autoRun: false },
+      });
+      const back = read().config.sink!;
+      assert.equal(back.prompt.content, pc.DEFAULT_SINK_PROMPT, '读取刷新为新默认');
+      assert.equal(back.prompt.edited, false);
+      assert.equal(back.autoRun, false, '用户改的开关照常保存');
+    });
+
+    it('用户显式指定 edited:true 保存旧内置文案（故意钉住旧版）→ 保留原文不刷新', () => {
+      pc.savePromptConfig(cfgLib.loadConfig(), {
+        sink: { prompt: { content: pc.LEGACY_DEFAULT_SINK_PROMPT_V1, at: '1970-01-01T00:00:00.000Z', edited: true } },
+      });
+      const back = read().config.sink!.prompt;
+      assert.equal(back.content, pc.LEGACY_DEFAULT_SINK_PROMPT_V1);
+      assert.equal(back.edited, true);
+    });
+  });
+
   it('旧配置 toolGroups 仍可读：组 false 展开为组内工具 false（只读兼容）', () => {
     // 直接构造磁盘旧形状，验证读取路径
     const file = path.join(tmpDir, 'chat', 'prompt-config.json');

@@ -224,7 +224,7 @@ describe('工作区模式接入 AI 分析', () => {
       sinkSeen = messages.map((m) => m.content).join('\n');
       yield {
         type: 'content',
-        text: JSON.stringify({ decision: 'skip', confidence: 0.1, reason: '测试跳过', summary: '', wiki: null, changes: [], pendingDeletions: [] }),
+        text: JSON.stringify({ decision: 'skip', confidence: 0.1, reason: '测试跳过', summary: '', wiki: null, changes: [] }),
       } as StreamPart;
       yield { type: 'usage', promptTokens: 10, completionTokens: 5 } as StreamPart;
     }

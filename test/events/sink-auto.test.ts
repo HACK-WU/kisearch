@@ -49,7 +49,7 @@ function skipDeps(): SinkRunnerDeps {
     streamChatFn: async function* (_m: ChatTurn[], _o?: StreamChatOptions): AsyncGenerator<LlmStreamPart> {
       yield {
         type: 'content',
-        text: JSON.stringify({ decision: 'skip', reason: '自动触发用例', summary: '', wiki: null, changes: [], pendingDeletions: [] }),
+        text: JSON.stringify({ decision: 'skip', reason: '自动触发用例', summary: '', wiki: null, changes: [] }),
       };
     },
   };

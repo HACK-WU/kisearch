@@ -14,6 +14,7 @@
  */
 
 import { GovernanceError } from '../governance-errors.js';
+import { ROOT_GROUP_KEY } from '../import-path.js';
 import { loadGroupCache } from '../group-cache.js';
 import { resolveWikiRootDir } from '../wiki-sync.js';
 import type { AnalysisToolEntry } from '../events/analysis-fs-tools.js';
@@ -135,14 +136,17 @@ export function buildSinkDeleteToolEntry(ctx: SinkToolContext): AnalysisToolEntr
         if (failure) {
           throw new GovernanceError('SINK_DELETE_FAILED', `解绑失败：${failure.message}`);
         }
-        // 审计：解绑也要留痕（卡片能看到「本事件动过它」），否则事后无法解释引用为何消失
-        await patchSinkDoc(ctx.scope, ctx.eventId, 'sink-unlink-audit', (cur) => ({
-          ...cur,
-          changes: [
-            ...cur.changes,
-            { scope: candidate.scope, group: candidate.group, name: candidate.name, action: 'unlink' as const, reason: candidate.reason },
-          ],
-        })).catch(() => null);
+        // 审计：只有真解绑了本事件的引用/成员关系才留痕（本事件未引用它时 res.unlinked 为空、属无需操作，
+        // 写一条「解绑」会让卡片展示根本没发生的动作）
+        if (res.unlinked.length > 0) {
+          await patchSinkDoc(ctx.scope, ctx.eventId, 'sink-unlink-audit', (cur) => ({
+            ...cur,
+            changes: [
+              ...cur.changes,
+              { scope: candidate.scope, group: candidate.group, name: candidate.name, action: 'unlink' as const, reason: candidate.reason },
+            ],
+          })).catch(() => null);
+        }
         return {
           ok: true,
           mode: 'unlinked',
@@ -193,23 +197,44 @@ export function buildSinkDeleteToolEntry(ctx: SinkToolContext): AnalysisToolEntr
 }
 
 /**
+ * 与 `executeSyncRelationLocal`（`src/sync-relation.ts`）完全一致的 group 落点键归一：
+ * 剥掉首尾 `/`；剥完为空（trim 后）落根保留键 `ROOT_GROUP_KEY`。
+ * 注意：`resolveGroupPath` 只是写路径的提示文案，**不改变落点**（见 sync-relation.ts 注释），不要拿它改 group。
+ */
+export function resolveTargetGroupKey(rawGroup: unknown): string {
+  const stripped = String(rawGroup ?? '').replace(/^\/+|\/+$/g, '');
+  return stripped.trim() === '' ? ROOT_GROUP_KEY : stripped;
+}
+
+/**
  * 数据源只读闸门：包住「单文档写入」形态的工具（带 `group` + `relation/name`）。
  * 其余工具原样返回。只包 `run`，`describe` / `def` 不动 ⇒ 模型看到的契约不变。
+ *
+ * 安全硬约束（PoC 实证过绕过路径）：
+ * · **必须**用传入的 `scope`（真实写入目标库）查缓存，绝不读 `args.scope`——`scope` 不在写工具
+ *   specs 白名单里，`chat.parse` 会在本闸门之后才剥掉它；若用 `args.scope` 查别的库，模型多传
+ *   一个假 `scope` 就能绕过对目标库 `isImported` 文档的检查；
+ * · group 键必须按 `resolveTargetGroupKey` 归一，否则 `"/组名/"` 带首尾斜杠时查缓存落空、
+ *   真实落盘剥斜杠后命中数据源文档照样被覆盖；
+ * · 根目录（`ROOT_GROUP_KEY`）下的数据源文档同样受保护，不能因 group 为空跳过检查。
  */
 export function guardWritableEntries(
   entries: readonly AnalysisToolEntry[],
-  /** 事件所属库：写工具**不接受** scope 入参（由程序注入），必须用调用方给的库查缓存 */
+  /** 真实写入目标库（写工具不接受 scope 入参，由程序注入同一 scope） */
   scope: string,
 ): AnalysisToolEntry[] {
   return entries.map((entry) => ({
     ...entry,
     async run(args: Record<string, unknown>) {
-      const group = asString(args.group);
-      const name = asString(args.relation ?? args.name);
-      if (group && name) {
+      const group = resolveTargetGroupKey(args.group);
+      // relation 匹配键与底层写盘保持一致：executeSyncRelationLocal 用原始 `params.relation` 不 trim，
+      // 这里若 trim，遇到名字本身带首尾空格的数据源文档就会查不到而误放行。
+      const rawName = args.relation ?? args.name;
+      const name = typeof rawName === 'string' ? rawName : '';
+      if (name !== '') {
         const cache = (() => {
           try {
-            return loadGroupCache(asString(args.scope) || scope, group);
+            return loadGroupCache(scope, group);
           } catch {
             // 查不到缓存不是拒绝理由：真正的写通道会 fail-loud（这里只做数据源闸门）
             return null;

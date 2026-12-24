@@ -10,8 +10,10 @@
  * ═══ 本文件只做三件事 ═══
  *   1. 组装上下文（事件 + 分析结论 + 文档名 + 可写库 + 关联块 + 输出协议）；
  *   2. 跑工具循环（fs 可选、KB 只读、写入受限到 sink 目标库）；
- *   3. 校验并落盘决策（`decision/reason/summary/wiki/changes`）。
- * 文档处置（待删除 / 跨事件解绑）不在这里执行 —— S-03 的 `DocDispositionService` 负责。
+ *   3. 校验并返回决策（`decision/reason/summary/wiki/changes`），由 `sink-service` 落盘。
+ * `changes` 按本轮真实执行成功的写/删工具轨迹归集（模型 JSON 里的 reason 仅作说明补充），
+ * 防止「只在新 wiki 里写提醒、实际没改旧文档」或「改了但 JSON 漏报」导致卡片失真。
+ * 待删除计划（`pendingDelete`）只由 `ki_sink_delete` 工具经 `planSinkDispositions` 护栏写入。
  */
 
 import { loadConfig, type KiConfig } from '../config.js';
@@ -39,6 +41,7 @@ import {
   validateTargetRootDir,
   FS_READ_MAX_FILE_BYTES,
   type AnalysisCodeRoot,
+  type AnalysisToolEntry,
   type FsSandboxContext,
 } from './analysis-fs-tools.js';
 import { buildKbReadToolEntries, buildKbWriteToolEntries, buildLightEventContext, isAnalysisActive, readNormalizedAnalysisDoc } from './analysis-runner.js';
@@ -47,7 +50,7 @@ import { readIssuesDoc } from './issues-store.js';
 import { prepareEventWorkspace, workspaceStepTitle } from './workspace-service.js';
 import { resolveEventRootContext } from './event-code-roots.js';
 import { buildEventEvidenceContext, EVENT_EVIDENCE_DATA_GUARD } from './event-evidence-context.js';
-import { buildSinkDeleteToolEntry, guardWritableEntries, type SinkToolContext } from '../chat/sink-tools.js';
+import { buildSinkDeleteToolEntry, guardWritableEntries, resolveTargetGroupKey, type SinkToolContext } from '../chat/sink-tools.js';
 import { collectMembers } from './event-service.js';
 import { readRefs } from './refs-store.js';
 import { readStageLogs } from './stage-log.js';
@@ -71,7 +74,7 @@ const SINK_WRAP_UP_HINT_ROUND = SINK_FORCE_OUTPUT_ROUND - 1;
 const SINK_FORMAT_RETRY_MAX = 2;
 /** 协议硬规则冲突最多修正次数（wiki 未写成功 / skip 却有 create） */
 const SINK_SEMANTIC_RETRY_MAX = 1;
-const SINK_WRAP_UP_HINT = '工具轮次即将到上限。请优先完成必要的 wiki 写入，随后直接输出最终 JSON；不要再做新的探索。';
+const SINK_WRAP_UP_HINT = '工具轮次即将到上限。请优先完成必要的 wiki 写入与过期旧文档处置（原地改写或 ki_sink_delete），随后直接输出最终 JSON；不要再做新的探索。';
 const SINK_FORCE_OUTPUT_MESSAGE = '已到收口轮次，请立即基于现有证据输出最终 JSON；不要再调用任何工具，禁止输出工具调用、函数调用或任何自定义标记。';
 /** 单轮请求超时（与 analysis 同口径：只限单轮，不限整次） */
 const SINK_REQUEST_TIMEOUT_MS = 300_000;
@@ -126,12 +129,12 @@ export function buildSinkOutputTail(writeScope: string): string {
     '  "reason": "一句话说明为什么值得/不值得沉淀",',
     '  "summary": "事件结论摘要（供卡片与 wiki 首段）",',
     '  "wiki": { "group": "事件沉淀/故障", "name": "登录超时", "written": true },',
-    `  "changes": [{ "scope": "${scopeExample}", "group": "事件沉淀/故障", "name": "登录超时", "action": "create", "reason": "事件结论" }],`,
-    `  "pendingDeletions": [{ "scope": "${scopeExample}", "group": "部署运维", "name": "旧版手册", "reason": "已被新结论取代" }]`,
+    `  "changes": [{ "scope": "${scopeExample}", "group": "事件沉淀/故障", "name": "登录超时", "action": "create", "reason": "事件结论" }]`,
     '}',
     '```',
-    `\`scope\` 必须填真实库名：本次沉淀写入库是 \`${scopeExample}\`，create/update 的 scope 一律填它；删除其它库的文档时填那篇文档实际所在的库名，禁止照抄示例或编造库名。`,
+    `\`scope\` 必须填真实库名：本次沉淀写入库是 \`${scopeExample}\`，create/update 的 scope 一律填它，禁止照抄示例或编造库名。`,
     'decision=sink 时 `wiki.written` 必须为 true（确实写成功）；decision=skip 时 changes 不得含 create/update。',
+    '删除或解绑必须在过程中调用 `ki_sink_delete` 工具：本协议没有 pendingDeletions 字段，在 JSON 里自报删除不会执行任何删除。程序会按真实工具调用轨迹核对并合并 changes，只写文字说明未实际动手不会出现在改动清单里。',
   ].join('\n');
 }
 
@@ -143,7 +146,6 @@ export interface SinkOutput {
   summary: string;
   wiki: { group: string; name: string; written: boolean } | null;
   changes: SinkChange[];
-  pendingDeletions: SinkChange[];
 }
 
 export interface SinkRunnerDeps {
@@ -209,7 +211,7 @@ function buildSinkRuntimeEnv(args: {
     `- 沉淀 wiki 根目录：${args.wikiRoot}`,
     `- 可写库（只有这些库允许写入/删除）：${args.writable.map((w) => w.scope).join('、') || '(无)'}`,
     `- 已启用工具：${args.toolNames.join('、')}`,
-    '- 删除一律进回收站，不是物理删除；被其他事件引用的文档只解绑、不删除。',
+    '- 修改旧文档用 `ki_sync_relation` 写回原 group/relation（限本次落点库内非数据源文档）；删除旧文档用 `ki_sink_delete`（进回收站，不是物理删除；被其他事件引用的文档只解绑、不删除）。',
   ];
   if (args.scopeLinksBlock) lines.push('', args.scopeLinksBlock);
   return lines.join('\n');
@@ -330,7 +332,6 @@ export function validateSinkOutput(
   };
 
   const changes = toChanges(o.changes);
-  const pendingDeletions = toChanges(o.pendingDeletions);
 
   if (decision === 'sink') {
     if (!wiki || !wiki.written || !wiki.group || !wiki.name) {
@@ -356,8 +357,146 @@ export function validateSinkOutput(
     summary: asString(o.summary),
     wiki,
     changes,
-    pendingDeletions,
   };
+}
+
+/** 一轮沉淀里真实执行成功的处置工具事实（`changes` 的唯一事实来源） */
+export type SinkToolFact =
+  | { kind: 'write'; scope: string; group: string; name: string; preExists: boolean }
+  | { kind: 'delete-queued' | 'delete-done' | 'unlink'; scope: string; group: string; name: string; reason: string };
+
+/**
+ * 把真实工具轨迹归约成卡片「本次改动」清单（纯函数，便于单测）。
+ *
+ * 规则：
+ * · 只列真实执行成功的写/删/解绑动作；模型 JSON 里没调工具自报的 create/update/delete 一律剔除；
+ * · 同一文档多次操作合并为一行（与前端 `SinkChangesList` 按文档去重、取首行的口径一致）：
+ *   首次新建后多次改写仍为 `create`，首次覆盖已有文档多次改写仍为 `update`；后发生的删除/解绑覆盖先前写入；
+ * · 模型自报的 `reason` 用来补充写入说明；删除/解绑优先用 `ki_sink_delete` 的 `reason`（它就是处置理由原文）。
+ */
+export function buildSinkChangesFromTools(
+  facts: readonly SinkToolFact[],
+  reported: readonly SinkChange[],
+): SinkChange[] {
+  const reportedReason = new Map<string, string>();
+  for (const r of reported) {
+    if (!r.group || !r.name || !r.reason) continue;
+    const key = `${r.scope}\u0000${r.group}\u0000${r.name}`;
+    if (!reportedReason.has(key)) reportedReason.set(key, r.reason);
+  }
+  const merged = new Map<string, SinkChange>();
+  for (const fact of facts) {
+    const key = `${fact.scope}\u0000${fact.group}\u0000${fact.name}`;
+    const prev = merged.get(key);
+    if (fact.kind === 'write') {
+      const action: SinkChange['action'] = prev && (prev.action === 'create' || prev.action === 'update')
+        ? prev.action
+        : (fact.preExists ? 'update' : 'create');
+      merged.set(key, {
+        scope: fact.scope,
+        group: fact.group,
+        name: fact.name,
+        action,
+        reason: reportedReason.get(key) || (action === 'create' ? '本轮通过工具写入新文档' : '本轮通过工具原地更新已有文档'),
+      });
+      continue;
+    }
+    if (fact.kind === 'unlink') {
+      merged.set(key, {
+        scope: fact.scope,
+        group: fact.group,
+        name: fact.name,
+        action: 'unlink',
+        reason: fact.reason || reportedReason.get(key) || '解绑本事件的引用（文档本体保留）',
+      });
+      continue;
+    }
+    merged.set(key, {
+      scope: fact.scope,
+      group: fact.group,
+      name: fact.name,
+      action: 'delete',
+      reason: fact.kind === 'delete-done'
+        ? `已移入回收站：${fact.reason}`
+        : (fact.reason || reportedReason.get(key) || '提议删除（以「待确认删除」区为准）'),
+    });
+  }
+  return [...merged.values()];
+}
+
+/**
+ * 沉淀专用写/删工具包装（不改共享 `mcp-tool-registry.ts` 的工具定义，避免波及对话/分析）：
+ * ① 给 `ki_sync_relation` 换成沉淀语境的 description，明确可用来原地修正目标库旧文档；
+ * ② 在 `run` 外层记录真实执行成功的事实（写前是否已存在用于区分 create/update；被闸门拒绝/抛错的不计）。
+ */
+function wrapSinkWriteAndDispositionTools(
+  entries: readonly AnalysisToolEntry[],
+  writeScope: string,
+  facts: SinkToolFact[],
+): AnalysisToolEntry[] {
+  return entries.map((entry) => {
+    if (entry.name !== 'ki_sync_relation' && entry.name !== 'ki_sink_delete') return entry;
+    const base = entry.name === 'ki_sync_relation'
+      ? {
+        ...entry,
+        def: {
+          ...entry.def,
+          function: {
+            ...entry.def.function,
+            description:
+              `写入/更新知识库「${writeScope}」的一篇文档完整正文（按 group + relation 覆盖写；目标库固定为本库，不可跨库指定）。`
+              + '既可写本次沉淀的新 wiki，也可用于原地修正本库内已过期或被本次结论推翻的旧文档（保留仍有效的段落）。'
+              + `注意：旧文档若在其他知识库（不在「${writeScope}」），本工具改不到它，不要在落点库写同名副本。`
+              + '数据源托管文档（isImported）会被拒绝。',
+          },
+        },
+      }
+      : entry;
+    return {
+      ...base,
+      async run(args: Record<string, unknown>) {
+        if (entry.name === 'ki_sync_relation') {
+          const targetGroup = resolveTargetGroupKey(args.group);
+          const rawName = args.relation ?? args.name;
+          const targetName = typeof rawName === 'string' ? rawName : '';
+          const preExists = targetName !== ''
+            ? (loadGroupCache(writeScope, targetGroup)?.hot_relations.some((r) => r.text === targetName) === true)
+            : false;
+          const res = await entry.run(args);
+          if (targetName !== '' && !(res && typeof res === 'object' && (res as Record<string, unknown>).ok === false)) {
+            const r = (res && typeof res === 'object' ? res : {}) as Record<string, unknown>;
+            // group / relation 优先取工具返回的真实落点（防模型传了带斜杠的 group 导致卡片定位不到文档）
+            facts.push({
+              kind: 'write',
+              scope: writeScope,
+              group: asString(r.group) || targetGroup,
+              name: typeof r.relation === 'string' && r.relation !== '' ? r.relation : targetName,
+              preExists,
+            });
+          }
+          return res;
+        }
+        const res = await entry.run(args);
+        if (res && typeof res === 'object' && (res as Record<string, unknown>).ok === true) {
+          const r = res as Record<string, unknown>;
+          const scope = asString(args.scope);
+          const group = asString(args.group);
+          const name = asString(args.name ?? args.relation);
+          const reason = asString(args.reason);
+          const mode = asString(r.mode);
+          if (scope && group && name) {
+            if (mode === 'queued') facts.push({ kind: 'delete-queued', scope, group, name, reason });
+            else if (mode === 'deleted') facts.push({ kind: 'delete-done', scope, group, name, reason });
+            else if (mode === 'unlinked' && (!Array.isArray(r.unlinked) || r.unlinked.length > 0)) {
+              // 仅真解绑了本事件引用才记 unlink；本事件未引用（skipped）属无操作，不伪造改动
+              facts.push({ kind: 'unlink', scope, group, name, reason });
+            }
+          }
+        }
+        return res;
+      },
+    };
+  });
 }
 
 export interface RunSinkInput {
@@ -381,7 +520,6 @@ export interface RunSinkResult {
   summary: string | null;
   wiki: SinkDoc['wiki'];
   changes: SinkChange[];
-  pendingDeletions: SinkChange[];
   metrics: SinkMetrics;
   errorCode?: string;
   errorMessage?: string;
@@ -401,7 +539,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
   const event = findEventIn(readAllEvents(input.scope), input.eventId);
   if (!event) {
     return {
-      status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+      status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [],
       metrics: { ms: 0, toolCalls: 0 },
       errorCode: 'EVENT_NOT_FOUND', errorMessage: `事件 ${input.eventId} 不存在`,
     };
@@ -523,14 +661,17 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
     readByRun,
   };
 
-  const allEntries = [
+  const toolFacts: SinkToolFact[] = [];
+  /** 中断 / 失败收口时也如实带出已执行成功的改动（写工具已落盘的副作用不回滚，审计不能清空） */
+  const partialChanges = (reported: readonly SinkChange[] = []): SinkChange[] => buildSinkChangesFromTools(toolFacts, reported);
+  const allEntries = wrapSinkWriteAndDispositionTools([
     ...(fsCtx ? createFsToolEntries(fsCtx) : []),
     ...buildKbReadToolEntries(input.scope, cfg, undefined, { authScopes: readScopes }),
     // 写入**只**发生在 sink 目标库：不做「多可写库自由选」，避免模型改错库
-    ...guardWritableEntries(buildKbWriteToolEntries(input.target.writeScope), input.scope),
+    ...guardWritableEntries(buildKbWriteToolEntries(input.target.writeScope), input.target.writeScope),
     // 删除只经此工具：提议 → 待确认（或护栏全过时直接进回收站）
     buildSinkDeleteToolEntry(sinkCtx),
-  ];
+  ], input.target.writeScope, toolFacts);
   if (allEntries.length === 0) {
     throw new GovernanceError('SINK_TOOLS_ALL_DISABLED', '沉淀工具全部不可用，请检查配置');
   }
@@ -741,7 +882,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
     tokens = result.promptTokens + result.completionTokens;
     if (result.stopReason !== 'final') {
       return {
-        status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+        status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: partialChanges(),
         metrics: { ms: nowFn() - startedAt, toolCalls, tokens },
       };
     }
@@ -788,7 +929,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
             keepDecision: true,
             minimalExample: {
               hint: '如果本次确实不需要沉淀，输出这个最小合法结构（不要为了通过校验把 sink 改成 skip）：',
-              json: '{"decision":"skip","confidence":0,"reason":"<一句话>","summary":"<一句话>","wiki":null,"changes":[],"pendingDeletions":[]}',
+              json: '{"decision":"skip","confidence":0,"reason":"<一句话>","summary":"<一句话>","wiki":null,"changes":[]}',
             },
           })
         : buildSinkSemanticRetryInstruction(attempt, lastErr.message);
@@ -806,7 +947,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       await persistSteps();
       if (input.controller.signal.aborted) {
         return {
-          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+          status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: partialChanges(),
           metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
         };
       }
@@ -850,7 +991,7 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       const code = err instanceof GovernanceError ? err.code : 'SINK_OUTPUT_INVALID';
       const attempts = formatAttempts + semanticAttempts;
       return {
-        status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+        status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: partialChanges(),
         metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
         errorCode: code,
         errorMessage: `${err.message}${attempts > 0 ? `（已纠错 ${attempts} 次）` : ''}`,
@@ -863,18 +1004,35 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
      * 「可检索」这一核心目标静默落空。这里回查目标库缓存，缺文档即 SINK_WIKI_MISSING。
      */
     const out = output;
+    const wikiGroup = out.wiki ? resolveTargetGroupKey(out.wiki.group) : '';
     if (out.decision === 'sink' && out.wiki) {
-      const cache = loadGroupCache(input.target.writeScope, out.wiki.group);
+      const cache = loadGroupCache(input.target.writeScope, wikiGroup);
       const exists = cache?.hot_relations.some((r) => r.text === out.wiki!.name) === true;
       if (!exists) {
         return {
           status: 'failed', decision: null, reason: out.reason || null, summary: out.summary || null,
-          wiki: null, changes: [], pendingDeletions: [],
+          wiki: null, changes: partialChanges(out.changes),
           metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
           errorCode: 'SINK_WIKI_MISSING',
           errorMessage: `模型声称写了 wiki，但目标库「${input.target.writeScope}」里找不到「${out.wiki.group}/${out.wiki.name}」`,
         };
       }
+    }
+
+    const finalChanges = buildSinkChangesFromTools(toolFacts, out.changes);
+    if (out.decision === 'skip' && finalChanges.some((c) => c.action === 'create' || c.action === 'update')) {
+      const writtenList = finalChanges
+        .filter((c) => c.action === 'create' || c.action === 'update')
+        .map((c) => `${c.group}/${c.name}`)
+        .slice(0, 5)
+        .join('、');
+      return {
+        status: 'failed', decision: null, reason: out.reason || null, summary: out.summary || null,
+        wiki: null, changes: finalChanges,
+        metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
+        errorCode: 'SINK_DECISION_MISMATCH',
+        errorMessage: `模型声称跳过沉淀，但过程中实际写入/更新了文档（${writtenList}），产物标记失败；写入已发生，请人工核对`,
+      };
     }
 
     return {
@@ -883,22 +1041,21 @@ async function executeSink(input: RunSinkInput): Promise<RunSinkResult> {
       reason: out.reason || null,
       summary: out.summary || null,
       wiki: out.wiki
-        ? { group: out.wiki.group, name: out.wiki.name, path: '', lifecycle: 'wiki' as const }
+        ? { group: wikiGroup, name: out.wiki.name, path: '', lifecycle: 'wiki' as const }
         : null,
-      changes: out.changes,
-      pendingDeletions: out.pendingDeletions,
+      changes: finalChanges,
       metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
     };
   } catch (err) {
     if (input.controller.signal.aborted) {
       return {
-        status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+        status: 'cancelled', decision: null, reason: null, summary: null, wiki: null, changes: partialChanges(),
         metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
       };
     }
     const code = err instanceof GovernanceError ? err.code : 'SINK_OUTPUT_INVALID';
     return {
-      status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: [], pendingDeletions: [],
+      status: 'failed', decision: null, reason: null, summary: null, wiki: null, changes: partialChanges(),
       metrics: { ms: nowFn() - startedAt, toolCalls, ...(tokens > 0 ? { tokens } : {}) },
       errorCode: code,
       errorMessage: (err as Error).message,

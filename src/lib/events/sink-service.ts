@@ -25,6 +25,7 @@ import {
   readSinkDoc,
   withSinkLock,
   writeSinkDocUnlocked,
+  type SinkChange,
   type SinkDoc,
   type SinkStatus,
 } from './sink-store.js';
@@ -414,9 +415,10 @@ async function executeBackground(input: {
       ...(result.reason ? { reason: result.reason } : {}),
       ...(result.summary ? { summary: result.summary } : {}),
       wiki: result.wiki,
-      changes: result.changes,
+      // result.changes 已按真实工具轨迹归集；cur.changes 里工具侧直接写入的审计（如 unlink）不丢
+      changes: mergeSinkAuditChanges(cur.changes, result.changes),
       metrics: result.metrics,
-      // 待删除计划（token/确认位）由 S-03 的 DocDispositionService 计算后回填
+      // 待删除计划只由运行中的 ki_sink_delete 工具经护栏写入（cur.pendingDelete），收尾不丢弃
       pendingDelete: cur.pendingDelete,
       ...(result.errorCode ? { errorCode: result.errorCode } : {}),
       ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
@@ -426,6 +428,22 @@ async function executeBackground(input: {
   if (finishedDoc) rememberFinishedSink(scope, finishedDoc);
   activeSinks.delete(key);
   unregisterActiveSinkRun(scope, eventId, runId);
+}
+
+/**
+ * 合入运行中工具直接写进 `cur.changes` 的审计记录（典型：`ki_sink_delete` 的 unlink 审计）。
+ * `computed`（按工具轨迹归集的清单）优先；同一文档已有行时不重复追加，避免前端「按文档取首行」展示错位。
+ */
+export function mergeSinkAuditChanges(existing: readonly SinkChange[], computed: readonly SinkChange[]): SinkChange[] {
+  const out = [...computed];
+  const docKeys = new Set(out.map((c) => `${c.scope}\u0000${c.group}\u0000${c.name}`));
+  for (const item of existing) {
+    const docKey = `${item.scope}\u0000${item.group}\u0000${item.name}`;
+    if (docKeys.has(docKey)) continue;
+    docKeys.add(docKey);
+    out.push(item);
+  }
+  return out;
 }
 
 function mustRead(scope: string, eventId: string): SinkDoc {

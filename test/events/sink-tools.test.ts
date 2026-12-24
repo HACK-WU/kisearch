@@ -143,6 +143,60 @@ describe('ki_sink_delete · 参数与闸门', () => {
     const ok = await makeGuard()[0]!.run({ group: 'guard3', relation: '普通文档' });
     assert.equal((ok as Record<string, unknown>).ok, true);
   });
+
+  it('数据源闸门不可绕过：伪造 args.scope、带首尾斜杠 group、根目录文档一律拦截', async () => {
+    const { ROOT_GROUP_KEY } = await import('../../src/lib/import-path.js');
+    seedDoc('guardSlash', '斜杠托管', { isImported: true });
+    seedDoc('guardSlash', '普通同组', { isImported: false });
+    seedDoc(ROOT_GROUP_KEY, '根目录托管', { isImported: true });
+    const guard = guardWritableEntries([{
+      name: 'ki_sync_relation',
+      def: { type: 'function', function: { name: 'ki_sync_relation', description: '', parameters: {} } },
+      describe: () => ({ label: '写', summary: '' }),
+      run: async () => ({ ok: true, ran: true }),
+    }], scope)[0]!;
+
+    // 路径 A：模型多传未声明的 scope（真实写入仍落 writeScope，但旧实现按 args.scope 查缓存落空放行）
+    await assert.rejects(
+      () => guard.run({ group: 'guardSlash', relation: '斜杠托管', scope: 'nonexistent-other-scope' }),
+      (err: any) => err?.code === 'SINK_DATA_SOURCE_READONLY',
+    );
+    // 路径 B：首尾带斜杠 group（旧实现查 '/guardSlash/' 落空，真实落盘剥斜杠后覆盖 isImported）
+    await assert.rejects(
+      () => guard.run({ group: '/guardSlash/', relation: '斜杠托管' }),
+      (err: any) => err?.code === 'SINK_DATA_SOURCE_READONLY',
+    );
+    // 路径 C：根目录文档（group 传 '' 或 '/' 时旧实现 `if (group)` 直接跳过检查）
+    for (const g of ['', '/']) {
+      await assert.rejects(
+        () => guard.run({ group: g, relation: '根目录托管' }),
+        (err: any) => err?.code === 'SINK_DATA_SOURCE_READONLY',
+      );
+    }
+    // 非数据源文档即使多传假 scope / 带斜杠 group 也照常放行（由写工具自身校验落点）
+    const ok = await guard.run({ group: '/guardSlash/', relation: '普通同组', scope: 'nonexistent' });
+    assert.equal((ok as Record<string, unknown>).ran, true);
+  });
+
+  it('数据源文档名带首尾空格时按原始字符串精确匹配（不 trim，与底层写盘键一致）', async () => {
+    seedDoc('guardTrim', '带空格托管 ', { isImported: true });
+    seedDoc('guardTrim', '带空格托管', { isImported: false });
+    const guard = guardWritableEntries([{
+      name: 'ki_sync_relation',
+      def: { type: 'function', function: { name: 'ki_sync_relation', description: '', parameters: {} } },
+      describe: () => ({ label: '写', summary: '' }),
+      run: async () => ({ ok: true, ran: true }),
+    }], scope)[0]!;
+
+    await assert.rejects(
+      () => guard.run({ group: 'guardTrim', relation: '带空格托管 ' }),
+      (err: any) => err?.code === 'SINK_DATA_SOURCE_READONLY',
+      '底层按未 trim 的 relation 精确写入，闸门也不能 trim 后查',
+    );
+    // 少尾空格的是另一篇非数据源文档，不误杀
+    const ok = await guard.run({ group: 'guardTrim', relation: '带空格托管' });
+    assert.equal((ok as Record<string, unknown>).ran, true);
+  });
 });
 
 describe('ki_sink_delete · 三态', () => {
