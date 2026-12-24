@@ -1881,7 +1881,15 @@ async function handleDirectImportUnlocked(
   const fullTextIdsByKey = new Map<string, string[]>();
   const fullTextLocatorsByKey = new Map<string, FtsLocator[]>();
   const fullTextCompleteByKey = new Map<string, boolean>();
-  if (!vector && activeFileRecords.length > 0) {
+  /**
+   * 写独立 FTS-only Collection 并回填 `fullText*` 映射（供 Phase 4 落盘 ftsIds/ftsLocators/ftsIndexComplete）。
+   *
+   * 抽成共享函数有两个调用方：`--no-vector` 整批（`!vector`）与 `fts-only` 阶段事件文档
+   * （守卫循环里按文档调用，`vector=true` 也只补 FTS、不写 dense）。两者口径必须一致 ——
+   * 分叉会让「同一文档两种索引形态」里的 FTS ID / locator 漂移。
+   */
+  const writeFtsOnlyRecords = async (records: typeof activeFileRecords): Promise<void> => {
+    if (records.length === 0) return;
     // 先按未完成处理；FTS 批次失败、或只写入了部分 entries 时不能沿用旧成功状态。
     // 对覆盖已有 Relation 的情况，先原子持久化 false：进程若在 FTS 写入后、Phase 4 前中断，
     // 页面也不会继续把可能已部分覆盖的旧索引显示为完整。新 Relation 尚未登记，无需预写。
@@ -1890,7 +1898,7 @@ async function handleDirectImportUnlocked(
     const persistedCache = loadCacheShape(scope) as unknown as RelationsCache;
     let completionInvalidated = false;
     const invalidatedGroups = new Set<string>();
-    for (const rec of activeFileRecords) {
+    for (const rec of records) {
       fullTextCompleteByKey.set(`${rec.groupPath}\u0000${rec.relation}`, false);
       const cached = persistedCache.groups[rec.groupPath]?.hot_relations.find((item) => item.text === rec.relation);
       if (cached) {
@@ -1903,14 +1911,14 @@ async function handleDirectImportUnlocked(
     }
     if (completionInvalidated) persistTouchedGroups(scope, persistedCache, invalidatedGroups);
     // FIX-4：一条 chunk 一条 FTS 文档，自定义标签存数组
-    const ftsEntries = activeFileRecords.flatMap((rec) => rec.entries.map((entry) => ({
+    const ftsEntries = records.flatMap((rec) => rec.entries.map((entry) => ({
       text: entry.text, scope, group: rec.groupPath, relation: rec.relation, tags: customTags,
     })));
     try {
       const ftsResult = await ftsBulkStore(ftsEntries);
       const storedIds = new Set(ftsResult.ids);
-      fullTextIndexed = ftsResult.ids.length;
-      for (const rec of activeFileRecords) {
+      fullTextIndexed += ftsResult.ids.length;
+      for (const rec of records) {
         const chunkRanges = buildChunkLineRanges(
           // local KB 保存的就是这份未清洗原文；这里读取 source 文件，避免把清洗文本误当原文。
           fs.readFileSync(sourceIsFile ? sourceDir : path.resolve(sourceDir, rec.rel), 'utf-8'),
@@ -1968,6 +1976,9 @@ async function handleDirectImportUnlocked(
     } catch (err) {
       fullTextErrors.push({ path: '<fts>', error: `全文索引写入失败：${(err as Error).message}` });
     }
+  };
+  if (!vector && activeFileRecords.length > 0) {
+    await writeFtsOnlyRecords(activeFileRecords);
   }
   // 关系/路径辅助向量也先写新值，再进入旧向量清理；若某个 relation 的新辅助向量
   // 写失败，则保留该 relation 的旧辅助向量，避免先删后写造成导航索引空洞。
@@ -2072,13 +2083,18 @@ async function handleDirectImportUnlocked(
 
   logPhaseStart(4, TOTAL, `写入元数据（${ctx.entries.length} 条 relations）...`);
   phase4WriteRelations(ctx, relationsCache, args.isDatasourceDocument !== false, stampPlan);
+  /**
+   * 分类与可见性指定必须先于索引落盘（与内容同批），否则守卫按落盘后的实际档位判时
+   * 读到的仍是 full（`resolveVisibilityOfRelation` 读的是落盘状态）。
+   */
   for (const rec of activeFileRecords) {
     const rel = relationsCache.groups[rec.groupPath]?.hot_relations.find((item) => item.text === rec.relation);
+    if (!rel) continue;
     /**
      * 上传通道的分类（2026-11-16）：与内容**同批落盘**（紧跟其后的元数据提交窗口），
      * 不做"先写内容、事后再分类"——那会留下「内容已是新的、分类还是旧的」中间态。
      */
-    if (rel && rec.lifecyclePlan) {
+    if (rec.lifecyclePlan) {
       applyLifecyclePlan(rel, rec.lifecyclePlan);
       lifecycleAppliedCount++;
       // 本次改分类退出事件上下文（转 wiki/temp 等）时清残留 override，避免非事件文档永久 hidden；
@@ -2095,20 +2111,47 @@ async function handleDirectImportUnlocked(
      *   刚写入的 dense/FTS 不会被摘 —— 用户设的「不可检索」形同虚设。
      * ★ 未传 = 保持原值（覆盖场景沿用旧指定，与 lifecycle 同口径）。
      */
-    if (rel && args.isDatasourceDocument === false && args.visibilityOverride !== undefined) {
+    if (args.isDatasourceDocument === false && args.visibilityOverride !== undefined) {
       rel.visibilityOverride = args.visibilityOverride;
     }
-    const ftsIds = fullTextIdsByKey.get(`${rec.groupPath}\u0000${rec.relation}`);
-    const ftsLocators = fullTextLocatorsByKey.get(`${rec.groupPath}\u0000${rec.relation}`);
-    if (rel && ftsIds) rel.ftsIds = ftsIds;
-    if (rel && ftsLocators) rel.ftsLocators = ftsLocators;
-    if (rel && vector) {
-      if (rel.ftsIds?.length) rel.ftsIndexComplete = false;
-      else delete rel.ftsIndexComplete;
+  }
+  /**
+   * 阶段为 `fts-only` 的文档（向量模式下）：只写独立 FTS-only Collection、不保留 dense。
+   * 与 `sync-relation` 同口径（那份守卫只让 full 写 dense）—— 必须写在元数据提交窗口**之前**，
+   * 否则刚回填的 ftsIds 随分片落盘，而 FTS 集合里还没有对应条目，检索全空。
+   */
+  const ftsOnlyKeys = new Set<string>();
+  const ftsOnlyRecords: typeof activeFileRecords = [];
+  if (vector) {
+    for (const rec of activeFileRecords) {
+      const rel = relationsCache.groups[rec.groupPath]?.hot_relations.find((item) => item.text === rec.relation);
+      if (!rel) continue;
+      if (rel.lifecycle !== 'event' && rel.visibilityOverride === undefined) continue;
+      if (resolveVisibilityOfRelation(scope, rel).mode !== 'fts-only') continue;
+      ftsOnlyKeys.add(`${rec.groupPath}\u0000${rec.relation}`);
+      ftsOnlyRecords.push(rec);
     }
-    else if (rel) rel.ftsIndexComplete = fullTextCompleteByKey.get(`${rec.groupPath}\u0000${rec.relation}`) ?? false;
-    if (rel && !vector) {
-      const remainingDenseIds = denseIdsAfterCleanup.get(`${rec.groupPath}\u0000${rec.relation}`) ?? [];
+    if (ftsOnlyRecords.length > 0) await writeFtsOnlyRecords(ftsOnlyRecords);
+  }
+  for (const rec of activeFileRecords) {
+    const rel = relationsCache.groups[rec.groupPath]?.hot_relations.find((item) => item.text === rec.relation);
+    if (!rel) continue;
+    const key = `${rec.groupPath}\u0000${rec.relation}`;
+    const ftsIds = fullTextIdsByKey.get(key);
+    const ftsLocators = fullTextLocatorsByKey.get(key);
+    if (ftsIds) rel.ftsIds = ftsIds;
+    if (ftsLocators) rel.ftsLocators = ftsLocators;
+    if (vector) {
+      if (ftsOnlyKeys.has(key)) {
+        // fts-only 文档的完整度来自本次 FTS-only 写入（不是「向量模式下 fts 陈旧」）
+        rel.ftsIndexComplete = fullTextCompleteByKey.get(key) === true;
+      } else if (rel.ftsIds?.length) rel.ftsIndexComplete = false;
+      else delete rel.ftsIndexComplete;
+    } else {
+      rel.ftsIndexComplete = fullTextCompleteByKey.get(key) ?? false;
+    }
+    if (!vector) {
+      const remainingDenseIds = denseIdsAfterCleanup.get(key) ?? [];
       rel.memoryIds = remainingDenseIds;
       if (remainingDenseIds.length > 0) rel.memoryId = remainingDenseIds[0];
       else delete rel.memoryId;
@@ -2188,26 +2231,50 @@ async function handleDirectImportUnlocked(
      */
     if (rel.lifecycle !== 'event' && rel.visibilityOverride === undefined) continue;
     const visibility = resolveVisibilityOfRelation(scope, rel);
-    if (visibility.mode !== 'hidden') continue;
+    if (visibility.mode !== 'hidden' && visibility.mode !== 'fts-only') continue;
+    const key = `${rec.groupPath}\u0000${rec.relation}`;
+    /**
+     * `fts-only` 阶段（向量模式）：上文（Phase 4 前）已把该文档写入独立 FTS-only Collection；
+     * 这里只摘 dense —— 不摘的话 `ki_search`（hybrid，语义路）仍能召回，阶段语义被静默推翻。
+     * 口径与既有 hidden 守卫一致（显式 `from: 'full'`，刚写完的索引就是 full）。
+     */
+    if (visibility.mode === 'fts-only') {
+      if (ftsOnlyKeys.has(key) && fullTextCompleteByKey.get(key) !== true) {
+        // FTS 未完整写入：与 sync-relation 同口径保留 dense 兜底，但必须显式报错（不静默成功）
+        lifecycleErrors.push({
+          path: rec.rel,
+          error: '阶段为 fts-only，但全文索引未完整写入，已保留 dense 索引兜底（该文档仍可被语义召回）',
+        });
+        continue;
+      }
+      if (!ftsOnlyKeys.has(key)) continue;
+    }
     try {
       /**
        * ★ `from` 必须显式传 `'full'`：`applyVisibility` 缺省时按**当前语义**现算旧档位，
-       * 而分类刚在 Phase 4 落盘，此刻语义上已经是 hidden ⇒ 计划退化成「hidden → hidden」
-       * 的空操作，索引一条都不会摘（真机实测：接口回显 hidden、全文检索照常命中）。
-       * 刚写完的索引就是 full，这是事实而不是推断 —— 与 `sync-relation` 覆盖写同一口径。
+       * 而分类刚在 Phase 4 落盘，此刻语义上已经是 hidden / fts-only ⇒ 计划退化成
+       * 「hidden → hidden」「fts-only → fts-only」的空操作，索引一条都不会摘（真机实测：
+       * 接口回显 hidden、全文检索照常命中）。刚写完的索引就是 full，这是事实而不是推断 ——
+       * 与 `sync-relation` 覆盖写同一口径。
        */
-      const applied = await applyVisibility({ scope, group: rec.groupPath, relation: rec.relation, to: 'hidden', from: 'full' });
-      lifecycleHidden.push({ group: rec.groupPath, relation: rec.relation });
+      const applied = await applyVisibility({
+        scope,
+        group: rec.groupPath,
+        relation: rec.relation,
+        to: visibility.mode,
+        from: 'full',
+      });
+      if (visibility.mode === 'hidden') lifecycleHidden.push({ group: rec.groupPath, relation: rec.relation });
       if (applied.failed.length > 0) {
         lifecycleErrors.push({
           path: rec.rel,
-          error: `阶段为 hidden，索引摘除未全部成功（${applied.failed.join('/')}），该文档可能仍可被检索`,
+          error: `阶段为 ${visibility.mode}，索引摘除未全部成功（${applied.failed.join('/')}），该文档可能仍可被${visibility.mode === 'hidden' ? '' : '语义'}检索`,
         });
       }
     } catch (err) {
       lifecycleErrors.push({
         path: rec.rel,
-        error: `阶段为 hidden，索引摘除失败：${(err as Error).message}`,
+        error: `阶段为 ${visibility.mode}，索引摘除失败：${(err as Error).message}`,
       });
     }
   }
