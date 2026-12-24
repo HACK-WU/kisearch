@@ -23,11 +23,24 @@ import { useDocList, useGroupDocs, fetchGroupDocsAll } from '@/lib/hooks';
 import type { BlockDocumentResponse, DeleteDocumentResponse, MoveDocumentResponse } from '@/api/httpApi';
 import { isViewDocList, normalizeDocData, decodeGroupPath, type DocListViewPayload } from '@/lib/viewBuckets';
 import { getTasks, scopeImportRunning, type TaskRecord } from '@/api/tasksApi';
-import { getDocContent, type DocItem } from '@/api/httpApi';
+import { getDocContent, type DocItem, type HeatLevel } from '@/api/httpApi';
 import { kiSearch, type SearchHit, type SearchResult } from '@/api/mcpClient';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { ChatToggleButton } from '@/chat/ChatToggleButton';
 import { ConditionBar } from '@/components/ConditionBuilder';
+import { HoverTip } from '@/components/HoverTip';
+import { HeatLegend } from '@/components/HeatLegend';
+import {
+  docHeatIconClass,
+  filterDocsByHeat,
+  filterTreeByHeat,
+  groupHeatIconClass,
+  heatAriaSuffix,
+  heatTitle,
+  showDocHeat,
+  showGroupHeat,
+  type HeatScope,
+} from '@/lib/heatDisplay';
 import {
   EMPTY_FILTERS,
   docChangeKind,
@@ -35,6 +48,8 @@ import {
   isFilterEmpty,
   relTime,
   sinceLabel,
+  heatLabel,
+  type HeatFilter,
   sumUndated,
   toDocListParams,
   type BrowseFilters,
@@ -93,20 +108,27 @@ function isAllOpen(nodes: TreeNode[]): boolean {
   return nodes.every((node) => node.open && isAllOpen(node.children));
 }
 
-const ICON_FOLDER = (
-  <svg
-    className="ki-tree-icon"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.3"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M1.6 3.7c0-.6.5-1.1 1.1-1.1h2.9l1.6 1.7h5.7c.6 0 1.1.5 1.1 1.1v6.9c0 .6-.5 1.1-1.1 1.1H2.7c-.6 0-1.1-.5-1.1-1.1V3.7z" />
-  </svg>
-);
+/** 文件夹图标（带冷热类名）；新兴热额外在右上角画一个圆点（颜色不是唯一区分手段） */
+function FolderIcon({ heat, scope }: { heat?: HeatLevel; scope: HeatScope }): JSX.Element {
+  const marked = showGroupHeat(scope) && heat && heat !== 'unused';
+  return (
+    <span className={`ki-tree-folder${marked ? ` ki-tree-folder--${heat}` : ''}`}>
+      <svg
+        className={groupHeatIconClass(heat, scope)}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M1.6 3.7c0-.6.5-1.1 1.1-1.1h2.9l1.6 1.7h5.7c.6 0 1.1.5 1.1 1.1v6.9c0 .6-.5 1.1-1.1 1.1H2.7c-.6 0-1.1-.5-1.1-1.1V3.7z" />
+      </svg>
+      {showGroupHeat(scope) && heat === 'emerging' && <span className="ki-tree-folder__dot" aria-hidden="true" />}
+    </span>
+  );
+}
 
 /** 全屏阅读器导航图标（描边风格，与 Group 树文件夹图标统一） */
 const ICON_NAV_TREE = (
@@ -135,14 +157,14 @@ const ICON_NAV_REFRESH = (
 
 
 /** 树节点无障碍名称：显式给出，避免 treeitem 按内容取名时把箭头按钮文案与计数混进来 */
-function treeNodeLabel(node: TreeNode, totalDocs: number): string {
+function treeNodeLabel(node: TreeNode, totalDocs: number, showHeat = true): string {
   const parts = [node.name];
   if (node.children.length > 0 && node.count > 0) {
     parts.push(`本组 ${node.count} 条`, `含子组共 ${totalDocs} 条`);
   } else {
     parts.push(`${totalDocs} 条`);
   }
-  return parts.join('，');
+  return parts.join('，') + (showHeat ? heatAriaSuffix(node.heat) : '');
 }
 
 export function BrowsePage(): JSX.Element {
@@ -237,6 +259,17 @@ export function BrowsePage(): JSX.Element {
   const [readerWide, setReaderWide] = useState(true);
   /** 知识目录折叠：收起后左列变成窄条，正文拿到全部宽度（用户 2026-10-02 要求） */
   const [treeCollapsed, setTreeCollapsed] = useState(initialTreeStateRef.current.collapsed);
+  /**
+   * 冷热标记展示范围（分组 / 文档 / 全部）：默认「分组」。
+   * 个人偏好，随树状态一起按 scope 存 localStorage。
+   */
+  const [heatScope, setHeatScope] = useState<HeatScope>(initialTreeStateRef.current.heatScope ?? 'group');
+  /**
+   * 目录冷热过滤（只作用于左侧目录树的本地展示，**独立于顶部筛选条件**）：
+   * undefined = 全部（不过滤）。不写入 filters / URL、不触发后端 heat= 查询，
+   * 也不切换右侧「冷热筛选」结果列表。
+   */
+  const [dirHeat, setDirHeat] = useState<HeatFilter | undefined>(undefined);
   // 窄屏：点树内文档后阅读区以覆盖层展开（CSS 仅在 ≤959px 生效），「返回目录」关闭
   const [mobileReaderOpen, setMobileReaderOpen] = useState(false);
   const appliedDirectTarget = useRef('');
@@ -435,6 +468,9 @@ export function BrowsePage(): JSX.Element {
     // 该 scope 的恢复值即「当前选中项」：不视为需要强制展开的变化
     revealedActiveGroupRef.current = savedTree.activeGroup || null;
     setTreeCollapsed(savedTree.collapsed);
+    // 冷热偏好同样按 scope 分桶：恢复目标 scope 的展示范围，并清掉上一个 scope 的目录过滤
+    setHeatScope(savedTree.heatScope ?? 'group');
+    setDirHeat(undefined);
     // URL 里写的是上一个 scope 的文档（用户手动切换 scope）→ 清掉参数，
     // 否则刷新会被旧 scope 的深链接拉回去；深链接切换时参数里的 scope 就是新 scope，保留给下面的效果处理。
     if (searchParams.get('scope') && searchParams.get('scope') !== scope) writeBrowseUrl(null, false);
@@ -515,8 +551,8 @@ export function BrowsePage(): JSX.Element {
   // 此时写入会把旧 scope 的布局记到新 scope 名下。
   useEffect(() => {
     if (data?.scope !== scope || tree.length === 0) return;
-    writeBrowseTreeState(scope, treeStateFromTree(tree, treeCollapsed, activeGroup));
-  }, [scope, data?.scope, tree, treeCollapsed, activeGroup]);
+    writeBrowseTreeState(scope, treeStateFromTree(tree, treeCollapsed, activeGroup, heatScope));
+  }, [scope, data?.scope, tree, treeCollapsed, activeGroup, heatScope]);
 
   // 选中项**变化**时（点选 / 链接跳转 / 首次默认选中）展开其祖先链并展开自身，保证目录可见。
   // 选中项未变则不动树：否则「用户手动折叠当前选中目录」会被数据刷新、布局变化等无关渲染抢回，
@@ -936,45 +972,62 @@ export function BrowsePage(): JSX.Element {
    * 根散文件：后端把「源目录根下的散文件」存在 `__root__` 组里，界面上它们**不是目录**，
    * 直接裸挂在树顶（用户 2026-11-02 拍板）。这是全程唯一取该组文档的地方。
    */
-  const rootDocs = useMemo(
-    () => (docsByGroup[ROOT_GROUP_KEY] ?? []).filter(filterDoc),
-    [docsByGroup, filterDoc],
+  const rootDocs = useMemo(() => {
+    const base = (docsByGroup[ROOT_GROUP_KEY] ?? []).filter(filterDoc);
+    return showDocHeat(heatScope) && dirHeat ? filterDocsByHeat(base, dirHeat) : base;
+  }, [docsByGroup, filterDoc, heatScope, dirHeat]);
+
+  /** 目录树按「分组级冷热」过滤（仅范围含分组时生效；文档级过滤只作用在文档叶子上） */
+  const visibleTree = useMemo(
+    () => (showGroupHeat(heatScope) && dirHeat ? filterTreeByHeat(tree, dirHeat) : tree),
+    [tree, heatScope, dirHeat],
   );
 
   /**
    * 单个文档叶子（组内文档与根散文件共用同一套 DOM / 交互）。
    * title 里的路径：根散文件的 group 是内部保留键，不能铺给用户看。
    */
-  const renderDocButton = (doc: DocItem): JSX.Element => (
-    <button
-      key={`${doc.group}\u0000${doc.name}`}
-      type="button"
-      className={`ki-tree-doc${currentViewing?.group === doc.group && currentViewing.module === doc.name ? ' ki-tree-doc--active' : ''}`}
-      data-ki-group={doc.group}
-      data-ki-document={doc.name}
-      onClick={() => {
-        // 结果列表可见时从树打开也走抽屉，避免把结果列表顶掉；
-        // 页内阅读态则就地替换正文，不再叠一个抽屉（REQ-20261018-001 R6）。
-        openDocument(
-          {
-            module: doc.name,
-            group: doc.group,
-            path: doc.path,
-            // 视图模式下 docsByGroup 里的文档带来源库，带上它抽屉才能读到正文；
-            // apiGroup 是后端真实 group（树路径带库名前缀，直接传会 404）
-            scope: (doc as DocItem & { scope?: string }).scope,
-            apiGroup: (doc as DocItem & { rawGroup?: string }).rawGroup ?? doc.group,
-          },
-          showingResults ? 'drawer' : 'inline',
-        );
-        setMobileReaderOpen(true);
-      }}
-      title={doc.path ?? (doc.group === ROOT_GROUP_KEY ? doc.name : `${doc.group} / ${doc.name}`)}
-    >
-      <Icon name="file" className="ki-icon ki-icon--sm" />
-      <span className="ki-tree-doc__name">{doc.name}</span>
-    </button>
-  );
+  const renderDocButton = (doc: DocItem): JSX.Element => {
+    const docHeatText = showDocHeat(heatScope) ? heatTitle(doc.heat) : '';
+    const pathLabel = doc.path ?? (doc.group === ROOT_GROUP_KEY ? doc.name : `${doc.group} / ${doc.name}`);
+    const docButton = (
+      <button
+        key={`${doc.group}\u0000${doc.name}`}
+        type="button"
+        className={`ki-tree-doc${currentViewing?.group === doc.group && currentViewing.module === doc.name ? ' ki-tree-doc--active' : ''}`}
+        data-ki-group={doc.group}
+        data-ki-document={doc.name}
+        onClick={() => {
+          // 结果列表可见时从树打开也走抽屉，避免把结果列表顶掉；
+          // 页内阅读态则就地替换正文，不再叠一个抽屉（REQ-20261018-001 R6）。
+          openDocument(
+            {
+              module: doc.name,
+              group: doc.group,
+              path: doc.path,
+              // 视图模式下 docsByGroup 里的文档带来源库，带上它抽屉才能读到正文；
+              // apiGroup 是后端真实 group（树路径带库名前缀，直接传会 404）
+              scope: (doc as DocItem & { scope?: string }).scope,
+              apiGroup: (doc as DocItem & { rawGroup?: string }).rawGroup ?? doc.group,
+            },
+            showingResults ? 'drawer' : 'inline',
+          );
+          setMobileReaderOpen(true);
+        }}
+        aria-label={`${doc.name}${showDocHeat(heatScope) ? heatAriaSuffix(doc.heat) : ''}`}
+        title={docHeatText ? undefined : pathLabel}
+      >
+        {showDocHeat(heatScope) && doc.heat === 'emerging' && (
+          <span className="ki-doc-heat-dot ki-heat-emerging" aria-hidden="true" />
+        )}
+        <Icon name="file" className={docHeatIconClass(doc.heat, heatScope)} />
+        <span className="ki-tree-doc__name">{doc.name}</span>
+      </button>
+    );
+    return docHeatText
+      ? <HoverTip key={`ht:${doc.group}\u0000${doc.name}`} title={docHeatText} detail={pathLabel}>{docButton}</HoverTip>
+      : docButton;
+  };
 
   /** hideSelf=true 时跳过本行、只渲染其子内容（全屏展平单根目录用） */
   const renderNode = (node: TreeNode, hideSelf = false): JSX.Element => {
@@ -982,23 +1035,23 @@ export function BrowsePage(): JSX.Element {
     const isActive = node.path === activeGroup;
     const totalDocs = countDocs(node);
     const countLabel = hasSub ? `本组 ${node.count} 条；含子组共 ${totalDocs} 条` : `本组 ${node.count} 条`;
-    const nodeDocs = node.open
+    const nodeDocsRaw = node.open
       ? (docsByGroup[node.path] ?? []).filter(filterDoc)
       : [];
+    const nodeDocs = showDocHeat(heatScope) && dirHeat ? filterDocsByHeat(nodeDocsRaw, dirHeat) : nodeDocsRaw;
     /**
      * 库节点（REQ-20261104-005）：视图模式下顶层节点就是成员库。
      * 加图标 + 底色区分「库」与「组」——否则 `k8s/k8s` 这种同名组合看不出哪段是库。
      */
     const isLibrary = viewMembers.includes(node.path);
-    return (
-      <Fragment key={node.path}>
-        {!hideSelf && (
+    const heatText = showGroupHeat(heatScope) ? heatTitle(node.heat) : '';
+    const dirRow = (
         <div
           className={`ki-tree-dir${node.open ? ' ki-tree-dir--open' : ''}${isActive ? ' ki-tree-dir--active' : ''}${isLibrary ? ' ki-tree-dir--lib' : ''}`}
           role="treeitem"
           data-ki-group={node.path}
           tabIndex={0}
-          aria-label={treeNodeLabel(node, totalDocs)}
+          aria-label={treeNodeLabel(node, totalDocs, showGroupHeat(heatScope))}
           aria-expanded={node.open}
           aria-selected={isActive}
           onClick={() => handleDirClick(node)}
@@ -1018,13 +1071,18 @@ export function BrowsePage(): JSX.Element {
           >
             {node.open ? '▾' : '▸'}
           </button>
-          {ICON_FOLDER}
+          <FolderIcon heat={node.heat} scope={heatScope} />
           <span className="ki-tree-dir__label">{node.name}</span>
-          <span className="ki-cell-sub" title={countLabel}>
+          <span className="ki-cell-sub">
             {hasSub && node.count > 0 ? `${node.count} / ${totalDocs}` : totalDocs}
           </span>
         </div>
-        )}
+    );
+    return (
+      <Fragment key={node.path}>
+        {!hideSelf && (heatText
+          ? <HoverTip title={heatText} detail={countLabel}>{dirRow}</HoverTip>
+          : <HoverTip title={countLabel}>{dirRow}</HoverTip>)}
         {node.open && (hasSub || nodeDocs.length > 0) && (
           <div className="ki-tree-group">
             {nodeDocs.map(renderDocButton)}
@@ -1069,7 +1127,32 @@ export function BrowsePage(): JSX.Element {
             </div>
           </div>
         </div>
-      ) : tree.length === 0 && rootDocs.length === 0 ? (
+      ) : visibleTree.length === 0 && rootDocs.length === 0 && (tree.length > 0 || dirHeat) ? (
+        <div className="ki-empty" style={{ padding: 24 }}>
+          <div>
+            <h3>{dirHeat ? `当前没有「${heatLabel(dirHeat)}」档位的目录` : '空知识库'}</h3>
+            {dirHeat ? (
+              <>
+                <p>目录冷热过滤只作用于左侧目录显示，不影响右侧搜索与筛选。</p>
+                <div className="ki-empty__actions">
+                  <button className="ki-btn ki-btn--primary ki-btn--small" type="button" onClick={() => setDirHeat(undefined)}>
+                    显示全部
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>该 scope 暂无 Group，可前往上传导入。</p>
+                <div className="ki-empty__actions">
+                  <Link className="ki-btn ki-btn--primary ki-btn--small" to="/import">
+                    前往上传导入
+                  </Link>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      ) : visibleTree.length === 0 && rootDocs.length === 0 ? (
         <div className="ki-empty" style={{ padding: 24 }}>
           <div>
             <h3>空知识库</h3>
@@ -1085,9 +1168,9 @@ export function BrowsePage(): JSX.Element {
         <div className="ki-tree-root" role="tree" aria-label="Group 树">
           {/* 根散文件裸挂在树顶（不是目录，不占一层）：用户 2026-11-02 拍板的形态 */}
           {rootDocs.map(renderDocButton)}
-          {flattenRoot && tree.length === 1
-            ? renderNode({ ...tree[0], open: true }, true)
-            : tree.map((node) => renderNode(node))}
+          {flattenRoot && visibleTree.length === 1
+            ? renderNode({ ...visibleTree[0], open: true }, true)
+            : visibleTree.map((node) => renderNode(node))}
         </div>
       )}
     </>
@@ -1124,6 +1207,15 @@ export function BrowsePage(): JSX.Element {
           onClick={() => openDocument(target, 'drawer')}
         >
           <span className="ki-browse-fulltext__title">
+            {showDocHeat(heatScope) && doc.heat && doc.heat !== 'unused' && (
+              <span
+                className={`ki-doc-heat-badge ki-heat-${doc.heat}`}
+                title={heatTitle(doc.heat)}
+                aria-label={heatTitle(doc.heat).split('：')[0]}
+              >
+                {heatTitle(doc.heat).split('：')[0]}
+              </span>
+            )}
             {highlightMatch(doc.name, searchQ)}
             {/* 筛选态才显示「新增 / 更新」与相对时间：纯检索结果里这两个信息是噪音 */}
             {filtersActive && (
@@ -1207,11 +1299,13 @@ export function BrowsePage(): JSX.Element {
               {filtersActive && !hasSearchTerm(q) ? (
                 <>
                   <h3>{filters.since ? `${sinceLabel(filters.since)}内没有新增或修改的文档` : '没有符合筛选条件的文档'}</h3>
-                  <p>
-                    「时间」只覆盖有时间记录的文档：本次升级之前写入的文档没有时间戳，不参与时间筛选
-                    {undatedExcluded > 0 ? `（当前共 ${undatedExcluded} 篇被排除）` : ''}。
-                  </p>
-                  <p>可放宽时间范围（如「最近 7 天」），或移除时间条件后重试。</p>
+                  {filters.since && (
+                    <p>
+                      「时间」只覆盖有时间记录的文档：本次升级之前写入的文档没有时间戳，不参与时间筛选
+                      {undatedExcluded > 0 ? `（当前共 ${undatedExcluded} 篇被排除）` : ''}。
+                    </p>
+                  )}
+                  <p>可放宽或移除条件后重试。</p>
                 </>
               ) : (
                 <>
@@ -1342,7 +1436,7 @@ export function BrowsePage(): JSX.Element {
             <div className="ki-reader-nav__head">
               <div>
                 <div className="ki-card__title">知识目录</div>
-                <div className="ki-card__sub">{visibleDocCount} 篇</div>
+                <div className="ki-card__sub" role="status" aria-live="polite">{visibleDocCount} 篇</div>
               </div>
               <div className="ki-reader-nav__actions">
                 <button
@@ -1377,6 +1471,12 @@ export function BrowsePage(): JSX.Element {
               </div>
             </div>
             <div ref={fullscreenDirectoryRef} className="ki-reader-nav__body ki-reader-nav__body--tree">{renderTreeBody(true)}</div>
+            <HeatLegend
+              activeHeat={dirHeat}
+              onChangeHeat={setDirHeat}
+              scope={heatScope}
+              onScopeChange={setHeatScope}
+            />
           </>
         )}
       </aside>
@@ -1708,7 +1808,7 @@ export function BrowsePage(): JSX.Element {
                 <span className="ki-card__title">知识目录</span>
               </span>
               <div className="ki-card__actions">
-                <span className="ki-card__sub">{visibleDocCount} 篇</span>
+                <span className="ki-card__sub" role="status" aria-live="polite">{visibleDocCount} 篇</span>
                 <button
                   className="ki-icon-button ki-icon-button--sm"
                   onClick={refreshNow}
@@ -1737,15 +1837,16 @@ export function BrowsePage(): JSX.Element {
                 </button>
               </div>
             </div>
-            {/* 目录状态行（对齐 demo .tree-meta）：搜索不改写目录，恒为「全部文档 · N 篇」 */}
-            <div className="ki-tree-meta" role="status" aria-live="polite">
-              全部文档
-              <strong> · {visibleDocCount} 篇</strong>
-            </div>
             <div ref={directoryRef} className="ki-card__body" style={{ padding: 12 }}>
               {/* 同样展平唯一的根目录（scope 已由顶栏确定，根行是重复信息） */}
               {renderTreeBody(true)}
             </div>
+            <HeatLegend
+              activeHeat={dirHeat}
+              onChangeHeat={setDirHeat}
+              scope={heatScope}
+              onScopeChange={setHeatScope}
+            />
           </div>
           )}
         </aside>

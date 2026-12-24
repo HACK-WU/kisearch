@@ -162,7 +162,8 @@ import { handleChatRoutes } from './chat/chat-routes.js';
 import { vectorCollectionDimension, vectorCountScope, optimizeVectorIndex } from './vector-client.js';
 import { DEFAULT_QUERY_EMBED_TIMEOUT_MS } from './query-timeout.js';
 import { isFtsOnlyIndexedRelation } from './scoring.js';
-import { getRelationsCacheIdentity, readAllGroupCaches, loadGroupCache, onScopeRelationsInvalidated } from './group-cache.js';
+import { getRelationsCacheIdentity, readAllGroupCaches, loadGroupCache, loadPartitionConfig, onScopeRelationsInvalidated } from './group-cache.js';
+import { computeDocListHeats, type HeatLevel } from './relation-heat.js';
 // 路径检索：检索词归一 + 逻辑路径（group 与 sourcePath 重叠合并）见 doc-path.ts
 import { logicalDocPath, matchDocQuery } from './doc-path.js';
 // 文档搜索命中附带的治理元数据（可见性 / 所属事件）：事件弹窗与浏览页共用同一份口径
@@ -175,6 +176,7 @@ import {
   BadFilterError,
   hasDocTime,
   matchEvent,
+  matchHeat,
   matchSince,
   matchTags,
   parseDocFilters,
@@ -639,9 +641,22 @@ interface DocListCache {
   /** 批次 2（R7）：布局感知身份三元组的 revision 成员（新布局 manifest revision / 旧布局 -1） */
   revision: number;
   builtAt: number;
+  /**
+   * 文档的原始使用记录（`group\0name` → useCount/lastUsedTime）。
+   *
+   * ★ 不缓存「算好的冷热档位」：`calculateScore` 与新兴判定随 `now` 衰减，缓存档位会让
+   *   几小时前刚用过的组永久停在「热」。档位由 `buildDocListPayload` 按当前 now 现算。
+   */
+  usage: Record<string, { useCount: number; lastUsedTime: number | null }>;
 }
 
 const docListCache = new Map<string, DocListCache>();
+
+/** buildDocList 的返回值：文档列表 + 使用记录（给冷热计算用，不直接下发） */
+interface DocListData {
+  docs: DocListCache['docs'];
+  usage: DocListCache['usage'];
+}
 
 // 批次 2（D3）写后主动失效：写路径落盘即丢弃本 scope 列表缓存（跨进程由身份三元组兜底）
 onScopeRelationsInvalidated((scope) => {
@@ -656,12 +671,12 @@ onScopeRelationsInvalidated((scope) => {
  * 是发布后的自洽状态，这里展示的就是该 Relation 的已发布状态（也本就应当可见）。
  * 若将来这里要展示“索引内实际条目数”或按 ID 探活，必须同时接入隐藏集过滤。
  */
-function buildDocList(scope: string): DocListCache['docs'] {
+function buildDocList(scope: string): DocListData {
   // 批次 2（R7）：身份与数据均布局感知——旧实现锚定旧单文件，新布局下恒空（Browse
   // 列表静默丢失全部文档）。现身份 = 布局感知三元组（manifest/旧文件任一），数据 =
   // readAllGroupCaches 双轨聚合。
   const identity = getRelationsCacheIdentity(scope);
-  if (!identity) return [];
+  if (!identity) return { docs: [], usage: {} };
   const cached = docListCache.get(scope);
   if (
     cached
@@ -669,11 +684,12 @@ function buildDocList(scope: string): DocListCache['docs'] {
     && cached.size === identity.size
     && cached.revision === identity.revision
   ) {
-    return cached.docs;
+    return { docs: cached.docs, usage: cached.usage };
   }
 
   const groups = readAllGroupCaches(scope);
   const docs: DocListCache['docs'] = [];
+  const usage: DocListCache['usage'] = {};
   const seen = new Set<string>();
   for (const [group, groupData] of groups) {
     for (const rel of groupData.hot_relations ?? []) {
@@ -681,6 +697,12 @@ function buildDocList(scope: string): DocListCache['docs'] {
       const key = `${group}\u0000${rel.text}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      usage[key] = {
+        useCount: Number.isFinite(rel.useCount) ? rel.useCount : 0,
+        lastUsedTime: typeof rel.lastUsedTime === 'number' && Number.isFinite(rel.lastUsedTime)
+          ? rel.lastUsedTime
+          : null,
+      };
       const ftsOnlyIndexed = isFtsOnlyIndexedRelation(rel);
       docs.push({
         name: rel.text,
@@ -702,8 +724,11 @@ function buildDocList(scope: string): DocListCache['docs'] {
     }
   }
 
-  docListCache.set(scope, { scope, docs, mtimeMs: identity.mtimeMs, size: identity.size, revision: identity.revision, builtAt: Date.now() });
-  return docs;
+  docListCache.set(scope, {
+    scope, docs, usage, mtimeMs: identity.mtimeMs, size: identity.size,
+    revision: identity.revision, builtAt: Date.now(),
+  });
+  return { docs, usage };
 }
 
 // ─── 路由分发 ─────────────────────────────────────────
@@ -3483,10 +3508,10 @@ async function handleDocGet(res: http.ServerResponse, url: URL): Promise<void> {
  */
 function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Record<string, unknown> {
   /**
-   * 检索词 / group / tags / since / event / sort 统一由 `parseDocFilters` 解析（**只读 URL**）。
+   * 检索词 / group / tags / since / event / heat / sort 统一由 `parseDocFilters` 解析（**只读 URL**）。
    * 这样视图分支用同一份 filters 逐成员执行即自动生效 —— 新增过滤维度不必改视图代码。
    */
-  const { q, group: groupRaw, since, event, sort } = filters;
+  const { q, group: groupRaw, since, event, heat: heatFilter, sort } = filters;
   const tagFilter = filters.tags;
   const limitRaw = url.searchParams.get('limit');
   const limit = limitRaw ? Math.min(Math.max(parseInt(limitRaw, 10) || 0, 1), DOC_LIST_LIMIT) : DOC_LIST_LIMIT;
@@ -3510,22 +3535,37 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
    * 避免计数与列表各算一套（历史「tab 说 3 条、列表 0 条」就是双口径造成的）。
    */
   const visibilityMode = url.searchParams.get('visibility');
+  const listData = buildDocList(scope);
   const all = filterVisibleDocList(
     scope,
-    buildDocList(scope),
+    listData.docs,
     visibilityMode === 'blocked' || visibilityMode === 'all' ? visibilityMode : 'visible',
   );
+  // ── 冷热（目录染色 + ?heat= 过滤）──
+  // 按当前 now 现算（不缓存档位：calculateScore / 新兴判定随时间衰减）；
+  // 基于「列表实际展示的集合」计算，保证染色、计数与过滤三者自洽。
+  const { groupHeat, docHeat } = computeDocListHeats(
+    all,
+    (key) => listData.usage[key],
+    Date.now(),
+    loadPartitionConfig(scope),
+  );
+  // 给文档附加 heat 字段（过滤链与下发共用同一份）
+  const allWithHeat: Array<typeof all[number] & { heat: HeatLevel }> = all.map((d) => ({
+    ...d,
+    heat: docHeat.get(`${d.group}\u0000${d.name}`) ?? 'unused',
+  }));
   // Group 树需要完整 group 集合 + 每组文档数量，不受 docs 分页 limit 影响
   // （否则后写入的独立 group 如 tag 若排在前 500 条 docs 之外，前端 Group 树会缺失该节点）
   const groupCounts = new Map<string, number>();
   const tagSet = new Set<string>();
-  for (const d of all) {
+  for (const d of allWithHeat) {
     groupCounts.set(d.group, (groupCounts.get(d.group) ?? 0) + 1);
     for (const t of d.tags ?? []) tagSet.add(t);
   }
   const groups = Array.from(groupCounts.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([name, count]) => ({ name, count }));
+    .map(([name, count]) => ({ name, count, heat: groupHeat.get(name) ?? 'unused' as HeatLevel }));
   // 全部文档的自定义 tag 去重列表（供前端 tag 过滤下拉使用）
   const tags = Array.from(tagSet).sort();
 
@@ -3537,15 +3577,18 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
     (!q || matchDocQuery(d, q) !== null)
     && matchTags(d, tagFilter)
     && matchSince(d, since)
-    && matchEvent(d, event);
+    && matchEvent(d, event)
+    && matchHeat(d, heatFilter);
   /**
    * 「本该命中、但因没有时间字段被时间窗排除」的条数（仅带 since 时统计）。
    * 视图下按成员桶各自返回，前端累加显示"另有 N 篇历史文档无时间记录"。
    */
   const undatedExcluded = since
-    ? all.filter((d) => (!q || matchDocQuery(d, q) !== null)
+    ? allWithHeat.filter((d) => (!q || matchDocQuery(d, q) !== null)
+      && (!groupRaw || d.group === groupRaw)
       && matchTags(d, tagFilter)
       && matchEvent(d, event)
+      && matchHeat(d, heatFilter)
       && !hasDocTime(d)).length
     : undefined;
   /** 回显本次生效的过滤条件（排障 / 前端对账）；无任何条件时不加该键，保持响应向后兼容 */
@@ -3553,6 +3596,7 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
     ...(since ? { since: since.key } : {}),
     ...(tagFilter.length > 0 ? { tags: tagFilter } : {}),
     ...(event ? { event } : {}),
+    ...(heatFilter ? { heat: heatFilter } : {}),
     ...(sort !== 'default' ? { sort } : {}),
   };
   const extra = {
@@ -3569,6 +3613,8 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
    * 路径只此一处拼装，避免各端各自拼出"看到的路径 ≠ 能搜到的路径"。
    */
   type ListedDoc = DocListCache['docs'][number] & {
+    /** 冷热档位（未命中任何档位的按 unused；文档级 relation 冷热） */
+    heat: HeatLevel;
     matchedBy?: 'name' | 'path';
     logicalPath?: string;
     /** 仅 `withVisibility=1` 时下发：文档自身当前检索档位 */
@@ -3576,7 +3622,7 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
     /** 仅 `withVisibility=1` 时下发：已绑在另一个未收口事件上（事件弹窗据此禁用并标注） */
     event?: { id: string; shortId: number; title: string };
   };
-  const withSearchMeta = (docs: DocListCache['docs']): ListedDoc[] =>
+  const withSearchMeta = (docs: typeof allWithHeat): ListedDoc[] =>
     q
       ? docs.map((d) => ({ ...d, matchedBy: matchDocQuery(d, q) ?? 'path', logicalPath: logicalDocPath(d) }))
       : docs;
@@ -3603,12 +3649,12 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
       };
     });
   };
-  const finalizeDocs = (docs: DocListCache['docs']): ListedDoc[] => annotateGovernance(withSearchMeta(docs));
+  const finalizeDocs = (docs: typeof allWithHeat): ListedDoc[] => annotateGovernance(withSearchMeta(docs)) as ListedDoc[];
 
   // 指定 group 时按 [offset, offset+limit) 分页返回该 group 文档（S0-2 修复：
   // 旧行为 slice 后以截断长度冒充 total 且恒 truncated:false，单 Group >500 篇静默丢失）
   if (groupRaw) {
-    const groupMatched = all.filter((d) => d.group === groupRaw && matchAll(d));
+    const groupMatched = allWithHeat.filter((d) => d.group === groupRaw && matchAll(d));
     // 排序必须在 slice 之前：分页前后顺序不一致会导致跨页重复/漏条
     const ordered = sort === 'recent' ? sortByRecent(groupMatched) : groupMatched;
     const docs = ordered.slice(offset, offset + limit);
@@ -3628,7 +3674,7 @@ function buildDocListPayload(url: URL, scope: string, filters: DocFilters): Reco
   //   - 有搜索词(q)：返回跨组模糊匹配的文档（全局搜索场景，limit 放宽到 2000）
   //   - 无搜索词(q)：返回前 limit 条全部 docs（兼容既有 API 契约；BrowsePage 前端已改用 useGroupDocs 按组精确拉取）
   const SEARCH_LIMIT = 2000;
-  const filtered = all.filter(matchAll);
+  const filtered = allWithHeat.filter(matchAll);
   const ordered = sort === 'recent' ? sortByRecent(filtered) : filtered;
   const searchLimit = q ? Math.min(SEARCH_LIMIT, ordered.length) : Math.min(limit, ordered.length);
   const docs = ordered.slice(offset, offset + searchLimit);

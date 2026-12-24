@@ -175,3 +175,75 @@ describe('GroupTreePanel 视图适配（归一 memo + 成员库身份）', () =>
     assert.equal(calls.length, 2, `两处文档叶子（组内 / 根散）都必须带身份，实际 ${calls.length} 处`);
   });
 });
+
+describe('冷热标记展示范围（heatScope）持久化', () => {
+  it('读写往返：heatScope 随树状态保存，缺省/非法值回退不报错', () => {
+    writeBrowseTreeState('kisearch', { collapsed: false, activeGroup: 'a', openPaths: ['a'], heatScope: 'doc' });
+    assert.equal(readBrowseTreeState('kisearch').heatScope, 'doc');
+    localStorage.setItem(browseTreeStateKey('kisearch'), JSON.stringify({ heatScope: 'bogus' }));
+    assert.equal(readBrowseTreeState('kisearch').heatScope, undefined);
+    localStorage.removeItem(browseTreeStateKey('kisearch'));
+    assert.equal(readBrowseTreeState('kisearch').heatScope, undefined);
+  });
+
+  it('treeStateFromTree 透传 heatScope', () => {
+    const tree = withDefaultOpen(buildGroupTree(groups));
+    assert.equal(treeStateFromTree(tree, false, 'a', 'all').heatScope, 'all');
+    assert.equal(treeStateFromTree(tree, false, 'a').heatScope, undefined);
+  });
+});
+
+describe('冷热展示辅助（heatDisplay）', () => {
+  it('默认范围=分组，文档/全部分别只显示对应目标', async () => {
+    const { docHeatIconClass, groupHeatIconClass, showDocHeat, showGroupHeat } = await vite.ssrLoadModule('/src/lib/heatDisplay.ts');
+    assert.equal(showGroupHeat('group'), true);
+    assert.equal(showDocHeat('group'), false);
+    assert.equal(showGroupHeat('doc'), false);
+    assert.equal(showDocHeat('doc'), true);
+    assert.equal(showGroupHeat('all') && showDocHeat('all'), true);
+    assert.equal(groupHeatIconClass('hot', 'group'), 'ki-tree-icon ki-heat-hot');
+    assert.equal(groupHeatIconClass('hot', 'doc'), 'ki-tree-icon');
+    assert.equal(docHeatIconClass('cold', 'all'), 'ki-icon ki-icon--sm ki-doc-heat ki-heat-cold');
+    assert.equal(docHeatIconClass('unused', 'all'), 'ki-icon ki-icon--sm');
+  });
+});
+
+describe('目录冷热过滤（只影响目录展示）', () => {
+  it('filterTreeByHeat 保留命中节点与祖先链，非命中且无命中后代的节点被裁掉', async () => {
+    const { filterTreeByHeat } = await vite.ssrLoadModule('/src/lib/heatDisplay.ts');
+    const tree = [
+      { name: 'a', path: 'a', count: 1, heat: 'hot', open: true, children: [
+        { name: 'a/x', path: 'a/x', count: 1, heat: 'cold', open: true, children: [] },
+      ] },
+      { name: 'b', path: 'b', count: 0, heat: undefined, open: true, children: [
+        { name: 'b/y', path: 'b/y', count: 1, heat: 'hot', open: true, children: [] },
+      ] },
+      { name: 'c', path: 'c', count: 1, heat: 'warm', open: true, children: [] },
+    ];
+    const onlyHot = filterTreeByHeat(tree, 'hot');
+    assert.deepEqual(onlyHot.map((n) => n.path), ['a', 'b']);
+    assert.deepEqual(onlyHot[0].children.map((n) => n.path), [], 'a/x 是冷档，不得随热的父节点保留');
+    assert.deepEqual(onlyHot[1].children.map((n) => n.path), ['b/y'], '合成父节点因命中后代保留');
+    assert.equal(filterTreeByHeat(tree, 'warm').length, 1);
+  });
+
+  it('filterDocsByHeat 只文档级精确匹配，不把热当新兴热', async () => {
+    const { filterDocsByHeat } = await vite.ssrLoadModule('/src/lib/heatDisplay.ts');
+    const docs = [
+      { name: 'd1', heat: 'hot' },
+      { name: 'd2', heat: 'emerging' },
+      { name: 'd3', heat: 'cold' },
+      { name: 'd4' },
+    ];
+    assert.deepEqual(filterDocsByHeat(docs, 'hot').map((d) => d.name), ['d1']);
+    assert.deepEqual(filterDocsByHeat(docs, 'emerging').map((d) => d.name), ['d2']);
+    assert.deepEqual(filterDocsByHeat(docs, 'unused').map((d) => d.name), ['d4']);
+  });
+
+  it('BrowsePage 图例过滤使用独立 dirHeat 状态，点击不写入 filters', () => {
+    const pageSrc = fs.readFileSync(path.join(webRoot, 'src/pages/BrowsePage.tsx'), 'utf8');
+    assert.match(pageSrc, /const \[dirHeat, setDirHeat\] = useState<HeatFilter \| undefined>\(undefined\)/);
+    assert.match(pageSrc, /<HeatLegend[\s\S]{0,120}activeHeat=\{dirHeat\}[\s\S]{0,120}onScopeChange=\{setHeatScope\}/);
+    assert.doesNotMatch(pageSrc, /filters\.heat/, '目录图例不得联动顶部过滤条件 filters.heat');
+  });
+});

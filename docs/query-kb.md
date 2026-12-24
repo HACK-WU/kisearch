@@ -30,7 +30,7 @@ ki get-module-info --scope <scope> --group "项目/API" --relation "用户登录
 
 - `<path>` 位置参数是**子树导航**（这个 Group 下有哪些子 Group），`--groups` 是**展示 Relation**，两者互斥。
 - Group / Relation 路径不精确时会自动向量兜底，输出带 `💡 近似匹配` 前缀。
-- `--mode` 支持 `hot` / `warm` / `cold` / `emerging` / `full`；`full` 每区最多渲染 50 条，超出会提示未展示数量。
+- `--mode` 支持 `hot` / `warm` / `cold` / `emerging` / `unused` / `full`；`full` 每区最多渲染 50 条，超出会提示未展示数量。
 
 ## 路径 2：语义检索
 

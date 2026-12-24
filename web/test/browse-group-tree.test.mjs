@@ -172,3 +172,23 @@ describe('group tree state operations are pure', () => {
     assert.equal(findGroupNode(tree, 'missing'), null);
   });
 });
+
+describe('冷热档位透传', () => {
+  it('buildGroupTree 把 DocGroup.heat 透传到节点；无 heat 的合成父节点不染色', async () => {
+    const { buildGroupTree } = await vite.ssrLoadModule('/src/lib/groupTree.ts');
+    const tree = buildGroupTree([
+      { name: 'a/b', count: 2, heat: 'hot' },
+      { name: 'a', count: 1, heat: 'warm' },
+    ]);
+    const a = tree.find((n) => n.path === 'a');
+    assert.equal(a?.heat, 'warm');
+    const b = a?.children.find((n) => n.path === 'a/b');
+    assert.equal(b?.heat, 'hot');
+
+    const onlyChild = buildGroupTree([{ name: 'p/c', count: 1, heat: 'emerging' }]);
+    const p = onlyChild.find((n) => n.path === 'c') ?? onlyChild[0];
+    // 合成父节点 p 自身无文档、无 heat
+    assert.equal(onlyChild.find((n) => n.path === 'p')?.heat, undefined);
+    assert.ok(p);
+  });
+});

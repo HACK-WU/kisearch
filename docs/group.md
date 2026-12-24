@@ -13,7 +13,7 @@
 
 ```
 Layer 1  group-index.json          Group 树（层级导航）
-Layer 2  .relations/ 分片 + manifest  Relation 元数据（hot/warm/cold/emerging）
+Layer 2  .relations/ 分片 + manifest  Relation 元数据（hot/warm/cold/emerging/unused）
 Layer 3  kb/<scope>/<group>/       本地 KB（index.json + assets）
 ```
 
@@ -126,10 +126,10 @@ ki group list [<path>] [--groups <a,b>] [--mode <mode>] [--depth <n>] [--hot-cou
               [--no-auto-fallback] [--json] [--with-counts] [--scope <s>]
 ```
 
-`list` 承接原查询命令的全部能力：评分分区（hot/warm/cold/emerging/full）、树渲染、未命中语义兜底。
+`list` 承接原查询命令的全部能力：评分分区（hot/warm/cold/emerging/unused/full）、树渲染、未命中语义兜底。
 
 - `--mode` **默认 `full`（渲染完整树）**：只有 `ki group create` 建出来的纯树组在 `hot` 视图里看不到组名，
-  与命令语义冲突；要看分区视图时显式传 `--mode hot|warm|cold|emerging`。
+  与命令语义冲突；要看分区视图时显式传 `--mode hot|warm|cold|emerging|unused`。
 - 位置参数 `<path>`：以该组为根的子树视图（原 `--subtree` 已取消）。
 - `--groups a,b`：批量展示指定组的 Relations；与位置参数互斥。
 - `--json`：结构化输出，默认只含路径与 `children`；`--with-counts` 才附加 `relations` 计数（逐组读分片，慢路径）。

@@ -25,6 +25,11 @@ export type SinceKey = keyof typeof SINCE_WINDOWS;
 
 export type DocSort = 'default' | 'recent';
 
+/** 冷热过滤档位（与 `relation-heat.ts` 的 HeatLevel 对齐） */
+export type HeatFilterKey = 'emerging' | 'hot' | 'warm' | 'cold' | 'unused';
+
+export const HEAT_FILTER_KEYS: readonly HeatFilterKey[] = ['emerging', 'hot', 'warm', 'cold', 'unused'] as const;
+
 export interface DocFilters {
   /** 归一化后的检索词（名称 / 逻辑路径） */
   q: string;
@@ -36,13 +41,15 @@ export interface DocFilters {
   since?: { key: SinceKey; fromMs: number };
   /** `evt_xxx` = 该事件成员；`none` = 未关联任何事件 */
   event?: string;
+  /** 冷热档位；undefined = 不过滤。`hot` 同时匹配 `hot` 与 `emerging`（与「热区 = 新兴 + 历史热」一致） */
+  heat?: HeatFilterKey;
   sort: DocSort;
 }
 
 /** 过滤参数非法（handler 据此返回 400，而不是静默降级） */
 export class BadFilterError extends Error {
   constructor(
-    public readonly code: 'INVALID_SINCE' | 'INVALID_SORT',
+    public readonly code: 'INVALID_SINCE' | 'INVALID_SORT' | 'INVALID_HEAT',
     message: string,
   ) {
     super(message);
@@ -56,6 +63,8 @@ export interface FilterableDoc extends SearchableDoc {
   createdAt?: number;
   updatedAt?: number;
   eventId?: string;
+  /** 冷热档位（`/api/doc/list` 在过滤前附加；不是 Relation 原始字段） */
+  heat?: 'emerging' | 'hot' | 'warm' | 'cold' | 'unused';
 }
 
 /**
@@ -94,12 +103,26 @@ export function parseDocFilters(url: URL, now = Date.now()): DocFilters {
   }
 
   const eventRaw = (url.searchParams.get('event') ?? '').trim();
+
+  const heatRaw = (url.searchParams.get('heat') ?? '').trim();
+  let heat: HeatFilterKey | undefined;
+  if (heatRaw) {
+    if (!(HEAT_FILTER_KEYS as readonly string[]).includes(heatRaw)) {
+      throw new BadFilterError(
+        'INVALID_HEAT',
+        `heat 仅支持 ${HEAT_FILTER_KEYS.join(' | ')}，收到 "${heatRaw}"`,
+      );
+    }
+    heat = heatRaw as HeatFilterKey;
+  }
+
   return {
     q,
     group,
     tags,
     ...(since ? { since } : {}),
     ...(eventRaw ? { event: eventRaw } : {}),
+    ...(heat ? { heat } : {}),
     sort: sortRaw as DocSort,
   };
 }
@@ -150,6 +173,19 @@ export function matchEvent(doc: FilterableDoc, event?: string): boolean {
   if (!event) return true;
   if (event === 'none') return !doc.eventId;
   return doc.eventId === event;
+}
+
+/**
+ * 冷热匹配。
+ * - `hot` 匹配 `hot` 与 `emerging`（与 `ki query-group` 的「热区 = 新兴 + 历史热」一致）；
+ * - `emerging` 只匹配实际占新兴席位的文档；
+ * - 文档无 `heat` 字段（旧数据 / 未计算）时按 `unused` 处理，不得冒充命中热。
+ */
+export function matchHeat(doc: FilterableDoc, heat?: HeatFilterKey): boolean {
+  if (!heat) return true;
+  const own = doc.heat ?? 'unused';
+  if (heat === 'hot') return own === 'hot' || own === 'emerging';
+  return own === heat;
 }
 
 /** 检索词匹配（名称 / 逻辑路径） */

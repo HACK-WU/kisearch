@@ -81,6 +81,8 @@ export interface DocItem {
    * **读正文必须用 `rawGroup`** —— 把前缀传给 `ki_get_module_info` 会报「未匹配到有效路径」。
    */
   rawGroup?: string;
+  /** 冷热档位（文档级 relation 冷热；旧 daemon 不下发时缺失，按无调用处理） */
+  heat?: HeatLevel;
   /**
    * 检索命中来源（**仅 `q` 检索时下发**）：`name` 名称命中 / `path` 路径命中。
    * 旧版 daemon 不返回 → 组件按"名称命中"降级，不丢结果。
@@ -127,7 +129,12 @@ export interface DocItem {
 export interface DocGroup {
   name: string;
   count: number;
+  /** 冷热档位（分组级；旧 daemon 不下发时缺失，按无调用处理） */
+  heat?: HeatLevel;
 }
+
+/** 冷热档位：与后端 `src/lib/relation-heat.ts` 的 HeatLevel 一一对应 */
+export type HeatLevel = 'emerging' | 'hot' | 'warm' | 'cold' | 'unused';
 
 export interface DocListResponse {
   ok: boolean;
@@ -142,7 +149,7 @@ export interface DocListResponse {
   /** 全部文档的自定义 tag 去重列表（供前端 tag 过滤下拉使用） */
   tags?: string[];
   /** 回显本次生效的过滤条件（后端仅在带筛选时下发，便于排障核对） */
-  filters?: { since?: string; tags?: string[]; event?: string; sort?: string };
+  filters?: { since?: string; tags?: string[]; event?: string; heat?: string; sort?: string };
   /**
    * 仅带 `since` 时下发：**本该命中、但因没有时间字段被时间窗排除**的条数。
    * 视图下按成员桶各自返回，前端累加后提示「另有 N 篇历史文档无时间记录，已排除」。
@@ -443,6 +450,8 @@ export interface DocListFilterParams {
   since?: '1h' | '6h' | '24h' | '7d';
   /** `evt_xxx` = 事件成员；`none` = 未关联任何事件 */
   event?: string;
+  /** 冷热档位过滤（服务端只校验枚举）；`hot` 同时匹配热与新兴热 */
+  heat?: HeatLevel;
   /** 仅在筛选态请求：按「最近变更」倒序 */
   sort?: 'recent';
   offset?: number;
@@ -468,6 +477,7 @@ export async function getDocList(
   }
   if (opts.since) params.set('since', opts.since);
   if (opts.event) params.set('event', opts.event);
+  if (opts.heat) params.set('heat', opts.heat);
   if (opts.sort) params.set('sort', opts.sort);
   // 服务端分页偏移（与 limit 组合翻页；缺省 0 = 第一页）
   if (opts.offset !== undefined && opts.offset > 0) params.set('offset', String(opts.offset));

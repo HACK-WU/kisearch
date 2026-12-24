@@ -943,3 +943,27 @@ describe('query-group 新兴判定：近期活跃占比（取代 some）', () =>
     assert.ok(fullOut.includes('(新兴热: 1,'), `full 模式统计新兴热也应为 1：${fullOut.split('\n').filter((l) => l.includes('热区索引')).join(' | ')}`);
   });
 });
+
+describe('query-group --mode unused 与 0 分分区', () => {
+  it('0 分分组归无调用：标题不带 🔥、列表条目标 [无调用]', async () => {
+    const rels = [
+      { id: 'u1', text: '从未使用的文档', score: 0, useCount: 0, lastUsedTime: null, isImported: false },
+    ];
+    const out = await runWithPartitionConfig({ 空组: {} }, { 空组: { hot_relations: rels, keywords: [] } }, undefined, ['--mode', 'unused']);
+    assert.ok(out.includes('⚪ 无调用索引'), `unused 模式标题不应带 🔥：${out}`);
+    assert.ok(out.includes('从未使用的文档') && out.includes('[无调用]'), `0 分文档应标 [无调用]：${out}`);
+  });
+
+  it('0 分分组进统计无调用、树标签 [无调用]；近期活跃组仍判新兴热', async () => {
+    const tree = { 空组: {}, 活跃组: {} };
+    const groups = {
+      空组: { hot_relations: [], keywords: [] },
+      活跃组: { hot_relations: [{ id: 'a', text: '活跃条目', score: 6, useCount: 6, lastUsedTime: Date.now() - 3600000, isImported: false }], keywords: [] },
+    };
+    const out = await runWithPartitionConfig(tree, groups, undefined, ['--mode', 'full']);
+    assert.ok(out.includes('空组/ (score: 0) [无调用]'), `空组应标 [无调用]：${out.split('\n').filter(l=>l.includes('空组')).join(' | ')}`);
+    assert.ok(out.includes('- 无调用索引: 1'), '统计应有无调用索引行');
+    const line = out.split('\n').find((l) => l.includes('活跃组/')) ?? '';
+    assert.ok(line.includes('[新兴热]'), `近期活跃组应判新兴热：${line}`);
+  });
+});

@@ -7,7 +7,7 @@
  * - 未命中任何变更时返回**原数组引用**，便于 React 直接跳过重渲染。
  */
 
-import type { DocGroup } from '@/api/httpApi';
+import type { DocGroup, HeatLevel } from '@/api/httpApi';
 // 根散文件的落点键与展示名：唯一定义在零依赖模块里（`chat/format.ts` 走 jiti 时也能复用）
 export { ROOT_GROUP_KEY, ROOT_GROUP_LABEL, ROOT_GROUP_FIELD_LABEL, groupDisplayName, groupPathSegment, isRootGroup } from './rootGroup';
 import { isRootGroup } from './rootGroup';
@@ -33,6 +33,8 @@ export interface GroupTreeNode {
   path: string;
   /** 仅此 Group 的文档数，不含子 Group。 */
   count: number;
+  /** 冷热档位（分组级；旧 daemon 不下发 / 合成父节点缺省 = 无调用，不染色） */
+  heat?: HeatLevel;
   children: GroupTreeNode[];
   open: boolean;
 }
@@ -64,7 +66,10 @@ export function buildGroupTree(groups: DocGroup[]): GroupTreeNode[] {
       }
       parent = node;
     }
-    if (parent) parent.count = group.count;
+    if (parent) {
+      parent.count = group.count;
+      parent.heat = group.heat;
+    }
   }
 
   // 只有纯目录节点才能上提；有自身文档的根 Group 必须留在树中供选择。

@@ -148,7 +148,7 @@ program
   .option('-g, --groups <groups>', '逗号分隔的 Group 路径列表（与 path 互斥）')
   // 默认 full：命令语义是 list，纯树组（无 relation）在 hot 视图里只能看到统计数字、
   // 看不到任何组名（实测 `ki group list` 对只有 create 出来的组的 scope 输出空树）。
-  .option('--mode <mode>', '展示分区：full|hot|warm|cold|emerging（可逗号多值；默认 full 渲染树）', 'full')
+  .option('--mode <mode>', '展示分区：full|hot|warm|cold|emerging|unused（可逗号多值；默认 full 渲染树）', 'full')
   .option('--depth <depth>', '索引层级深度', '4')
   .option('--hot-count <count>', '热门展示个数', '5')
   .option('--no-auto-fallback', '禁用语义兜底（默认开启）')

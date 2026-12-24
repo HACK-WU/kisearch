@@ -6,7 +6,7 @@
  *   npx jiti src/query-group.ts --scope <scope> [--groups <g1,g2>]
  *         [--hot-count <count>] [--depth <depth>] [--mode <mode>]
  *
- *   --mode 支持逗号分隔多值：hot|warm|cold|emerging|full
+ *   --mode 支持逗号分隔多值：hot|warm|cold|emerging|unused|full
  *   例如：--mode hot,warm 或 --mode full
  *   --subtree <path>：以指定 Group 为根输出子树结构（结构导航视角，与 --groups 互斥）
  */
@@ -20,9 +20,19 @@ import {
   validateScope,
 } from './lib/scope.js';
 import type { GroupIndex } from './lib/scope.js';
-import { calculateScore, normalizePartitionConfig, partitionByScore } from './lib/scoring.js';
-import type { Relation, PartitionResult as ScoringPartitionResult } from './lib/scoring.js';
-import { DEFAULT_EMERGING_MIN_RATIO, DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
+import { calculateScore, normalizePartitionConfig } from './lib/scoring.js';
+import type { Relation } from './lib/scoring.js';
+import { DEFAULT_PARTITION_CONFIG } from './lib/constants.js';
+import {
+  getGroupAggregateScores,
+  heatLevelLabel,
+  heatLevelOf,
+  partitionGroups,
+  partitionRelations,
+  safeScore,
+  type GroupHeatPartition,
+  type RelationHeatPartition,
+} from './lib/relation-heat.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { matchPath } from './lib/path-match.js';
@@ -230,173 +240,25 @@ function getTreeNodeByPath(
   return typeof current === 'object' && current !== null ? (current as Record<string, unknown>) : {};
 }
 
-// ─── 评分聚合 ───
+// ─── 分区结果类型（实现已抽到 lib/relation-heat.ts，供 /api/doc/list 共用）───
 
-/**
- * Group 聚合评分：取组内 Relation 评分的**均值**（非求和）。
- * 求和会让「条目多但冷」的 Group 仅凭规模压过「条目少但活跃」的 Group
- * （实测：30 条×useCount=5×150h 前 = 20.7 > 2 条×useCount=10×刚用 = 19.6），
- * 均值反映的是「该 Group 的平均活跃度」，与冷热语义一致。
- * 空 Group 记 0 分（避免 0/0 = NaN 污染排序）。
- * hot_relations 的存在性由加载边界的 assertCacheShape 保证，此处不再重复防御。
- */
-function getGroupAggregateScores(
-  groups: Record<string, GroupData>,
-  now: number,
-  halfLifeHours: number
-): Map<string, number> {
-  const scores = new Map<string, number>();
-  for (const [path, data] of Object.entries(groups)) {
-    const relations = data.hot_relations;
-    if (relations.length === 0) {
-      scores.set(path, 0);
-      continue;
-    }
-    const totalScore = relations.reduce((sum, rel) => {
-      return sum + calculateScore(rel.useCount, rel.lastUsedTime, now, halfLifeHours);
-    }, 0);
-    // NaN 是 falsy，直接进 Map 会在读取侧被 `|| 0` 静默吞成 0 分；这里显式归零
-    scores.set(path, Number.isFinite(totalScore) ? totalScore / relations.length : 0);
-  }
-  return scores;
-}
+type PartitionResult = GroupHeatPartition;
 
-// ─── 分区 ───
-
-interface PartitionResult {
-  hot: string[];
-  warm: string[];
-  cold: string[];
-  /**
-   * **实际占用新兴席位**的组（≤ `reservedEmerging`）。
-   *
-   * ★ 判「是否展示为新兴热」必须用本数组，**不能用 `emergingSet`** ——
-   *   后者是「全体新兴候选」，落选者仍在其中（落选者不标 `[新兴热]`，可能凭 score 进历史热区
-   *   标 `[热]`，也可能落常温/冷区）。改造前 `renderTree` / `computeStats` 用
-   *   `hot ∩ emergingSet`、`filterRelationsByMode` 用全体 `emergingSet`，同一 `--mode emerging`
-   *   在树与全局列表下给出不同答案。
-   */
-  emerging: string[];
-  /** `emerging` 的 Set 形式（O(1) 判「是否占新兴席位」；标签查询专用） */
-  emergingSeatSet: Set<string>;
-  /** 全体新兴候选（透传自 scoring；query-group 内部**不消费**，判归属一律用 `emerging` / `emergingSeatSet`） */
-  emergingSet: Set<string>;
-  hotSet: Set<string>;
-  warmSet: Set<string>;
-  coldSet: Set<string>;
-}
-
-function partitionGroups(
-  allPaths: string[],
-  groupScores: Map<string, number>,
-  groupsData: Record<string, GroupData>,
-  now: number,
-  config: typeof DEFAULT_PARTITION_CONFIG
-): PartitionResult {
-  const recentThreshold = config.recentHours * 60 * 60 * 1000;
-  // 回退兜底：config 正常经 executeQueryGroupLocal 的 normalizePartitionConfig 归一，
-  // 此处再兜一层防直连调用绕过归一（缺字段 / NaN 时 `ratio >= undefined|NaN` 会恒 false ⇒ 新兴静默全灭；
-  // `??` 兜不住 NaN，必须判 Number.isFinite）。
-  const minRatio = Number.isFinite(config.emergingMinRatio)
-    ? config.emergingMinRatio!
-    : DEFAULT_EMERGING_MIN_RATIO;
-
-  const isGroupEmerging = (path: string): boolean => {
-    const data = groupsData[path];
-    if (!data) return false;
-    const total = data.hot_relations.length;
-    if (total === 0) return false;
-    // REQ-20261223-001：改 `some()` 为「近期活跃占比 ≥ emergingMinRatio」。
-    // 原 some() 让「200 条里 1 条刚用」（占比 0.5%）的大组也判新兴、白拿保底席位。
-    const recentCount = data.hot_relations.filter(
-      (r) =>
-        // clamp 下界：未来时间戳（时钟回拨）按「刚刚用过」算，与 calculateScore 同口径
-        r.lastUsedTime !== null && Math.max(0, now - r.lastUsedTime) < recentThreshold,
-    ).length;
-    // recentCount > 0 前提：阈值配成 0（或负数被归一为 0）时，语义是「只要有近期使用即算新兴」，
-    // 不能退化成「0 条近期使用也算新兴」（否则 0 >= 0 恒真，纯冷组全被贴成新兴热）。
-    return recentCount > 0 && recentCount / total >= minRatio;
-  };
-
-  const result = partitionByScore(allPaths, {
-    getId: (p) => p,
-    getScore: (p) => safeScore(groupScores.get(p)),
-    isEmerging: isGroupEmerging,
-  }, config);
-
-  return {
-    ...result,
-    emergingSeatSet: new Set(result.emerging),
-    hotSet: new Set(result.hot),
-    warmSet: new Set(result.warm),
-    coldSet: new Set(result.cold),
-  };
-}
-
-function getPartitionLabel(
-  path: string,
-  partition: PartitionResult
-): string {
-  // 用实际占席的集合，而非 emergingSet（落选的新兴候选可能落历史热区/常温/冷区，均标各自分区）
-  if (partition.emergingSeatSet.has(path)) {
-    return '[新兴热]';
-  }
-  if (partition.hotSet.has(path)) return '[热]';
-  if (partition.warmSet.has(path)) return '[常温]';
-  return '[冷]';
-}
-
-// ─── 格式化 ───
-
-/** Map 中的分数可能是 NaN（历史缓存元素缺 useCount 等）：统一按 0 处理，不用 `||` 兜底 */
-function safeScore(score: number | undefined): number {
-  return typeof score === 'number' && Number.isFinite(score) ? score : 0;
-}
-
-function fmtScore(score: number): string {
-  return score % 1 === 0 ? score.toString() : score.toFixed(1);
+/** CLI 标签：`[新兴热]` / `[热]` / `[常温]` / `[冷]` / `[无调用]` */
+function getPartitionLabel(path: string, partition: PartitionResult): string {
+  return heatLevelLabel(heatLevelOf(path, partition));
 }
 
 function getRelPartitionLabel(
   rel: Relation,
-  hotIdSet: Set<string>,
-  warmIdSet: Set<string>,
-  /** 实际占新兴席位的 id（来自 `partition.emerging`，非全体候选 `emergingSet`） */
-  seatedEmergingIds: Set<string>
+  partition: RelationHeatPartition,
 ): string {
   if (rel.isImported) return '[📥]';
-  if (seatedEmergingIds.has(rel.id)) return '[新兴热]';
-  if (hotIdSet.has(rel.id)) return '[热]';
-  if (warmIdSet.has(rel.id)) return '[常温]';
-  return '[冷]';
+  return heatLevelLabel(heatLevelOf(rel.id, partition));
 }
 
-function partitionRelations(
-  relations: Relation[],
-  now: number,
-  config: typeof DEFAULT_PARTITION_CONFIG
-): ScoringPartitionResult<Relation> {
-  const { recentHours, halfLifeHours } = config;
-  const recentThreshold = recentHours * 60 * 60 * 1000;
-
-  const itemsWithScore = relations.map((r) => ({
-    ...r,
-    score: calculateScore(r.useCount, r.lastUsedTime, now, halfLifeHours),
-  }));
-
-  const emergingIdSet = new Set(
-    itemsWithScore
-      // clamp 下界：与 calculateScore / isGroupEmerging 同口径（未来时间戳按「刚刚用过」算）
-      .filter((r) => r.lastUsedTime && Math.max(0, now - r.lastUsedTime) < recentThreshold)
-      .map((r) => r.id)
-  );
-
-  return partitionByScore(itemsWithScore, {
-    getId: (r) => r.id,
-    getScore: (r) => r.score,
-    isEmerging: (r) => emergingIdSet.has(r.id),
-    getEmergingSortScore: (r) => r.lastUsedTime ?? 0,
-  }, config);
+function fmtScore(score: number): string {
+  return score % 1 === 0 ? score.toString() : score.toFixed(1);
 }
 
 // ─── 展示：热门列表 ───
@@ -411,7 +273,8 @@ interface HotRelationItem {
 
 function formatHotRelations(
   allRelations: HotRelationItem[],
-  hotCount: number
+  hotCount: number,
+  partition?: PartitionResult,
 ): string {
   const bestByGroup = new Map<string, typeof allRelations[number]>();
   for (const item of allRelations) {
@@ -427,11 +290,14 @@ function formatHotRelations(
   return top
     .map((item, i) => {
       const prefix = i === top.length - 1 ? '└──' : '├──';
+      // 标签按分组实际档位给出（含 [常温] / [冷] / [无调用]）；未传 partition 时退回旧行为
       const label = item.isImported
         ? '[📥]'
-        : item.isEmerging
-          ? '[新兴热]'
-          : '[热]';
+        : partition
+          ? getPartitionLabel(item.groupPath, partition)
+          : item.isEmerging
+            ? '[新兴热]'
+            : '[热]';
       return `${prefix} ${item.groupPath} → ${item.text} (score: ${fmtScore(item.score)}) ${label}`;
     })
     .join('\n');
@@ -459,6 +325,7 @@ function renderTree(
       // 统一口径：实际占新兴席位的组（与 getPartitionLabel / filterRelationsByMode 同源）。
       // 改造前这里是 hot ∩ emergingSet，与全局列表的「全体 emergingSet」不一致。
       partitionFilter === 'emerging' ? partition.emerging :
+      partitionFilter === 'unused' ? partition.unused :
       [];
     for (const p of source) filterSet.add(p);
   }
@@ -649,10 +516,6 @@ function formatGroupRelations(
   }
 
   const isFull = modes.includes('full');
-  const hotIdSet = new Set(partition.hot.map((r) => r.id));
-  const warmIdSet = new Set(partition.warm.map((r) => r.id));
-  // 实际占新兴席位的 id（标签与 --mode emerging 过滤同源，避免落选新兴候选被误标）
-  const seatedEmergingIds = new Set(partition.emerging.map((r) => r.id));
 
   lines.push(`=== ${groupPath} ===`);
   lines.push('');
@@ -665,6 +528,7 @@ function formatGroupRelations(
       { title: `🔥 热区 (全部 ${partition.hot.length})`, mode: 'hot', rels: partition.hot },
       { title: `🌡️ 常温区 (全部 ${partition.warm.length})`, mode: 'warm', rels: partition.warm },
       { title: `❄️ 冷区 (全部 ${partition.cold.length})`, mode: 'cold', rels: partition.cold },
+      { title: `⚪ 无调用 (全部 ${partition.unused.length})`, mode: 'unused', rels: partition.unused },
     ];
     for (const section of sections) {
       if (section.rels.length === 0) continue;
@@ -674,7 +538,7 @@ function formatGroupRelations(
       shown.forEach((rel, i) => {
         const isLast = !truncated && i === shown.length - 1;
         const prefix = isLast ? '└──' : '├──';
-        const label = getRelPartitionLabel(rel, hotIdSet, warmIdSet, seatedEmergingIds);
+        const label = getRelPartitionLabel(rel, partition);
         lines.push(`${prefix} ${rel.text} (score: ${fmtScore(rel.score)}) ${label}`);
       });
       if (truncated) {
@@ -689,9 +553,8 @@ function formatGroupRelations(
       const rels = mode === 'hot' ? partition.hot
         : mode === 'warm' ? partition.warm
         : mode === 'cold' ? partition.cold
-        // 统一口径：实际占新兴席位的条目（改造前是 hot ∩ emergingSet，与标签口径同源但
-        // 与 group 侧全局列表的「全体 emergingSet」不一致）
         : mode === 'emerging' ? partition.emerging
+        : mode === 'unused' ? partition.unused
         : [];
       if (rels.length === 0) continue;
       const title = getModeTitle(mode);
@@ -704,7 +567,7 @@ function formatGroupRelations(
       lines.push(`${title} (Top ${Math.min(hotCount, top.length)}${truncated ? ` / 本区共 ${rels.length}` : ''}):`);
       top.forEach((rel, i) => {
         const prefix = !truncated && i === top.length - 1 ? '└──' : '├──';
-        const label = getRelPartitionLabel(rel, hotIdSet, warmIdSet, seatedEmergingIds);
+        const label = getRelPartitionLabel(rel, partition);
         lines.push(`${prefix} ${rel.text} (score: ${fmtScore(rel.score)}) ${label}`);
       });
       if (truncated) {
@@ -722,7 +585,7 @@ function formatGroupRelations(
 function computeStats(
   allPaths: string[],
   partition: PartitionResult
-): { total: number; hot: number; emerging: number; warm: number; cold: number } {
+): { total: number; hot: number; emerging: number; warm: number; cold: number; unused: number } {
   return {
     total: allPaths.length,
     hot: partition.hot.length,
@@ -730,6 +593,7 @@ function computeStats(
     emerging: partition.emerging.length,
     warm: partition.warm.length,
     cold: partition.cold.length,
+    unused: partition.unused.length,
   };
 }
 
@@ -741,8 +605,8 @@ function output(result: Record<string, unknown>): void {
 
 // ─── CLI 辅助 ───
 
-const ALLOWED_MODES = ['hot', 'warm', 'cold', 'emerging', 'full'] as const;
-const PARTITION_DISPLAY_ORDER = ['hot', 'warm', 'cold', 'emerging'] as const;
+const ALLOWED_MODES = ['hot', 'warm', 'cold', 'emerging', 'unused', 'full'] as const;
+const PARTITION_DISPLAY_ORDER = ['hot', 'warm', 'cold', 'emerging', 'unused'] as const;
 
 interface CliOpts {
   scope: string;
@@ -825,6 +689,8 @@ function filterRelationsByMode(
     // 分区矛盾，且与 renderTree（hot ∩ emergingSet）给出不同答案。
     const seated = new Set(partition.emerging);
     return relations.filter(r => seated.has(r.groupPath));
+  } else if (mode === 'unused') {
+    return relations.filter(r => partition.unusedSet.has(r.groupPath));
   }
   // mode === 'full' 或其他未知 mode，返回所有关系
   return relations;
@@ -836,6 +702,7 @@ function getModeTitle(mode: string): string {
     warm: '常温索引',
     cold: '冷区索引',
     emerging: '新兴热区索引',
+    unused: '无调用索引',
   };
   return titles[mode] || '索引';
 }
@@ -872,11 +739,11 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
     }
 
     if (modes.length === 0) {
-      return { ok: false, error: '--mode 不能为空，有效值：hot | warm | cold | emerging | full' };
+      return { ok: false, error: '--mode 不能为空，有效值：hot | warm | cold | emerging | unused | full' };
     }
     for (const mode of modes) {
       if (!ALLOWED_MODES.includes(mode as typeof ALLOWED_MODES[number])) {
-        return { ok: false, error: `--mode 无效值：${mode}，有效值：hot | warm | cold | emerging | full` };
+        return { ok: false, error: `--mode 无效值：${mode}，有效值：hot | warm | cold | emerging | unused | full` };
       }
     }
 
@@ -1042,8 +909,9 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
       const filteredRelations = filterRelationsByMode(allRelations, mode, partition);
       const title = getModeTitle(mode);
       if (filteredRelations.length > 0) {
-        lines.push(`🔥 ${title} (Top ${hotCount}):`);
-        lines.push(formatHotRelations(filteredRelations, hotCount));
+        const icon = mode === 'unused' ? '⚪' : mode === 'cold' ? '❄️' : mode === 'warm' ? '🌡️' : '🔥';
+        lines.push(`${icon} ${title} (Top ${hotCount}):`);
+        lines.push(formatHotRelations(filteredRelations, hotCount, partition));
         lines.push('');
       }
     }
@@ -1059,6 +927,7 @@ async function executeQueryGroupLocal(params: QueryGroupParams): Promise<QueryGr
     lines.push(`- 热区索引: ${stats.hot} (新兴热: ${stats.emerging}, 历史热: ${stats.hot - stats.emerging})`);
     lines.push(`- 常温区索引: ${stats.warm}`);
     lines.push(`- 冷区索引: ${stats.cold}`);
+    lines.push(`- 无调用索引: ${stats.unused}`);
 
     return { ok: true, scope, output: lines.join('\n') };
   } catch (err) {
@@ -1084,7 +953,7 @@ program
   .option('--subtree <path>', '以指定 Group 路径为根输出子树结构（与 --groups 互斥）')
   .option('--hot-count <count>', '热门展示个数', '5')
   .option('--depth <depth>', '索引层级深度', '4')
-  .option('--mode <mode>', '展示分区：hot|warm|cold|emerging|full（支持逗号分隔多值）', 'hot')
+  .option('--mode <mode>', '展示分区：hot|warm|cold|emerging|unused|full（支持逗号分隔多值）', 'hot')
   .option('--no-auto-fallback', '禁用语义兜底（默认开启）')
   .action(async (opts) => {
     const result = await executeQueryGroup(parseCliOpts({ ...opts, scope: resolveScope(loadConfig(), opts.scope) }));

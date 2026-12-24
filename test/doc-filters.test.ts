@@ -17,6 +17,7 @@ import {
   BadFilterError,
   hasDocTime,
   matchEvent,
+  matchHeat,
   matchSince,
   matchTags,
   parseDocFilters,
@@ -121,5 +122,37 @@ describe('sortByRecent', () => {
       { name: 'a', group: 'g', updatedAt: NOW - 5_000 },
     ];
     assert.deepEqual(sortByRecent(rows).map((r) => r.name), ['new', 'a', 'b', 'old', 'no-time']);
+  });
+});
+
+describe('heat 过滤（冷热档位）', () => {
+  it('解析合法档位（含新档 emerging / unused）', () => {
+    for (const key of ['hot', 'emerging', 'warm', 'cold', 'unused'] as const) {
+      assert.equal(parseDocFilters(url(`heat=${key}`), NOW).heat, key);
+    }
+    assert.equal(parseDocFilters(url('scope=s'), NOW).heat, undefined);
+  });
+
+  it('非法档位抛 INVALID_HEAT（不静默降级为不过滤）', () => {
+    assert.throws(() => parseDocFilters(url('heat=2'), NOW), (err: unknown) => {
+      assert.ok(err instanceof BadFilterError);
+      assert.equal(err.code, 'INVALID_HEAT');
+      return true;
+    });
+    assert.throws(() => parseDocFilters(url('heat=HOT'), NOW), (err: unknown) => {
+      assert.ok(err instanceof BadFilterError);
+      return true;
+    });
+  });
+
+  it('matchHeat：hot 同时匹配 hot 与 emerging；无 heat 字段按 unused 处理', () => {
+    assert.equal(matchHeat({ heat: 'emerging' }, 'hot'), true, '选「热」应包含新兴热');
+    assert.equal(matchHeat({ heat: 'hot' }, 'hot'), true);
+    assert.equal(matchHeat({ heat: 'warm' }, 'hot'), false);
+    assert.equal(matchHeat({ heat: 'emerging' }, 'emerging'), true);
+    assert.equal(matchHeat({ heat: 'hot' }, 'emerging'), false, '新兴热是更细的子筛');
+    assert.equal(matchHeat({}, 'unused'), true, '缺 heat 字段不得冒充热');
+    assert.equal(matchHeat({}, 'hot'), false);
+    assert.equal(matchHeat({ heat: 'cold' }, undefined), true, '未选档位不过滤');
   });
 });

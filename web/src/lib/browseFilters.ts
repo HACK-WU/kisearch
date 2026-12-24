@@ -14,6 +14,21 @@ export const SINCE_OPTIONS: Array<{ key: SinceKey; label: string }> = [
   { key: '7d', label: '最近 7 天' },
 ];
 
+/** 冷热档位（目录过滤用；目录按精确档位匹配：热不含新兴热——新兴热是独立项） */
+export type HeatFilter = 'emerging' | 'hot' | 'warm' | 'cold' | 'unused';
+
+export const HEAT_OPTIONS: Array<{ key: HeatFilter; label: string; note?: string }> = [
+  { key: 'hot', label: '热' },
+  { key: 'emerging', label: '新兴热', note: '近期活跃' },
+  { key: 'warm', label: '常温' },
+  { key: 'cold', label: '冷' },
+  { key: 'unused', label: '无调用', note: '0 次使用' },
+];
+
+export function heatLabel(key?: HeatFilter): string {
+  return HEAT_OPTIONS.find((o) => o.key === key)?.label ?? '';
+}
+
 export interface BrowseFilters {
   /** 时间窗档位；undefined = 不限 */
   since?: SinceKey;

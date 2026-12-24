@@ -655,13 +655,13 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
       type: 'function',
       function: {
         name: 'ki_group_list',
-        description: '查询当前会话知识库的 Group 树结构与 Relations（支持按分区 hot/warm/cold/emerging/full 展示、按 Group 路径或子树过滤）。先看结构再精确检索时使用。',
+        description: '查询当前会话知识库的 Group 树结构与 Relations（支持按分区 hot/warm/cold/emerging/unused/full 展示、按 Group 路径或子树过滤）。先看结构再精确检索时使用。',
         parameters: {
           type: 'object',
           properties: {
             groups: { type: 'string', description: '逗号分隔的 Group 路径（支持模糊匹配），展示这些 Group 的 Relations' },
             subtree: { type: 'string', description: '以指定 Group 路径为根输出子树结构（与 groups 互斥）' },
-            mode: { type: 'string', description: '展示分区：hot|warm|cold|emerging|full（逗号分隔），默认 hot' },
+            mode: { type: 'string', description: '展示分区：hot|warm|cold|emerging|unused|full（逗号分隔），默认 hot' },
             depth: { type: 'integer', minimum: 1, maximum: 10, description: '索引层级深度，默认 4' },
             scope: { type: 'string', description: SCOPE_PARAM_DESC },
           },

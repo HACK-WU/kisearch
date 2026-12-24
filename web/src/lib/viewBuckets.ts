@@ -11,6 +11,8 @@
  * 本模块只提供复合键与形状归一，不碰渲染；`BrowsePage` 逐步改为使用它们。
  */
 
+import type { HeatLevel } from '@/api/httpApi';
+
 /** 视图模式下文档的唯一标识 */
 export interface DocumentRef {
   scope: string;
@@ -48,7 +50,7 @@ export interface DocListBucketPayload {
   offset?: number;
   total?: number;
   truncated?: boolean;
-  groups?: { name: string; count: number }[];
+  groups?: { name: string; count: number; heat?: HeatLevel }[];
   tags?: string[];
   error?: string;
 }
@@ -142,12 +144,18 @@ export function normalizeDocData<T extends { scope?: string; groups?: unknown[];
   if (!isViewDocList(data)) return data;   // 单库：零改动
 
   const payload = data as unknown as DocListViewPayload;
-  const groups: { name: string; count: number }[] = [];
+  const groups: { name: string; count: number; heat?: HeatLevel }[] = [];
   const docs: Record<string, unknown>[] = [];
   const tagSet = new Set<string>();
 
   for (const b of payload.buckets) {
-    for (const g of b.groups ?? []) groups.push({ name: prefixGroup(b.scope, g.name), count: g.count });
+    for (const g of b.groups ?? []) {
+      groups.push({
+        name: prefixGroup(b.scope, g.name),
+        count: g.count,
+        ...(g.heat ? { heat: g.heat } : {}),
+      });
+    }
     for (const d of b.docs ?? []) {
       // 打上来源库，跨库同名文档因此可区分（`knownDocs` / 搜索命中靠它消歧）。
       // ★ `rawGroup` 保留**后端真实 group**：树路径带库名前缀，但 `get-module-info`
@@ -164,7 +172,11 @@ export function normalizeDocData<T extends { scope?: string; groups?: unknown[];
 
   // 组计数按合并后的名字聚合（同名组已因前缀而唯一，这里只是兜底）
   const groupMap = new Map<string, number>();
-  for (const g of groups) groupMap.set(g.name, (groupMap.get(g.name) ?? 0) + g.count);
+  const groupHeatMap = new Map<string, HeatLevel>();
+  for (const g of groups) {
+    groupMap.set(g.name, (groupMap.get(g.name) ?? 0) + g.count);
+    if (g.heat && !groupHeatMap.has(g.name)) groupHeatMap.set(g.name, g.heat);
+  }
 
   // total = 各成员库真实总数之和（桶里的 `total` 是未截断的全量，`docs` 可能只到 500）
   const total = payload.buckets.reduce((sum, b) => sum + (b.total ?? (b.docs?.length ?? 0)), 0);
@@ -172,7 +184,11 @@ export function normalizeDocData<T extends { scope?: string; groups?: unknown[];
   return {
     ...data,
     scope: payload.view,                       // 让下游 `data.scope === scope` 的守卫成立
-    groups: [...groupMap].map(([name, count]) => ({ name, count })),
+    groups: [...groupMap].map(([name, count]) => ({
+      name,
+      count,
+      ...(groupHeatMap.has(name) ? { heat: groupHeatMap.get(name) } : {}),
+    })),
     docs,
     total,
     tags: [...tagSet].sort(),

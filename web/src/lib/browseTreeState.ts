@@ -12,6 +12,7 @@
  */
 
 import { collectOpenPaths, type GroupTreeNode } from '@/lib/groupTree';
+import type { HeatScope } from '@/lib/heatDisplay';
 
 export interface BrowseTreeState {
   /** 左列知识目录是否收起为窄条 */
@@ -20,6 +21,8 @@ export interface BrowseTreeState {
   activeGroup: string;
   /** 展开的 Group 路径；`null` 表示从未保存过（此时沿用默认展开策略，而不是「全部折叠」） */
   openPaths: string[] | null;
+  /** 冷热标记展示范围（个人偏好；缺省 = group） */
+  heatScope?: HeatScope;
 }
 
 /** 无持久化记录时的默认值：与改动前的页面初始态一致 */
@@ -48,6 +51,9 @@ export function readBrowseTreeState(scope: string): BrowseTreeState {
       openPaths: Array.isArray(value.openPaths)
         ? value.openPaths.filter((path): path is string => typeof path === 'string').slice(0, MAX_OPEN_PATHS)
         : null,
+      ...(value.heatScope === 'group' || value.heatScope === 'doc' || value.heatScope === 'all'
+        ? { heatScope: value.heatScope }
+        : {}),
     };
   } catch {
     return defaultBrowseTreeState();
@@ -72,10 +78,12 @@ export function treeStateFromTree(
   tree: GroupTreeNode[],
   collapsed: boolean,
   activeGroup: string,
+  heatScope?: HeatScope,
 ): BrowseTreeState {
   return {
     collapsed,
     activeGroup,
     openPaths: collectOpenPaths(tree).slice(0, MAX_OPEN_PATHS),
+    ...(heatScope ? { heatScope } : {}),
   };
 }

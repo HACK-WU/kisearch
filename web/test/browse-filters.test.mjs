@@ -29,6 +29,7 @@ const {
   docLatestTime,
   filterCount,
   filterKey,
+  heatLabel,
   isFilterEmpty,
   sumUndated,
   toDocListParams,
@@ -93,5 +94,19 @@ describe('新增 / 更新判定', () => {
     assert.equal(docLatestTime({ createdAt: 1, updatedAt: 9 }), 9);
     assert.equal(docLatestTime({ createdAt: 5 }), 5);
     assert.equal(docLatestTime({}), undefined);
+  });
+});
+
+describe('冷热标签（目录过滤用）', () => {
+  it('heatLabel 给中文档位名', () => {
+    assert.equal(heatLabel('hot'), '热');
+    assert.equal(heatLabel('emerging'), '新兴热');
+    assert.equal(heatLabel('unused'), '无调用');
+  });
+
+  it('顶部筛选模型不含 heat（冷热只作用目录，不是搜索条件）', () => {
+    assert.equal('heat' in toDocListParams({ tags: [] }), false);
+    assert.equal(isFilterEmpty({ tags: [] }), true);
+    assert.equal(filterCount({ tags: [] }), 0);
   });
 });

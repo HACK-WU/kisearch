@@ -41,6 +41,8 @@
   --ki-heat-hot: #c9422f;
   --ki-heat-warm: #f5c211;
   --ki-heat-cold: #8ab8dc;
+  /* 新兴热（热区子类）：红与黄之间的橙，语义上落在暖色梯度「热」一侧 */
+  --ki-heat-emerging: #d06b16;
   /* 遮罩（对话框 / 详情抽屉共用一个口径） */
   --ki-scrim: rgba(18, 24, 21, 0.28);
   /* ── 提示信息卡片（Notice）语气色阶：组件级（全局 warning 是褐琥珀，
@@ -129,6 +131,7 @@
   --ki-heat-hot: #e2725b;
   --ki-heat-warm: #ffd23f;
   --ki-heat-cold: #6fb3d9;
+  --ki-heat-emerging: #e88a3c;
   --ki-color-hover: rgba(255, 255, 255, 0.06);
   --ki-color-hover-strong: rgba(255, 255, 255, 0.08);
   --ki-color-surface-muted: rgba(255, 255, 255, 0.06);
@@ -1775,6 +1778,79 @@ a:hover { text-decoration: underline; }
 .ki-tree-dir__label { flex-shrink: 0; }
 .ki-tree-dir .ki-heat { margin-left: auto; }
 
+/* ── 目录树冷热染色（只染文件夹图标，不改整行文字/底色） ── */
+.ki-tree-icon.ki-heat-hot,
+.ki-icon.ki-heat-hot,
+.ki-doc-heat-badge.ki-heat-hot { color: var(--ki-heat-hot); }
+.ki-tree-icon.ki-heat-warm,
+.ki-icon.ki-heat-warm,
+.ki-doc-heat-badge.ki-heat-warm { color: var(--ki-heat-warm); }
+.ki-tree-icon.ki-heat-cold,
+.ki-icon.ki-heat-cold,
+.ki-doc-heat-badge.ki-heat-cold { color: var(--ki-heat-cold); }
+.ki-tree-icon.ki-heat-emerging,
+.ki-icon.ki-heat-emerging,
+.ki-doc-heat-badge.ki-heat-emerging { color: var(--ki-heat-emerging); }
+/* 文档图标染色的优先级：压过 .ki-tree-doc .ki-icon 的默认灰 */
+.ki-tree-doc .ki-icon.ki-doc-heat.ki-heat-hot { color: var(--ki-heat-hot); }
+.ki-tree-doc .ki-icon.ki-doc-heat.ki-heat-warm { color: var(--ki-heat-warm); }
+.ki-tree-doc .ki-icon.ki-doc-heat.ki-heat-cold { color: var(--ki-heat-cold); }
+.ki-tree-doc .ki-icon.ki-doc-heat.ki-heat-emerging { color: var(--ki-heat-emerging); }
+/* 文档新兴热：行首小圆点（与文件夹角标同义，颜色之外的第二重区分） */
+.ki-doc-heat-dot {
+  width: 5px; height: 5px; border-radius: 50%; flex: none;
+  background: var(--ki-heat-emerging);
+}
+/* 搜索结果行的档位徽标（文字，不只靠颜色） */
+.ki-doc-heat-badge {
+  display: inline-flex; align-items: center;
+  margin-right: 6px; padding: 0 5px; border-radius: 4px;
+  border: 1px solid currentColor;
+  font-size: var(--ki-font-size-xs); font-weight: 600; line-height: 1.6;
+}
+.ki-tree-folder { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+/* 新兴热：图标右上角小圆点（颜色之外的第二重区分，灰度/色弱可读） */
+.ki-tree-folder__dot {
+  position: absolute; top: -1px; right: -2px; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--ki-heat-emerging); pointer-events: none;
+}
+/* 冷热图例：贴在面板底部作为页脚（不再插在标题与目录之间占一行，也不与「全部文档」条叠放） */
+.ki-tree-heat-legend {
+  flex: none;
+  display: flex; align-items: center; gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--ki-color-border);
+  background: var(--ki-color-bg-secondary);
+  font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle);
+}
+.ki-tree-heat-legend__items { display: flex; flex-wrap: nowrap; gap: 1px 2px; align-items: center; min-width: 0; margin-left: auto; }
+.ki-tree-heat-legend__item {
+  display: inline-flex; align-items: center; gap: 2px; white-space: nowrap;
+  padding: 2px 4px; border: 0; border-radius: 4px; background: transparent;
+  font: inherit; color: inherit;
+}
+button.ki-tree-heat-legend__item { cursor: pointer; transition: background var(--ki-motion-fast), color var(--ki-motion-fast); }
+button.ki-tree-heat-legend__item:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-tree-heat-legend__item.is-active {
+  background: color-mix(in srgb, var(--ki-color-primary) 10%, transparent);
+  color: var(--ki-color-primary); font-weight: 650;
+}
+/* 展示范围切换（目录卡片头部，原生 select；258px 左栏不挤占标题） */
+.ki-heat-scope-select {
+  flex: none;
+  height: 22px; padding: 0 2px; max-width: 52px; border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-surface); color: var(--ki-color-text-muted);
+  font-size: var(--ki-font-size-xs); font-family: inherit; cursor: pointer;
+}
+.ki-heat-scope-select:hover { border-color: var(--ki-color-border-strong); color: var(--ki-color-text); }
+.ki-heat-scope-select:focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 1px; }
+.ki-tree-heat-legend__dot { width: 7px; height: 7px; border-radius: 2px; background: var(--ki-color-bg-muted); }
+.ki-tree-heat-legend__item--emerging .ki-tree-heat-legend__dot { background: var(--ki-heat-emerging); border-radius: 50%; }
+.ki-tree-heat-legend__item--hot .ki-tree-heat-legend__dot { background: var(--ki-heat-hot); }
+.ki-tree-heat-legend__item--warm .ki-tree-heat-legend__dot { background: var(--ki-heat-warm); }
+.ki-tree-heat-legend__item--cold .ki-tree-heat-legend__dot { background: var(--ki-heat-cold); }
+.ki-tree-heat-legend__item--default .ki-tree-heat-legend__dot { background: #ffffff; box-shadow: inset 0 0 0 1px var(--ki-color-border-strong); }
+
 /* ══════════ 原文抽屉（右侧滑出） ══════════ */
 .ki-drawer {
   position: fixed;
@@ -1863,7 +1939,11 @@ a:hover { text-decoration: underline; }
 .ki-browse-reader { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .ki-split__side .ki-card__head { min-height: 52px; padding: 0 12px; gap: 6px; }
 .ki-split__side .ki-panel-kicker { display: none; }
-.ki-split__side .ki-panel-heading .ki-card__title { margin-top: 0; font-size: 15px; }
+.ki-split__side .ki-panel-heading { flex: 1 1 auto; }
+.ki-split__side .ki-panel-heading .ki-card__title { margin-top: 0; font-size: 15px; white-space: nowrap; }
+/* 头部加了范围下拉后 258px 左栏很挤：动作组不换行、下拉压窄 */
+.ki-split__side .ki-card__actions { flex-wrap: nowrap; }
+.ki-split__side .ki-card__sub { white-space: nowrap; flex: none; }
 .ki-browse-reader__card { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* 阅读区头部（demo .reader-head：space-between —— 左标签，右侧工具组） */
 .ki-reader-toolbar {
@@ -10114,6 +10194,8 @@ select.ki-chat-cfg__ta--select {
   animation: ki-tip-in 160ms cubic-bezier(.25, .6, .35, 1) both;
 }
 .ki-tip[data-placement="bottom"] { animation-name: ki-tip-in-down; }
+/* 快速悬停浮层（HoverTip）：延迟已在 JS 里压到 60ms，入场动画同步压短，避免叠加成 220ms 的慢感 */
+.ki-tip.ki-tip--fast { animation-duration: 80ms; }
 .ki-tip__title { display: block; font-size: var(--ki-font-size-sm); font-weight: 600; color: var(--ki-color-text); }
 .ki-tip__detail { display: block; margin-top: 2px; color: var(--ki-color-text-muted); }
 .ki-tip__warn { display: block; margin-top: 2px; color: var(--ki-color-danger-ink); }

@@ -795,7 +795,7 @@ ki group list --scope <scope> [--groups <g1,g2>] [--mode <mode>] [--hot-count <c
 | `--scope` | 项目隔离标识 | 必填 |
 | `--groups` | 逗号分隔的 Group 路径（展示各 Group 的 **Relations**；与位置参数互斥） | - |
 - **位置参数 `<path>`**：以指定 Group 路径为根输出子树结构（结构导航视角；与 `--groups` 互斥） - |
-| `--mode` | 展示分区：`hot` / `warm` / `cold` / `emerging` / `full`（支持逗号分隔） | `hot` |
+| `--mode` | 展示分区：`hot` / `warm` / `cold` / `emerging` / `unused` / `full`（支持逗号分隔） | `hot` |
 | `--hot-count` | 热门展示个数 | `5` |
 | `--depth` | 索引层级深度（位置参数时从子树根起算） | `4` |
 
@@ -804,15 +804,16 @@ ki group list --scope <scope> [--groups <g1,g2>] [--mode <mode>] [--hot-count <c
 - `warm`：常温索引
 - `cold`：冷区索引（低频使用）
 - `emerging`：新兴热区（近期活跃）
+- `unused`：无调用（评分 0 / 无使用记录，不参与热/常温/冷分区）
 - `full`：完整索引树
 
 > **分区上限语义（仅展示，非存储上限）**：**新兴席位与历史热区席位预算相互独立**——新兴席位最多 `partition_config.reservedEmerging`（默认 `10`）个，历史热区席位最多 `maxHotCount`（默认 `10`）个（受 `hotPercent`/`minHotCount` 计算的比例席位约束），两类互不挤占，因此 `hot` 分区合计最多展示 `reservedEmerging + maxHotCount`（默认 **20**）条，且历史热区席位还要求候选 `score ≥ minHotScore`（默认 `0.5`，绝对分门槛）；warm/cold 分区上限分别为 `maxWarmCount`（默认 `50`）/ `maxColdCount`（默认不截断）。**存储层（relations 元数据中的 `hot_relations`）不设上限**；`full` 模式按分区展示 Relation，但**每区最多渲染 50 条**（超出时输出「还有 N 个未展示」并附上查看该区完整列表的命令）。注意区分：`--hot-count`（默认 `5`）是单次查询的展示条数，再次截断分区结果，与 `maxHotCount` 是两个独立旋钮。**两个旋钮的截断都可感知**：非 `full` 模式被 `--hot-count` 截断时，标题追加 `/ 本区共 N` 并输出「还有 N 个未展示；查看本区完整列表：`--mode <区> --hot-count <N>`」（默认 `--mode hot --hot-count 5` 同样适用，不会静默只给 5 条）。
 >
-> **分区守恒不变量**：被上限挤出的条目**回流到下一层分区**（热区溢出 → 常温/冷区，常温溢出 → 冷区），因此 `hot + warm + cold` 恒等于全量条目数，统计信息的三区之和与「总索引数」自洽，任何 Relation 都能在某个分区下查到（不再有「所有 mode 都查不到」的展示黑洞）。唯一例外是显式配置 `maxColdCount` 时对冷区末端的截断（冷区已是最后一层，无处回流；默认 `null` 不截断）。**注意**：守恒说的是**分区归属**，不等于一次渲染出全部条目——`full` 模式渲染层每区有 50 条上限（见上），非 `full` 模式受 `--hot-count`（默认 5）截断；两者均会输出未展示计数与可执行的完整查看命令，按提示用 `--mode <区> --hot-count <N>` 取完整列表。
+> **分区守恒不变量**：被上限挤出的条目**回流到下一层分区**（热区溢出 → 常温/冷区，常温溢出 → 冷区），因此 `hot + warm + cold + unused` 恒等于全量条目数（评分 0 的条目归 `unused`，不占热/常温/冷席位），统计信息的四区之和与「总索引数」自洽，任何 Relation 都能在某个分区下查到（不再有「所有 mode 都查不到」的展示黑洞）。唯一例外是显式配置 `maxColdCount` 时对冷区末端的截断（冷区已是最后一层，无处回流；默认 `null` 不截断）。**注意**：守恒说的是**分区归属**，不等于一次渲染出全部条目——`full` 模式渲染层每区有 50 条上限（见上），非 `full` 模式受 `--hot-count`（默认 5）截断；两者均会输出未展示计数与可执行的完整查看命令，按提示用 `--mode <区> --hot-count <N>` 取完整列表。
 >
 > **配比基准**：`warmPercent`（默认 `0.5`）以「热区之外的候选池」为基准计算，使常温/冷区配比与热区规模解耦。
 >
-> **Group 聚合分**：Group 的 score 取其下 Relation 评分的**均值**（非求和），反映「平均活跃度」，避免条目多但冷的 Group 仅凭规模压过条目少但活跃的 Group；空 Group 记 0 分。
+> **Group 聚合分**：Group 的 score 取其下 Relation 评分的**均值**（非求和），反映「平均活跃度」，避免条目多但冷的 Group 仅凭规模压过条目少但活跃的 Group；空 Group 记 0 分并归入 `unused`（无调用，不参与热/常温/冷分区）。
 >
 > **`minHotScore`（历史热区绝对分门槛，默认 `0.5`）**：相对分位（`hotPercent`）在候选普遍低分时会拿低分组凑满热区席位——加上门槛后，分数低于 `minHotScore` 的候选**不占历史热区席位**（回流常温/冷区，分区仍守恒，宁可热区空着也不标低分为 `[热]`）。刻度含义：`0.5` 恰是「`useCount=1` 的知识在 24h（默认 `halfLifeHours`）前被用过一次」的分数，对 group 均值分而言大致表示「组内平均每个条目相当于过去 24h 被用过一次」。`minHotScore` 只约束历史热区，**新兴席位不受它限制**（与 `maxHotCount` 同理）；设 `null` 表示不启用门槛，设 `0` 表示门槛为 0。group 与 relation 分区默认启用，scope 冷热不受此配置约束（scope 分数是调用量量级）。
 >
@@ -875,6 +876,7 @@ ki group list --scope my-project
 - 热区索引: 5 (新兴热: 2, 历史热: 3)
 - 常温区索引: 6
 - 冷区索引: 4
+- 无调用索引: 0
 ```
 
 **示例：查看特定 Group 的 Relations**
@@ -917,6 +919,7 @@ ki group list --scope my-project --mode hot,warm
 - 热区索引: 5 (新兴热: 2, 历史热: 3)
 - 常温区索引: 6
 - 冷区索引: 4
+- 无调用索引: 0
 ```
 
 **示例：查看完整索引树**
@@ -947,6 +950,7 @@ ki group list --scope my-project --mode full
 - 热区索引: 5 (新兴热: 2, 历史热: 3)
 - 常温区索引: 6
 - 冷区索引: 4
+- 无调用索引: 0
 ```
 
 ---
@@ -1399,7 +1403,7 @@ stdio 模式无需任何参数，启动后通过 JSON-RPC 协议与 AI Agent 通
 | `groups` | string | 否 | — | 逗号分隔的 Group 路径（支持模糊匹配） |
 | `hot_count` | number | 否 | 5 | 热门展示个数 |
 | `depth` | number | 否 | 4 | 索引层级深度（1-10） |
-| `mode` | string | 否 | `hot` | 展示分区：hot/warm/cold/emerging/full |
+| `mode` | string | 否 | `hot` | 展示分区：hot/warm/cold/emerging/unused/full |
 
 #### `ki_get_module_info`
 

@@ -6,7 +6,7 @@ import { TOOL_TIMEOUT } from './util.js';
 export function registerGroupListTool(server: McpServer): void {
   server.tool(
     'ki_group_list',
-    '列出 Group 树 + Relations，支持 hot/warm/cold/emerging/full 分区与向量语义兜底',
+    '列出 Group 树 + Relations，支持 hot/warm/cold/emerging/unused/full 分区与向量语义兜底',
     {
       scope: z.string().optional().default('default').describe('知识库名或视图名（视图 / 逗号分隔的多库都会展开为成员库并按库分桶；省略则用 default；strict 模式下必须传且须在白名单内）'),
       groups: z.string().optional().describe('逗号分隔的 Group 路径列表（支持模糊匹配），展示各 Group 的 Relations（与 subtree 互斥）'),
@@ -15,7 +15,7 @@ export function registerGroupListTool(server: McpServer): void {
       hot_count: z.number().int().positive().optional().default(5).describe('热门展示个数'),
       depth: z.number().int().min(1).max(10).optional().default(4).describe('索引层级深度'),
       mode: z.string().optional().default('hot')
-        .describe('展示分区：hot|warm|cold|emerging|full（支持逗号分隔）'),
+        .describe('展示分区：hot|warm|cold|emerging|unused|full（支持逗号分隔）'),
       auto_fallback: z.boolean().optional().default(true)
         .describe('是否启用语义兜底（默认开启）'),
     },

@@ -159,10 +159,16 @@ scopes:
 
 ### `--mode` 无效
 
-`ki group list` 的 `--mode` 有效值：`hot` / `warm` / `cold` / `emerging` / `full`。
+`ki group list` 的 `--mode` 有效值：`hot` / `warm` / `cold` / `emerging` / `unused` / `full`。
 支持逗号分隔多值，如 `--mode hot,warm`。
 
 无效参数会报错退出并提示有效值列表。
+
+---
+
+### `/api/doc/list` 的 `heat` 无效
+
+`heat` 有效值：`emerging` / `hot` / `warm` / `cold` / `unused`。非法值返回 `400 INVALID_HEAT`（`hot` 同时匹配 `hot` 与 `emerging`）。
 
 ---
 
