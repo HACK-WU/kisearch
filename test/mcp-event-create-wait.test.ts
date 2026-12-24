@@ -11,7 +11,9 @@
  *   ⑦ 启动门禁失败 → find.status='failed' 带启动错误与 lastFind 失败汇总；
  *   ⑧ missing（事件删除 / 状态丢失）→ find.status='failed' + FIND_STATE_LOST + 固定 message；
  *   ⑨ 工具超时计算：剩余预算 = find.timeoutMs + 20s - 创建耗时；remaining<=0 直接 running 且不调用等待；
- *   ⑩ 客户端 signal 中止（extra.signal）→ 等待收到 abort、工具返回 running、后台未取消。
+ *   ⑩ 客户端 signal 中止（extra.signal）→ 等待收到 abort、工具返回 running、后台未取消；
+ *   ⑪ 入参 waitFind=false / 全局 waitOnCreate=false → find.status='pending' 且不调用等待，后台查找继续；
+ *   ⑫ 自动触发关闭 + waitFind=false → 仍 skipped/disabled（不冒充 pending）。
  *
  * 运行：env -u NODE_OPTIONS -u BASH_ENV npx jiti test/mcp-event-create-wait.test.ts
  */
@@ -571,6 +573,58 @@ describe('③ skipped 与超时预算', () => {
     const body = parse(res);
     assert.equal(body.find.status, 'running');
     assert.equal(waitCalls, 0, '剩余预算 ≤0 不得调用等待');
+  });
+
+  it('入参 waitFind=false → find.status=pending 且不调用等待，后台查找继续', async () => {
+    let waitCalls = 0;
+    const waitEventFind = async (): Promise<FindWaitOutcome> => {
+      waitCalls += 1;
+      return { kind: 'timeout', view: null };
+    };
+    const { gate } = deferred();
+    installRealAuto(hangingStream(gate));
+    const { call } = makeServer({ loadKiConfig: () => cfg, findConfig: fakeFindConfig(), waitEventFind });
+    const res = await call({ scope, title: '入参不等待', type: 'bug 排查', waitFind: false });
+    assert.equal(res.isError, undefined);
+    const body = parse(res);
+    assert.deepEqual(body.find, { status: 'pending' });
+    assert.equal(waitCalls, 0, 'waitFind=false 不得调用等待');
+    assert.match(body.hint, /本次未等待结果/);
+    assert.equal(getFindView(scope, body.event.id)?.status, 'running', '后台查找不得被取消');
+  });
+
+  it('全局 waitOnCreate=false → 即使入参 waitFind=true 也不等待（全局开关为主）', async () => {
+    let waitCalls = 0;
+    const waitEventFind = async (): Promise<FindWaitOutcome> => {
+      waitCalls += 1;
+      return { kind: 'timeout', view: null };
+    };
+    const { gate } = deferred();
+    installRealAuto(hangingStream(gate));
+    const { call } = makeServer({
+      loadKiConfig: () => cfg,
+      findConfig: fakeFindConfig({ waitOnCreate: false }),
+      waitEventFind,
+    });
+    const res = await call({ scope, title: '全局关闭', type: 'bug 排查', waitFind: true });
+    assert.equal(res.isError, undefined);
+    const body = parse(res);
+    assert.deepEqual(body.find, { status: 'pending' });
+    assert.equal(waitCalls, 0, '全局关闭时入参 true 不得重新打开等待');
+  });
+
+  it('自动触发关闭 + 入参 waitFind=false → 仍返回 skipped/disabled（未启动就不冒充 pending）', async () => {
+    let waitCalls = 0;
+    const waitEventFind = async (): Promise<FindWaitOutcome> => {
+      waitCalls += 1;
+      return { kind: 'timeout', view: null };
+    };
+    installFindAutoTrigger({ enabled: () => false, deps: { kiConfig: cfg } });
+    const { call } = makeServer({ loadKiConfig: () => cfg, findConfig: fakeFindConfig(), waitEventFind });
+    const res = await call({ scope, title: '触发关且不等待', type: 'bug 排查', waitFind: false });
+    const body = parse(res);
+    assert.deepEqual(body.find, { status: 'skipped', reason: 'disabled' });
+    assert.equal(waitCalls, 0);
   });
 });
 

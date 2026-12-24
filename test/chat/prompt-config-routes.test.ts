@@ -565,3 +565,24 @@ describe('模型配置列表 shared.models（2026-12-17 · REQ-20261217-001）',
     assert.equal(onDisk.shared?.activeModelId, 'm9', '启用项须一并沿用');
   });
 });
+
+describe('find.waitOnCreate 与 llmReady（2026-12-24）', () => {
+  it('GET 下发 llmReady；PUT 回传 llmReady；waitOnCreate 落盘并可读回', async () => {
+    const got = await api('GET', '/api/chat/prompt-config');
+    assert.equal(got.status, 200);
+    assert.equal(typeof got.json?.llmReady, 'boolean', 'GET 必须下发 llmReady（前端据此置灰两个运行行为开关）');
+    assert.equal(got.json?.llmReady, false, '临时配置未填 llm 段 → AI 不可用');
+
+    const put = await api('PUT', '/api/chat/prompt-config', {
+      prompt: { content: '你是 kisearch 助手。' },
+      find: { waitOnCreate: false },
+    });
+    assert.equal(put.status, 200, put.text);
+    assert.equal(typeof put.json?.llmReady, 'boolean', 'PUT 响应也回传 llmReady（保存可能刚改完模型）');
+    const saved = put.json?.config as { find?: { waitOnCreate?: boolean } };
+    assert.equal(saved.find?.waitOnCreate, false, '显式 false 必须写回');
+
+    const back = await api('GET', '/api/chat/prompt-config');
+    assert.equal((back.json?.config as { find?: { waitOnCreate?: boolean } }).find?.waitOnCreate, false);
+  });
+});

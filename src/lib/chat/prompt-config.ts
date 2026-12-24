@@ -841,6 +841,14 @@ export interface FindConfig {
    * 缺字段按默认 `true` 处理 —— 旧配置不会因为升级自动关闭该能力。
    */
   autoRun?: boolean;
+  /**
+   * **MCP `ki_event_create` 创建事件后等待本轮自动查找终态再返回**（2026-12-24，默认开）。
+   *
+   * 与 `autoRun` 正交：`autoRun` 管「要不要自动查」，本字段管「查了要不要等」；
+   * 关闭只影响之后的新建调用（入口返回 `find.status='pending'`），不取消后台查找。
+   * 缺字段按默认 `true` 处理；AI 不可用（未配置 LLM）时由界面与工具层按关闭处理。
+   */
+  waitOnCreate?: boolean;
 }
 
 /**
@@ -1152,6 +1160,8 @@ export function defaultFindConfig(): FindConfig {
     timeoutMs: FIND_DEFAULT_TIMEOUT_MS,
     // 2026-12-10：新建事件后自动查找默认开启
     autoRun: true,
+    // 2026-12-24：MCP 创建事件后默认等待自动查找结果
+    waitOnCreate: true,
   };
 }
 
@@ -1992,6 +2002,15 @@ function normalizeFindSection(
       failField('find.autoRun', '应为布尔值');
     } else {
       out.autoRun = obj.autoRun;
+    }
+  }
+
+  // ── MCP 创建事件后等待自动查找（2026-12-24）：缺字段沿用基底（默认 true），非法值 fail-loud ──
+  if (obj.waitOnCreate !== undefined) {
+    if (typeof obj.waitOnCreate !== 'boolean') {
+      failField('find.waitOnCreate', '应为布尔值');
+    } else {
+      out.waitOnCreate = obj.waitOnCreate;
     }
   }
 

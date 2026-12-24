@@ -43,6 +43,7 @@ const base = () => ({
     reasoningEffort: 'high',
     maxToolCalls: 12,
     autoRun: false,
+    waitOnCreate: false,
   },
 });
 
@@ -63,6 +64,8 @@ describe('① 草稿拷贝必须搬运 find（整份替换语义）', () => {
     assert.equal(out.find.timeoutMs, 45000, 'timeoutMs 必须被搬运');
     // 2026-12-10：自动触发开关（漏搬 = 改别的配置一保存就被清空）
     assert.equal(out.find.autoRun, false, 'autoRun 必须被搬运');
+    // 2026-12-24：MCP 创建事件后等待查找（漏搬 = 改别的配置一保存就被清空）
+    assert.equal(out.find.waitOnCreate, false, 'waitOnCreate 必须被搬运');
   });
 
   it('深拷：改草稿不影响原对象（否则"没保存也生效了"）', () => {
@@ -114,6 +117,8 @@ describe('② 渲染标记', () => {
     assert.match(layerSrc, /BehaviorSection/, '运行行为必须复用公共组件');
     assert.match(layerSrc, /AI 查找自动触发/, '开关名称');
     assert.match(layerSrc, /autoRun/, '要写进 find 配置域');
+    assert.match(layerSrc, /waitOnCreate/, '新增「创建事件后等待查找结果」写同一配置域');
+    assert.match(layerSrc, /llmReady/, 'AI 不可用时两开关一并置灰（读服务端下发的 llmReady）');
     assert.equal(/前\s*10\s*篇/.test(layerSrc), false, '设置页说明不写内部截断数');
   });
 

@@ -15,6 +15,12 @@
  *     不取消查找、不重复触发，等待超时在内部捕获，绝不借 withTimeout 冒泡成 isError；
  *   · 自动查找未触发 / 启动失败 → 立即返回对应 `find`（skipped / failed），不等待；
  *   · 页面 / HTTP 创建不等待：等待只在 MCP 工具层发生。
+ *
+ * 2026-12-24：等待行为可控（与 `find.autoRun` 正交，互不影响）。
+ *   · 全局开关 `find.waitOnCreate`（默认开，AI 设置 → AI 查找 → 运行行为）；
+ *   · 本次入参 `waitFind`（默认 true）：false 时本次不等待、立即返回 `find.status='pending'`；
+ *     只能把等待关掉，全局开关关闭时传 true 也不会重新打开；
+ *   · 自动查找未启动 / 启动失败（含 LLM 未配置）时仍按原语义返回 skipped / failed。
  */
 
 import { z } from 'zod';
@@ -62,7 +68,7 @@ export interface FindAddedRef {
 
 /** `ki_event_create` 响应中的查找上下文（REQ-20261222-003 · S-03） */
 export interface FindContext {
-  status: 'ready' | 'running' | 'failed' | 'cancelled' | 'skipped';
+  status: 'ready' | 'running' | 'pending' | 'failed' | 'cancelled' | 'skipped';
   summary?: string;
   addedRefs?: FindAddedRef[];
   uncertainties?: string[];
@@ -97,9 +103,12 @@ export function registerEventCreateTool(
     'ki_event_create',
     '创建事件；可同时挂关联文档（docs，分类变 event，每项可带 visibility 指定可检索性）'
       + '与参考文档（refs，只建引用，visibility 只接受 stage）。'
-      + '若「AI 查找自动触发」已开启，会等待本轮自动查找结束并在响应 find 块返回自动加入的参考文档与查找总结'
+      + '若「AI 查找自动触发」已开启，默认会等待本轮自动查找结束并在响应 find 块返回自动加入的参考文档与查找总结'
       + '（工具超时 = 查找超时 + 20 秒；到达上限返回 find.status=running 且后台继续；'
-      + '使用前请把 MCP 客户端单次调用超时调到 ≥ 查找超时 + 20 秒，默认 80 秒）',
+      + '使用前请把 MCP 客户端单次调用超时调到 ≥ 查找超时 + 20 秒，默认 80 秒）。'
+      + '入参 waitFind（默认 true）或「AI 设置 → AI 查找 → 运行行为 → 创建事件后等待查找结果」可关闭等待，'
+      + '立即返回 find.status=pending（查找仍在后台继续）；'
+      + '创建的事件只需后续处理、当前任务不关心查找结果时建议传 waitFind=false',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       title: z.string().describe('事件标题（如「登录页白屏」）'),
@@ -111,6 +120,10 @@ export function registerEventCreateTool(
       stage: z.string().optional().describe('起始阶段：key（st_1）或名称（如「排查中」）；缺省首阶段'),
       docs: z.array(DocRef).max(50).optional().describe('初始关联文档（≤50 篇）'),
       refs: z.array(DocRef).max(50).optional().describe('初始参考文档（≤50 条）'),
+      waitFind: z.boolean().optional().describe(
+        '是否等待本轮自动查找结果再返回（默认 true）。false = 立即返回 find.status=pending，查找仍在后台继续；'
+        + '事件需要后续处理、当前任务不关心查找结果时可传 false；只能关掉等待，全局开关关闭时传 true 也不生效',
+      ),
     },
     async (args, extra) => {
       const startedAt = nowFn();
@@ -170,6 +183,8 @@ export function registerEventCreateTool(
           remainingMs: toolTimeoutMs - (nowFn() - startedAt),
           signal: extra?.signal,
           waitEventFind,
+          // 全局开关为主：入参 false 或全局关都不等待；入参只能关掉、不能重新打开
+          shouldWait: findCfg.waitOnCreate !== false && args.waitFind !== false,
         });
 
         const payload = {
@@ -223,11 +238,13 @@ interface BuildFindContextArgs {
   remainingMs: number;
   signal?: AbortSignal;
   waitEventFind: NonNullable<EventCreateToolDeps['waitEventFind']>;
+  /** 本次是否等待终端（全局开关 && 入参 waitFind；2026-12-24） */
+  shouldWait: boolean;
 }
 
 /** 等待本轮自动查找并按契约映射为 `find` 块；内部异常全捕获，绝不影响事件载荷。 */
 async function buildFindContext(args: BuildFindContextArgs): Promise<FindContext> {
-  const { scope, eventId, trigger, remainingMs, signal } = args;
+  const { scope, eventId, trigger, remainingMs, signal, shouldWait } = args;
   if (!trigger) return { status: 'skipped', reason: 'not-installed' };
   if (trigger.status === 'skipped') return { status: 'skipped', reason: trigger.reason };
   if (trigger.status === 'failed') {
@@ -238,7 +255,9 @@ async function buildFindContext(args: BuildFindContextArgs): Promise<FindContext
       ...(summary ? { summary } : {}),
     };
   }
-  // 以下为 started：预算已耗尽 → 直接返回 running（不等待）
+  // 以下为 started：已启动但本次不等待 → pending（后台查找继续，不取消、不重复触发）
+  if (!shouldWait) return { status: 'pending' };
+  // 预算已耗尽 → 直接返回 running（不等待）
   if (remainingMs <= 0) return { status: 'running' };
 
   let outcome: FindWaitOutcome;
@@ -332,6 +351,9 @@ function findHint(find: FindContext): string {
   }
   if (find.status === 'running') {
     return '等待自动查找到达上限，查找仍在后台进行，稍后可通过 ki_event_get 查看参考文档';
+  }
+  if (find.status === 'pending') {
+    return '自动查找已在后台进行，本次未等待结果（开关关闭或 waitFind=false），稍后可通过 ki_event_get 查看参考文档';
   }
   if (find.status === 'cancelled') return '自动查找已停止，事件已正常创建';
   if (find.status === 'failed') {

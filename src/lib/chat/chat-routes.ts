@@ -885,6 +885,12 @@ export async function handlePromptConfigGet(res: ServerResponse, url: URL, ctx: 
     llmApiKeySetIds: (config.shared?.models ?? [])
       .filter((m) => typeof m.apiKey === 'string' && m.apiKey.trim().length > 0)
       .map((m) => m.id),
+    /**
+     * AI 是否可用（2026-12-24）：与运行时门禁同源（`resolveLlmStatus().enabled`）。
+     * 前端「AI 查找 → 运行行为」据此把自动触发 / 创建后等待两个开关置灰；
+     * 缺字段 = 旧版 daemon → 前端按「可用」处理（不误置灰）。
+     */
+    llmReady: status.enabled,
     issue,
   });
 }
@@ -1012,7 +1018,12 @@ export async function handlePromptConfigPut(
     throw new ChatApiError(500, CHAT_ERROR_CODES.CHAT_WRITE_FAILED, `对话配置写入失败：${(err as Error).message}`);
   }
   // 回给前端的 config 必须脱敏：`shared.models[*].apiKey` 永不回显（REQ-20261217-001 · REQ-04）
-  sendOk(res, 200, { config: redactPromptConfigModels(saved) as unknown as Record<string, unknown> });
+  // 同时回传 llmReady：保存可能刚改完模型配置，前端不重新拉取也能把开关置灰态刷新到最新
+  const status = resolveLlmStatus(cfg, ctx.configPath ?? cfg._configPath ?? '~/.ki/config.yaml', saved);
+  sendOk(res, 200, {
+    config: redactPromptConfigModels(saved) as unknown as Record<string, unknown>,
+    llmReady: status.enabled,
+  });
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -726,6 +726,11 @@ export interface FindConfig {
    * 只影响事件创建后的自动触发；手动「AI 查找」不受此开关控制。
    */
   autoRun?: boolean;
+  /**
+   * MCP `ki_event_create` 创建事件后等待本轮自动查找终态再返回（2026-12-24，默认开）。
+   * 与 `autoRun` 正交：`autoRun` 管要不要自动查，本字段管查了要不要等。
+   */
+  waitOnCreate?: boolean;
 }
 
 /**
@@ -934,6 +939,12 @@ export interface PromptConfigOk {
   llmDefault?: LlmConfigView;
   /** 已设置 API 密钥的模型条目 id 列表（明文不回传） */
   llmApiKeySetIds?: string[];
+  /**
+   * AI 是否可用（2026-12-24，= 服务端 `resolveLlmStatus().enabled`）。
+   * 前端「AI 查找 → 运行行为」据此把自动触发 / 创建后等待两个开关置灰；
+   * 缺字段 = 旧版 daemon → 按「可用」处理（不误置灰）。
+   */
+  llmReady?: boolean;
   /** 模型条数上界（服务端 `SHARED_MODELS_MAX` 下发；缺省按 20 兜底） */
   modelsMax?: number;
   // ── AI 查找（REQ-20261116-005）：全部可选，旧版 daemon 不返回 ──
@@ -950,6 +961,8 @@ export interface PromptConfigOk {
 export interface PromptConfigSaveOk {
   ok: true;
   config: PromptConfig;
+  /** AI 是否可用（2026-12-24）；缺字段 = 旧版 daemon → 按可用处理 */
+  llmReady?: boolean;
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -128,6 +128,23 @@ describe('默认值', () => {
     assert.equal(normalized.find?.autoRun, false);
   });
 
+  it('MCP 创建事件后等待查找默认开启，显式 false 可关闭；缺字段沿用默认', () => {
+    const defaults = defaultPromptConfig();
+    assert.equal(defaults.find?.waitOnCreate, true, '缺字段必须按默认开启');
+    const issues: Parameters<typeof normalizePromptConfig>[1] = [];
+    const normalized = normalizePromptConfig(
+      { ...defaults, find: { ...defaults.find!, waitOnCreate: false } },
+      issues,
+    );
+    assert.deepEqual(issues, []);
+    assert.equal(normalized.find?.waitOnCreate, false);
+    // 旧配置（完全没有该字段）→ 读取后补默认开，与 autoRun 同一口径
+    const legacyFind = { ...defaults.find! } as Record<string, unknown>;
+    delete legacyFind.waitOnCreate;
+    const legacy = normalizePromptConfig({ ...defaults, find: legacyFind }, []);
+    assert.equal(legacy.find?.waitOnCreate, true);
+  });
+
   it('基础规则和场景 skill 均非空，且可在配置编辑器中保存', () => {
     const defaults = defaultPromptConfig();
     assert.equal(defaults.prompt.content, DEFAULT_CHAT_PROMPT);

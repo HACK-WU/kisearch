@@ -5520,6 +5520,8 @@ body.ki-resizing * { cursor: col-resize !important; user-select: none !important
 .ki-chat-cfg__sw[aria-checked="true"] { background: var(--ki-color-primary); border-color: var(--ki-color-primary); }
 .ki-chat-cfg__sw[aria-checked="true"]::after { transform: translateX(16px); }
 .ki-chat-cfg__sw--danger { border-color: var(--ki-color-warning); }
+/* 单行禁用（2026-12-24 · AI 不可用时「运行行为」置灰）：只读靠整卡 data-readonly，不靠这里 */
+.ki-chat-cfg__sw:disabled { cursor: not-allowed; opacity: 0.5; }
 
 /* 对话面板样式不改写 body、主布局或 Markdown 标题。 */
 :focus-visible { outline: 2px solid var(--ki-color-primary); outline-offset: 2px; border-radius: var(--ki-radius-sm); }

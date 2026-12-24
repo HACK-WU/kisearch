@@ -8,8 +8,9 @@
  * 覆盖：
  *   A. 对外上传端到端（真实走 handleOpenApiImportUpload）→ 导入完成后 wiki 目录出现文档
  *   B. `/open/v1/import/status` 的 result 暴露 wikiWriteback 计数（不含服务端路径）
- *   C. 不传 wikiWriteback（数据源同步口径）→ 零写回
- *   D. Web 上传两个入口（分步 finalize / `/api/import/run`）都传了 true（源码守卫）
+ *      与数据源口径对照（不传 wikiWriteback → 零写回）
+ *   C. 各上传入口的 wikiWriteback 显式取值（源码守卫）：finalize / /api/import/run /
+ *      /retry-incomplete / 对外上传路由传 true，事件参考文档传 false（按参数块锚点定位，不做全文计数）
  *
  * 运行：npx jiti test/open-api-upload-wiki-writeback.test.ts
  */
@@ -176,16 +177,84 @@ describe('B. 不传 wikiWriteback（数据源同步口径）：零写回', () =>
   });
 });
 
-describe('C. Web 上传两个入口都传 wikiWriteback（源码守卫）', () => {
-  const source = fs.readFileSync(new URL('../src/lib/mcp-http-api.ts', import.meta.url), 'utf-8');
-  const openApiSource = fs.readFileSync(new URL('../src/lib/open-api/routes/import.ts', import.meta.url), 'utf-8');
+/** 提取源码里所有 runImportJob(...) 调用的参数对象字面量（按花括号配对切片，不依赖行号或全文计数） */
+function runImportJobArgBlocks(source: string): string[] {
+  const blocks: string[] = [];
+  const marker = 'runImportJob(';
+  let from = 0;
+  for (;;) {
+    const idx = source.indexOf(marker, from);
+    if (idx < 0) break;
+    // 跳过函数声明 `function runImportJob(`，只取真实调用点
+    if (/function\s+$/.test(source.slice(Math.max(0, idx - 20), idx))) {
+      from = idx + marker.length;
+      continue;
+    }
+    const openBrace = source.indexOf('{', idx + marker.length);
+    assert.ok(openBrace > 0, 'runImportJob 调用后应紧跟参数对象 {');
+    let depth = 0;
+    let end = -1;
+    for (let i = openBrace; i < source.length; i += 1) {
+      if (source[i] === '{') depth += 1;
+      else if (source[i] === '}') {
+        depth -= 1;
+        if (depth === 0) { end = i; break; }
+      }
+    }
+    assert.ok(end > openBrace, 'runImportJob 参数对象花括号应配对闭合');
+    blocks.push(source.slice(openBrace, end + 1));
+    from = end + 1;
+  }
+  return blocks;
+}
 
-  it('分步 finalize 与 /api/import/run 都显式开启', () => {
-    const occurrences = source.match(/wikiWriteback: true,/g) ?? [];
-    assert.equal(occurrences.length, 2, 'Web 上传与对外上传两条入口都必须传 true');
+/** 按入口语义锚点定位唯一参数块：定位不到不静默跳过，失败信息带锚点与实际命中数 */
+function uniqueBlockWith(blocks: string[], label: string, needles: string[]): string {
+  const hits = blocks.filter((block) => needles.every((n) => block.includes(n)));
+  assert.equal(
+    hits.length,
+    1,
+    `未能唯一定位「${label}」的 runImportJob 参数块（锚点 ${needles.join(' / ')}，实际命中 ${hits.length} 块）`,
+  );
+  return hits[0] as string;
+}
+
+describe('C. 各上传入口的 wikiWriteback 显式取值（按入口块锚定的源码守卫）', () => {
+  // 锚定语义标识符而非全局计数：未来新增合法入口不会把全文计数顶爆导致误报（事件 #5）
+  const trueProp = /^\s*wikiWriteback:\s*true\b/m;
+  const falseProp = /^\s*wikiWriteback:\s*false\b/m;
+  const blocksOf = (rel: string) =>
+    runImportJobArgBlocks(fs.readFileSync(new URL(rel, import.meta.url), 'utf-8'));
+
+  it('Web 上传 / 分步 finalize / 重试补导入口都显式传 wikiWriteback: true', () => {
+    const blocks = blocksOf('../src/lib/mcp-http-api.ts');
+    const cases: Array<[string, string[]]> = [
+      ['分步上传 finalize 入口', ['group: body.finalize.group']],
+      ['/api/import/run（含子集重试）入口', ['pickMode: requestedPickMode']],
+      // REQ-20261204-001 · S-02 镜像原则：配了 wiki 回写的 scope 重试补导也必须写回，不能「KB 有、wiki 没有」
+      ['/api/import/retry-incomplete 重试补导入口', ['group: record.params.group']],
+    ];
+    for (const [label, needles] of cases) {
+      const block = uniqueBlockWith(blocks, label, needles);
+      assert.match(block, trueProp, `${label} 必须显式传 wikiWriteback: true`);
+    }
   });
 
-  it('对外上传路由传 true', () => {
-    assert.match(openApiSource, /wikiWriteback: true,/);
+  it('对外上传路由（/open/v1/import/upload）显式传 true', () => {
+    const block = uniqueBlockWith(
+      blocksOf('../src/lib/open-api/routes/import.ts'),
+      '/open/v1/import/upload 对外上传路由',
+      ['sourceDir: received.contentDir'],
+    );
+    assert.match(block, trueProp);
+  });
+
+  it('事件参考文档上传（governance-http）显式传 false，防自我复制', () => {
+    const block = uniqueBlockWith(
+      blocksOf('../src/lib/governance-http.ts'),
+      '事件参考文档上传',
+      ['isDatasourceDocument: false'],
+    );
+    assert.match(block, falseProp);
   });
 });

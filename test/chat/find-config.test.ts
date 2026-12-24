@@ -205,4 +205,29 @@ describe('④ 保存严格（400 且不落盘）', () => {
     const afterPartial = savePromptConfig(cfg, { find: { prompt: { content: '只改提示词', at: 'y' } } });
     assert.equal(afterPartial.find!.tools.ki_tag_list, false, '未提交的工具开关必须沿用磁盘值');
   });
+
+  it('waitOnCreate：默认开、显式 false 可关，未提交时不复位既有值', () => {
+    clearFile();
+    const def = savePromptConfig(cfg, {});
+    assert.equal(def.find?.waitOnCreate, true, '缺字段按默认开');
+
+    const off = savePromptConfig(cfg, { find: { waitOnCreate: false } });
+    assert.equal(off.find?.waitOnCreate, false, '显式 false 必须落盘');
+    assert.equal(readPromptConfig(cfg).config.find?.waitOnCreate, false, '读回同一份值');
+
+    // 只提交 prompt：waitOnCreate 必须沿用磁盘值（字段级增量）
+    const afterPrompt = savePromptConfig(cfg, { find: { prompt: { content: '只改提示词-wait', at: 'z' } } });
+    assert.equal(afterPrompt.find?.waitOnCreate, false, '未提交 waitOnCreate 不得被重置为默认开');
+
+    // 非法值 fail-loud；读取路径只忽略该项（其余字段照常）
+    assert.throws(
+      () => savePromptConfig(cfg, { find: { waitOnCreate: 'yes' } } as unknown as Parameters<typeof savePromptConfig>[1]),
+      PromptConfigError,
+    );
+    writeRaw({ version: 1, find: { waitOnCreate: 'yes', tools: { ki_search: false } } });
+    const lenient = readPromptConfig(cfg);
+    assert.equal(lenient.config.find?.waitOnCreate, true, '非法值回落默认开');
+    assert.equal(lenient.config.find?.tools.ki_search, false, '其余字段照常生效');
+    assert.ok(lenient.issue?.includes('find.waitOnCreate'), `应指出被忽略的字段，实际：${lenient.issue}`);
+  });
 });

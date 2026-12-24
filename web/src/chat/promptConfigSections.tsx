@@ -290,19 +290,25 @@ export function SkillSection(props: {
   );
 }
 
-/** 一行开关（工具行 / 行为开关共用；只读一律 disabled，不靠 CSS 拦截点击） */
+/** 一行开关（工具行 / 行为开关共用；只读或单行禁用一律 disabled，不靠 CSS 拦截点击） */
 export function SwitchRow(props: {
   name: string;
   desc?: string;
   on: boolean;
   danger?: boolean;
   readOnly: boolean;
+  /**
+   * 单行禁用（与 `readOnly` 正交，2026-12-24）：如「AI 不可用」时只灰掉运行行为两行，
+   * 不影响同能力下的提示词 / 工具开关；只控制这一行按钮的 disabled，不渲染额外反馈。
+   */
+  disabled?: boolean;
   /** `anchor` 供危险确认浮层定位 */
   onToggle: (anchor: HTMLElement) => void;
   /** data-tool 锚点（skill 依赖跳转用）；不传则不写 */
   anchorName?: string;
 }): JSX.Element {
-  const { name, desc, on, danger, readOnly, onToggle, anchorName } = props;
+  const { name, desc, on, danger, readOnly, disabled, onToggle, anchorName } = props;
+  const locked = readOnly || disabled === true;
   return (
     <div className="ki-chat-cfg__tool" {...(anchorName ? { 'data-tool': anchorName } : {})}>
       <span className="ki-chat-cfg__tool-main">
@@ -315,7 +321,7 @@ export function SwitchRow(props: {
         role="switch"
         aria-checked={on}
         aria-label={name}
-        disabled={readOnly}
+        disabled={locked}
         className={`ki-chat-cfg__sw${danger ? ' ki-chat-cfg__sw--danger' : ''}`}
         onClick={(e) => onToggle(e.currentTarget)}
       />
@@ -329,6 +335,8 @@ export interface BehaviorRow {
   desc?: string;
   on: boolean;
   danger?: boolean;
+  /** 单行禁用（如 AI 不可用时置灰，值按关闭呈现） */
+  disabled?: boolean;
   anchorName?: string;
   onToggle: (anchor: HTMLElement) => void;
 }
@@ -353,6 +361,7 @@ export function BehaviorSection(props: {
           {...(r.desc ? { desc: r.desc } : {})}
           on={r.on}
           {...(r.danger !== undefined ? { danger: r.danger } : {})}
+          {...(r.disabled !== undefined ? { disabled: r.disabled } : {})}
           readOnly={readOnly}
           onToggle={r.onToggle}
           {...(r.anchorName ? { anchorName: r.anchorName } : {})}

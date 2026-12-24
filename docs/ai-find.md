@@ -16,9 +16,11 @@
 
 **MCP `ki_event_create` 会等待本轮自动查找**（页面 / HTTP 创建不等待）：
 
-- 创建成功后等待本轮自动查找进入终态，响应新增 `find` 块：`status`（`ready` / `running` / `failed` / `cancelled` / `skipped`）、`addedRefs`（本轮自动加入的参考文档三元组）、`summary`（自动加入汇总 + 模型总结）；`skipped` 时带 `reason`（`disabled` / `not-installed`）。
+- 创建成功后等待本轮自动查找进入终态，响应新增 `find` 块：`status`（`ready` / `running` / `pending` / `failed` / `cancelled` / `skipped`）、`addedRefs`（本轮自动加入的参考文档三元组）、`summary`（自动加入汇总 + 模型总结）；`skipped` 时带 `reason`（`disabled` / `not-installed`）。
+- **等待是否发生可控**（2026-12-24，与「AI 查找自动触发」正交、互不影响）：全局开关「AI 设置 → AI 查找 → 运行行为 → 创建事件后等待查找结果」（`find.waitOnCreate`，默认开），以及工具入参 `waitFind`（默认 true）。任一关闭即不等待，立即返回 `find.status='pending'`，查找照常在后台继续（不取消、不重复触发）；`waitFind` 只能关掉等待，全局关闭时传 true 不生效。事件只需后续处理、当前任务不关心查找结果时建议传 `waitFind=false`。
+- 未配置模型（AI 不可用）时，运行行为卡里「AI 查找自动触发」与「创建事件后等待查找结果」两个开关一并置灰、按关呈现；运行时自动查找启动门禁失败，创建返回 `find.status='failed'`（不等待）。
 - **工具超时 = 「AI 查找 → 单次运行超时」+ 20 秒**（默认 60 + 20 = 80 秒）；等待达到上限仍未结束返回 `find.status='running'`，查找在后台继续，不取消、不重复触发。
-- 自动查找未开启 / 未启动 / 失败时立即返回对应 `find`，不影响事件创建。
+- 自动查找未开启 / 未启动 / 失败时立即返回对应 `find`，不影响事件创建（此时不返回 `pending`）。
 - ⚠️ 通用 MCP 客户端对单次 `tools/call` 默认硬超时 60 秒；**使用 `ki_event_create` 前请把客户端超时调到 ≥ 查找超时 + 20 秒（默认 80 秒）**，否则响应会在客户端先断开（服务端仍在跑）。
 
 ## 怎么用

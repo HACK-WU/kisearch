@@ -1021,6 +1021,12 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
   // 2026-11-25（批 3）：范围白名单（find.ranges）已删除 —— 模型按问题自己换库，逐次鉴权
   const findCfg: FindConfig = draft?.find ?? data?.defaults.find ?? EMPTY_FIND_CONFIG;
   /**
+   * AI 是否可用（2026-12-24，服务端 `resolveLlmStatus().enabled`）：
+   * 不可用时「运行行为」两个开关一并置灰、值按关呈现（与运行时门禁一致）。
+   * 缺字段 = 旧版 daemon → 按可用处理，不误置灰。
+   */
+  const findLlmReady = data?.llmReady !== false;
+  /**
    * 工具调用次数上限的边界与默认值（2026-11-19）。
    *
    * **缺失 = 旧版 daemon 不认这个配置项**（提交会被它静默丢弃）：此时锁住输入并明说原因，
@@ -3203,14 +3209,26 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
             {/* 7. 运行行为（2026-12-10）：与 AI 沉淀共用同一块公共组件 */}
             <BehaviorSection
               label="运行行为"
-              hint="开关即时生效；关闭后新建事件不再自动查找。"
+              hint={findLlmReady
+                ? '开关即时生效；关闭「自动触发」后新建事件不再自动查找，「等待查找结果」只控制 MCP ki_event_create 是否等返回。'
+                : '未配置模型，AI 查找不可用，以下开关已置灰并按关闭生效；到「AI 资源」配置模型后恢复。'}
               readOnly={readOnly}
-              rows={[{
-                name: 'AI 查找自动触发',
-                desc: '新建事件后自动查找并加入参考文档',
-                on: findCfg.autoRun !== false,
-                onToggle: () => mutateFind((f) => ({ ...f, autoRun: f.autoRun === false })),
-              }]}
+              rows={[
+                {
+                  name: 'AI 查找自动触发',
+                  desc: '新建事件后自动查找并加入参考文档',
+                  on: findLlmReady && findCfg.autoRun !== false,
+                  ...(findLlmReady ? {} : { disabled: true }),
+                  onToggle: () => mutateFind((f) => ({ ...f, autoRun: f.autoRun === false })),
+                },
+                {
+                  name: '创建事件后等待查找结果',
+                  desc: 'MCP ki_event_create 等待本轮自动查找终态再返回；关闭则立即返回 find.status=pending',
+                  on: findLlmReady && findCfg.waitOnCreate !== false,
+                  ...(findLlmReady ? {} : { disabled: true }),
+                  onToggle: () => mutateFind((f) => ({ ...f, waitOnCreate: f.waitOnCreate === false })),
+                },
+              ]}
             />
           </>
         )}
