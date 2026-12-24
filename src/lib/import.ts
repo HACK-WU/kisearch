@@ -1470,7 +1470,11 @@ async function handleDirectImportUnlocked(
       });
     // R3（REQ-20261010-001）：增量导入——内容未变则跳过切分 / embedding / 写入 / 原文重写
     // （附件已按上面照常复制）。计完成而非跳过：该文件的数据本就完整在位。
-    if (conflictMode === 'incremental' && vector && contentUnchanged) {
+    // 显式指定了不同的 visibilityOverride 时不能走「未变零写入」跳过：否则 override 不落盘、守卫不执行，却回显已应用
+    const visibilityOverrideChanged = args.isDatasourceDocument === false
+      && args.visibilityOverride !== undefined
+      && previousRelation?.visibilityOverride !== args.visibilityOverride;
+    if (conflictMode === 'incremental' && vector && contentUnchanged && !visibilityOverrideChanged) {
       unchangedFileCount += 1;
       // 回写冲突明细的实际结果：判定为 overwrite 但被「内容未变」拦下，不得让报告说"已覆盖"
       // （不用 findLast：tsconfig 的 lib 不含 es2023）
@@ -2077,6 +2081,11 @@ async function handleDirectImportUnlocked(
     if (rel && rec.lifecyclePlan) {
       applyLifecyclePlan(rel, rec.lifecyclePlan);
       lifecycleAppliedCount++;
+      // 本次改分类退出事件上下文（转 wiki/temp 等）时清残留 override，避免非事件文档永久 hidden；
+      // 参考文档上传不传 lifecycle（无 lifecyclePlan）不触发；本次显式 visibilityOverride 下一行仍会写入
+      if ((rel.lifecycle !== 'event' || !rel.eventId) && rel.blockedAt === undefined) {
+        delete rel.visibilityOverride;
+      }
     }
     /**
      * 可见性指定（REQ-20261207-001）：与分类**同一批**落盘。

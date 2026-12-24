@@ -5828,6 +5828,8 @@ export interface RunImportArgs {
   ttlDays?: number;
   /** 仅 event：事件 id（`evt_…`）或 `#3` */
   eventId?: string;
+  /** 仅上传通道（isDatasourceDocument:false）文档：可见性指定（'full' = 可检索 / 'hidden' = 不可检索）；未传 = 保持原指定（新建不写、覆盖沿用旧值） */
+  visibilityOverride?: HandleDirectImportArgs['visibilityOverride'];
 }
 
 export async function runImportJob(job: Job, args: RunImportArgs, requestConfig: KiConfig): Promise<void> {
@@ -5875,6 +5877,8 @@ export async function runImportJob(job: Job, args: RunImportArgs, requestConfig:
         ...(args.lifecycle !== undefined ? { lifecycle: args.lifecycle } : {}),
         ...(args.ttlDays !== undefined ? { ttlDays: args.ttlDays } : {}),
         ...(args.eventId !== undefined ? { eventId: args.eventId } : {}),
+        // 可见性指定：与 lifecycle 同链路透传，漏传会静默回落为事件阶段档位
+        ...(args.visibilityOverride !== undefined ? { visibilityOverride: args.visibilityOverride } : {}),
         onProgress: (progress) => {
           job.phase = progress.phase;
           job.progress = { done: progress.done, total: progress.total };

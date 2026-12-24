@@ -15,6 +15,7 @@
  *   C. 覆盖语义：未传 → 保持原值；显式 wiki → 清空
  *   D. 参数校验（收流前 400、不建任务）：TTL_REQUIRED / TTL_INVALID / ARG_CONFLICT / LIFECYCLE_INVALID
  *   E. 事件：不存在 → 400；已收口 → 400；hidden 阶段 → 上传成功但索引摘除并回显
+ *   E3. 可见性指定 visibility：searchable / hidden 经 runImportJob 透传落 override 并决定索引去留，stage/不传跟随阶段
  *   F. 数据源口径不变：缺省 isImported=true 且分类被清空；上传覆盖数据源文档 → 分类锁定跳过
  *
  * 运行：npx jiti test/open-api-upload-lifecycle.test.ts
@@ -369,6 +370,157 @@ describe('E2. 档位守卫：hidden 文档被普通覆盖写不能"索引回来"
       false,
       `hidden 文档被覆盖写后不得重新出现在索引里：${JSON.stringify(hits.map((h) => h.relation))}`,
     );
+  });
+});
+
+describe('E3. 可见性指定（visibility）透传到导入内核', () => {
+  // 复用 E 已写入的 et_lifecycle_test（st_1 hidden / st_2 full），不覆盖 types 文档以免影响其他组
+  const base = {
+    scope, typeId: 'et_lifecycle_test', revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
+  };
+  const hiddenStageEvent: EventRecord = {
+    ...base,
+    id: newEventId(),
+    shortId: allocateShortId(scope),
+    stageKey: 'st_1',
+    stageIndex: 0,
+    title: '可见性测试-hidden阶段事件',
+    closedAt: null,
+  };
+  const fullStageEvent: EventRecord = {
+    ...base,
+    id: newEventId(),
+    shortId: allocateShortId(scope),
+    stageKey: 'st_2',
+    stageIndex: 1,
+    title: '可见性测试-full阶段事件',
+    closedAt: null,
+  };
+  writeEvent(scope, hiddenStageEvent);
+  writeEvent(scope, fullStageEvent);
+
+  const group = '可见性透传组';
+
+  it('hidden 阶段事件 + visibility=searchable → override=full，且 FTS 实际命中', async () => {
+    const { status, body: resp, job } = await upload(
+      q({ group, lifecycle: 'event', event: `#${hiddenStageEvent.shortId}`, visibility: 'searchable' }),
+      'vis-searchable.md',
+      '# 可见性覆盖为可检索\n\n琥珀色风铃草在隐藏阶段也应当能搜到。\n',
+    );
+    assert.equal(status, 200, JSON.stringify(resp));
+    assert.equal(job?.state, 'done', `导入应成功：${job?.error ?? ''}`);
+    assert.deepEqual(resp.visibility, { requested: 'searchable', applied: 'full' });
+
+    const rel = relationOf(group, 'vis-searchable');
+    assert.ok(rel, '分片里应有该文档');
+    assert.equal(rel.visibilityOverride, 'full', 'visibility=searchable 必须落盘为 visibilityOverride=full');
+    assert.equal(resolveVisibilityOfRelation(scope, rel).mode, 'full');
+
+    const hits = await ftsSearch({ scope, query: '琥珀色风铃草', limit: 10 });
+    assert.ok(
+      hits.some((hit) => hit.relation === 'vis-searchable'),
+      `override=full 的文档必须能被全文检索命中：${JSON.stringify(hits.map((h) => h.relation))}`,
+    );
+  });
+
+  it('full 阶段事件 + visibility=hidden → override=hidden，且 FTS 不命中（对照文档命中）', async () => {
+    const body = '# 可见性覆盖对照\n\n青灰色灯塔水母作为可见性对照文本。\n';
+    const control = await upload(
+      q({ group, lifecycle: 'event', event: `#${fullStageEvent.shortId}` }),
+      'vis-hidden-control.md',
+      body,
+    );
+    assert.equal(control.job?.state, 'done', `对照文档导入应成功：${control.job?.error ?? ''}`);
+
+    const { status, job } = await upload(
+      q({ group, lifecycle: 'event', event: `#${fullStageEvent.shortId}`, visibility: 'hidden' }),
+      'vis-hidden-override.md',
+      body,
+    );
+    assert.equal(status, 200);
+    assert.equal(job?.state, 'done', `导入应成功：${job?.error ?? ''}`);
+
+    const rel = relationOf(group, 'vis-hidden-override');
+    assert.ok(rel);
+    assert.equal(rel.visibilityOverride, 'hidden');
+    assert.equal(resolveVisibilityOfRelation(scope, rel).mode, 'hidden');
+
+    const hits = await ftsSearch({ scope, query: '青灰色灯塔水母', limit: 10 });
+    assert.ok(
+      hits.some((hit) => hit.relation === 'vis-hidden-control'),
+      `对照文档应命中，证明检索本身正常：${JSON.stringify(hits.map((h) => h.relation))}`,
+    );
+    assert.equal(
+      hits.some((hit) => hit.relation === 'vis-hidden-override'),
+      false,
+      `override=hidden 的文档不得被全文检索命中：${JSON.stringify(hits.map((h) => h.relation))}`,
+    );
+  });
+
+  // 上传通道的 stage = 「不写指定」是 commit 4a92c5d6（事件 #139）拍板的既有口径，与 memberVisibility 的「清除指定」不同；
+  // 因此这里只对「原本无 override 的新建文档」断言跟随阶段，不暗示覆盖会清除旧 override。
+  it('新建文档不传 visibility 或显式 stage（上传通道=不写指定）→ 不落 override，跟随阶段 hidden', async () => {
+    for (const [filename, extra] of [
+      ['vis-default.md', {}],
+      ['vis-stage.md', { visibility: 'stage' }],
+    ] as Array<[string, Record<string, string>]>) {
+      const { job } = await upload(
+        q({ group, lifecycle: 'event', event: `#${hiddenStageEvent.shortId}`, ...extra }),
+        filename,
+        '# 跟随阶段\n\n正文。\n',
+      );
+      assert.equal(job?.state, 'done', `导入应成功：${job?.error ?? ''}`);
+      const name = filename.replace(/\.md$/, '');
+      const rel = relationOf(group, name);
+      assert.ok(rel);
+      assert.equal(rel.visibilityOverride, undefined, `${name} 不应写 visibilityOverride`);
+      assert.equal(resolveVisibilityOfRelation(scope, rel).mode, 'hidden');
+    }
+  });
+
+  it('退出事件上下文（覆盖传 lifecycle=wiki 且不传 visibility）→ 清残留 override，恢复全文可检索', async () => {
+    const first = await upload(
+      q({ group, lifecycle: 'event', event: `#${hiddenStageEvent.shortId}`, visibility: 'hidden' }),
+      'vis-exit-event.md',
+      '# 退出事件前\n\n本文件先要不可见。\n',
+    );
+    assert.equal(first.job?.state, 'done');
+    assert.equal(relationOf(group, 'vis-exit-event')?.visibilityOverride, 'hidden');
+
+    const second = await upload(
+      q({ group, lifecycle: 'wiki' }),
+      'vis-exit-event.md',
+      '# 退出事件后\n\n橙色降落伞重新公开出现。\n',
+    );
+    assert.equal(second.job?.state, 'done', `覆盖应成功：${second.job?.error ?? ''}`);
+    const rel = relationOf(group, 'vis-exit-event');
+    assert.ok(rel);
+    assert.equal(rel.lifecycle, undefined);
+    assert.equal(rel.eventId, undefined);
+    assert.equal(rel.visibilityOverride, undefined, '改回非事件文档不得残留 hidden override');
+    assert.equal(resolveVisibilityOfRelation(scope, rel).mode, 'full');
+
+    const hits = await ftsSearch({ scope, query: '橙色降落伞', limit: 10 });
+    assert.ok(
+      hits.some((hit) => hit.relation === 'vis-exit-event'),
+      `改回普通 wiki 后必须能被检索到：${JSON.stringify(hits.map((h) => h.relation))}`,
+    );
+  });
+
+  it('非法 visibility 或未带 event 传 searchable → 400 OPEN_API_INVALID_VISIBILITY', async () => {
+    const noEvent = await upload(q({ group, visibility: 'searchable' }), 'bad-vis1.md', '# bad\n');
+    assert.equal(noEvent.status, 400, JSON.stringify(noEvent.body));
+    assert.equal(noEvent.body.code, 'OPEN_API_INVALID_VISIBILITY');
+    assert.equal(noEvent.job, undefined);
+
+    const bogus = await upload(
+      q({ group, lifecycle: 'event', event: `#${hiddenStageEvent.shortId}`, visibility: 'bogus' }),
+      'bad-vis2.md',
+      '# bad\n',
+    );
+    assert.equal(bogus.status, 400, JSON.stringify(bogus.body));
+    assert.equal(bogus.body.code, 'OPEN_API_INVALID_VISIBILITY');
+    assert.equal(bogus.job, undefined);
   });
 });
 
