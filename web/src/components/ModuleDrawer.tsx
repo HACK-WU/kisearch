@@ -2026,6 +2026,15 @@ export function ModuleDrawer({
     </>
   );
 
+  /**
+   * 「⋯」入口仅在菜单确实有内容时渲染：抽屉/全屏（非内联态）菜单里只有管理动作，
+   * 调用方未传 editable / onMoved / onBlocked / onDeleted 时（如事件详情的只读抽屉）
+   * 菜单恒为空 —— 留一个点了没东西的按钮只会让工具栏显得坏掉。
+   * 内联态始终保留（固定收纳添加链接/回写 Wiki 与窄容器补位）。
+   */
+  const hasOverflowActions = inlineBarMode
+    || (editable && group && content !== null && Boolean(onMoved || (onBlocked && !blocked) || onDeleted));
+
   return (
     <>
       {!inline && <div className="ki-drawer__scrim ki-drawer__scrim--show" onClick={onClose} />}
@@ -2374,7 +2383,9 @@ export function ModuleDrawer({
                 onClick={() => { setOverflowOpen(false); setEventLinkOpen(true); }}
               >关联事件</button>
             )}
-            {/* 「⋯」更多动作入口：内联态常驻收纳添加链接/回写 Wiki，其余日常动作仍按窄容器互斥补位 */}
+            {/* 「⋯」更多动作入口：内联态常驻收纳添加链接/回写 Wiki，其余日常动作仍按窄容器互斥补位；
+                非内联态仅当有管理动作时才渲染（无内容入口会变成空菜单） */}
+            {hasOverflowActions && (
             <div className="ki-drawer__overflow" ref={overflowRef}>
               <button
                 type="button"
@@ -2412,6 +2423,7 @@ export function ModuleDrawer({
                 </div>
               )}
             </div>
+            )}
             <button
               className="ki-drawer__fullscreen"
               disabled={docActionsDisabled}

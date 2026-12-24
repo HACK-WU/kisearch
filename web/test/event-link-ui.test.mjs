@@ -323,6 +323,13 @@ describe('源码与 CSS 结构门禁', () => {
     assert.match(drawer, /\}, \[[^\]]*eventLinkOpen[^\]]*\]\);/, 'Esc effect 依赖数组必须包含 eventLinkOpen');
   });
 
+  it('「⋯」入口仅在菜单有动作时渲染：只读抽屉（如事件详情）不出现空菜单按钮', () => {
+    assert.ok(drawer.includes('const hasOverflowActions ='), '⋯ 入口必须按是否有动作做门禁');
+    assert.match(drawer, /\{hasOverflowActions && \(\s*<div className="ki-drawer__overflow"/, '⋯ 容器必须包在 hasOverflowActions 条件内');
+    assert.match(drawer, /const hasOverflowActions = inlineBarMode\s*\n\s*\|\| \(editable && group && content !== null && Boolean\(onMoved \|\| \(onBlocked && !blocked\) \|\| onDeleted\)\);/,
+      '非内联态仅在存在管理动作（移动/屏蔽/删除）时显示 ⋯，内联态保持常驻');
+  });
+
   it('ModuleDrawer 新 props 可选，BrowsePage 传入 viewMembers 与 handleEventLinked 回调', () => {
     assert.ok(drawer.includes('memberScopes?: string[];'), 'memberScopes 必须可选（其它 7 个接入方不传）');
     assert.ok(drawer.includes('onEventLinked?: (info: EventLinkResultInfo) => void;'), 'onEventLinked 必须可选');
