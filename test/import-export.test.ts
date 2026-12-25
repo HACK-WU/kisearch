@@ -39,6 +39,7 @@ describe('import → export 同名后缀消费链路', () => {
       sourceDir,
       group: 'ExportGroup',
       vector: false,
+      conflictMode: 'suffix',
     });
     assert.equal(imported.ok, true);
     assert.deepEqual(imported.conflicts.map((item) => item.relation), ['foo_1']);

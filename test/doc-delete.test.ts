@@ -28,11 +28,21 @@ const scopes = CASES.map((name) => `del-${name}`);
 const sourceDirs: Record<string, string> = {};
 for (const name of scopes) sourceDirs[name] = path.join(fixture, `source-${name}`);
 
+/**
+ * 「数据源管辖」用例（del-e）专用：不配 wikiSync。
+ * REQ-20261204-001 · S-05 起 wikiSync 与数据源登记双向互斥（加载期校验会报
+ * CONFIG_FIELD_INVALID），它还要写 `datasource.json`，故不配 wikiSync（与 doc-move.test.ts 同款）。
+ */
+const DATASOURCE_CASE_INDEX = 4;
+
 fs.writeFileSync(configPath, JSON.stringify({
   dataDir,
   vectorDir,
   scopeMode: 'default',
-  scopes: Object.fromEntries(scopes.map((name) => [name, { wikiSync: { enabled: true, sourceDir: sourceDirs[name] } }])),
+  scopes: Object.fromEntries(scopes.map((name, i) => [
+    name,
+    i === DATASOURCE_CASE_INDEX ? {} : { wikiSync: { enabled: true, sourceDir: sourceDirs[name] } },
+  ])),
 }));
 process.env.KI_CONFIG_PATH = configPath;
 
@@ -149,7 +159,7 @@ describe('doc delete', () => {
     assert.equal(pre.wikiPath, undefined);
   });
 
-  it('数据源管辖的文档：预检预告、删除放行（与移动的阻断刻意不同）', async () => {
+  it('数据源管辖的文档：预检预告、逐条删除被只读门禁拒绝（REQ-20261222-001）', async () => {
     const scope = scopes[4];
     seed(scope);
     const repo = path.join(fixture, 'repo');
@@ -169,11 +179,15 @@ describe('doc delete', () => {
     const pre = precheckDocDelete({ scope, group, relation });
     assert.equal(pre.datasourceSource, file, '预检必须认出这是数据源同步下来的');
 
-    const result = await deleteDocument({ scope, group, relation });
-    assert.equal(result.deleted, true, '删除不产生副本，所以放行（阻断等于这篇永远删不掉）');
-    assert.ok(result.warnings.some((line) => line.includes('数据源')), '必须预告「下次同步会重新导入」');
+    // 数据源 scope 自动只读（存在 datasource.json 即只读）：逐条删除被 SCOPE_READONLY 拒绝，
+    // 清理只走数据源 prune / 同步链路（见 datasource-scope-readonly.test.ts）。
+    await assert.rejects(
+      () => deleteDocument({ scope, group, relation }),
+      (error: any) => error.status === 409 && error.code === 'SCOPE_READONLY' && error.details?.reason === 'datasource',
+    );
     // 数据源源目录里的文件不归 ki 删（它不是 wiki 回写目标）
     assert.equal(fs.existsSync(file), true);
+    assert.equal(readJson<Record<string, string>>(getLocalKbDir(scope, group))?.[relation], body);
   });
 
   it('有未结束的编辑草稿 → 409 DOC_EDIT_IN_PROGRESS，且什么都不删', async () => {

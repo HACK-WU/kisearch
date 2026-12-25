@@ -210,11 +210,10 @@ describe('executeBulkSyncRelation 向量化路径', () => {
       assert.strictEqual(result.vectorStored, true);
       assert.strictEqual(result.results[0].vectorStored, true);
 
-      // entries = [ki-relation, ki-search, api]（1 条 item + 1 自定义 tag）
+      // FIX-4：一份内容一条向量（自定义标签收进 tags 数组），内建 ki-search / ki-relation 不再单独成条
       assert.strictEqual(mockBulkCalls.length, 1);
-      assert.strictEqual(mockBulkCalls[0].entries.length, 3);
-      assert.strictEqual(mockBulkCalls[0].entries[1].tags, 'ki-search');
-      assert.strictEqual(mockBulkCalls[0].entries[2].tags, 'api');
+      assert.strictEqual(mockBulkCalls[0].entries.length, 1);
+      assert.deepStrictEqual(mockBulkCalls[0].entries[0].tags, ['api']);
 
       // 旧 tag 向量被一次聚合清理
       assert.strictEqual(mockDeleteCalls.length, 1);
@@ -223,18 +222,18 @@ describe('executeBulkSyncRelation 向量化路径', () => {
         ['old-api', 'old-search']
       );
 
-      // memoryId（ki-search 主条 = index 1）与 memoryIds（ki-search + api）回写
+      // memoryId 与 memoryIds 都指向唯一的内容向量（index 0）
       const rel = readGroupMeta(scope, '项目根/向量').hot_relations.find((r) => r.text === '向量关系');
       assert.ok(rel);
-      assert.strictEqual(rel.memoryId, 'mock_1');
-      assert.deepStrictEqual(rel.memoryIds, ['mock_1', 'mock_2']);
+      assert.strictEqual(rel.memoryId, 'mock_0');
+      assert.deepStrictEqual(rel.memoryIds, ['mock_0']);
     } finally {
       const kbDir = scopeModule.getKbDir(scope);
       if (fs.existsSync(kbDir)) fs.rmSync(kbDir, { recursive: true, force: true });
     }
   });
 
-  it('部分失败：不删旧向量（数据守恒）+ 逐条 reason + 顶层 vectorStored=false', async () => {
+  it('写入全部失败：不删旧向量（数据守恒）+ 逐条 reason + 顶层 vectorStored=false', async () => {
     const scope = `bulk-vec-partial-${Date.now()}`;
     registerTestScope(scope);
     storeModule.initScope(scope);
@@ -244,11 +243,9 @@ describe('executeBulkSyncRelation 向量化路径', () => {
       mockAvailable = true;
       mockBulkCalls = [];
       mockDeleteCalls = [];
-      // 3 entries = [ki-relation, ki-search, api]：api tag 失败
+      // FIX-4：一份内容一条向量 → 1 条 entry，让这条失败
       mockBulkResults = [
-        { index: 0, memoryId: 'r0', success: true },
-        { index: 1, memoryId: 'c1', success: true },
-        { index: 2, success: false, error: 'embed 失败' },
+        { index: 0, success: false, error: 'embed 失败' },
       ];
 
       const result = await syncModule.executeBulkSyncRelation({
@@ -262,18 +259,18 @@ describe('executeBulkSyncRelation 向量化路径', () => {
       assert.strictEqual(result.ok, true);
       if (!result.ok) return;
 
-      // 部分失败：不清理任何旧向量（保留 old-search，避免删旧丢新）
-      assert.strictEqual(mockDeleteCalls.length, 0, '部分失败时不应清理旧向量');
+      // 失败：不清理任何旧向量（保留 old-search，避免删旧丢新）
+      assert.strictEqual(mockDeleteCalls.length, 0, '向量全部失败时不应清理旧向量');
 
-      // 成功条目回写（ki-search 的 mock_1；api 失败不进 memoryIds）
+      // 旧 memoryIds 原样保留（本次无成功回写）
       const rel = readGroupMeta(scope, '项目根/向量').hot_relations.find((r) => r.text === '向量关系');
       assert.ok(rel);
-      assert.strictEqual(rel.memoryId, 'c1');
-      assert.deepStrictEqual(rel.memoryIds, ['c1']);
+      assert.strictEqual(rel.memoryId, 'old-search');
+      assert.deepStrictEqual(rel.memoryIds, ['old-search']);
 
-      // 逐条：主内容可召回（vectorStored=true）+ 附加 reason 透出部分失败
-      assert.strictEqual(result.results[0].vectorStored, true);
-      assert.match(result.results[0].vectorReason ?? '', /部分内容向量写入失败/);
+      // 逐条：全部失败 → vectorStored=false + reason
+      assert.strictEqual(result.results[0].vectorStored, false);
+      assert.match(result.results[0].vectorReason ?? '', /向量内容写入全部失败|向量写入全部失败/);
 
       // 顶层：存在失败 → 非全量成功 → false
       assert.strictEqual(result.vectorStored, false);
@@ -283,7 +280,7 @@ describe('executeBulkSyncRelation 向量化路径', () => {
     }
   });
 
-  it('混合成功 + 部分失败：顶层 vectorStored=false（不被部分失败条目的 reason 误排除）', async () => {
+  it('混合成功 + 部分失败：顶层 vectorStored=false', async () => {
     const scope = `bulk-vec-mixed-${Date.now()}`;
     registerTestScope(scope);
     storeModule.initScope(scope);
@@ -291,14 +288,10 @@ describe('executeBulkSyncRelation 向量化路径', () => {
       mockAvailable = true;
       mockBulkCalls = [];
       mockDeleteCalls = [];
-      // 5 entries = item0 [ki-relation(0), ki-search(1)] + item1 [ki-relation(2), ki-search(3), api(4)]
-      // item0 全成功；item1 的 api（index 4）失败
+      // FIX-4：每 item 1 条 entry → item0(0) 成功；item1(1) 失败
       mockBulkResults = [
-        { index: 0, memoryId: 'a-r0', success: true },
-        { index: 1, memoryId: 'a-c1', success: true },
-        { index: 2, memoryId: 'b-r0', success: true },
-        { index: 3, memoryId: 'b-c1', success: true },
-        { index: 4, success: false, error: 'embed 失败' },
+        { index: 0, memoryId: 'a-0', success: true },
+        { index: 1, success: false, error: 'embed 失败' },
       ];
 
       const result = await syncModule.executeBulkSyncRelation({
@@ -306,20 +299,20 @@ describe('executeBulkSyncRelation 向量化路径', () => {
         vector: true,
         items: [
           { group: '项目根/成功', relation: '成功关系', module_info: '成功内容' },
-          { group: '项目根/部分', relation: '部分关系', module_info: '部分内容', tags: 'api' },
+          { group: '项目根/部分', relation: '失败关系', module_info: '失败内容', tags: 'api' },
         ],
       });
 
       assert.strictEqual(result.ok, true);
       if (!result.ok) return;
 
-      // item0 完全成功；item1 部分失败
+      // item0 完全成功；item1 全部失败
       assert.strictEqual(result.results[0].vectorStored, true);
       assert.strictEqual(result.results[0].vectorReason, undefined);
-      assert.strictEqual(result.results[1].vectorStored, true); // 主内容可召回
-      assert.match(result.results[1].vectorReason ?? '', /部分内容向量写入失败/);
+      assert.strictEqual(result.results[1].vectorStored, false);
+      assert.ok(result.results[1].vectorReason);
 
-      // 关键：顶层必须为 false（存在部分失败），不能被 item1 的 vectorReason 误排除
+      // 关键：顶层必须为 false（存在失败条目）
       assert.strictEqual(result.vectorStored, false);
     } finally {
       const kbDir = scopeModule.getKbDir(scope);
@@ -349,9 +342,9 @@ describe('executeBulkSyncRelation 向量化路径', () => {
       assert.strictEqual(result.ok, true);
       if (!result.ok) return;
 
-      // 只收集后一条的 entries（2 条 = ki-relation + ki-search），不含内容A
+      // 只收集后一条的 entries（FIX-4：1 条 = 一份内容一条向量），不含内容A
       assert.strictEqual(mockBulkCalls.length, 1);
-      assert.strictEqual(mockBulkCalls[0].entries.length, 2);
+      assert.strictEqual(mockBulkCalls[0].entries.length, 1);
       assert.ok(!mockBulkCalls[0].entries.some((e) => e.text === '内容A'), '前一条不应写向量');
       assert.ok(mockBulkCalls[0].entries.some((e) => e.text === '内容B'), '后一条应写向量');
 
@@ -366,8 +359,8 @@ describe('executeBulkSyncRelation 向量化路径', () => {
       // cache 中只保留一条（后一条的内容向量）
       const rels = readGroupMeta(scope, '项目根/重复').hot_relations.filter((r) => r.text === '同一关系');
       assert.strictEqual(rels.length, 1);
-      assert.strictEqual(rels[0].memoryId, 'mock_1');
-      assert.deepStrictEqual(rels[0].memoryIds, ['mock_1']);
+      assert.strictEqual(rels[0].memoryId, 'mock_0');
+      assert.deepStrictEqual(rels[0].memoryIds, ['mock_0']);
     } finally {
       const kbDir = scopeModule.getKbDir(scope);
       if (fs.existsSync(kbDir)) fs.rmSync(kbDir, { recursive: true, force: true });

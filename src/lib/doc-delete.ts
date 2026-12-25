@@ -22,6 +22,7 @@ import { executeBatchDelete } from '../delete-relation.js';
 import type { TrashReason } from './trash-store.js';
 import { datasourceManagedFile, normalizeGroup, normalizeRelation, reject } from './doc-identity.js';
 import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
+import { SCOPE_READONLY, readonlyErrorMessage, scopeReadonlyReasonSafe } from './scope-policy.js';
 
 export interface DocDeleteInput {
   scope: string;
@@ -166,6 +167,17 @@ export function precheckDocDelete(input: DocDeleteInput): DocDeletePrecheck {
  */
 export async function deleteDocument(input: DocDeleteInput): Promise<DocDeleteResult> {
   const target = resolveTarget(input);
+  /*
+   * 只读门禁（REQ-20261222-001）：HTTP 入口已有 `rejectIfScopeReadonly`，但直接调用方
+   * （数据源自动只读 scope、AI 沉淀处置、脚本/测试）也必须拿到带 code/reason 的 409，
+   * 而不是经 `executeBatchDelete` 吞成 500 `DOC_DELETE_FAILED`。
+   */
+  const readonlyReason = scopeReadonlyReasonSafe(target.scope);
+  if (readonlyReason) {
+    reject(409, SCOPE_READONLY,
+      readonlyErrorMessage(target.scope, 'doc-relation-delete', readonlyReason),
+      { reason: readonlyReason });
+  }
   if (!target.exists) {
     reject(404, 'DOC_NOT_FOUND', `文档不存在：${target.group} / ${target.relation}`);
   }

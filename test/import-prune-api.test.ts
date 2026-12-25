@@ -30,7 +30,7 @@ import { registerTestScope, cleanupTestConfig, testConfigPath } from './test-con
 const tempHome = useTempHome('ki-prune-api-');
 const tmpHome = tempHome.home;
 
-const { handleApiRequest } = await import('../src/lib/mcp-http-api.js');
+const { handleApiRequest, getUploadsRoot } = await import('../src/lib/mcp-http-api.js');
 const { handleDirectImport } = await import('../src/lib/import.js');
 
 const SCOPE = `prune-api-${Date.now().toString(36)}`;
@@ -48,7 +48,8 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-prune-api-src-'));
 /** 导入源目录（生产上就是暂存目录，同一份 rel 口径） */
 const sourceDir = path.join(tmpRoot, 'wiki');
 const UPLOAD_ID = '01234567-89ab-4cde-8f01-23456789abcd';
-const uploadsRoot = path.join(tmpHome, '.ki', 'import-uploads');
+// 运行时根目录由 KI_HOME 决定（test-config 会重定向到隔离临时目录），直接取生产同一实现
+const uploadsRoot = getUploadsRoot();
 const uploadDir = path.join(uploadsRoot, UPLOAD_ID);
 
 const FILES = { 'a.md': '# a\n正文 A\n', 'b.md': '# b\n正文 B\n', 'x.mdx': '# x\n正文 X\n' };

@@ -169,7 +169,8 @@ describe('R1：系统性向量故障下的文件级部分成功', () => {
       assert.equal(kb.c, undefined, '未处理文件原文被清理');
 
       // ④ 可用性三件套：query-group / 元数据 / search 反查定位
-      const q = await executeQueryGroup({ scope, groupsParam: 'G', hotCount: 5, depth: 1, modes: ['hot'], autoFallback: false } as never);
+      // 新导入文档无调用记录（score=0）→ 归「无调用」，用 full 模式查看全量
+      const q = await executeQueryGroup({ scope, groupsParam: 'G', hotCount: 5, depth: 1, modes: ['full'], autoFallback: false } as never);
       assert.equal(q.ok, true);
       assert.ok(q.ok && q.output.includes('a'), 'query-group 应能看到已完成文件');
 

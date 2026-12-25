@@ -969,11 +969,13 @@ export function searchDocsForAdd(
   const eventsById = new Map(readAllEvents(scope).map((e) => [e.id, e] as const));
 
   /*
-   * 屏蔽文档不出现在「添加关联 / 参考」候选里（REQ-20261210-002）：
-   * 原实现只把 visibility=hidden 标给前端，但「完全隐藏」要求连候选列表也不出现，
-   * 否则用户点进去等于把屏蔽文档重新挂进事件（可能覆盖生命周期语义）。
+   * 屏蔽文档（`blockedAt`）不出现在「添加关联 / 参考」候选里（REQ-20261210-002）：
+   * 人工屏蔽是黑名单，加进来也读不到（与 addRefs 的拒绝口径一致）。
+   * 「不可检索」（事件阶段 / 文档级 hidden，无 blockedAt）只压发现层（ki_search / Group 列表），
+   * 候选列表属于管理界面，照常列出并由 `visibility` 标出档位（前端提示未收口可加入、已收口禁止），
+   * 不能一并过滤 —— 否则未收口事件的成员（首阶段常为 hidden）从候选里消失，用户无法再引用。
    */
-  const selectable = hits.filter((hit) => visibility.get(`${hit.group}\u0000${hit.name}`) !== 'hidden');
+  const selectable = hits.filter((hit) => hit.relation?.blockedAt === undefined);
   return selectable.map((hit) => {
     const rel = hit.relation!;   // withRelation: true
     const owner = rel.eventId && rel.eventId !== opts.eventId ? eventsById.get(rel.eventId) : undefined;

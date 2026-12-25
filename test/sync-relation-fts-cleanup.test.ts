@@ -156,8 +156,9 @@ describe('单条 sync-relation：FTS-only → dense 的旧全文索引清理', (
       assert.equal(rel.ftsIds, undefined, '旧全文索引 ID 必须清空（否则 fulltext 继续命中旧内容）');
       assert.equal(rel.ftsLocators, undefined, '定位元数据随 ID 一并清空');
       assert.equal(rel.ftsIndexComplete, undefined, '完整度标记随 ID 一并移除');
-      assert.deepEqual(rel.memoryIds, ['mock_1'], 'dense 侧 memoryIds 必须保留（不得被旧 in-memory cache 回滚）');
-      assert.equal(rel.memoryId, 'mock_1');
+      // FIX-4：一份内容一条向量（无内建 ki-search/ki-relation）→ mockBulkStore 只有 index 0
+      assert.deepEqual(rel.memoryIds, ['mock_0'], 'dense 侧 memoryIds 必须保留（不得被旧 in-memory cache 回滚）');
+      assert.equal(rel.memoryId, 'mock_0');
 
       // 返回体可读：清掉了几条
       assert.equal(result.ftsRemoved, 1);

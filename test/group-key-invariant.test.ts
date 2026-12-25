@@ -156,8 +156,9 @@ describe('分片键不变量（第二轮审查 P0）', () => {
     try {
       await handleDirectImport({ scope, sourceDir: mkSource('DocA', '# DocA\n\n正文A'), group: PREFIXED, vector: false } as never);
 
+      // 全新导入的文档无调用记录（score=0）→ 归「无调用」，用 full 模式查看全量
       const q = await executeQueryGroup({
-        scope, groupsParam: PREFIXED, hotCount: 5, depth: 1, modes: ['hot'], autoFallback: false,
+        scope, groupsParam: PREFIXED, hotCount: 5, depth: 1, modes: ['full'], autoFallback: false,
       } as never);
       assert.equal(q.ok, true);
       assert.ok(q.ok && q.output.includes('DocA'), `query-group 应返回该组 relation，实际：${q.ok ? q.output : q.error}`);
