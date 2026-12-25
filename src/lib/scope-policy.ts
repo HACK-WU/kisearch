@@ -139,6 +139,7 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   // 知识治理 · 记忆（REQ-20261224-004）：只读库同禁止逐条写记忆
   'memory-save',
   'memory-delete',
+  'memory-import',
 ]);
 
 /** 判定某 op 的归属；`unknown` = 未登记（按拦截处理，并由单测报警） */

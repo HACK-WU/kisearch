@@ -666,6 +666,11 @@ export const SHARED_MODELS_MAX = 20;
 export interface SharedConfig {
   /** 可读代码目录（按 scope 映射）；语义与旧 `analysis.targetDirs` 完全一致 */
   targetDirs: AnalysisTargetConfig;
+  /**
+   * 目录映射来源（2026-12-25）：`scope → 'web' | 'cli'`。
+   * 仅用于展示「写入方式」（Web 页面写入 / ki-client 远程写入）；缺省 = 来源未记录（旧数据）。
+   */
+  targetDirSources?: Record<string, 'web' | 'cli'>;
   /** 模型配置列表（2026-12-17 · REQ-20261217-001）；缺省 = 没有界面模型 */
   models?: SharedModelEntry[];
   /** 启用中的模型条目 id（缺省 = 回落 config.yaml 的 llm 段） */
@@ -2088,6 +2093,7 @@ function normalizeFindSection(
 /** `shared` / `analysis` 两域共用的字段解析结果（缺键 = 该键不参与，区别于"显式空值"） */
 interface SharedFieldsParse {
   targetDirs?: AnalysisTargetConfig;
+  targetDirSources?: Record<string, 'web' | 'cli'>;
   scopeLinks?: ScopeLink[];
   resources?: Record<string, SharedResourceEntry[]>;
   /**
@@ -2134,6 +2140,8 @@ function parseSharedFields(
       const nextTarget: AnalysisTargetConfig = { byScope: {} };
       // 2026-12-14（用户拍板）：`defaultDir` 已废弃，读取时**静默忽略**、保存不写出。
       // 不报 issue 是刻意的 —— 老配置升级后弹"字段非法"只会让人以为配置坏了。
+      // 同路径多库的唯一性不在此处一刀切：历史配置与 code-roots 的 aliases 合并依赖它，
+      // 只在保存路径对「本次新引入的冲突」拦截（见 savePromptConfig）。
       if (tdObj.byScope !== undefined) {
         if (tdObj.byScope === null || typeof tdObj.byScope !== 'object' || Array.isArray(tdObj.byScope)) {
           failField(`${at}.targetDirs.byScope`, '应为对象 { scope: 目录路径 }');
@@ -2154,6 +2162,25 @@ function parseSharedFields(
         }
       }
       out.targetDirs = nextTarget;
+      // 映射来源（仅 shared 域；旧 analysis 不输出）：key 必须存在于 byScope，值只认 web / cli
+      if (at === 'shared' && obj.targetDirSources !== undefined) {
+        const rawSources = obj.targetDirSources;
+        if (rawSources === null || typeof rawSources !== 'object' || Array.isArray(rawSources)) {
+          failField('shared.targetDirSources', '应为对象 { scope: "web" | "cli" }');
+        } else {
+          const sources: Record<string, 'web' | 'cli'> = {};
+          for (const [scopeKey, value] of Object.entries(rawSources as Record<string, unknown>)) {
+            const key = scopeKey.trim();
+            if (!key || !(key in nextTarget.byScope)) continue;
+            if (value !== 'web' && value !== 'cli') {
+              failField(`shared.targetDirSources.${key}`, '来源只能是 "web" 或 "cli"');
+              continue;
+            }
+            sources[key] = value;
+          }
+          if (Object.keys(sources).length > 0) out.targetDirSources = sources;
+        }
+      }
     }
   }
 
@@ -2468,6 +2495,7 @@ function normalizeSharedSection(
   }
   const parsed = parseSharedFields(raw as Record<string, unknown>, 'shared', failField, noteField, opts?.existingModelIds);
   if (parsed.targetDirs) out.targetDirs = parsed.targetDirs;
+  if (parsed.targetDirSources) out.targetDirSources = parsed.targetDirSources;
   if (parsed.scopeLinks) out.scopeLinks = parsed.scopeLinks;
   if (parsed.resources) out.resources = parsed.resources;
   if (parsed.prompt) out.prompt = parsed.prompt;
@@ -3108,6 +3136,29 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
     ...(existing.sink ? { existingSink: existing.sink } : {}),
     effortOptions: config.llm?.reasoningEfforts,
   });
+  // 同路径多库校验（2026-12-25）：只拦「本次新引入」的冲突——
+  // 历史配置 / code-roots 的别名合并可能已有多库同目录，整份 PUT 保存别的字段时不得因此一律 400。
+  {
+    const prevDirs = existing.shared?.targetDirs?.byScope ?? existing.analysis?.targetDirs?.byScope ?? {};
+    const nextDirs = next.shared?.targetDirs?.byScope ?? next.analysis?.targetDirs?.byScope ?? {};
+    const ownersByDir = new Map<string, string[]>();
+    for (const [scope, dir] of Object.entries(nextDirs)) {
+      const list = ownersByDir.get(dir) ?? [];
+      list.push(scope);
+      ownersByDir.set(dir, list);
+    }
+    for (const [dir, scopes] of ownersByDir) {
+      if (scopes.length < 2) continue;
+      const allPreExisting = scopes.every((scope) => prevDirs[scope] === dir);
+      if (allPreExisting) continue;
+      const conflict = scopes.find((scope) => prevDirs[scope] !== dir) ?? scopes[scopes.length - 1]!;
+      const owner = scopes.find((scope) => scope !== conflict) ?? conflict;
+      issues.push({
+        path: `shared.targetDirs.byScope.${conflict}`,
+        message: `该目录已被其它库占用：${owner}（同一路径只能配给一个库）`,
+      });
+    }
+  }
   if (issues.length > 0) throw new PromptConfigError(issues);
   /**
    * ★ 旧前端兼容（2026-11-15）：`PUT` 是**整份替换**，而旧版前端不认识能力级提示词 ——
@@ -3206,6 +3257,29 @@ export function savePromptConfig(config: KiConfig, input: unknown): PromptConfig
       return { ...m, apiKey: prevKey };
     });
     if (changed) next.shared = { ...next.shared, models: merged };
+  }
+  if (next.shared) {
+    // 目录来源（2026-12-25）：显式提交的优先（如 CLI 映射写 'cli'）；本次新增/改值的条目记 'web'；
+    // 未改动的条目沿用磁盘旧来源；被删除的条目一并丢弃。
+    const prevByScope = existing.shared?.targetDirs?.byScope ?? {};
+    const prevSources = existing.shared?.targetDirSources ?? {};
+    const nextByScope = next.shared.targetDirs.byScope;
+    const submittedSources = (
+      rawShared?.targetDirSources !== null && typeof rawShared?.targetDirSources === 'object' && !Array.isArray(rawShared?.targetDirSources)
+    ) ? (rawShared!.targetDirSources as Record<string, unknown>) : {};
+    const mergedSources: Record<string, 'web' | 'cli'> = {};
+    for (const [scope, dir] of Object.entries(nextByScope)) {
+      const submitted = submittedSources[scope];
+      if (submitted === 'web' || submitted === 'cli') {
+        mergedSources[scope] = submitted;
+      } else if (prevByScope[scope] === dir && prevSources[scope]) {
+        mergedSources[scope] = prevSources[scope]!;
+      } else {
+        mergedSources[scope] = 'web';
+      }
+    }
+    if (Object.keys(mergedSources).length > 0) next.shared = { ...next.shared, targetDirSources: mergedSources };
+    else delete next.shared.targetDirSources;
   }
   if (next.shared && next.analysis) {
     // 镜像要**完整对齐**（含"用户清空了全部关联"这种情况）：只覆盖不删除会留下陈旧边，

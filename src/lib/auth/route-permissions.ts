@@ -335,6 +335,9 @@ const RULES: Rule[] = [
   pattern('DELETE', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),
   exact('GET', '/governance/memories/activities', 'permission', 'knowledge.read'),
   exact('GET', '/governance/memories/wiki-candidates', 'permission', 'knowledge.read'),
+  // 记忆导入 / 导出（2026-12-25）：导出读，导入写（knowledge.write）
+  queryScoped('GET', '/governance/memories/export', 'knowledge.read'),
+  exact('POST', '/governance/memories/import', 'permission', 'knowledge.write'),
 
   // ── Wiki 回写一键开启（REQ-20261223-001）：仅管理员本人（admin 会话 / local-admin），Token 一律 403 ──
   adminQueryScoped('GET', '/wiki-sync/preview', 'knowledge.read'),

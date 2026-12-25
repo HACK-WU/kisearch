@@ -101,21 +101,23 @@ export interface MemoryPack {
   errors: { path: string; error: string }[];
 }
 
+export interface MemoryPackSource {
+  /** 目录内单层文件名列表 */
+  names: string[];
+  /** 按文件名读取 UTF-8 文本（读取失败应抛错） */
+  readText(name: string): string;
+}
+
 /**
- * 从记忆目录读取全部成对 `.md` + 同名 `.json`（D1 严格）。
- * `.json` 为权威（id/title/anchor/keywords/associations）；正文 content 由 `.md` 模板反解。
+ * 从一组「记忆目录内的文件」解析记忆包（D1 严格）。
+ *
+ * 目录导入（`loadMemoryPack`）与 Web 压缩包导入（zip / tar.gz 解包后）共用本函数，
+ * 保证两条链路的严格口径与错误文案完全一致；`.json` 为权威，正文 content 由 `.md` 模板反解。
  */
-export function loadMemoryPack(dir: string): MemoryPack {
+export function loadMemoryPackFromSource(src: MemoryPackSource): MemoryPack {
   const items: MemoryPackItem[] = [];
   const errors: { path: string; error: string }[] = [];
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch (err) {
-    errors.push({ path: dir, error: `读取记忆目录失败：${(err as Error).message}` });
-    return { items, errors };
-  }
-  const fileNames = entries.filter((e) => e.isFile()).map((e) => e.name);
+  const fileNames = src.names.filter((n) => !n.includes('/') && !n.includes('\\'));
   const mdFiles = fileNames.filter((n) => n.toLowerCase().endsWith('.md')).sort();
   // 反向严格：只有同名 .json 没有配套 .md（元数据在但正文丢了）→ 单条报错，不静默丢弃
   const mdStems = new Set(mdFiles.map((n) => n.replace(/\.md$/i, '')));
@@ -128,17 +130,16 @@ export function loadMemoryPack(dir: string): MemoryPack {
   }
   for (const mdName of mdFiles) {
     const stem = mdName.replace(/\.md$/i, '');
-    const mdPath = path.join(dir, mdName);
-    const jsonPath = path.join(dir, `${stem}.json`);
-    if (!fs.existsSync(jsonPath)) {
+    const jsonName = `${stem}.json`;
+    if (!fileNames.includes(jsonName)) {
       errors.push({ path: mdName, error: `缺少配套同名 JSON（${stem}.json），按严格口径跳过；请补齐或从记忆中移除该文件` });
       continue;
     }
     let jsonRaw: string;
     let mdRaw: string;
     try {
-      jsonRaw = fs.readFileSync(jsonPath, 'utf-8');
-      mdRaw = fs.readFileSync(mdPath, 'utf-8');
+      jsonRaw = src.readText(jsonName);
+      mdRaw = src.readText(mdName);
     } catch (err) {
       errors.push({ path: mdName, error: `读取失败：${(err as Error).message}` });
       continue;
@@ -170,11 +171,26 @@ export function loadMemoryPack(dir: string): MemoryPack {
       content: validated.normalized.content,
       keywords: validated.normalized.keywords,
       associations: validated.normalized.associations,
-      mdPath: mdPath,
-      jsonPath: jsonPath,
     });
   }
   return { items, errors };
+}
+
+/**
+ * 从记忆目录读取全部成对 `.md` + 同名 `.json`（D1 严格）。
+ * `.json` 为权威（id/title/anchor/keywords/associations）；正文 content 由 `.md` 模板反解。
+ */
+export function loadMemoryPack(dir: string): MemoryPack {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+  } catch (err) {
+    return { items: [], errors: [{ path: dir, error: `读取记忆目录失败：${(err as Error).message}` }] };
+  }
+  return loadMemoryPackFromSource({
+    names,
+    readText: (name) => fs.readFileSync(path.join(dir, name), 'utf-8'),
+  });
 }
 
 /**

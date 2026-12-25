@@ -640,6 +640,11 @@ export interface LlmConfigView {
 export interface SharedConfig {
   /** 可读代码目录（按 scope 映射；2026-12-14 起无默认目录兜底） */
   targetDirs: AnalysisTargetConfig;
+  /**
+   * 目录映射来源（2026-12-25）：`scope → 'web' | 'cli'`，仅用于展示「写入方式」；
+   * 缺省 = 来源未记录（旧数据 / 旧 daemon 不下发）。
+   */
+  targetDirSources?: Record<string, 'web' | 'cli'>;
   /** 模型配置列表（2026-12-17）；缺省 = 没有界面模型 */
   models?: SharedModelEntry[];
   /** 启用中的模型条目 id（缺省 = 回落 config.yaml 的 llm 段） */

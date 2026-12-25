@@ -385,6 +385,8 @@ export const GOVERNANCE_CODE_NUMBERS = {
   MEMORY_IMMUTABLE: 1435,
   // 记忆删除写入回收站失败（REQ-20261224-004）
   MEMORY_DELETE_FAILED: 1436,
+  // 记忆导入压缩包超过体积 / 条目 / 解压上限（2026-12-25）
+  MEMORY_ARCHIVE_TOO_LARGE: 1437,
 } as const;
 
 export type GovernanceErrorCode = keyof typeof GOVERNANCE_CODE_NUMBERS;
@@ -523,6 +525,7 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   MEMORY_WRITE_FAILED: 500,
   MEMORY_IMMUTABLE: 409,
   MEMORY_DELETE_FAILED: 500,
+  MEMORY_ARCHIVE_TOO_LARGE: 413,
 };
 
 /**

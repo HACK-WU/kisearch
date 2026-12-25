@@ -314,9 +314,18 @@ export async function handleOpenApiContextMapping(input: RouteInput): Promise<vo
       }
       if (Object.prototype.hasOwnProperty.call(next, scope)) saved.previous = next[scope];
       next[scope] = cwd;
+      const prevSources = prompt.shared?.targetDirSources ?? {};
+      const nextSources: Record<string, 'web' | 'cli'> = {};
+      for (const key of Object.keys(next)) {
+        nextSources[key] = key === scope ? 'cli' : (prevSources[key] ?? 'web');
+      }
       savePromptConfig(cfg, {
         ...prompt,
-        shared: { ...(prompt.shared ?? { targetDirs: { byScope: {} } }), targetDirs: { byScope: next } },
+        shared: {
+          ...(prompt.shared ?? { targetDirs: { byScope: {} } }),
+          targetDirs: { byScope: next },
+          targetDirSources: nextSources,
+        },
       });
     });
 

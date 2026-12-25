@@ -125,8 +125,10 @@ describe('S-01 · 分析目标目录：块级草稿 + 显式保存（2026-11-16�
   });
 
   it('保存前逐行校验：绝对路径 + 禁系统路径 + scope 必填/不重复', () => {
-    assert.match(layerSrc, /目录路径必须是绝对路径/);
-    assert.match(layerSrc, /不允许使用系统路径/);
+    // 2026-12-25：目录路径校验抽到 `lib/sharedConfig.ts`（记忆页本地工作空间复用同一口径）
+    const sharedSrc = fs.readFileSync(path.join(webRoot, 'src/lib/sharedConfig.ts'), 'utf-8');
+    assert.match(sharedSrc, /目录路径必须是绝对路径/);
+    assert.match(sharedSrc, /不允许使用系统路径/);
     assert.match(layerSrc, /scope 重复映射/);
     assert.match(layerSrc, /analysisDirErrors/, '校验失败要逐行给出原因');
   });

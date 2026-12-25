@@ -227,6 +227,61 @@ export async function listWikiCandidates(scope: string, query = ''): Promise<Wik
   return body.items ?? [];
 }
 
+/**
+ * 导出记忆包（2026-12-25）：GET `/api/governance/memories/export?scope=` → zip 字节。
+ * 与后端 `ki export` 同一序列化（`memories/` + `_memory-dir.json` + `<relationKey>.md/.json`）。
+ */
+export async function exportMemoryPack(scope: string): Promise<{ fileName: string; bytes: Uint8Array }> {
+  let res: Response;
+  try {
+    res = await fetch(`${MEMORIES_BASE}/export?${new URLSearchParams({ scope }).toString()}`, { credentials: 'same-origin' });
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new MemoryApiError('连接不上服务（可能正在重启或网络中断），请稍后重试', 0);
+    }
+    throw new MemoryApiError((err as Error)?.message || '导出请求失败', 0);
+  }
+  if (!res.ok) {
+    let payload: Record<string, unknown> = {};
+    try { payload = ((await res.json()) ?? {}) as Record<string, unknown>; } catch { /* ignore */ }
+    throw new MemoryApiError(
+      String(payload.error ?? `导出失败（HTTP ${res.status}）`),
+      res.status,
+      typeof payload.code === 'string' ? payload.code : undefined,
+      payload.details,
+    );
+  }
+  const disposition = res.headers.get('Content-Disposition') ?? '';
+  const matched = /filename="([^"]+)"/.exec(disposition);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return { fileName: matched ? matched[1]! : 'memories.zip', bytes };
+}
+
+export interface ImportMemoryPackResult {
+  ok: true;
+  scope: string;
+  created: number;
+  updated: number;
+  unchanged: number;
+  unresolvedAssociations: Array<{ memoryId: string; title: string; group: string; relation: string }>;
+  errors: Array<{ path: string; error: string }>;
+}
+
+/**
+ * 导入记忆包（2026-12-25）：POST `/api/governance/memories/import`（base64 上传 zip / tar.gz）。
+ * 后端走 `importMemoryPack`：按稳定 id 幂等合并（同 id 覆盖、新 id 新增、未变跳过），并解析关联。
+ */
+export async function importMemoryPack(
+  scope: string,
+  payload: { fileName: string; contentBase64: string; via?: string; actor?: string },
+): Promise<ImportMemoryPackResult> {
+  const body = await req<ImportMemoryPackResult>(`${MEMORIES_BASE}/import`, {
+    method: 'POST',
+    body: JSON.stringify({ scope, ...payload }),
+  });
+  return { ...body, scope: body.scope ?? scope };
+}
+
 /** 供表单提示与限额显示复用（避免页面硬编码数字） */
 export const MEMORY_UI_LIMITS = MEMORY_LIMITS;
 

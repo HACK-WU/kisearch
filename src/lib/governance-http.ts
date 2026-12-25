@@ -37,7 +37,7 @@ import {
 import { changeLifecycle } from './relation-lifecycle.js';import { resolveLifecycle } from './lifecycle.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
 import { readAllGroupCaches, loadGroupCache, writeGroupCache } from './group-cache.js';
-import { isMemoryGroup } from './memory/constants.js';
+import { isMemoryGroup, MEMORY_DIR_NAME, MEMORY_DIR_MARKER_FILE } from './memory/constants.js';
 import { getSharedOperationCoordinator } from './operation-coordinator.js';
 import type { MemoryDraft } from './memory/model.js';
 import {
@@ -50,6 +50,16 @@ import {
   searchMemories,
   MemoryError,
 } from './memory/service.js';
+import { readMemories } from './memory/store.js';
+import { loadMemoryPackFromSource, importMemoryPack } from './memory/import-pack.js';
+import {
+  MAX_ARCHIVE_BYTES,
+  MemoryArchiveError,
+  buildMemoryPackEntries,
+  createMemoryZip,
+  resolveMemoryPackSource,
+  unpackMemoryArchive,
+} from './memory/pack-archive.js';
 /*
  * 时间窗与「新增/变更」判定的唯一出处（REQ-20261204-002）。
  * 直接复用而不是在本文件内联：`since` 白名单、非法值抛错口径、60 秒分界都只有一份，
@@ -3085,6 +3095,119 @@ export async function handleGovernanceRoutes(
         return true;
       }
 
+      // 导出记忆包（2026-12-25）：按 memories/ 契约打 zip（与 ki export 同一序列化）
+      if (segs[1] === 'export' && method === 'GET') {
+        const scope = scopeFromQuery();
+        assertNotScopeView(scope, 'memory-export');
+        try {
+          const records = readMemories(scope);
+          const entries = buildMemoryPackEntries(records);
+          const zip = createMemoryZip(entries);
+          const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
+          const fileName = `memories-${scope.replace(/[^a-zA-Z0-9_-]/g, '_') || 'scope'}-${stamp}.zip`;
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Length': String(zip.length),
+            'Content-Disposition': `attachment; filename="${fileName}"`,
+            'Cache-Control': 'no-store',
+          });
+          res.end(zip);
+          return true;
+        } catch (err) {
+          if (err instanceof MemoryArchiveError) {
+            throw new MemoryError(
+              err.code === 'ARCHIVE_TOO_LARGE' ? 'MEMORY_ARCHIVE_TOO_LARGE' : 'MEMORY_WRITE_FAILED',
+              err.message,
+              err.code === 'ARCHIVE_TOO_LARGE' ? 413 : 500,
+            );
+          }
+          throw err;
+        }
+      }
+
+      // 导入记忆包（2026-12-25）：上传 zip / tar.gz（base64），按稳定 id 幂等合并（与 ki import 同一 importMemoryPack）
+      if (segs[1] === 'import' && method === 'POST') {
+        // 体积闸（新端点必须自带上限）：zip 16MB + base64 膨胀 4/3 + JSON 外壳余量
+        let b: Record<string, unknown>;
+        try {
+          const raw = await readApiJsonBody(req, Math.ceil(MAX_ARCHIVE_BYTES * 4 / 3) + 256 * 1024);
+          b = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+        } catch (err) {
+          const code = (err as Error).message;
+          if (/too large/i.test(code)) {
+            throw new MemoryError(
+              'MEMORY_ARCHIVE_TOO_LARGE',
+              `导入文件超过上限 ${(MAX_ARCHIVE_BYTES / 1024 / 1024).toFixed(0)} MB`,
+              413,
+            );
+          }
+          throw new MemoryError('MEMORY_VALIDATION', '请求体无法解析（应为 JSON）', 400);
+        }
+        const scope = scopeFromBody(b);
+        const via = typeof b.via === 'string' && b.via.trim() ? b.via.trim().slice(0, 80) : 'Web 记忆页导入';
+        const actor = typeof b.actor === 'string' && b.actor.trim() ? b.actor.trim().slice(0, 80) : '管理员';
+        const fileName = typeof b.fileName === 'string' ? b.fileName.trim() : '';
+        const b64 = typeof b.contentBase64 === 'string' ? b.contentBase64 : '';
+        if (!fileName || !b64) {
+          throw new MemoryError('MEMORY_VALIDATION', '缺少导入文件（需要 fileName 与 contentBase64）', 400);
+        }
+        const compact = b64.replace(/\s+/g, '');
+        if (compact.length === 0 || compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+          throw new MemoryError('MEMORY_VALIDATION', '导入文件内容不是合法 base64', 400);
+        }
+        const buf = Buffer.from(compact, 'base64');
+        if (buf.length === 0) throw new MemoryError('MEMORY_VALIDATION', '导入文件为空', 400);
+        if (buf.length > MAX_ARCHIVE_BYTES) {
+          throw new MemoryError(
+            'MEMORY_ARCHIVE_TOO_LARGE',
+            `导入文件超过上限 ${(MAX_ARCHIVE_BYTES / 1024 / 1024).toFixed(0)} MB`,
+            413,
+          );
+        }
+        assertNotScopeView(scope, 'memory-import');
+        let entries;
+        try {
+          entries = unpackMemoryArchive(fileName, buf);
+        } catch (err) {
+          if (err instanceof MemoryArchiveError) {
+            if (err.code === 'ARCHIVE_TOO_LARGE') {
+              throw new MemoryError('MEMORY_ARCHIVE_TOO_LARGE', err.message, 413);
+            }
+            throw new MemoryError('MEMORY_VALIDATION', err.message, 400);
+          }
+          throw err;
+        }
+        let resolved: ReturnType<typeof resolveMemoryPackSource>;
+        try {
+          resolved = resolveMemoryPackSource(entries);
+        } catch (err) {
+          if (err instanceof MemoryArchiveError) {
+            throw new MemoryError('MEMORY_VALIDATION', err.message, 400);
+          }
+          throw err;
+        }
+        if (!resolved.markerOk) {
+          throw new MemoryError(
+            'MEMORY_VALIDATION',
+            `压缩包内未找到有效的 ${MEMORY_DIR_NAME}/${MEMORY_DIR_MARKER_FILE} 标记文件（kind=ki-memory-directory）；请使用「导出记忆」生成的压缩包`,
+            400,
+          );
+        }
+        const pack = loadMemoryPackFromSource(resolved.source);
+        const summary = await withScopeWriteLock(scope, 'memory-import', () =>
+          importMemoryPack(scope, pack, { via, actor }),
+        );
+        return sendJson(res, 200, {
+          ok: true,
+          scope,
+          created: summary.created,
+          updated: summary.updated,
+          unchanged: summary.unchanged,
+          unresolvedAssociations: summary.unresolvedAssociations,
+          errors: summary.errors,
+        });
+      }
+
       // 新建
       if (method === 'POST' && !segs[1]) {
         const b = await body();
@@ -3096,7 +3219,7 @@ export async function handleGovernanceRoutes(
       // 编辑 / 删除（/:id）；子资源名不可当作记忆 id
       if (segs[1] && (method === 'PATCH' || method === 'PUT' || method === 'DELETE')) {
         const id = decodeURIComponent(segs[1]);
-        if (id === 'activities' || id === 'wiki-candidates') return false;
+        if (id === 'activities' || id === 'wiki-candidates' || id === 'export' || id === 'import') return false;
         if (method === 'DELETE') {
           // 与 POST/PATCH 同口径：body 优先，其次 query，缺省 default（避免调用方把 scope 放 body 时误删 default 库）
           const b = await body();

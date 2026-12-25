@@ -14,9 +14,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'rea
 import { createPortal } from 'react-dom';
 import '@/styles/governance.css';
 import '@/styles/memory.css';
+import '@/styles/ai-resources.css';
 import { useNavigate } from 'react-router-dom';
-import { useScopeValue } from '@/lib/scopeContext';
+import { useScope, useScopeValue } from '@/lib/scopeContext';
 import { useAuth } from '@/lib/authContext';
+import { useScopeList } from '@/lib/hooks';
 import { Notice } from '@/components/Notice';
 import { Icon } from '@/components/icons';
 import { toast } from '@/components/Toast';
@@ -48,6 +50,9 @@ import {
   type WikiCandidate,
 } from '@/api/memoryApi';
 import { MemoryDetailDrawer } from '@/components/memory/MemoryDetailDrawer';
+import { MemoryContextPreview } from '@/components/memory/MemoryContextPreview';
+import { MemoryMappingPanel } from '@/components/memory/MemoryMappingPanel';
+import { MemoryExportModal, MemoryImportModal } from '@/components/memory/MemoryPackModals';
 import { MemoryEditDrawer } from '@/components/memory/MemoryEditDrawer';
 import { MemoryActivityDrawer } from '@/components/memory/MemoryActivityDrawer';
 
@@ -57,6 +62,8 @@ const PAGE_SIZE = 10;
 
 export function MemoryPage(): JSX.Element {
   const scope = useScopeValue();
+  const { setScope } = useScope();
+  const { data: scopeListData } = useScopeList();
   const navigate = useNavigate();
   const { can, status: authStatus } = useAuth();
   const canWriteCap = can('knowledge.write');
@@ -86,6 +93,11 @@ export function MemoryPage(): JSX.Element {
   const [editTarget, setEditTarget] = useState<{ memory: MemoryListView | null } | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<MemoryListView | null>(null);
+  /** 页内分段：记忆列表 / 上下文预览 / 本地工作空间（2026-12-25 新增） */
+  const [pane, setPane] = useState<'list' | 'context' | 'mapping'>('list');
+  const [mappingCount, setMappingCount] = useState<number | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   /* 顶栏 scope 切换时收起抽屉并回到第 1 页 */
   useEffect(() => {
@@ -93,6 +105,8 @@ export function MemoryPage(): JSX.Element {
     setEditTarget(null);
     setActivityOpen(false);
     setDeleteTarget(null);
+    setExportOpen(false);
+    setImportOpen(false);
     setPage(1);
   }, [scope]);
 
@@ -264,6 +278,18 @@ export function MemoryPage(): JSX.Element {
         </span>
       </p>
       <div className="gov-head__actions">
+        <button
+          className="gov-btn gov-btn--sm"
+          onClick={() => setImportOpen(true)}
+          disabled={loading || isView || authStatus === 'loading' || !canWriteCap}
+          title={isView ? '知识视图只读聚合，请切换到物理库再导入' : !canWriteCap ? '需要写权限' : '上传记忆压缩包导入当前库'}
+        >导入记忆</button>
+        <button
+          className="gov-btn gov-btn--sm"
+          onClick={() => setExportOpen(true)}
+          disabled={loading || isView || items.length === 0}
+          title={isView ? '知识视图只读聚合，请切换到物理库再导出' : items.length === 0 ? '当前库没有可导出的记忆' : '预览并导出当前库记忆包'}
+        >导出记忆</button>
         <button className="gov-btn gov-btn--sm" onClick={() => void reload()} disabled={loading}>刷新</button>
       </div>
     </header>
@@ -599,6 +625,27 @@ export function MemoryPage(): JSX.Element {
     );
   };
 
+  const packModals = (
+    <>
+      {exportOpen ? (
+        <MemoryExportModal
+          scope={scope}
+          memories={items}
+          onClose={() => setExportOpen(false)}
+          onExported={() => { void reload({ silent: true }); }}
+        />
+      ) : null}
+      {importOpen ? (
+        <MemoryImportModal
+          scope={scope}
+          existing={items}
+          onClose={() => setImportOpen(false)}
+          onImported={() => { void reload({ silent: true }); }}
+        />
+      ) : null}
+    </>
+  );
+
   const deleteModal = deleteTarget ? createPortal(
     <div
       className="gov-modal-mask"
@@ -641,6 +688,33 @@ export function MemoryPage(): JSX.Element {
     <div className="gov-page mem-page">
       {header}
       {notices}
+
+      {/* 页内分段：记忆列表 | 上下文预览 | 本地工作空间（2026-12-25 新增） */}
+      <div className="ki-segmented ki-page-tabs mem-tabs" role="tablist" aria-label="记忆页视图" style={{ marginTop: 0 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={pane === 'list'}
+          tabIndex={pane === 'list' ? 0 : -1}
+          onClick={() => setPane('list')}
+        >记忆列表<span className="mem-tabs__count" aria-hidden="true">{items.length}</span></button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={pane === 'context'}
+          tabIndex={pane === 'context' ? 0 : -1}
+          onClick={() => setPane('context')}
+        >上下文预览</button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={pane === 'mapping'}
+          tabIndex={pane === 'mapping' ? 0 : -1}
+          onClick={() => setPane('mapping')}
+        >本地工作空间{mappingCount !== null ? <span className="mem-tabs__count" aria-hidden="true">{mappingCount}</span> : null}</button>
+      </div>
+
+      <div className="mem-pane" role="tabpanel" aria-label="记忆列表" hidden={pane !== 'list'}>
       {statsHead}
       {toolbar}
       {filterChips.length > 0 ? (
@@ -669,6 +743,20 @@ export function MemoryPage(): JSX.Element {
       <p className="gov-hint" style={{ margin: 0 }}>
         记忆独立管理：列表、总数、新增/变更统计与变动留痕只在「记忆」页记录，不进入「分类」页；记忆在普通语义搜索中仍可被召回。
       </p>
+      </div>
+
+      {pane === 'context' ? (
+        <MemoryContextPreview
+          scope={scope}
+          isView={isView}
+          readOnly={!canWriteCap || authStatus === 'loading'}
+          onSwitchPhysical={() => { const physical = (scopeListData?.scopes ?? []).find((s) => s.scope); if (physical) setScope(physical.scope); }}
+        />
+      ) : null}
+
+      {pane === 'mapping' ? (
+        <MemoryMappingPanel scope={scope} isView={isView} onCountChange={setMappingCount} />
+      ) : null}
 
       {detailMemory ? (
         <MemoryDetailDrawer
@@ -714,6 +802,7 @@ export function MemoryPage(): JSX.Element {
         />
       ) : null}
 
+      {packModals}
       {deleteModal}
     </div>
   );

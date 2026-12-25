@@ -28,7 +28,6 @@ import { checkModelConfig } from '@/api/aiResourcesApi';
 import { SinkConfigPanel } from '@/components/governance/SinkConfigPanel';
 import { Icon } from '@/components/icons';
 import { AiResourcesPanel } from '@/chat/AiResourcesPanel';
-import { ContextPreviewCard } from '@/chat/ContextPreviewCard';
 import { PromptConfigModal, type PromptEditDraft } from '@/chat/PromptConfigModal';
 import { ModelProbeDialog } from '@/chat/ModelProbeDialog';
 import {
@@ -49,6 +48,7 @@ import {
   toToolGroupViews,
   type SkillEntryView,
 } from '@/chat/promptConfigSections';
+import { sharedConfigOf, dirPathIssue } from '@/lib/sharedConfig';
 import { clonePromptConfig } from '@/chat/promptConfigClone';
 import { EMPTY_MODEL_FORM, buildModelForm, modelFormFromEntry, type ModelFormState } from '@/chat/modelConfigForm';
 import { collectGroupDependents } from '@/chat/toolGroupDeps';
@@ -196,50 +196,12 @@ const EMPTY_ANALYSIS_CONFIG: AnalysisConfig = {
   recall: { enabled: true, limit: 5 },
 };
 
-/**
- * 「AI 资源」共用域的**唯一读取口径**（2026-12-14）。
- *
- * 回落顺序：`shared` → 旧 `analysis.targetDirs` / `analysis.scopeLinks` → 空映射。
- * 为什么前端也要回落：设置页由 daemon 提供，回滚到旧版本后页面仍要能显示目录（fail-open）。
- * 写入一律进 `shared`（服务端再镜像到 `analysis`，供旧版本回滚读取）。
- */
-function sharedConfigOf(cfg: PromptConfig | null | undefined): SharedConfig {
-  if (cfg?.shared !== undefined) return cfg.shared;
-  const legacy = cfg?.analysis;
-  return {
-    targetDirs: legacy?.targetDirs ?? { byScope: {} },
-    ...(legacy?.scopeLinks !== undefined ? { scopeLinks: legacy.scopeLinks } : {}),
-  };
-}
-
 /** `find` 缺失时的兜底（旧后端不返回 find 域时，界面不能崩） */
 const EMPTY_FIND_CONFIG: FindConfig = {
   prompt: { content: '', at: '' },
   skills: [],
   tools: {},
 };
-
-/** 系统路径黑名单（与后端 `prompt-config.ts` 的 `FORBIDDEN_TARGET_ROOTS` 同口径） */
-const FORBIDDEN_DIR_ROOTS = ['/proc', '/sys', '/dev'];
-
-/**
- * 分析目标目录的本地校验：返回错误文案，`null` = 通过。
- *
- * 与后端 `validateTargetDirString` 对齐（绝对路径 / 空字符 / 系统路径），
- * 目的只是让用户点「保存」时当场看到原因（后端 400 的文案不落在这一行，
- * 用户很难对上号）；真正的强约束仍在后端。
- */
-function dirPathIssue(raw: string): string | null {
-  const v = raw.trim();
-  if (!v) return '目录路径不能为空';
-  if (v.includes('\0')) return '目录路径不能包含空字符';
-  if (!v.startsWith('/')) return '目录路径必须是绝对路径（以 / 开头）';
-  const norm = v.length > 1 ? v.replace(/\/+$/, '') : v;
-  if (norm === '/' || FORBIDDEN_DIR_ROOTS.some((r) => norm === r || norm.startsWith(`${r}/`))) {
-    return `不允许使用系统路径（${norm}）`;
-  }
-  return null;
-}
 
 /** 设置页的能力分组（与 `/settings/ai` 左栏一一对应） */
 export type CapabilitySection = 'chat' | 'analysis' | 'find' | 'sink' | 'rules' | 'shared';
@@ -2455,18 +2417,14 @@ export function PromptConfigLayer({ onClose, onSaved, capability = 'chat', hideH
               </section>
             )}
 
-            {/* ④ 上下文注入预览（REQ-20261222-002 · S-05）：切 scope 看该库的启动注入上下文
-                · 放在 ③ 关联知识库之后、原 ④ 模型配置之前；原 ④ 顺延为 ⑤
-                · 卡头不显示「与 SessionStart/PreCompact 同源」那一行（用户 2026-12-22 确认删除） */}
-            <ContextPreviewCard scopes={scopeListData?.scopes ?? []} readOnly={readOnly} />
-
-            {/* ⑤ 模型配置（2026-12-17 · REQ-20261217-001）：列表 + 抽屉表单
+            {/* ④ 模型配置（2026-12-17 · REQ-20261217-001）：列表 + 抽屉表单
+                · 2026-12-25：上下文注入预览迁至「记忆」页「上下文预览」分段，本页号位回退为 ④
                 · 默认显示模型列表；点 [添加模型] / 点模型ID / 点操作列 [编辑] 打开抽屉表单
                 · [是否启用] 开关：同一时刻至多一条（开新的自动关旧的）；缺省 = 部署默认（config.yaml llm 段）
                 · 抽屉 [检查并保存]：静态校验 + 连通性探测 → 通过才落盘（探测失败即阻止保存） */}
             <section className="ar-card" aria-labelledby="arModelTitle">
               <div className="ar-card__head">
-                <span className="ar-card__title" id="arModelTitle">⑤ 模型配置</span>
+                <span className="ar-card__title" id="arModelTitle">④ 模型配置</span>
                 <span className={`ar-card__badge${activeModel ? ' ar-card__badge--ok' : ''}`}>{modelBadge}</span>
                 <span className="ar-card__sp" />
                 <button
