@@ -1,25 +1,18 @@
 ---
 name: ki-client
-description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上传文档/目录、部署知识地图图集、上报事件提交记录（commit add）。触发："把图取下来"、"这张图画的是什么"、"下载那篇文档"、"传到远端 ki"、"把图集部署到生产"、"ki-client"。
+description: 用 ki-client 完成远端 ki 的取件、上传、图集部署、提交上报与启动注入 Hook 安装。触发："把图取下来"、"传到远端 ki"、"装启动 Hook"、"绑定目录到库"、"ki-client"。
 ---
 
-# ki-client：跨机取件与上传
+# ki-client：跨机取件、上传与启动注入
 
 ## 概述
 
-**目的**：本仓 **MCP 工具面不提供取图工具**（2026-11-25 移除了 `ki_get_image`）——`ki_get_module_info` 只回答「这篇文档有哪些图、`ref` 是什么」，**字节要靠 HTTP 取**。`ki-client` 就是这条通道的命令行封装：一次命令把字节落到本地，打印**绝对路径 + sha256**，再交给读图能力或编辑器。
+- **目的**：远端 ki 的命令行通道封装——MCP 只给图片清单与正文指针，**字节要靠 HTTP 取**；本地文件上传、会话启动 Hook 安装、提交记录上报同走此通道。多源管理类比 git remote，凭据集中在 `~/.ki-client/config.yaml`。
+- **功能**：`remote`（多源）、`ping`（连通/鉴权/能力）、`asset get` / `doc get`（取件）、`upload` / `upload-dir`（上传）、`events`（挂事件预检）、`commit add`（提交上报）、`atlas upload|status|get`（图集）、`context`（读启动注入上下文 + 目录↔库映射）、`hook`（宿主会话启动 Hook 安装/卸载/自检，首版仅 codebuddy）。
+- **使用场景**：看图的像素内容；跨机取回正文+附件；把本地文档/目录传到远端 ki；图集装机核对基线；提交上报到事件；**让 CodeBuddy 对话窗打开就自动带上项目上下文**（"装启动 Hook"、"把 /path/to/repo 绑到某库"、"这个目录会注入什么上下文"、"hook doctor"、"ki hook"）。
+- **不适用**：单条知识读写 → `use_skill("ki-memories")` 的 MCP 工具；文件与 ki 同机 → `ki import --source`；只是提问 → `ki_ask`；事件/可见性判据 → `use_skill("event-report")`。
 
-**功能**：`remote`（多源管理）、`ping`（连通 / 鉴权 / 能力自检）、`asset get`（附件落盘）、`doc get`（正文 + 文中附件还原）、`upload` / `upload-dir`（自动分批 + 文件级增量）、`events`（挂事件前查状态）、`commit add`（当前 git 仓库提交采集并上报事件）、`atlas upload` / `atlas status`（图集远程部署）、`atlas get`（知识地图 md 下载到本地副本）。
-
-**使用场景**：
-- 要看知识库里某张图的**像素内容**（MCP 只给清单，看不到图）
-- 跨机把一篇文档的正文与全部附件取回本地
-- 把本地文档 / 整个目录传到远端 ki（跨机场景 `ki import --source` 够不着）
-- 把知识地图图集包装到远端库并核对基线
-- 把当前仓库的提交记录上报到事件（`commit add`；Issue 仍走 MCP `ki_event_record`）
-- **不适用**：单条知识读写 → `use_skill("ki-memories")` 的 MCP 工具；文件已在 ki 同机 → `ki import --source`；只是想问问题 → `ki_ask`
-
-**与产品内置 AI 对话的关系**：对话里的 `ki_get_image` **仍然存在**且返回真图片——那是服务端进程内直调，与「客户端命令行取件」是两条独立通道，不要混谈。
+**与产品内置 AI 对话的关系**：对话里的 `ki_get_image` 仍存在且返回真图片——那是服务端进程内直调，与「客户端命令行取件」是两条独立通道，不要混谈。
 
 ## 什么时候用哪条
 
@@ -36,10 +29,13 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 | 部署知识地图图集 | `ki-client atlas upload --scope <库> --file <zip>` |
 | 下载知识地图 md 到本地 | `ki-client atlas get --scope <图集库>` |
 | 不知道远端支持什么 | `ki-client ping --remote <源>` |
+| 某目录当前会注入什么 / 反查映射 | `ki-client context --cwd <目录>` |
+| 把目录绑到库（cwd↔scope 映射） | `ki-client context --cwd <目录> --set-scope <库>` |
+| 对话窗启动自动注入 | `ki-client hook install codebuddy` |
 
 ## 上传通道选择（本机文件 → 远端 ki）
 
-**本仓只有这一条上传 skill 通道**（2026-12-04 删除了 `ki-upload`，其能力已全部由本 skill 的 `upload` / `upload-dir` 承接）：
+**本仓只有这一条上传 skill 通道**（2026-12-04 删除了 `ki-upload`，能力已由 `upload` / `upload-dir` 承接）：
 
 | 情形 | 通道 | 说明 |
 |---|---|---|
@@ -50,40 +46,31 @@ description: 用 ki-client 从远端 ki 取回图片附件与文档正文、上�
 
 > 判定口诀：**文件在不在你手上、ki 在不在同一台机器**。文件在远端机器上而你在本机 → 只能走 `ki-client` 的上传接口。
 
-**分类与事件**：`upload` / `upload-dir` 都支持 `--lifecycle` —— 不传 = 长期保留；`--lifecycle temp --ttl-days <n>` 到期进回收站；`--lifecycle event --event '#N'` 上传即挂成该事件的 `docs`。可用 `--visibility stage|searchable|hidden`：`stage` = 跟随阶段（可单独传，落成"不写指定"），`searchable` = 可检索、删事件后保留，`hidden` = 不可检索、删事件时普通文档进回收站（若后来成为 `isImported` 等不搬回收站的受限文档则转 `blockedAt` 黑名单屏蔽，不恢复可检索，REQ-20261223-001）（**这两档必须同时带 `--event`**，否则本地即拒；`stage` 无此限制）。默认应显式给 `--visibility`（过程 / 证据 → `hidden`、结论 / 复盘 → `searchable`），除非确实需要随阶段演进——此时**显式传 `stage`，不要用「不传」代替**：本通道不传 = **保留原值**（覆盖已有事件文档时，旧的 `hidden` / `searchable` 会原样留着）。口径见 `use_skill("event-report")` §1.1。
+**分类与事件**：`upload` / `upload-dir` 都支持 `--lifecycle`——不传 = 长期保留；`--lifecycle temp --ttl-days <n>` 到期进回收站；`--lifecycle event --event '#N'` 上传即挂成该事件的 `docs`。可用 `--visibility stage|searchable|hidden`：`stage` = 跟随阶段（可单独传）；`searchable` = 可检索、删事件后保留；`hidden` = 不可检索、删事件时普通文档进回收站（后成为 `isImported` 等受限文档则转 `blockedAt` 屏蔽，REQ-20261223-001）（**searchable / hidden 必须同时带 `--event`**，否则本地即拒）。默认显式给 `--visibility`（过程/证据 → `hidden`、结论/复盘 → `searchable`）；需要随阶段演进时**显式传 `stage`，不要用「不传」代替**——不传 = 保留原值（覆盖已有事件文档时旧的指定会原样留着）。口径见 `use_skill("event-report")` §1.1。
 
-> **挂事件前先 `events --event '#N'` 预检**：确认存在、未收口、当前阶段与可见性、终态动作（字段保留、**收口不执行**；文档去留在删除事件时按逐篇可见性判定）。`upload` 自己**不查**事件状态，填错或已收口只会等整包传完被拒。判据见 `use_skill("event-report")` §5。
+> **挂事件前先 `events --event '#N'` 预检**：确认存在、未收口、当前阶段与可见性。`upload` 自己**不查**事件状态，填错或已收口只会等整包传完被拒。判据见 `use_skill("event-report")` §5。
 
 ## 前置自检（三步，别跳）
 
-1. **装了吗**：`ki-client --version`；没有则进 `ki-client/` 执行 `npm install && npm run build && npm i -g .`（或在仓内临时跑 `node ki-client/dist/cli.js`）
+1. **装了吗**：`ki-client --version`；没有则进 `ki-client/` 执行 `npm install && npm run build && npm i -g .`（或仓内临时跑 `node ki-client/dist/cli.js`）
 2. **配源了吗**：`ki-client remote list`；没有则 `echo "$KI_TOKEN" | ki-client remote add <名> <地址> --token-stdin`（token 走 stdin，不进 shell history）
-3. **通吗、远端开没开**：`ki-client ping --remote <名> --scope <目标库>` —— 它会回「授权库」清单、`capabilities` 与 `limits`（取件 / 上传 / 图集是否可用、请求体上限）。**`--scope` 别省**：不传时服务端按 `default` 库判权，Token 没授权 `default` 就直接 403 `OPEN_API_SCOPE_FORBIDDEN` —— 看起来像「token 无效」，实际只是没指明库。**还不知道库名时**先 `ki mcp token list` 看授权范围（或先不带 `--scope` 探一次，这次 403 不代表 token 坏了），拿到库名再带上
+3. **通吗、远端开没开**：`ki-client ping --remote <名> --scope <目标库>`——回「授权库」清单、`capabilities` 与 `limits`。**`--scope` 别省**：不传按 `default` 库判权，Token 没授权 default 就 403 `OPEN_API_SCOPE_FORBIDDEN`，看着像 token 坏了实际只是没指明库。库名未知先 `ki mcp token list` 看授权范围。
 
-> 没有配置任何源时可用环境变量做一次性调用：`KI_URL=... KI_TOKEN=... ki-client ping`。
+> 没有任何配置源时可用环境变量一次性调用：`KI_URL=... KI_TOKEN=... ki-client ping`。
 
 ## 取件：asset get / doc get
 
 ```bash
-# 单张或多张（1~3 张，逗号分隔）
-ki-client asset get --remote prod --scope kb --group wiki/部署 --refs shots/a.png --out ./tmp
-# 整篇正文 + 文中附件
+ki-client asset get --remote prod --scope kb --group wiki/部署 --refs shots/a.png --out ./tmp   # 1~3 张逗号分隔
 ki-client doc get --remote prod --scope kb --group wiki/部署 --relation 上线手册 --out ./tmp
 ```
 
-口径：
-- `ref` 直接用 `ki_get_module_info` 的 `images[].ref`（或 `doc get` 返回的 `images[].ref`）**原样传**，不要自己拼路径
-- 落盘**保留 ref 的相对子路径**（`shots/a.png` → `<out>/shots/a.png`），拍平会让正文里的图片引用全断
-- **`--scope` / `--group` 必须与库内落点完全一致**（`doc get` 还有 `--relation`），服务端只做精确匹配（无模糊匹配、无向量兜底），不一致一律 404 `OPEN_API_NOT_FOUND`
-- **`--relation` 是落库的文件名去掉 `.md`，不是正文里的 H1 / 文档标题**（中文文件名合法，所以中文 relation 也可能对——判据是「文件名」而不是「中文/英文」）。撞名走了后缀策略时会带后缀 → 以导入结果回显的 `relation` 或 `ki_get_module_info` 的返回为准
-- **默认不覆盖**已有文件，确认要覆盖加 `--overwrite`；`--json` 拿机器可读结果
-- 单张失败不中断其余，最后统一报告并返回非 0 → **不要因为退出码非 0 就认为全失败，读输出**
-- 输出里的 **绝对路径**就是交给读图能力的入参；**sha256** 是「拿到的确实是库里那份」的凭据
-
-`doc get` 的额外口径（**正文与附件是两件事**）：
-- **正文先落盘、附件逐个取**：退出码 1 只表示「有附件没取到」，正文通常已经完整保存
-- 外链图片（`https://…` 等外部地址，或服务端标记不可取）**必然取不到**，属正常现象，不要据此判定整体失败
-- 只要正文用 `--no-assets`（退出码即 0）；脚本判定看 `--json` 的 `markdown.file` 与 `failed`，别拿退出码当整体成败
+- `ref` 用 `ki_get_module_info` 返回的 `images[].ref` **原样传**，不要自己拼路径；落盘保留 ref 相对子路径（拍平会让正文引用全断）
+- **`--scope` / `--group`（`doc get` 还有 `--relation`）与库内落点精确一致**，服务端无模糊匹配/向量兜底，不一致一律 404 `OPEN_API_NOT_FOUND`
+- **`--relation` = 落库文件名去 `.md`，不是正文 H1/标题**；撞名带后缀时以导入回显或 `ki_get_module_info` 为准
+- 默认不覆盖已有文件（`--overwrite` 覆盖）；单张失败不中断其余，**退出码非 0 先读输出**，别当整体失败
+- `doc get`：正文先落盘、附件逐个取——退出码 1 只表示有附件没取到（外链图必取不到，属正常）；只要正文加 `--no-assets`（退出码 0）；脚本判定看 `--json` 的 `markdown.file` 与 `failed`
+- 输出的**绝对路径**交给读图能力；**sha256** 是「拿到的确实是库里那份」的凭据
 
 ## 上传：upload / upload-dir
 
@@ -92,27 +79,61 @@ ki-client upload --scope kb --group wiki/部署 ./a.md ./b.md
 ki-client upload-dir --scope kb ./docs --batch-bytes 33554432
 ```
 
-- **通道自动选**：根目录纯 markdown 走 multipart（最快）；**批次里出现子目录或图片时自动走 tar.gz**——multipart 曾不落附件（服务端已修，现在两通道都收图），保留这条是因为 tar 一次请求带完整层级、往返更少。可用 `--archive` 强制
-- **超大目录靠分批不靠压缩**：默认读 `ping` 回的 `limits.maxRequestBody`，你给的 `--batch-bytes` 超了会自动收窄并提示一次
-- **增量是文件级**：每个文件传成功后立刻记进 `~/.ki-client/state/<key>.json`（按「源 + 库 + 组 + 目录」派生），重跑同一条命令只补没记过或内容变了的；`--force` 全重传、`--no-state` 不读不写状态
-- **失败的批次不写状态**，重跑同一条命令即可补齐
-- **图片不限目录**：`.md` + 后缀白名单里的图片（`images/`、`screenshots/`、`assets/` 都行），只要正文引用路径与目录结构对得上；其它后缀跳过并报个数
-- **缺图默认算失败**：正文引用了但包里没有的图，服务端不会报错（md 成功、图变死链）→ 客户端逐条列出并按退出码 1 返回；确认不需要这些图时加 `--allow-missing-assets` 降级为警告。看到退出码 1 先看是不是这一类，别当成网络失败
-- **同步清理候选（`--prune`）**：传完把「远端库里有、这次目录里已经没有」的文档列出来，**只列不删**——Token 通道没有删除权。删除只能走 Web「同步清理」勾选，或服务端本机 `ki import --source <同一目录> --group <组> --prune --yes`（不带 `--yes` 只预览）。目录里什么都没变（全部文件跳过）时照样会算；服务端太旧报 `CONTRACT_TOO_OLD`（不是 404）。**别自己删 group 重导**——那会全量重算向量，中途失败库是空的
+- **通道自动选**：根目录纯 markdown 走 multipart；批次含子目录或图片时自动 tar.gz（保留因：一次请求带完整层级、往返更少）；`--archive` 强制
+- **增量是文件级**：成功即记 `~/.ki-client/state/<key>.json`（源+库+组+目录派生），重跑只补未记/变更的；`--force` 全重传、`--no-state` 不读写；失败批次不写状态，重跑即补齐
+- **超大目录靠分批**：默认读 `ping` 的 `limits.maxRequestBody`，`--batch-bytes` 超了自动收窄并提示一次
+- **图片不限目录**（`images/`、`screenshots/`、`assets/` 皆可），正文引用路径要与目录结构对得上；其它后缀跳过并报个数
+- **缺图默认算失败**（服务端不报错，md 成功图变死链）→ 客户端逐条列出并退出码 1；确认不需要加 `--allow-missing-assets` 降级为警告
+- **`--prune` 只列不删**（Token 通道没有删除权）：删除走 Web「同步清理」或服务端本机 `ki import --source <同一目录> --group <组> --prune --yes`；**别自己删 group 重导**——全量重算向量，中途失败库是空的；旧服务端报 `CONTRACT_TOO_OLD`（不是 404）
+
+## 目录 ↔ 库映射与启动注入读取：context
+
+启动注入（`context` 手动读、`hook` 自动注入）都靠「按目录反查库」解析到 scope：
+
+```bash
+ki-client context --scope kisearch                        # 显式指定库（优先，不做反查）
+ki-client context --cwd /root/project                     # 按目录反查（输出 JSON：scope/source/block/sections/views）
+ki-client context --cwd /root/project --raw               # 只要纯文本 block
+ki-client context --cwd /root/project --set-scope <库>    # 绑定映射（需可写 Token）
+ki-client context --cwd /path --create-scope <新库> --set-scope <新库>   # 先建库再绑定
+```
+
+- **映射存储**：服务端 `shared.targetDirs.byScope`，**一个 scope 只有一个主目录**；匹配是 `path.resolve` 后的**精确等值**——无子目录前缀包含，在仓库子目录手动读要传仓库根（Hook 侧会自动向上找 `.git` 根归一）
+- **重绑会覆盖**：同 scope 再 `--set-scope` 换目录（返回体 `previous` 是旧路径）；同目录绑两个库被 400 拒
+- **未绑定目录**：200 + `unmatched: true`，**绝不回落 `default`**；CLI 退出码 1——是「没绑」不是网络故障
+- 读取只需**只读 Token**；`--set-scope` / `--create-scope` 需可写 Token；视图名不能当 scope（必须物理库名）
+
+## 会话启动 Hook：hook
+
+`hook` 把 `context` 的五块内容经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。首版仅 `codebuddy`；**`<agent>` 必填位置参数**。
+
+```bash
+# 前提：目标目录已 --set-scope 绑定（见上节），否则 Hook 静默跳过
+ki-client hook install codebuddy --remote <源>       # 首选：本地插件市场 + 官方 codebuddy plugin CLI 安装，不动 ~/.codebuddy/settings.json
+ki-client hook doctor codebuddy [--cwd <路径>] [--json]  # 自检：归一目录/命中库/裁剪前后字节/注入预览
+ki-client hook status codebuddy [--json]             # 安装模式/源/预算/最近执行记录
+ki-client hook uninstall codebuddy                   # 卸载插件 + 注销自有 ki 市场（仅来源精确指向本 agent 目录）+ 摘净 settings 条目
+ki-client hook install-settings codebuddy            # A1 回退：仅实测插件 Hook 不触发时用，幂等合并写 settings.json（自动备份，卸载精准摘除）
+```
+
+- **生效时机**：新建会话生效；已开会话 `/reload-plugins`。重跑 `install` 幂等升级（版本号带模板内容哈希）
+- **注入行为**：首次 `SessionStart(startup)` 直注 → `PreCompact` 与 `SessionStart(compact|resume)` 只写欠账标记（`~/.ki-client/hook/<agent>/state/<sid>.json.debt`）→ 下一次非内部续写的 `UserPromptSubmit` 补投一次并清账；正常多轮零网络不重复注入；`unmatched` 与瞬时失败的处理见用户手册
+- **容错**：目录未绑定、Token 失效、服务超时、任何内部异常都 fail-open（输出 `{}`、exit 0、零 stderr），不阻塞对话、不刷屏
+- **预算与超时**：默认 9000 UTF-8 字节（超限规则优先裁剪并附完整查询提示）、单次请求 3000ms；改 `~/.ki-client/hook/<agent>/install.json` 的 `maxBytes` / `timeoutMs`（50–6000ms）即生效，无需重装
+- **凭据**：日常注入只调只读 `GET /open/v1/context`，只读 Token 即可；Hook 永不自动 `--set-scope`/`--create-scope`；源与 Token 只认 `~/.ki-client/` 与环境变量，不读工作区配置
+- **已知边界**：Windows 未实机验证（命令为 POSIX 前缀语法）；`/compact` 是客户端本地按钮，无法跨会话文字触发；CLI `<2.185.0` 的 headless `-p` 不触发 `UserPromptSubmit`（补投失效，IDE 对话不受影响）
+- **排障**：`hook status` 看最近结果；明细在 `~/.ki-client/hook/<agent>/logs/hook.log`（不记 token）。三阶段状态机、A1 回退细节、注入验证方法：`docs/ki-client.md`「会话启动 Hook：hook」节（实现级细节见其文内指引）
 
 ## 上报提交记录：commit add
 
 ```bash
 ki-client commit add --scope kb --event '#3'
-ki-client commit add --scope kb --event '#3' --range main..HEAD
-ki-client commit add --scope kb --event '#3' --since '2026-12-15 09:00'
+ki-client commit add --scope kb --event '#3' --range main..HEAD    # 或 --since '2026-12-15 09:00'（互斥，从旧到新）
 ```
 
-- 默认只报当前 `HEAD`；`--range` / `--since` 互斥补报（从旧到新），`--description` 仅单条 HEAD 覆盖
-- 自动读取 branch / origin / 完整 hash / 提交时间 / 提交信息；SSH origin 归一为 HTTPS 并剥离 URL 凭证；需要可写 Token
-- 同一事件同 hash 重复执行返回「已存在」，不新增；单条说明超过 1000 字会在发送前拦截
-- 服务端需支持 `POST /open/v1/events/commit`（`ping` 的提交上报能力）；旧服务端会报 `CONTRACT_TOO_OLD`，可改用 MCP `ki_event_record`
-- **Issue 不在 ki-client 通道内**：Issue 的 `issue_add` / `issue_update` / `issue_delete` 仍走 MCP `ki_event_record`
+- 默认只报 `HEAD`；`--description` 仅单条 HEAD 覆盖；自动读 branch / origin / hash / 时间 / 信息，SSH origin 归一 HTTPS 并剥凭证；需可写 Token
+- 同事件同 hash 幂等；单条说明超 1000 字发送前拦截；旧服务端 `CONTRACT_TOO_OLD` → 改用 MCP `ki_event_record`
+- **Issue 不走本通道**：`issue_add/update/delete` 仍走 MCP `ki_event_record`
 
 ## 图集：upload / status / get
 
@@ -122,21 +143,8 @@ ki-client atlas status --remote prod --scope kb
 ki-client atlas get --remote prod --scope kb-atlas        # 默认落 <项目根>/.ki-atlas/<库>/
 ```
 
-`upload` / `status` 口径：
-
-- **重复执行安全**：先比服务端 `packageSha256`，一致就跳过（退出码 0），加 `--force` 才无条件重传
-- 一次一整包、不分片；超 `capabilities.atlas.maxPackageSize` 时**本地就报错**
-- 装完 Web「知识地图」页立刻可见；回滚 = 重传上一版包（服务端保留一版在 `archive/`）
-- 回显里 `sha` 是图集 HTML 指纹，`包指纹` 才是 zip 的 sha256，别搞混
-
-`atlas get` 口径（知识地图 md 本地副本）：
-
-- **落点固定**：`<项目根>/.ki-atlas/<图集库>/`（项目根 = git root，无 git 用 CWD；`--out` 覆盖整个目录）
-- **跳过判据是 `mdDigest`**（服务端对「知识地图」目录内容算的指纹），不是 `packageSha256` —— 图集更新 ≠ md 重导，包指纹会给出错误答案
-- 一致时打印「已是最新，跳过下载」（退出码 0）；`--force` 强制重下
-- 只下 md + 图片，**不含 atlas.html**；目录结构与 `export_markdown.py` 产物同构（`README.md` + `<分类>/<页>.md` + `<分类>/images/*.svg`，KB 的 `assets` 段已去掉，正文图片引用可直接打开）；原子替换（`.tmp` → rename），中断不留半目录
-- 目录内 `manifest.json` 是副本账本（`mdDigest / generatedAt / files`），勿删；`.ki-atlas/` 不进 git
-- 远端 `capabilities.atlas.download=false` → 报 `CONTRACT_TOO_OLD`（升级服务端或开 `downloadApi`），不是 404
+- `upload`/`status`：**先比服务端 `packageSha256` 一致即跳过**（`--force` 无条件重传）；一次一整包不分片，超 `capabilities.atlas.maxPackageSize` 本地报错；回滚 = 重传上一版（`archive/` 保留一版）；回显 `sha` 是图集 HTML 指纹、`包指纹` 才是 zip sha256
+- `atlas get`：落点固定 `<项目根>/.ki-atlas/<图集库>/`（`--out` 覆盖）；**跳过判据是 `mdDigest`** 不是 `packageSha256`（图集更新 ≠ md 重导）；只下 md+图片不含 `atlas.html`；`manifest.json` 是副本账本勿删；`.ki-atlas/` 不进 git；`capabilities.atlas.download=false` → `CONTRACT_TOO_OLD`
 
 ## 常见错误码 → 出路
 
@@ -146,30 +154,31 @@ ki-client atlas get --remote prod --scope kb-atlas        # 默认落 <项目根
 | `UNKNOWN_REMOTE` | `remote list` 看可用源 |
 | `TOKEN_MISSING` | 设 `KI_TOKEN_<源名大写>` 或 `remote add --token-stdin` |
 | `REMOTE_UNREACHABLE` | 先 `ping`；跨机查防火墙与端口 |
-| `CONTRACT_TOO_OLD` | 服务端缺能力（取件接口 / `downloadApi` 关闭 / 不支持图集 / 不支持提交记录上报）→ 升级服务端或请运维开启 |
+| `CONTRACT_TOO_OLD` | 服务端缺能力（取件 / `downloadApi` 关闭 / 图集 / 提交上报）→ 升级服务端或请运维开启 |
 | `FILE_EXISTS` | 加 `--overwrite` |
-| `GIT_ERROR` | 本地 git 读取失败（非仓库 / detached HEAD / 无 origin / 无提交等）→ 按提示修正仓库状态，或改用 MCP 上报 |
-| `OPEN_API_EVENT_RECORD_INVALID` / `OPEN_API_EVENT_COMMIT_*` | 提交记录字段非法 / origin·branch 冲突 / 达到 100 条上限 → 按错误正文修正 |
-| `CONFIG_INVALID` | 配置文件形状不对，按提示改；未知配置项不会被静默忽略 |
-| `OPEN_API_SCOPE_FORBIDDEN` | Token 未授权该库。**最常见成因是根本没传 `--scope`**（服务端缺省判 `default` 库）→ 显式补 `--scope <已授权库>` 再试。403 响应刻意不回显授权清单（防跨租户枚举库名），要看清单只能靠 ping 成功时的「授权库」行，或去 ki 所在机器跑 `ki mcp token list` |
-| `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在。`events` / `commit add` 会直接打出可挂的未收口清单并返回退出码 1（**不是故障**）→ 改用清单里的编号，或核对 `--scope` |
-| `OPEN_API_NOT_FOUND` | 取件：`group` + `relation` 与库内落点不一致（`relation` = 落库文件名去 `.md`，不是标题；撞名可能带后缀）；上传 / 提交上报：路径/端点不对，或接口被关闭 |
-| `OPEN_API_TOKEN_READONLY` | 只读 Token 不能上传 / 上报 → 换读写 Token 或 `ki mcp token update <id> --read-write` |
-| `OPEN_API_SCOPE_READONLY` | 目标库被设为只读 → `ki scope readonly <库名> --off` |
-| `SERVER_ERROR` | 输出里带 `OPEN_API_*` 码与出路，照着走 |
+| `GIT_ERROR` | 本地 git 读取失败（非仓库 / detached / 无 origin 等）→ 按提示修正或改用 MCP 上报 |
+| `OPEN_API_EVENT_RECORD_INVALID` / `OPEN_API_EVENT_COMMIT_*` | 提交记录字段非法 / origin·branch 冲突 / 达 100 条上限 → 按错误正文修正 |
+| `CONFIG_INVALID` | 配置文件形状不对按提示改（`hook install-settings` 遇非标准 `settings.json` hooks 结构也用它拒写，不静默清空） |
+| `OPEN_API_SCOPE_FORBIDDEN` | Token 未授权该库。**最常见是没传 `--scope`**（缺省判 default）→ 显式补已授权库再试；403 刻意不回显清单（防枚举），看清单靠 ping 或 `ki mcp token list` |
+| `OPEN_API_EVENT_NOT_FOUND` | 事件编号不存在，`events`/`commit add` 会打可挂清单并退出码 1（**不是故障**）→ 按清单改编号或核对 `--scope` |
+| `OPEN_API_NOT_FOUND` | 取件：`group`+`relation` 与落点不一致；上传/上报：路径/端点不对或接口被关闭 |
+| `OPEN_API_TOKEN_READONLY` | 只读 Token → 换读写或 `ki mcp token update <id> --read-write` |
+| `OPEN_API_SCOPE_READONLY` | 目标库只读 → `ki scope readonly <库名> --off` |
+| `SERVER_ERROR` | 输出带 `OPEN_API_*` 码与出路，照着走 |
 
 ## 禁忌
 
-1. **不要凭 ref 猜 scope / group**：`ref` 是指向 `{group}/assets/` 的相对路径，scope 与 group 必须与读文档时一致（换库/换组就取不到）
-2. **不要在有多个源时省略 `--remote`**：配置文件里刻意不设隐式默认源（`KI_REMOTE` 可用但属于显式指定）——最常见的误操作是把测试库的东西传进生产
-3. **不要把 token 写进命令行参数**（会进 shell history 与 `ps`）→ 用 `--token-stdin` 或环境变量
-4. **不要提交 `~/.ki-client/config.yaml`**：里面有明文 token（目录 `0700` / 文件 `0600`）
+1. **不要凭 ref 猜 scope / group**：`ref` 是 `{group}/assets/` 的相对路径，scope 与 group 必须与读文档时一致
+2. **不要在有多个源时省略 `--remote`**：刻意不设隐式默认源——最常见误操作是把测试库的东西传进生产（`hook install` 同理，装错源等于给对话注入错库上下文）
+3. **不要把 token 写进命令行参数**（进 shell history 与 `ps`）→ `--token-stdin` 或环境变量
+4. **不要提交 `~/.ki-client/config.yaml`**：明文 token（目录 `0700` / 文件 `0600`）；`hook` 的 `install.json` 只存源名不存 token，也别把整个 `~/.ki-client/` 入库
 5. **不要用 `ki-client` 做单条知识读写**：那是 MCP 工具的活，用 `use_skill("ki-memories")`
-6. **不要因为退出码非 0 就整批重传**：先读输出分清「哪些失败、为什么」（`FILE_EXISTS` 与网络错的处理方式完全不同）
-7. **不要假设 multipart 带图能成功**：客户端已自动改走 tar.gz，但手工构造 HTTP 上传时必须自己避开
+6. **不要因为退出码非 0 就整批重传**：先读输出分清「哪些失败、为什么」（`FILE_EXISTS` 与网络错处理完全不同）
+7. **不要假设 multipart 带图能成功**：客户端已自动改走 tar.gz，手工构造 HTTP 上传必须自己避开
+8. **不要默认走 `install-settings` 改用户 `settings.json`**：主路径是本地插件市场；A1 回退仅当实测证明插件 Hook 在目标环境不触发时才用（先 `uninstall` 清理再切换模式，避免同名插件与回退配置并存）
 
 ## 相关文档
 
-- 用户向手册（安装三方式 / 逐步操作 / 排障）：`docs/ki-client.md`
+- 用户向手册（安装 / 逐步操作 / Hook 三阶段细节与排障）：`docs/ki-client.md`
 - 包说明与开发：`ki-client/README.md`
-- 服务端契约（`/open/v1` 取件与上传）：`docs/open-api.md`
+- 服务端契约（`/open/v1` 取件、上传、context、事件）：`docs/open-api.md`
