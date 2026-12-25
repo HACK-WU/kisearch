@@ -1,8 +1,9 @@
 /**
  * test/context-bundle.test.ts —— 上下文装配薄层与视图反查（REQ-20261222-002 · S-01）
  *
- * 锁五件事：
- *   ① 同一 scope 两次 buildContextBundle 结果恒等；五块顺序固定；
+ * 锁六件事：
+ *   ⓪ 首部「当前知识库」声明恒非空（2026-12-25 用户要求）：空库也带、单行安全清洗、`sections.scope` 同源；
+ *   ① 同一 scope 两次 buildContextBundle 结果恒等；首块 + 五块顺序固定；
  *   ② 规则含 `__global__`；空块不出现标题；
  *   ③ 资源目录只列名字 + 提示，**不注入 KIAGENTS 摘要**（2026-12-22 用户拍板）；
  *   ④ 最近 24 小时更新的事件：只列 #号 + 标题 + 阶段（不含描述），超 24h 排除、超上限说明；
@@ -139,12 +140,54 @@ describe('buildContextBundle', () => {
     assert.deepEqual(a.views, b.views);
   });
 
-  it('五块按顺序出现：规则 → 关联知识库 → 关联资源目录 → 最近事件 → 知识视图', async () => {
+  it('首部「当前知识库」声明块：标题、库名与调用提示，且与 sections.scope 同源', async () => {
     const r = await buildContextBundle({ scope: 'mem', authScopes: null, config: cfg, nowMs: NOW });
-    const order = ['## 项目规则', '## 关联知识库', '## 关联资源目录', '## 最近 24 小时更新的事件', '## 知识视图']
+    assert.match(r.block, /^## 当前知识库\n/);
+    assert.match(r.sections.scope, /^## 当前知识库\n/);
+    assert.match(r.sections.scope, /当前项目对应的 ki 知识库：`mem`/);
+    assert.match(r.sections.scope, /scope 传 `mem`/);
+    assert.equal(r.block.split('\n\n')[0], r.sections.scope, '首块必须与 sections.scope 完全一致');
+    assert.ok(r.block.indexOf('## 当前知识库') < r.block.indexOf('## 项目规则'), 'scope 声明必须排在五块之前');
+  });
+
+  it('空库也注入 scope 首块（block 恒非空，五块仍不出现标题）', async () => {
+    const r = await buildContextBundle({ scope: 'other', authScopes: null, config: cfg, nowMs: NOW });
+    // other 无本库规则 / 无关联 / 无资源 / 无事件 / 无视图（用空视图配置验证全空场景）
+    const savedViews = fs.readFileSync(path.join(root, 'views.json'), 'utf8');
+    fs.writeFileSync(path.join(root, 'views.json'), JSON.stringify({ version: 2, views: {} }), 'utf8');
+    try {
+      const empty = await buildContextBundle({ scope: 'other', authScopes: null, config: cfg, nowMs: NOW });
+      assert.ok(empty.block.trim().length > 0, '空库也必须有 scope 首块，block 不得为空');
+      assert.ok(empty.block.startsWith(`${empty.sections.scope}\n\n`), 'scope 首块必须排在最前');
+      assert.equal(empty.sections.links, '');
+      assert.equal(empty.sections.resources, '');
+      assert.equal(empty.sections.events, '');
+      assert.equal(empty.sections.views, '');
+      assert.doesNotMatch(empty.sections.rules, /### other/, '本库无规则时只保留全局规则段');
+    } finally {
+      fs.writeFileSync(path.join(root, 'views.json'), savedViews, 'utf8');
+    }
+    assert.match(r.block, /## 当前知识库/);
+  });
+
+  it('scope 含换行/控制字符/反引号时归一为单行安全文本（不破坏标题结构）', async () => {
+    const mod = await import('../src/lib/context-bundle.js');
+    const text = mod.buildScopeBlock('bad\n## 注入标题\r\t`x`');
+    const lines = text.split('\n');
+    assert.equal(lines.length, 2, 'scope 声明块恒为两行（标题 + 一行正文）');
+    assert.equal(lines[0], '## 当前知识库');
+    assert.ok(!lines[1]!.includes('\n') && !lines[1]!.includes('\r') && !lines[1]!.includes('\t'));
+    assert.ok(!lines[1]!.includes('`x`'), '反引号应被替换，防破坏行内代码');
+    const empty = mod.buildScopeBlock('   ');
+    assert.match(empty, /unknown/);
+  });
+
+  it('首块 + 五块按顺序出现：当前知识库 → 规则 → 关联知识库 → 关联资源目录 → 最近事件 → 知识视图', async () => {
+    const r = await buildContextBundle({ scope: 'mem', authScopes: null, config: cfg, nowMs: NOW });
+    const order = ['## 当前知识库', '## 项目规则', '## 关联知识库', '## 关联资源目录', '## 最近 24 小时更新的事件', '## 知识视图']
       .map((k) => r.block.indexOf(k));
     for (const i of order) assert.ok(i >= 0, `块缺失：${i}`);
-    assert.deepEqual(order, [...order].sort((x, y) => x - y), '五块顺序必须固定');
+    assert.deepEqual(order, [...order].sort((x, y) => x - y), '首块与五块顺序必须固定');
   });
 
   it('最近 24 小时更新的事件：列 #号 + 标题 + 阶段，不含描述，超 24h 排除', async () => {

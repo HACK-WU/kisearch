@@ -184,6 +184,7 @@ describe('S-02 读端点：命中与 cwd 反查', () => {
     assert.equal(typeof body.block, 'string');
     assert.ok(Array.isArray(body.views) && body.views.some((v) => v.view === 'ctx-view'));
     assert.ok(body.sections && 'rules' in body.sections && 'links' in body.sections);
+    assert.ok(body.sections && typeof body.sections.scope === 'string' && body.sections.scope.includes('## 当前知识库'), 'sections 必须含 scope 首块声明');
   });
 
   it('cwd 精确命中 → 200 source=cwd 且 scope 为映射目标', async () => {

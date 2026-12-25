@@ -188,7 +188,7 @@ describe('Hook 状态机与真值表', () => {
     assert.equal(readState().profileStale, true);
   });
 
-  it('五块全空的成功响应同样清欠账，后续 prompt 恢复零 HTTP', async () => {
+  it('旧服务端空响应（无 scope 首块）同样清欠账，后续 prompt 恢复零 HTTP', async () => {
     contextHandler = (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, scope: 'mem', block: '', sections: { rules: '', links: '', resources: '', events: '', views: '' } }));
@@ -331,6 +331,53 @@ describe('预算装填 format', () => {
       maxBytes: 9000,
     });
     assert.equal(out, `<ki-context scope="mem">\n${RULES}\n\n${EVENTS}\n</ki-context>`);
+  });
+
+  it('超预算时 scope 声明首块最先保留（不被裁剪），其次才保 rules', () => {
+    const scopeBlock = '## 当前知识库\n当前项目对应的 ki 知识库：`mem`（调用 ki_search、ki_recall、ki_ask 时 scope 传 `mem`）';
+    const longEvents = `## 最近 24 小时更新的事件\n${Array.from({ length: 20 }, (_, i) => `- #${i + 1} 这是一条标题比较长的事件标题用于测试截断`).join('\n')}`;
+    const out = buildContextForBudget({
+      scope: 'mem',
+      block: `${scopeBlock}\n\n${RULES}\n\n${longEvents}`,
+      sections: { scope: scopeBlock, rules: RULES, links: '## 关联知识库\n- a', resources: '', events: longEvents, views: '' },
+      maxBytes: 500,
+    });
+    assert.ok(Buffer.byteLength(out, 'utf8') <= 500, `超出预算: ${Buffer.byteLength(out, 'utf8')}`);
+    assert.ok(out.includes('## 当前知识库'), 'scope 首块必须保留');
+    assert.ok(out.includes('scope 传 `mem`'), 'scope 声明正文必须完整保留');
+    assert.ok(out.includes('先查文档再动手'), 'scope 之后才保完整 rules');
+    assert.ok(out.indexOf('## 当前知识库') < out.indexOf(RULES), 'scope 首块必须排在 rules 之前');
+    assert.ok(out.endsWith('</ki-context>'));
+  });
+
+  it('scope 完整 + rules 超预算：scope 保留、rules 截断、裁剪说明完整且不被二次截断', () => {
+    const scopeBlock = '## 当前知识库\n当前项目对应的 ki 知识库：`mem`（调用 ki_search、ki_recall、ki_ask 时 scope 传 `mem`）';
+    const hugeRules = `## 项目规则\n${Array.from({ length: 60 }, (_, i) => `- 规则 ${i + 1}：${'规'.repeat(40)}`).join('\n')}`;
+    const out = buildContextForBudget({
+      scope: 'mem',
+      block: `${scopeBlock}\n\n${hugeRules}`,
+      sections: { scope: scopeBlock, rules: hugeRules, links: '', resources: '', events: '', views: '' },
+      maxBytes: 900,
+    });
+    assert.ok(Buffer.byteLength(out, 'utf8') <= 900, `超出预算: ${Buffer.byteLength(out, 'utf8')}`);
+    assert.ok(out.includes('## 当前知识库'), 'scope 首块保留');
+    assert.ok(out.includes('scope 传 `mem`'), 'scope 声明完整');
+    assert.ok(out.includes('完整上下文可用 ki-client context'), '裁剪说明必须完整保留');
+    assert.equal(out.split('已截断').length - 1, 1, '只应出现一个截断标记');
+    assert.ok(out.endsWith('</ki-context>'));
+  });
+
+  it('scope 声明自身超预算时截断并附标记，其余块让位', () => {
+    const scopeBlock = `## 当前知识库\n${'长'.repeat(400)}`;
+    const out = buildContextForBudget({
+      scope: 'mem',
+      block: `${scopeBlock}\n\n${RULES}`,
+      sections: { scope: scopeBlock, rules: RULES, links: '', resources: '', events: '', views: '' },
+      maxBytes: 300,
+    });
+    assert.ok(Buffer.byteLength(out, 'utf8') <= 300);
+    assert.ok(out.includes('已截断'));
+    assert.ok(out.endsWith('</ki-context>'));
   });
 
   it('超预算时优先保完整 rules、events 减条且总字节不超预算、闭合标签完整', () => {

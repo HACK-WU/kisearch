@@ -295,8 +295,9 @@ ki-client atlas get --remote prod --scope prod-atlas     # 落 <项目根>/.ki-a
 
 ## 启动注入上下文：context
 
-`context` 读取某个物理库在 ki 上配置的「启动注入上下文」，装配口径由服务端唯一入口 `buildContextBundle` 产出，包含五块（空块不显示标题）：
+`context` 读取某个物理库在 ki 上配置的「启动注入上下文」，装配口径由服务端唯一入口 `buildContextBundle` 产出，包含「当前知识库」声明 + 五块（共六块；空块不显示标题）：
 
+0. **当前知识库**（恒非空首块）：当前项目对应的 ki 知识库 `<scope>` 及「调用 ki_search、ki_recall、ki_ask 时 scope 传该库名」的提示；空库也注入这一块
 1. **规则**（含全局 `__global__` 规则）
 2. **关联知识库**
 3. **关联资源目录**（只列资源名和「可用 `ki_ask` 查」提示，不塞长摘要）
@@ -313,7 +314,7 @@ ki-client context --cwd /root/project --create-scope <新库> --set-scope <新�
 
 约定与边界：
 
-- **输出**：默认输出 JSON（含 `scope`、`source`、`block`、`sections`（五块分块原文）、`views`），`--raw` 只输出 `block` 文本。
+- **输出**：默认输出 JSON（含 `scope`、`source`、`block`、`sections`（六块分块原文，含 `scope` 首块）、`views`），`--raw` 只输出 `block` 文本。
 - **目录匹配是精确等值**：服务端把归一化后的 `cwd` 与 `shared.targetDirs.byScope` 里的映射目录做精确比对（`path.resolve` 后等值，不做子目录前缀包含）。在仓库子目录读取时要传仓库根目录（Hook 会自动向上找 `.git` 根目录）。
 - **一库一目录、一目录一库**：一个 `scope` 只保存一个主目录，**同一 `scope` 再次 `--set-scope` 会覆盖它原来的目录**（接口返回的 `previous` 字段是旧路径）；同一目录分配给两个不同的库会被 `400` 拒绝。
 - **未命中不回落 `default`**：目录未命中时服务端返回 `200 + unmatched: true`，CLI 在 stdout 打印完整 JSON、stderr 打印映射候选提示，**退出码为 1**（脚本里看到退出码 1 先看是不是 `unmatched`，不要当网络故障）。
@@ -321,7 +322,7 @@ ki-client context --cwd /root/project --create-scope <新库> --set-scope <新�
 
 ## 会话启动 Hook：hook
 
-`hook` 把 `context` 的五块启动上下文通过宿主的 Hook 机制自动送进对话上下文，省去每次开会话手动召回规则。
+`hook` 把 `context` 的启动上下文（当前知识库 + 五块，共六块）通过宿主的 Hook 机制自动送进对话上下文，省去每次开会话手动召回规则。
 
 - **按 Agent 独立组织（可扩展）**：不同宿主的 Hook 模板、事件键、安装与回退规则放在各自独立目录 `ki-client/src/hook/<agent>/`（当前实装 `codebuddy`、`qoder`、`qoder-cn`；新增宿主时加 `<agent>/` 并在 `src/hook/registry.ts` 注册，互不改对方代码）。通用状态机、预算裁剪、状态锁在 `src/hook/core/`（不含任何宿主专属逻辑）；`qoder-cn` 与 `qoder` 共享协议实现，只换 CLI 与配置根。
 - **本地目录也按 Agent 隔离**：每个 agent 的插件市场包、入口脚本、安装记录、会话状态与日志全部放在 `~/.ki-client/hook/<agent>/` 内（0700 目录、0600 文件），卸载某个 agent 不会碰到其它 agent 的文件。
@@ -384,15 +385,15 @@ ki-client hook doctor qoder-cn --cwd <项目目录>       # 自检：归一目�
 
 | 宿主触发 | Hook 行为 | 是否请求服务端 |
 |---|---|---|
-| 首次启动 `SessionStart`（`source` 非 `compact`/`resume`） | 按目录向上找 `.git` 根查映射 → 注入五块内容（带 2s 去重窗与在途拉取去重，重复触发跳过但保留欠账给后续 prompt 补投） | 发 1 次（约 3s 超时） |
+| 首次启动 `SessionStart`（`source` 非 `compact`/`resume`） | 按目录向上找 `.git` 根查映射 → 注入当前知识库 + 五块内容（共六块；带 2s 去重窗与在途拉取去重，重复触发跳过但保留欠账给后续 prompt 补投） | 发 1 次（约 3s 超时） |
 | 合法 JSON 的启动事件但缺有效 `session_id` | 降级为无状态直查注入（不写会话状态文件） | 发 1 次 |
 | `PreCompact` 或 `SessionStart(compact/resume)` | **只原子写入本地欠账标记文件**（`<state>/<sid>.json.debt`，并同步展示用 `profileStale`），不注入 | 不发（纯本地毫秒级） |
 | 下一次真人提问 `UserPromptSubmit`（有欠账、`is_internal_continuation` 非 true） | 补投一次并清欠账（并发同时触发同一笔欠账时最多一个进程投递）；网络/超时/权限失败保留欠账下次再试 | 有欠账才发 |
 | 无欠账的普通提问、`is_internal_continuation: true`、无 `session_id` 的提问、空 stdin 或非 JSON 对象 stdin | 直接放行 `{}` | **不发（零网络）** |
 
 - **欠账不丢、不重复消费、不被旧请求误清**：欠账真源是原子落盘的 `.debt` 标记文件（内含唯一 token）；写欠账时即使 600ms 内没抢到会话锁也会无锁原子写标记兜底。所有 HTTP 请求都在文件锁外执行；锁只用于极短的本地去重占位与结果落盘（锁文件含属主 token，释放时只删自己的锁）。请求完成落盘前在短锁内严格按欠账 token 比对结算：若拉取期间发生了新的压缩欠账（token 变化），**不投递旧结果也不清新欠账**；若该笔欠账已被并发同伴消费清除，**不重复投递，也不因本轮报错重新写欠账**。
-- **成功即清欠账**：只要 `/open/v1/context` 正常返回该目录已匹配的结果（哪怕五块全空），就清掉欠账，后续提问恢复零请求；`unmatched`（目录确实没绑库）属于确定性结果也清欠账并跳过，避免未绑定项目每次提问都重试。目录未命中**绝不回落 `default`**。
-- **默认参数与调整**：默认预算 **9000 UTF-8 字节**（超限时按规则优先裁剪并标注完整查询方式，若 `sections` 全空而原始 `block` 非空超预算则回退截断 `block`；未超预算与 `context` 的 `block` 一致）、单次请求超时 **3000ms**。可在对应 agent 的 `~/.ki-client/hook/<agent>/install.json` 里改 `maxBytes` / `timeoutMs`（改完无需重装，下次触发即生效；`timeoutMs` 有效区间收敛在 50–6000ms；`install` 默认会写回默认值）。
+- **成功即清欠账**：只要 `/open/v1/context` 正常返回该目录已匹配的结果（哪怕内容块全空，物理库仍含「当前知识库」首块），就清掉欠账，后续提问恢复零请求；`unmatched`（目录确实没绑库）属于确定性结果也清欠账并跳过，避免未绑定项目每次提问都重试。目录未命中**绝不回落 `default`**。
+- **默认参数与调整**：默认预算 **9000 UTF-8 字节**（超限时按优先级裁剪并标注完整查询方式：**先保「当前知识库」首块**，再 rules → links → views → resources → events 减条；若 `sections` 全空而原始 `block` 非空超预算则回退截断 `block`；未超预算与 `context` 的 `block` 一致）、单次请求超时 **3000ms**。可在对应 agent 的 `~/.ki-client/hook/<agent>/install.json` 里改 `maxBytes` / `timeoutMs`（改完无需重装，下次触发即生效；`timeoutMs` 有效区间收敛在 50–6000ms；`install` 默认会写回默认值）。旧版 ki-client 不识别 `sections.scope`，超预算裁剪时 scope 声明会丢，升级后恢复。
 - **Token 权限**：日常 Hook 注入只调只读接口 `GET /open/v1/context`，**只读 Token 即可**；只有绑定目录映射（`--set-scope`）才需要可写 Token。Hook 永远不会自动执行 `--set-scope` 或 `--create-scope`。
 
 ### 安全与排障
@@ -401,7 +402,7 @@ ki-client hook doctor qoder-cn --cwd <项目目录>       # 自检：归一目�
 - **失败不打扰对话**：目录未绑定、Token 失效、服务超时或任何内部异常，Hook 都返回 `{}` 并以退出码 0 结束，不往 stderr 打堆栈、不在聊天里刷警告。排查用 `ki-client hook status <agent>` 看最近结果摘要，或看 `~/.ki-client/hook/<agent>/logs/hook.log`。
 - **怎么确认真的注入了**：新开会话直接问模型「启动上下文里有哪些规则或最近 24h 事件」。在 IDE 5.1.1 中也可以查对应会话 transcript JSONL 里的 `<system-reminder data-role="hook" data-hook-event="...">` 块。Qoder 系可查 `~/.qoder/projects/<cwd-slug>/<session_id>.jsonl`（CN 为 `~/.qoder-cn/projects/...`）里的 `attachment` 记录（`hookEventName` + `additionalContext`），或看 `~/.ki-client/hook/<agent>/logs/hook.log` 的 `outcome=injected` 与 `hook status <agent>` 的 `recentRuns`。
 - **Qoder 排障**：`qodercli -p` 返回 `Not logged in` → 先在该配置根登录（`qodercli` 与 `qodercli --config-dir ~/.qoder-cn` 是两个独立登录态）；`qoderclicn` 不在 PATH 时 `qoder-cn` 会自动回退 `qodercli --config-dir <CN 根>`（`qodercli` 不识别 `QODERCN_CONFIG_DIR`，所以命令里都显式带 `--config-dir`）；`install-settings` 与插件通道不要同时启用（会重复注入），切换时先 `hook uninstall <agent>`；`install-settings` 卸载后 `settings.json` 的 `hooks` 下可能留空数组键（不影响执行）。
-- **Web 预览与 Hook 的差异**：Web「记忆」页「上下文预览」分段（2026-12-25 自 AI 资源迁入）展示的是完整五块；Hook 在内容超过预算（默认 9000B）时会按规则优先裁剪并附裁剪说明。
+- **Web 预览与 Hook 的差异**：Web「记忆」页「上下文预览」分段（2026-12-25 自 AI 资源迁入）展示的是完整六块（含「当前知识库」首块）；Hook 在内容超过预算（默认 9000B）时会按优先级裁剪并附裁剪说明（首块「当前知识库」最先保留）。
 - **A1 `settings.json` 回退卸载安全性**：`hook install-settings codebuddy` 写入前会备份原 `settings.json` 到 `~/.ki-client/hook/codebuddy/settings.backup-*.json`；`hook uninstall codebuddy` 只移除 command 指向本工具 `hook.mjs` 的条目，保留其他插件/手写 hooks 和所有其它顶层键。注意 CodeBuddy 的 `hooks` 若按事件合并而非覆盖，回退模式下重复安装是幂等的，但建议不要同时启用同名插件与回退配置（先 `uninstall` 清理再切换模式）。
 - **headless（`codebuddy -p`）限制**：压缩后的补投靠 `UserPromptSubmit` 触发，官方实测该事件在 CLI `<2.185.0` 的 headless `-p` 模式下不触发；日常 IDE 交互对话窗正常使用不受影响。
 

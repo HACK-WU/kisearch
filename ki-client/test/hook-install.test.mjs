@@ -451,7 +451,7 @@ describe('doctor / status --json', () => {
       assert.ok(report.injectedBytes <= 80);
       lines.length = 0;
       await runHook(parseArgs(['doctor', 'codebuddy']), configPath);
-      assert.ok(lines.join('\n').includes('（已按规则优先裁剪）'));
+      assert.ok(lines.join('\n').includes('（已按优先级裁剪）'));
     } finally {
       console.log = orig;
     }

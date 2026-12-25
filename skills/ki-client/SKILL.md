@@ -105,7 +105,7 @@ ki-client context --cwd /path --create-scope <新库> --set-scope <新库>   # �
 
 ## 会话启动 Hook：hook
 
-`hook` 把 `context` 的五块内容经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。支持 `codebuddy` / `qoder` / `qoder-cn`；**`<agent>` 必填位置参数**。Qoder 两构建：`qoder` = `qodercli` + `~/.qoder`，`qoder-cn` = `qoderclicn`（缺失回退 `qodercli --config-dir`）+ `~/.qoder-cn`；Qoder CN IDE 只保证读 settings.json，IDE 用 `install-settings qoder-cn`（与插件通道二选一）。
+`hook` 把 `context` 的启动上下文（当前知识库声明 + 五块）经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。支持 `codebuddy` / `qoder` / `qoder-cn`；**`<agent>` 必填位置参数**。Qoder 两构建：`qoder` = `qodercli` + `~/.qoder`，`qoder-cn` = `qoderclicn`（缺失回退 `qodercli --config-dir`）+ `~/.qoder-cn`；Qoder CN IDE 只保证读 settings.json，IDE 用 `install-settings qoder-cn`（与插件通道二选一）。
 
 ```bash
 # 前提：目标目录已 --set-scope 绑定（见上节），否则 Hook 静默跳过
@@ -121,7 +121,7 @@ ki-client hook install-settings qoder-cn --remote <源>  # Qoder CN IDE 通道�
 - **生效时机**：新建会话生效；已开会话 CodeBuddy 用 `/reload-plugins`，Qoder 用 `/plugins reload` 或重开会话。重跑 `install` 幂等升级（版本号带模板内容哈希）
 - **注入行为**：首次 `SessionStart(startup)` 直注 → `PreCompact` 与 `SessionStart(compact|resume)` 只写欠账标记（`~/.ki-client/hook/<agent>/state/<sid>.json.debt`）→ 下一次非内部续写的 `UserPromptSubmit` 补投一次并清账；正常多轮零网络不重复注入；`unmatched` 与瞬时失败的处理见用户手册
 - **容错**：目录未绑定、Token 失效、服务超时、任何内部异常都 fail-open（输出 `{}`、exit 0、零 stderr），不阻塞对话、不刷屏
-- **预算与超时**：默认 9000 UTF-8 字节（超限规则优先裁剪并附完整查询提示）、单次请求 3000ms；改 `~/.ki-client/hook/<agent>/install.json` 的 `maxBytes` / `timeoutMs`（50–6000ms）即生效，无需重装
+- **预算与超时**：默认 9000 UTF-8 字节（超限按优先级裁剪并附完整查询提示，先保当前知识库声明）、单次请求 3000ms；改 `~/.ki-client/hook/<agent>/install.json` 的 `maxBytes` / `timeoutMs`（50–6000ms）即生效，无需重装
 - **凭据**：日常注入只调只读 `GET /open/v1/context`，只读 Token 即可；Hook 永不自动 `--set-scope`/`--create-scope`；源与 Token 只认 `~/.ki-client/` 与环境变量，不读工作区配置
 - **已知边界**：Windows 未实机验证（命令为 POSIX 前缀语法）；`/compact` 是客户端本地按钮，无法跨会话文字触发；CLI `<2.185.0` 的 headless `-p` 不触发 `UserPromptSubmit`（补投失效，IDE 对话不受影响）
 - **排障**：`hook status` 看最近结果；明细在 `~/.ki-client/hook/<agent>/logs/hook.log`（不记 token）。三阶段状态机、A1 回退细节、注入验证方法：`docs/ki-client.md`「会话启动 Hook：hook」节（实现级细节见其文内指引）

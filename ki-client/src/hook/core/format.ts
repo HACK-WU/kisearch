@@ -104,9 +104,10 @@ export function buildContextWithMeta(args: ContextBudgetArgs): { text: string; t
 
   const parts: string[] = [];
   let dropped = false;
-  let rulesOverflowed = false;
+  let stoppedOnOverflow = false;
 
-  const nonEventOrder: Array<'rules' | 'links' | 'views' | 'resources'> = ['rules', 'links', 'views', 'resources'];
+  // 裁剪优先级：scope 声明最先保（恒非空首块），其次 rules → links → views → resources → events 减条
+  const nonEventOrder: Array<'scope' | 'rules' | 'links' | 'views' | 'resources'> = ['scope', 'rules', 'links', 'views', 'resources'];
   for (const key of nonEventOrder) {
     const raw = typeof args.sections[key] === 'string' ? sanitizeInner(args.sections[key]).trim() : '';
     if (!raw) continue;
@@ -116,16 +117,18 @@ export function buildContextWithMeta(args: ContextBudgetArgs): { text: string; t
       continue;
     }
     dropped = true;
-    if (key === 'rules') {
-      const fitted = truncateByBytes(raw, Math.max(0, partsBudget));
+    if (key === 'scope' || key === 'rules') {
+      // 用「本块可用的剩余预算」截断（不能用 partsBudget：首块 scope 已占用预算时
+      // 再用整包预算截断会让 body 超限，末尾裁剪说明会被二次截掉）
+      const fitted = truncateByBytes(raw, remain);
       if (fitted) parts.push(fitted);
-      rulesOverflowed = true;
+      stoppedOnOverflow = true;
       break;
     }
   }
 
   const eventsRaw = typeof args.sections.events === 'string' ? sanitizeInner(args.sections.events).trim() : '';
-  if (eventsRaw && !rulesOverflowed) {
+  if (eventsRaw && !stoppedOnOverflow) {
     const fitted = fitEventsSection(eventsRaw, Math.max(0, remainForNext(parts)));
     if (fitted.text) parts.push(fitted.text);
     if (fitted.trimmed) dropped = true;

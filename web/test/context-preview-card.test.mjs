@@ -89,7 +89,7 @@ describe('MemoryContextPreview · 结构', () => {
     assert.match(cardSrc, /<MarkdownPreview\s+text=\{block\}/, '必须用 MarkdownPreview 渲染成 Markdown');
     assert.doesNotMatch(cardSrc, /<pre[\s>]/, '不得用 <pre> 直出 Markdown 源码');
     assert.match(cardSrc, /复制注入文本/);
-    assert.match(cardSrc, /当前 scope 无可注入内容/);
+    assert.match(cardSrc, /当前库暂无可注入内容/);
     assert.match(cardSrc, /加载失败/);
   });
 
@@ -129,6 +129,11 @@ describe('MemoryContextPreview · 结构', () => {
 
   it('提示文案含「最近 24 小时更新的事件」（第五块已接入说明行）', () => {
     assert.match(cardSrc, /最近 24 小时更新的事件/);
+  });
+
+  it('提示文案与视图空态说明含首块「当前知识库」', () => {
+    assert.match(cardSrc, /当前知识库 → 规则 → 关联知识库/);
+    assert.match(cardSrc, /上下文按物理库装配（当前知识库 → 规则/);
   });
 });
 

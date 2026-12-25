@@ -5,8 +5,8 @@
  * 展示口径：
  *  · 跟随顶栏 scope（不再卡片内切库）；只列物理库上下文，视图下显示空态引导切库；
  *  · 渲染成 Markdown（复用 `MarkdownPreview`），不是源码；
- *  · 空块显示「当前 scope 无可注入内容」；失败显示错误 + 重试；
- *  · 只读账号可查看与复制（读操作）。
+ *  · 注入文本首块「当前知识库」恒非空（物理库空库也有），空态分支仅作防御（旧服务端）；
+ *  · 失败显示错误 + 重试；只读账号可查看与复制（读操作）。
  */
 import { useCallback, useEffect, useState, type JSX } from 'react';
 
@@ -81,7 +81,7 @@ export function MemoryContextPreview({ scope, isView, readOnly, onSwitchPhysical
         <span className="ar-card__badge">{isView ? `视图 ${scope}` : scope}</span>
       </div>
       <p className="ar-card__hint">
-        该库启动时注入给 Agent 的上下文（规则 → 关联知识库 → 关联资源目录 → 最近 24 小时更新的事件 → 知识视图）。
+        该库启动时注入给 Agent 的上下文（当前知识库 → 规则 → 关联知识库 → 关联资源目录 → 最近 24 小时更新的事件 → 知识视图）。
         {readOnly ? ' 只读账号可查看与复制。' : ''}
       </p>
 
@@ -89,7 +89,7 @@ export function MemoryContextPreview({ scope, isView, readOnly, onSwitchPhysical
         <div className="mem-empty">
           <div className="mem-empty__icon"><Icon name="layers" /></div>
           <h3 className="mem-empty__title">知识视图没有上下文预览</h3>
-          <p className="mem-empty__desc">上下文按物理库装配（规则 → 关联知识库 → 关联资源目录 → 最近 24 小时事件 → 知识视图）。请切换到具体知识库查看。</p>
+          <p className="mem-empty__desc">上下文按物理库装配（当前知识库 → 规则 → 关联知识库 → 关联资源目录 → 最近 24 小时事件 → 知识视图）。请切换到具体知识库查看。</p>
           {onSwitchPhysical ? (
             <div className="mem-empty__actions">
               <button type="button" className="gov-btn gov-btn--primary gov-btn--sm" onClick={onSwitchPhysical}>切换到物理库</button>
@@ -107,7 +107,7 @@ export function MemoryContextPreview({ scope, isView, readOnly, onSwitchPhysical
         <div className="mem-empty">
           <div className="mem-empty__icon"><Icon name="info" /></div>
           <h3 className="mem-empty__title">当前库暂无可注入内容</h3>
-          <p className="mem-empty__desc">该库还没有规则、关联知识库、关联资源目录、近 24 小时更新的事件或所属视图。补上任意一项后重新打开本页即可看到注入文本。</p>
+          <p className="mem-empty__desc">该库还没有规则、关联知识库、关联资源目录、近 24 小时更新的事件或所属视图。补上任意一项后重新打开本页即可看到注入文本；正常情况下注入文本至少包含「当前知识库」声明。</p>
         </div>
       ) : (
         <>

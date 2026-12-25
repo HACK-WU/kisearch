@@ -285,7 +285,8 @@ export interface ContextPreviewResponse {
   scope: string;
   block: string;
   views: Array<{ view: string; members: string[] }>;
-  sections: { rules: string; links: string; resources: string; events: string; views: string };
+  /** `scope` 为 2026-12-25 新增的首块（旧服务端不返回该键） */
+  sections: { scope?: string; rules: string; links: string; resources: string; events: string; views: string };
 }
 
 /**

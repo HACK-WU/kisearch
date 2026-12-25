@@ -26,7 +26,7 @@ let lastBody = null;
 let lastPath = null;
 let capsContext = { read: true, mapping: true };
 
-const BLOCK = '## 项目规则\n### 全局规则（所有知识库）\n- 先查文档\n\n## 知识视图\n- mem 属于视图 v1（成员：mem）';
+const BLOCK = '## 当前知识库\n当前项目对应的 ki 知识库：`mem`（调用 ki_search、ki_recall、ki_ask 时 scope 传 `mem`）\n\n## 项目规则\n### 全局规则（所有知识库）\n- 先查文档\n\n## 知识视图\n- mem 属于视图 v1（成员：mem）';
 
 function remote() {
   return { name: 'test', url: base, token: 'tok', source: 'config' };
@@ -79,7 +79,7 @@ before(async () => {
           ok: true, scope, source: url.searchParams.has('scope') ? 'scope' : 'cwd',
           block: BLOCK,
           views: [{ view: 'v1', members: ['mem'] }],
-          sections: { rules: '## 项目规则', links: '', resources: '', views: '## 知识视图' },
+          sections: { scope: '## 当前知识库\n当前项目对应的 ki 知识库：`mem`（调用 ki_search、ki_recall、ki_ask 时 scope 传 `mem`）', rules: '## 项目规则', links: '', resources: '', events: '', views: '## 知识视图' },
         });
       }
       if (url.pathname === '/open/v1/context/mapping' && req.method === 'POST') {

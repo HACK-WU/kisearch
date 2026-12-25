@@ -24,7 +24,7 @@ export interface ContextReadResponse {
   source?: 'scope' | 'cwd';
   block?: string;
   views?: Array<{ view: string; members: string[] }>;
-  sections?: { rules: string; links: string; resources: string; events: string; views: string };
+  sections?: { scope?: string; rules: string; links: string; resources: string; events: string; views: string };
   unmatched?: boolean;
   cwd?: string;
   conflict?: string[];
@@ -33,6 +33,8 @@ export interface ContextReadResponse {
 }
 
 export interface ContextSections {
+  /** 首部 scope 声明块（恒非空；旧服务端无该字段时为空串） */
+  scope: string;
   rules: string;
   links: string;
   resources: string;
@@ -92,6 +94,7 @@ export async function fetchContextPackage(
     scope: data.scope ?? scopeArg,
     block: data.block ?? '',
     sections: {
+      scope: typeof s?.scope === 'string' ? s.scope : '',
       rules: typeof s?.rules === 'string' ? s.rules : '',
       links: typeof s?.links === 'string' ? s.links : '',
       resources: typeof s?.resources === 'string' ? s.resources : '',

@@ -154,9 +154,9 @@ export async function runHook(args: ParsedArgs, configPath: string): Promise<num
     console.log(`命中 scope:     ${fetched.scope}`);
     console.log(`使用源:         ${remote.name}`);
     for (const [k, v] of Object.entries(extra)) console.log(`${k}: ${String(v)}`);
-    console.log(`原始 / 注入字节: ${originalBytes} / ${finalBytes}${report.truncated ? '（已按规则优先裁剪）' : ''}`);
+    console.log(`原始 / 注入字节: ${originalBytes} / ${finalBytes}${report.truncated ? '（已按优先级裁剪）' : ''}`);
     console.log('--- 注入预览 ---');
-    console.log(budgeted || '(五块内容为空，不会注入)');
+    console.log(budgeted || '(上下文内容为空，不会注入)');
   }
   return 0;
 }

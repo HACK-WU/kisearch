@@ -3,7 +3,8 @@
  *
  * ═══ 它解决什么 ═══
  * `ki-client context`（/open/v1/context）与 AI 资源页「上下文注入预览」都要拿到
- * 「某个物理库的注入上下文」。四处各自拼文本必然漂移 —— 本模块把五块拼装收敛成一份：
+ * 「某个物理库的注入上下文」。四处各自拼文本必然漂移 —— 本模块把首部 scope 声明 + 五块拼装收敛成一份：
+ *   0. 当前知识库（恒非空首块）        buildScopeBlock
  *   1. 规则（含 `__global__`）        loadRulesForScopes → buildRulesBlock
  *   2. 关联知识库                      resolveScopeLinks → renderScopeLinksBlock
  *   3. 关联资源目录（仅名字 + 提示）    shared.resources[scope]
@@ -64,12 +65,12 @@ export interface ViewRef {
 
 export interface ContextBundle {
   scope: string;
-  /** 五块拼接后的纯文本（空块不出现标题） */
+  /** 首部 scope 声明 + 五块拼接后的纯文本（空块不出现标题） */
   block: string;
   /** 当前 scope 所属视图（按授权过滤后） */
   views: ViewRef[];
-  /** 分块原文，便于调用方排查与测试断言 */
-  sections: { rules: string; links: string; resources: string; events: string; views: string };
+  /** 分块原文，便于调用方排查与测试断言（`scope` 为恒非空首块） */
+  sections: { scope: string; rules: string; links: string; resources: string; events: string; views: string };
 }
 
 /**
@@ -98,6 +99,27 @@ export function findViewsForScope(args: {
     .filter((v) => v.members.includes(scope))
     .map((v) => ({ view: v.view, members: [...v.members] }))
     .sort((a, b) => a.view.localeCompare(b.view));
+}
+
+/**
+ * 首部 scope 声明块（恒非空 —— 2026-12-25 用户要求）。
+ *
+ * 注入文本自身要能回答「当前项目对应的 ki 知识库是哪个」：Web 预览、复制注入文本、
+ * `ki-client context --raw` 都不带 Hook 外层的 `<ki-context scope="…">` 标签，库名若只靠
+ * 「本库有规则」或「属于某视图」偶然出现就会丢失。空库也注入本块（故 `block` 恒非空）。
+ * 清洗：scope 折成单行并剔除控制字符 / 反引号，避免破坏 Markdown 标题与行内代码。
+ */
+export function buildScopeBlock(scope: string): string {
+  const safe = String(scope)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/`/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  const name = safe || 'unknown';
+  return [
+    '## 当前知识库',
+    `当前项目对应的 ki 知识库：\`${name}\`（调用 ki_search、ki_recall、ki_ask 时 scope 传 \`${name}\`）`,
+  ].join('\n');
 }
 
 /** 资源目录块（仅名字 + 提示；不注入 KIAGENTS 摘要 —— 2026-12-22 用户拍板） */
@@ -166,7 +188,7 @@ function buildViewsBlock(scope: string, views: readonly ViewRef[]): string {
 }
 
 /**
- * 装配某个物理库的注入上下文（五块 → 一段文本）。
+ * 装配某个物理库的注入上下文（首部 scope 声明 + 五块 → 一段文本）。
  *
  * 只做拼装：各块内容来自既有解析器，口径不在本模块重写。
  */
@@ -184,6 +206,9 @@ export async function buildContextBundle(args: ContextBundleArgs): Promise<Conte
       promptConfig = undefined;
     }
   }
+
+  // 0. 首部 scope 声明（恒非空；不被任何块降级连带清空）
+  const scopeBlock = buildScopeBlock(scope);
 
   // 1. 规则块（含 __global__）
   let rulesBlock = '';
@@ -237,7 +262,7 @@ export async function buildContextBundle(args: ContextBundleArgs): Promise<Conte
   }
   const viewsBlock = buildViewsBlock(scope, views);
 
-  const block = [rulesBlock, linksBlock, resourcesBlock, eventsBlock, viewsBlock]
+  const block = [scopeBlock, rulesBlock, linksBlock, resourcesBlock, eventsBlock, viewsBlock]
     .filter((s) => s.trim().length > 0)
     .join('\n\n');
 
@@ -245,7 +270,14 @@ export async function buildContextBundle(args: ContextBundleArgs): Promise<Conte
     scope,
     block,
     views,
-    sections: { rules: rulesBlock, links: linksBlock, resources: resourcesBlock, events: eventsBlock, views: viewsBlock },
+    sections: {
+      scope: scopeBlock,
+      rules: rulesBlock,
+      links: linksBlock,
+      resources: resourcesBlock,
+      events: eventsBlock,
+      views: viewsBlock,
+    },
   };
 }
 
