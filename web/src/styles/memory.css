@@ -241,6 +241,10 @@ textarea.mem-input-full { height: auto; min-height: 132px; padding: 8px 10px; li
    全部 token 取自 ki.css；规则只使用 var(--*)，不写死色值。
    ========================================================= */
 .mem-tabs { margin-top: 0; }
+/* 无提示横幅时，页头分隔线到分段条留 4px 缝隙：`.gov-page` gap 16px 叠 `-12px`（= space-3）→ 4px。
+   2026-12-25 用户三次反馈：40px 太远 → 8px → 0 太空 → 留一点点。有提示横幅时不命中该相邻选择器，
+   保持提示块与分段条的正常间距。 */
+.mem-page > .gov-head + .mem-tabs { margin-top: calc(var(--ki-space-3) * -1); }
 .mem-tabs__count { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--ki-color-bg-muted); color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); font-weight: 500; line-height: 18px; }
 .mem-tabs button[aria-selected='true'] .mem-tabs__count { background: var(--ki-color-surface); color: var(--ki-color-primary); }
 .mem-pane[hidden] { display: none !important; }

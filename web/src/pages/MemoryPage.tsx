@@ -295,6 +295,10 @@ export function MemoryPage(): JSX.Element {
     </header>
   );
 
+  // 无提示时整块不渲染：空容器会占掉 `.gov-page` 的一档 16px 间距，把分段条推远
+  const hasNotices = isView || Boolean(loadError) || Boolean(degradedReason)
+    || (authStatus !== 'loading' && !canWriteCap && !isView);
+
   const notices = (
     <div style={{ display: 'grid', gap: 10 }}>
       {isView ? (
@@ -687,10 +691,10 @@ export function MemoryPage(): JSX.Element {
   return (
     <div className="gov-page mem-page">
       {header}
-      {notices}
+      {hasNotices ? notices : null}
 
       {/* 页内分段：记忆列表 | 上下文预览 | 本地工作空间（2026-12-25 新增） */}
-      <div className="ki-segmented ki-page-tabs mem-tabs" role="tablist" aria-label="记忆页视图" style={{ marginTop: 0 }}>
+      <div className="ki-segmented ki-page-tabs mem-tabs" role="tablist" aria-label="记忆页视图">
         <button
           type="button"
           role="tab"
