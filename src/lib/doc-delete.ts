@@ -21,6 +21,7 @@ import { inspect } from './wiki-sync.js';
 import { executeBatchDelete } from '../delete-relation.js';
 import type { TrashReason } from './trash-store.js';
 import { datasourceManagedFile, normalizeGroup, normalizeRelation, reject } from './doc-identity.js';
+import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
 
 export interface DocDeleteInput {
   scope: string;
@@ -114,7 +115,7 @@ function resolveTarget(input: DocDeleteInput): ResolvedTarget {
   const scope = String(input.scope ?? '').trim();
   if (!scope) reject(400, 'DOC_ID_INVALID', '缺少 scope');
   // 删除放行根保留键：根散文件本来就存在于库里，不给删等于留一个删不掉的孤儿
-  const group = normalizeGroup(input.group, 'Group', true);
+  const group = normalizeGroup(input.group, 'Group', true, `删除（删除记忆请走${MEMORY_UI_HINT}，会带元数据与关联快照进回收站）`);
   const relation = normalizeRelation(input.relation, '文档名称');
 
   const record = loadGroupCache(scope, group)?.hot_relations.find((item) => item.text === relation);

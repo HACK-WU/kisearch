@@ -37,6 +37,19 @@ import {
 import { changeLifecycle } from './relation-lifecycle.js';import { resolveLifecycle } from './lifecycle.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
 import { readAllGroupCaches, loadGroupCache, writeGroupCache } from './group-cache.js';
+import { isMemoryGroup } from './memory/constants.js';
+import { getSharedOperationCoordinator } from './operation-coordinator.js';
+import type { MemoryDraft } from './memory/model.js';
+import {
+  createMemory,
+  updateMemory,
+  deleteMemory,
+  listMemories,
+  listActivities,
+  listWikiCandidates,
+  searchMemories,
+  MemoryError,
+} from './memory/service.js';
 /*
  * 时间窗与「新增/变更」判定的唯一出处（REQ-20261204-002）。
  * 直接复用而不是在本文件内联：`since` 白名单、非法值抛错口径、60 秒分界都只有一份，
@@ -289,6 +302,16 @@ function fail(res: ServerResponse, err: unknown): void {
     });
     return;
   }
+  if (err instanceof MemoryError) {
+    // 状态码以登记表为准（与 GovernanceError 同一份 HTTP_STATUS，避免两处口径漂移）
+    sendJson(res, httpStatusFor(err.code) ?? err.status, {
+      ok: false,
+      code: err.code,
+      error: err.message,
+      ...(err.details ? { details: err.details } : {}),
+    });
+    return;
+  }
   /*
    * 视图不是知识库：写操作必须给 409 + 可执行提示，而不是 500。
    *
@@ -434,6 +457,8 @@ function buildDocsPayload(
   // 检索词归一一次：分类页 / 浏览页 / 事件弹窗必须用同一比较口径（分隔符、大小写、前导 `/`）
   const normalizedKeyword = normalizeSearchQuery(keyword);
   for (const [group, doc] of readAllGroupCaches(scope)) {
+    // 记忆（REQ-20261224-004 · REQ-09）：记忆文档不进入分类页列表/计数/新增变更/红点
+    if (isMemoryGroup(group)) continue;
     if (groupFilter && group !== groupFilter) continue;
     for (const rel of doc.hot_relations) {
       if (normalizedKeyword) {
@@ -624,6 +649,8 @@ export function summarizeDocsTime(scope: string): {
   let maxCreatedAt = 0;
   let maxUpdatedAt = 0;
   for (const [group, cache] of readAllGroupCaches(scope)) {
+    // 记忆不进入分类页计数与红点（REQ-20261224-004）
+    if (isMemoryGroup(group)) continue;
     for (const rel of cache.hot_relations) {
       docs += 1;
       const kind = changeKindOf({ name: rel.text, group, createdAt: rel.createdAt, updatedAt: rel.updatedAt });
@@ -2942,6 +2969,210 @@ export async function handleGovernanceRoutes(
       });
     }
 
+    // ─── 记忆（REQ-20261224-004）────────────────────────────
+    if (segs[0] === 'memories') {
+      /** 请求体 → 记忆草稿（POST/PATCH 共用，避免两处字段映射漂移） */
+      const readMemoryDraft = (b: Record<string, unknown>): MemoryDraft => ({
+        title: String(b.title ?? ''),
+        anchor: String(b.anchor ?? ''),
+        content: String(b.content ?? ''),
+        keywords: Array.isArray(b.keywords) ? (b.keywords as string[]) : [],
+        associations: Array.isArray(b.associations) ? (b.associations as MemoryDraft['associations']) : [],
+      });
+      /** 审计字段（actor/via）来自请求时做长度裁剪，避免超长字符串污染变动流水 */
+      const auditFields = (src: Record<string, unknown>): { actor: string; via: string } => {
+        const clamp = (v: unknown, fallback: string): string => {
+          const s = typeof v === 'string' ? v.trim() : '';
+          return s ? s.slice(0, 80) : fallback;
+        };
+        return { actor: clamp(src.actor, '管理员'), via: clamp(src.via, 'Web 记忆页') };
+      };
+      /** 单成员记忆查询（单库与视图分支共用，避免查询/过滤逻辑双份） */
+      const queryMemberMemories = async (
+        member: string,
+        query: string,
+        anchor: string | undefined,
+      ): Promise<{ items: ReturnType<typeof listMemories>; mode: 'hybrid' | 'fulltext'; degradedReason?: string }> => {
+        if (query) return searchMemories(member, query, anchor);
+        const list = listMemories(member);
+        return {
+          items: anchor ? list.filter((m) => m.anchor === anchor) : list,
+          mode: 'hybrid' as const,
+        };
+      };
+
+      // 列表 / 检索：视图下只读聚合成员库记忆（P-07），物理库返回本库
+      if (method === 'GET' && !segs[1]) {
+        await getSharedOperationCoordinator().submit(
+          { operation: 'memory-list-api', params: { scope: str(q.get('scope')) ?? 'default' } },
+          async () => {
+        const targets = readTargets(str(q.get('scope')));
+        const query = str(q.get('q')) ?? '';
+        const anchor = str(q.get('anchor'));
+        // 轻量计数（侧栏徽标用）：只返回条数，不下发全量记忆/历史，避免轮询拉全表
+        if (q.get('count') === '1') {
+          const counted = await Promise.all(targets.members.map(async (member) => {
+            try { return { member, total: (await queryMemberMemories(member, query, anchor)).items.length } as const; }
+            catch (err) { return { member, error: (err as Error).message } as const; }
+          }));
+          let total = 0;
+          const errors: Array<{ scope: string; error: string }> = [];
+          for (const c of counted) {
+            if ('error' in c && typeof c.error === 'string') errors.push({ scope: c.member, error: c.error });
+            else if ('total' in c) total += c.total ?? 0;
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            scope: targets.requested,
+            total,
+            ...(targets.view ? { view: targets.view, members: targets.members } : {}),
+            ...(errors.length > 0 ? { buckets: errors } : {}),
+            ...(targets.skipped.length > 0 ? { skipped: targets.skipped } : {}),
+          });
+        }
+        if (targets.view) {
+          // 各成员互相独立：并行查询并保持原始成员顺序（串行会让视图延迟 × 成员数）
+          const settled = await Promise.all(targets.members.map(async (member) => {
+            try {
+              const result = await queryMemberMemories(member, query, anchor);
+              return { member, result };
+            } catch (err) {
+              return { member, error: (err as Error).message };
+            }
+          }));
+          const items: unknown[] = [];
+          const buckets: Array<{ scope: string; total?: number; error?: string }> = [];
+          const degradedReasons: string[] = [];
+          let mode: 'hybrid' | 'fulltext' = 'hybrid';
+          for (const entry of settled) {
+            if ('error' in entry) {
+              buckets.push({ scope: entry.member, error: entry.error });
+              continue;
+            }
+            const result = entry.result;
+            if (result.mode === 'fulltext') mode = 'fulltext';
+            if ('degradedReason' in result && result.degradedReason) degradedReasons.push(`${entry.member}: ${result.degradedReason}`);
+            const withScope = result.items.map((m) => ({ ...m, scope: entry.member }));
+            items.push(...withScope);
+            buckets.push({ scope: entry.member, total: withScope.length });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            scope: targets.requested,
+            view: targets.view,
+            members: targets.members,
+            searchMode: mode,
+            ...(degradedReasons.length > 0 ? { degradedReason: degradedReasons.join('；') } : {}),
+            items,
+            buckets,
+            ...(targets.skipped.length > 0 ? { skipped: targets.skipped } : {}),
+            ...(targets.truncated ? { truncated: true } : {}),
+          });
+        }
+        const scope = targets.members[0];
+        const result = await queryMemberMemories(scope, query, anchor);
+        return sendJson(res, 200, {
+          ok: true,
+          scope: targets.requested,
+          searchMode: result.mode,
+          ...('degradedReason' in result && result.degradedReason ? { degradedReason: result.degradedReason } : {}),
+          items: result.items,
+        });
+          },
+          [str(q.get('scope')) ?? 'default'],
+          'read',
+        );
+        return true;
+      }
+
+      // 新建
+      if (method === 'POST' && !segs[1]) {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const memory = await createMemory(scope, readMemoryDraft(b), auditFields(b));
+        return sendJson(res, 200, { ok: true, scope, memory });
+      }
+
+      // 编辑 / 删除（/:id）；子资源名不可当作记忆 id
+      if (segs[1] && (method === 'PATCH' || method === 'PUT' || method === 'DELETE')) {
+        const id = decodeURIComponent(segs[1]);
+        if (id === 'activities' || id === 'wiki-candidates') return false;
+        if (method === 'DELETE') {
+          // 与 POST/PATCH 同口径：body 优先，其次 query，缺省 default（避免调用方把 scope 放 body 时误删 default 库）
+          const b = await body();
+          const scope = scopeFromBody(b);
+          const memory = await deleteMemory(scope, id, {
+            ...auditFields({ actor: b.actor ?? q.get('actor'), via: b.via ?? q.get('via') }),
+          });
+          return sendJson(res, 200, { ok: true, scope, memory });
+        }
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const result = await updateMemory(scope, id, readMemoryDraft(b), auditFields(b));
+        return sendJson(res, 200, { ok: true, scope, ...result });
+      }
+
+      // 变动记录（视图只读聚合）；读车道与列表接口同口径（导入/长任务期间不排队）
+      if (segs[1] === 'activities' && method === 'GET') {
+        await getSharedOperationCoordinator().submit(
+          { operation: 'memory-activities-api', params: { scope: str(q.get('scope')) ?? 'default' } },
+          async () => {
+            const targets = readTargets(str(q.get('scope')));
+            if (targets.view) {
+              const items: unknown[] = [];
+              for (const member of targets.members) {
+                try { items.push(...listActivities(member)); } catch { /* 单成员失败跳过 */ }
+              }
+              items.sort((a, b) => ((b as { time: number }).time ?? 0) - ((a as { time: number }).time ?? 0));
+              sendJson(res, 200, { ok: true, scope: targets.requested, view: targets.view, members: targets.members, items });
+              return;
+            }
+            const scope = targets.members[0];
+            sendJson(res, 200, { ok: true, scope: targets.requested, items: listActivities(scope) });
+          },
+          [str(q.get('scope')) ?? 'default'],
+          'read',
+        );
+        return true;
+      }
+
+      // 关联 wiki 候选（排除记忆组，按名称/Group 匹配）；视图下聚合成员库候选
+      if (segs[1] === 'wiki-candidates' && method === 'GET') {
+        await getSharedOperationCoordinator().submit(
+          { operation: 'memory-wiki-candidates-api', params: { scope: str(q.get('scope')) ?? 'default' } },
+          async () => {
+            const targets = readTargets(str(q.get('scope')));
+            const keyword = str(q.get('q')) ?? '';
+            const items: Array<{ group: string; relation: string; scope?: string }> = [];
+            const seen = new Set<string>();
+            for (const member of targets.members) {
+              try {
+                for (const c of listWikiCandidates(member, keyword)) {
+                  const key = `${member}\u0000${c.group}\u0000${c.relation}`;
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  items.push(targets.view ? { ...c, scope: member } : c);
+                  if (items.length >= 50) break;
+                }
+              } catch { /* 单成员失败跳过，其余成员照常返回 */ }
+              if (items.length >= 50) break;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              scope: targets.requested,
+              ...(targets.view ? { view: targets.view, members: targets.members } : {}),
+              items,
+            });
+          },
+          [str(q.get('scope')) ?? 'default'],
+          'read',
+        );
+        return true;
+      }
+
+      return false;
+    }
+
     // ─── 回收站 ─────────────────────────────────────────
     if (segs[0] === 'trash') {
       if (method === 'GET' && !segs[1]) {
@@ -3104,6 +3335,8 @@ export async function handleGovernanceRoutes(
           dirName,
           ...(str(b.targetLifecycle) ? { targetLifecycle: str(b.targetLifecycle) as 'wiki' | 'temp' } : {}),
         }));
+        // 恢复后索引重建入 pending 队列，这里统一触发一次消费（否则恢复的记忆/文档只能等下次写入或重启）
+        if (outcome.ok) void scheduleConsume(scope).catch(() => {});
         return outcome.ok
           ? sendJson(res, 200, { ...outcome, scope })
           : sendJson(res, httpStatusFor(outcome.code), { ok: false, scope, code: outcome.code, error: outcome.error });

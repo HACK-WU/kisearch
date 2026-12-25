@@ -15,6 +15,7 @@ import { beginPublishLease, contentRevision, endPublishLease, metadataRevision, 
   type RelationEditDraft } from './relation-edit-draft.js';
 import { readLiveRelation, relationIndexMode } from './relation-edit-live.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
+import { isMemoryGroup } from './memory/constants.js';
 
 type IndexEntry = { text: string; tags: string[]; group?: string };
 type FtsEntry = { text: string; scope: string; group: string; relation: string; tags?: string[] };
@@ -383,6 +384,11 @@ async function runFinish(editId: string, scope: string): Promise<void> {
   draft.status = 'running';
   saveDraft(draft);
   try {
+    // 记忆文档（REQ-20261224-004）：纵深防御 —— 即使在途草稿也不能经发布链路改写记忆正文
+    // 放在 try 内才能走下方 catch 的失败态落盘（status=failed/retryable=false）
+    if (isMemoryGroup(draft.group)) {
+      nonRetryable('记忆文档不支持通用编辑发布；请到「知识治理 → 记忆」页编辑');
+    }
     if (draft.publishedRevision) {
       // 发布后 Relation 被其他入口删除，也要允许清掉本草稿遗留的旧索引。
       try {

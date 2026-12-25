@@ -34,6 +34,7 @@ import { datasourceManagedFile, normalizeGroup, normalizeRelation, reject } from
 import { readAllEvents, findEventIn, isEventClosed } from './events/store.js';
 import { executeSyncRelation } from '../sync-relation.js';
 import { executeDeleteRelation } from '../delete-relation.js';
+import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
 
 export interface MoveDocumentInput {
   scope: string;
@@ -171,10 +172,10 @@ function rollbackFile(from: string, to: string, warnings: string[]): void {
 export async function moveDocument(input: MoveDocumentInput): Promise<MoveDocumentResult> {
   const scope = String(input.scope ?? '').trim();
   if (!scope) reject(400, 'DOC_ID_INVALID', '缺少 scope');
-  const group = normalizeGroup(input.group, '原 Group');
+  const group = normalizeGroup(input.group, '原 Group', false, '移动');
   const relation = normalizeRelation(input.relation, '文档名称');
   // 目标侧放行根保留键：选择器里点「根目录」就是显式选择，不是缺省兜底
-  const targetGroup = normalizeGroup(input.targetGroup, '目标 Group', true);
+  const targetGroup = normalizeGroup(input.targetGroup, '目标 Group', true, '移动');
   const targetRelation = normalizeRelation(input.targetRelation ?? relation, '文档名称');
 
   // ─── 预检①：源文档存在（分片 + 正文两层，缺一即 404，两者口径与编辑器一致）───

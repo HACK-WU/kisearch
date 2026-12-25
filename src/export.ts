@@ -23,6 +23,10 @@ import {
 } from './lib/scope.js';
 import { generateMarkdown } from './lib/markdown-gen.js';
 import { groupToRelDir } from './lib/import-path.js';
+import { isMemoryGroup, MEMORY_DIR_NAME } from './lib/memory/constants.js';
+import { ensureMemoryDirMarker } from './lib/memory/wiki.js';
+import { buildMemoryJson, safeMemoryStem } from './lib/memory/model.js';
+import { readMemories } from './lib/memory/store.js';
 import { readAllGroupCaches, hasShardedLayout, getRelationsManifestPath } from './lib/group-cache.js';
 import { detectUnknownFlags, toErrorPayload } from './lib/cli-args.js';
 import { checkWritable } from './lib/preflight.js';
@@ -271,9 +275,10 @@ export function handleExport(options: ExportOptions): ExportResult {
 
   // 输出路径规则：
   //   - 显式 --group A/B：父目录名 = group 最后一段（B），丢 A/ 前缀
+  //     （记忆组例外：REQ-20261224-004 · P-04 固定目录名 memories/）
   //   - 缺省：顶层目录名 = scope name
   const exportRoot = group
-    ? (group.split('/').filter(Boolean).pop() || group)
+    ? (isMemoryGroup(group) ? MEMORY_DIR_NAME : (group.split('/').filter(Boolean).pop() || group))
     : scope;
   // 冲突说明：单次导出内 groupPaths 来自 Group 树的唯一路径，映射后天然无重复；
   // 跨次导出到同一输出目录由 CLI-04（输出目录非空需 --yes）拦截覆盖。
@@ -317,6 +322,11 @@ export function handleExport(options: ExportOptions): ExportResult {
     }
 
     // 为每个 Relation 生成 Markdown
+    const isMemory = isMemoryGroup(groupPath);
+    // 记忆组：循环前一次读全量元数据建索引（逐条 findMemoryByRelationKey 会反复全量读盘 → O(n²)）
+    const memoryByKey = isMemory
+      ? new Map(readMemories(scope).map((r) => [r.relationKey || safeMemoryStem(r), r] as const))
+      : null;
     for (const rel of relations) {
       stats.total++;
 
@@ -345,19 +355,40 @@ export function handleExport(options: ExportOptions): ExportResult {
 
       // 写入文件。空正文（null 或空字符串）导出为空文件（事件 #126 用户口径）：不产出"只有头部"的空壳。
       // 判定必须与上面 stats.empty 的 `!content` 一致，否则空串会漏过、写出带头部的空文件。
+      // 记忆（REQ-20261224-004 · P-04）：不写普通 frontmatter（正文与 KB moduleInfo 逐字节一致），
+      // 并在同目录写出同名 .json（id / title / anchor / keywords / associations）与目录标记。
       const markdown = content
-        ? generateMarkdown(
-          groupPath,
-          relationName,
-          content,
-          exportedAt
-        )
+        ? (isMemory ? content : generateMarkdown(groupPath, relationName, content, exportedAt))
         : '';
       fs.writeFileSync(outputFilePath, markdown, 'utf-8');
+
+      if (isMemory && content) {
+        // 空正文不写 .json（与 stats.empty 一致）：否则回导会在 extractMemoryContent 得到空正文、校验必然失败
+        const rec = memoryByKey?.get(relationName);
+        if (rec) {
+          fs.writeFileSync(
+            path.join(absOutputDir, relPathFor(groupPath), `${relationName}.json`),
+            buildMemoryJson(rec),
+            'utf-8',
+          );
+        } else {
+          // 元数据缺失时若仍写 .md 会产出孤立文件（D1 严格导入必然报错）—— 记录到 skipped 让缺口可见
+          skipped.push({ groupPath, relation: relationName, reason: '记忆元数据缺失（.memory/memories.json 无对应记录），未写同名 .json' });
+        }
+      }
 
       if (content) {
         stats.exported++;
       }
+    }
+    // 记忆目录标记（REQ-20261224-004 · P-04）：_memory-dir.json 供 ki import 识别（D1 严格）
+    if (isMemory) {
+      const marker = ensureMemoryDirMarker(scope, memoryByKey?.size ?? 0);
+      fs.writeFileSync(
+        path.join(absOutputDir, relPathFor(groupPath), marker.fileName),
+        marker.content,
+        'utf-8',
+      );
     }
   }
 

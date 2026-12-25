@@ -17,6 +17,7 @@ import { callDaemon, shouldUseDaemonClient } from './daemon-client.js';
 import { normalizeGroupPath } from './group-delete.js';
 import { ensureWikiGroupDir } from './wiki-sync.js';
 import { ROOT_GROUP_KEY, isRootGroup } from './import-path.js';
+import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
 
 export interface GroupCreateOptions {
   scope?: string;
@@ -34,7 +35,7 @@ export type GroupCreateResult =
     /** wiki 目录创建失败（不阻断 group create） */
     wikiWarning?: string;
   }
-  | { ok: false; error: string; candidates?: string[]; code?: 'SCOPE_OPERATION_BUSY' };
+  | { ok: false; error: string; candidates?: string[]; code?: 'SCOPE_OPERATION_BUSY' | 'MEMORY_GROUP_RESERVED' };
 
 // 不能用 `Record<string, TreeNode>`：Record 是映射类型，自引用会被 TS 判为循环引用（TS2456）
 type TreeNode = { [name: string]: TreeNode };
@@ -92,6 +93,10 @@ function createLocal(scope: string, rawPath: string): GroupCreateResult {
   // 根保留名不能被手动创建：它由「Group 留空」自动使用，手建会让人以为多了个普通目录
   if (isRootGroup(canonical)) {
     return { ok: false, error: `"${ROOT_GROUP_KEY}" 是根保留名，不能手动创建；写入根目录请留空 Group` };
+  }
+  // 记忆保留组（REQ-20261224-004）：只能由记忆服务 / 记忆目录导入写入，不能手建普通组
+  if (isMemoryGroup(canonical)) {
+    return { ok: false, code: 'MEMORY_GROUP_RESERVED', error: `"${canonical}" 是记忆保留组，不能手动创建；请在${MEMORY_UI_HINT}或通过 ki import 记忆目录维护` };
   }
   const segs = canonical.split('/');
   const name = segs[segs.length - 1];

@@ -44,6 +44,7 @@ import {
 import type { Relation } from './scoring.js';
 import { callDaemon, shouldUseDaemonClient } from '../lib/daemon-client.js';
 import { moveGroupToTrash } from './trash-service.js';
+import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
 import { removeTrashItem, readTrashItem, updateTrashItemMeta, type TrashReason } from './trash-store.js';
 
 export interface GroupDeleteOptions {
@@ -90,6 +91,7 @@ export type GroupDeleteErrorCode =
   | 'DRAFT_IN_PROGRESS'
   /** S-03：根组整组删除被拒（wiki 目录 == wiki 根，会清空整个仓库） */
   | 'GROUP_ROOT_NOT_DELETABLE'
+  | 'MEMORY_GROUP_RESERVED'
   | 'SCOPE_OPERATION_BUSY'
   | 'VECTOR_MIGRATION_PENDING'
   /** 回收站入站失败：组快照写不出来，整组删除已中止（未删除任何数据） */
@@ -450,6 +452,11 @@ export async function planGroupDelete(
    */
   if (canonical.split('/').includes('.trash')) {
     return errResult(scope, canonical, 'INVALID_PATH', '组路径不得包含保留段 ".trash"（与回收站根目录同路径）');
+  }
+  // 记忆保留组（REQ-20261224-004）：整组删除会让 `.memory/memories.json` 与恢复快照脱钩，
+  // 记忆只能经记忆页逐条删除（C1 带快照进回收站）。
+  if (isMemoryGroup(canonical)) {
+    return errResult(scope, canonical, 'MEMORY_GROUP_RESERVED', `记忆保留组不支持整组删除；请在${MEMORY_UI_HINT}逐条删除`);
   }
 
   const resolved = resolveExactGroupPath(scope, canonical);

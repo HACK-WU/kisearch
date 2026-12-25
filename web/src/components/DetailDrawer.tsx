@@ -64,6 +64,11 @@ export interface DetailDrawerProps {
   meta?: ReactNode;
   onClose: () => void;
   children: ReactNode;
+  /**
+   * 可选固定底栏：渲染在滚动正文之外（不随正文滚动），供编辑 / 删除等操作区使用。
+   * 不传时与既有抽屉完全一致（数据源 / 任务详情零影响）。
+   */
+  footer?: ReactNode;
   /** 透传到 aside 的 data-* 属性（如 `data-task-detail-id`） */
   dataAttributes?: Record<string, string>;
   /** 外部需要把焦点还给关闭按钮时传入（如数据源删除后复位） */
@@ -77,6 +82,7 @@ export function DetailDrawer({
   meta,
   onClose,
   children,
+  footer,
   dataAttributes,
   closeRef,
 }: DetailDrawerProps): JSX.Element {
@@ -150,6 +156,7 @@ export function DetailDrawer({
           ) : null}
         </header>
         <div className="ki-detail__body">{children}</div>
+        {footer ?? null}
       </aside>
     </>
   );

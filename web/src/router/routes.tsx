@@ -13,6 +13,7 @@ import { AiSettingsPage } from '@/pages/AiSettingsPage';
 import { LifecyclePage } from '@/pages/LifecyclePage';
 import { EventsPage } from '@/pages/EventsPage';
 import { TrashPage } from '@/pages/TrashPage';
+import { MemoryPage } from '@/pages/MemoryPage';
 import { ViewsPage } from '@/pages/ViewsPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { UsersPage } from '@/pages/UsersPage';
@@ -149,6 +150,10 @@ export function AppRoutes(): JSX.Element {
         <Route
           path="governance/trash"
           element={<RequireCapability cap="knowledge.read"><TrashPage /></RequireCapability>}
+        />
+        <Route
+          path="governance/memories"
+          element={<RequireCapability cap="knowledge.read"><MemoryPage /></RequireCapability>}
         />
         {/* 个人中心（REQ-20261104-001）：所有登录账号 */}
         <Route path="profile" element={<ProfilePage />} />

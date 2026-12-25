@@ -84,7 +84,7 @@ function resolveTarget(input: DocWikiWritebackInput): ResolvedWikiTarget {
   const scope = String(input.scope ?? '').trim();
   if (!scope) reject(400, 'DOC_ID_INVALID', '缺少 scope');
   // 根保留键放行：根散文件在 wiki 里就是 wiki 根目录下的一个文件（groupToRelDir 归零）
-  const group = normalizeGroup(input.group, 'Group', true);
+  const group = normalizeGroup(input.group, 'Group', true, '回写 Wiki');
   const relation = normalizeRelation(input.relation, '文档名称');
 
   /*

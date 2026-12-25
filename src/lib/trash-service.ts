@@ -52,6 +52,8 @@ import {
 import { getGovernancePath } from './governance-store.js';
 import { readAllEvents } from './events/store.js';
 import type { Relation } from './scoring.js';
+import { isMemoryGroup } from './memory/constants.js';
+import { restoreMemoryRecordFromSnapshot, validateMemorySnapshotShape } from './memory/service.js';
 
 const DAY_MS = 86_400_000;
 
@@ -72,6 +74,8 @@ export interface MoveToTrashArgs {
   assetRels?: string[];
   /** REQ-20261204-001 · S-03：wiki 文件坐标（不存正文，恢复时按 KB 重写） */
   wikiSnapshot?: import('./trash-store.js').WikiSnapshot;
+  /** 记忆文档（REQ-20261224-004）：记忆元数据快照（恢复时还原独立元数据存储） */
+  memorySnapshot?: Record<string, unknown>;
 }
 
 export type MoveToTrashOutcome =
@@ -115,6 +119,7 @@ export function moveToTrash(args: MoveToTrashArgs): MoveToTrashOutcome {
       keepDays: settings.keepDays,
       restoreCount: args.relationSnapshot?.restoreCount ?? 0,
       ...(args.wikiSnapshot ? { wikiSnapshot: args.wikiSnapshot } : {}),
+      ...(args.memorySnapshot ? { memorySnapshot: args.memorySnapshot } : {}),
     });
     return { ok: true, item };
   } catch (err) {
@@ -333,6 +338,36 @@ export function restoreFromTrash(args: RestoreArgs): RestoreOutcome {
     };
   }
 
+  // ①.5 记忆快照预检（REQ-20261224-004 · fail-closed）：必须在写任何 KB/元数据之前判定，
+  // 否则失败会留下「正文已回写、元数据没还原」的半态且条目仍占着回收站
+  if (isMemoryGroup(item.group)) {
+    const issue = validateMemorySnapshotShape(item.memorySnapshot);
+    if (issue) {
+      return {
+        ok: false,
+        code: 'TRASH_CORRUPTED',
+        error: `「${item.group}/${item.name}」${issue}，已拒绝恢复；请修复 meta.json 或彻底删除该条目`,
+      };
+    }
+  }
+
+  // ①.6 记忆元数据还原（REQ-20261224-004）：在任何 KB/分片写入之前完成——
+  // 元数据还原失败（memories.json 损坏/写失败）时直接返回，KB 与回收站都不变，
+  // 不会留下「正文已恢复、同名冲突导致条目永远无法再恢复」的半态。
+  let memoryHint: string | undefined;
+  if (isMemoryGroup(item.group)) {
+    try {
+      restoreMemoryRecordFromSnapshot(args.scope, item.memorySnapshot as never);
+      memoryHint = '记忆元数据与关联已还原';
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'TRASH_CORRUPTED',
+        error: `记忆元数据还原失败（未写入 KB，回收站条目已保留）：${(err as Error).message}`,
+      };
+    }
+  }
+
   // ② 还原原文 + 附件
   /**
    * ⚠ `getLocalKbDir` 名字像目录，**实际返回的是 `<group>/index.json` 文件路径**
@@ -394,6 +429,7 @@ export function restoreFromTrash(args: RestoreArgs): RestoreOutcome {
   nextDoc.hot_relations.push(relation);
   writeGroupCache(args.scope, item.group, nextDoc);
 
+
   // ⑤ 出站：先记恢复次数，再删目录
   updateTrashItemMeta(args.scope, item.group, item.dirName, { restoreCount });
   removeTrashItem(args.scope, item.group, item.dirName);
@@ -402,6 +438,7 @@ export function restoreFromTrash(args: RestoreArgs): RestoreOutcome {
   const rebuild = enqueueRebuild(args.scope, item.group, item.name, now);
 
   const hints: string[] = [];
+  if (memoryHint) hints.push(memoryHint);
   if (changed) hints.push(`已按原期限续期 ${ttlDays} 天`);
   if (ttlAssumed) hints.push(`原期限未知，已按 ${FALLBACK_TTL_DAYS} 天处理`);
   if (restoreCount >= 3) hints.push('这份文档反复过期，建议改为长期保留或调长有效期');
@@ -893,6 +930,11 @@ function recomputeLifecycle(
   target: 'wiki' | 'temp' | undefined,
   now: number,
 ): { lifecycle: LifecycleKind; expiresAt?: number; ttlDays?: number; changed: boolean; ttlAssumed: boolean } {
+  // 记忆文档（REQ-20261224-004 · REQ-09）：固定 lifecycle=wiki 长期保留，恢复时无条件 wiki
+  // （否则旧快照缺 lifecycle 会落入默认 temp 7 天，记忆被改档并在到期后被清理）
+  if (isMemoryGroup(item.group)) {
+    return { lifecycle: 'wiki', changed: false, ttlAssumed: false };
+  }
   if (target === 'wiki') return { lifecycle: 'wiki', changed: true, ttlAssumed: false };
 
   const originalTtl = snapshot?.ttlDays;

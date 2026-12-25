@@ -24,6 +24,8 @@ import { getRelationsCachePath, getLocalKbDir, getKbDir } from './scope.js';
 import { readAllGroupCaches, hasShardedLayout, getRelationsManifestPath } from './group-cache.js';
 import { loadConfig, getScopeWikiSync } from './config.js';
 import { groupToRelDir, isSafeGroupPath } from './import-path.js';
+import { isMemoryGroup } from './memory/constants.js';
+import { writeMemoryWikiSidecar, removeMemoryWikiSidecar } from './memory/wiki.js';
 import {
   resolveWikiDocPath,
   resolveWikiGroupPath,
@@ -185,6 +187,7 @@ export function writeImportedDocsToWiki(
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       // 写回内容 = KB 正文原文：不生成头部、不剥离用户头（事件 #126）
       fs.writeFileSync(dest, item.content, 'utf-8');
+      if (isMemoryGroup(item.group)) writeMemoryWikiSidecar(scope, item.relation);
       result.written++;
     } catch (err) {
       result.failed.push({ group: item.group, relation: item.relation, reason: (err as Error).message });
@@ -347,6 +350,7 @@ export function writeNew(
     if (fs.existsSync(docPath.file)) return { synced: false, reason: '目标文件已存在（writeNew 不覆盖）' };
     fs.mkdirSync(path.dirname(docPath.file), { recursive: true });
     fs.writeFileSync(docPath.file, content, 'utf-8');
+    if (isMemoryGroup(group)) writeMemoryWikiSidecar(scope, relation);
     return { synced: true, file: docPath.file };
   } catch (err) {
     return { synced: false, reason: `写回失败：${(err as Error).message}` };
@@ -376,6 +380,8 @@ function writeFileAt(
     fs.mkdirSync(path.dirname(docPath.file), { recursive: true });
     // 写回内容 = KB 正文原文（事件 #126）：直接写 moduleInfo，不生成 frontmatter、不剥离、不拆块
     fs.writeFileSync(docPath.file, content, 'utf-8');
+    // 记忆（REQ-20261224-004 · P-04）：写回 .md 时同步写同名 .json 与目录标记
+    if (isMemoryGroup(group)) writeMemoryWikiSidecar(scope, relation);
     return { synced: true, file: docPath.file };
   } catch (err) {
     return { synced: false, reason: `写回失败：${(err as Error).message}` };
@@ -447,7 +453,10 @@ export type WikiUnlinkResult =
 export function unlink(scope: string, group: string, relation: string): WikiUnlinkResult {
   const docPath = resolveWikiDocPath(scope, group, relation);
   if (!docPath.root) return { status: 'not-configured' };
-  return unlinkWithinRoot(docPath.root, docPath.file);
+  const result = unlinkWithinRoot(docPath.root, docPath.file);
+  // 记忆（REQ-20261224-004）：仅在 .md 真被删除时同步移除同名 .json（否则会留下无 json 的孤立 md）
+  if (isMemoryGroup(group) && result.status === 'deleted') removeMemoryWikiSidecar(scope, relation);
+  return result;
 }
 
 /**

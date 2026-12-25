@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 import { readAllGroupCaches } from './group-cache.js';
+import { isMemoryGroup } from './memory/constants.js';
 
 // ─── 常量（阈值与上限，文案引用同一值，禁止写死第二处） ──────────────
 
@@ -354,6 +355,8 @@ export function readPruneLibSnapshot(scope: string, groupRoot: string): PruneLib
   let judicable = 0;
 
   for (const [groupPath, data] of all) {
+    // 记忆（REQ-20261224-004）：pruneStale 不处理记忆组（记忆由记忆导入/记忆页管理）
+    if (isMemoryGroup(groupPath)) continue;
     if (!inScope(groupPath, groupRoot)) continue;
     const relations = data.hot_relations ?? [];
     groups.push(groupPath);

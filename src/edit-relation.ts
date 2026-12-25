@@ -15,6 +15,7 @@ import { readLiveRelation } from './lib/relation-edit-live.js';
 import { queueRelationEditFinish, isRelationEditJobActive, recoverInterruptedPublication,
   recognizePublishedDraft, discardUnpublishedIndex } from './lib/relation-edit-publish.js';
 import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
+import { isMemoryGroup, MEMORY_ERR_IMMUTABLE, MEMORY_UI_HINT } from './lib/memory/constants.js';
 
 export interface EditRelationParams {
   action: 'edit' | 'view' | 'finish' | 'cancel';
@@ -39,11 +40,18 @@ export async function executeEditRelationLocal(params: EditRelationParams): Prom
     const scope = resolveScope(loadConfig(), params.scope);
     ensureScopeDir(scope);
     if (params.action === 'edit') {
+      // 记忆文档（REQ-20261224-004）：分句编辑会改坏正文模板、绕过结构校验，一律拒绝
+      if (params.group && isMemoryGroup(params.group)) {
+        return { ok: false, code: MEMORY_ERR_IMMUTABLE, error: `记忆文档不支持行编辑；请在${MEMORY_UI_HINT}编辑` };
+      }
       if (!params.expectedRevision) throw new Error('edit 需要 expected_revision');
       if (!params.edits?.length) throw new Error('edit 需要非空 edits 数组');
       if (params.editId) {
         const draft = loadDraft(scope, params.editId);
         sameTarget(draft, params.group, params.relation);
+        if (isMemoryGroup(draft.group)) {
+          return { ok: false, code: MEMORY_ERR_IMMUTABLE, error: `记忆文档不支持行编辑；请在${MEMORY_UI_HINT}编辑` };
+        }
         if (draft.status !== 'editing') throw new Error(`草稿状态 ${draft.status} 不允许编辑；失败的发布请重试 finish`);
         if (draft.revision !== params.expectedRevision) throw new Error('草稿版本冲突：请 view 最新草稿后重试');
         const edited = applyLineEdits(draft.content, params.edits);

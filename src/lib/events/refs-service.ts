@@ -32,6 +32,7 @@ import { isChatEventBypassActive } from './event-chat-bypass.js';
 import { withScopeWriteLockRetry } from '../scope-write-lock.js';
 import type { EventRefDoc, Visibility } from './types.js';
 import { docSearchKey, searchDocsInScope } from '../doc-search.js';
+import { isMemoryGroup } from '../memory/constants.js';
 
 const TOP_K_DEFAULT = 12;
 const CANDIDATE_LIMIT_DEFAULT = 5;
@@ -484,6 +485,7 @@ export async function searchRefCandidates(
   const associatedKeys = new Set(members.map((m) => `${scope}\u0000${m.group}\u0000${m.name}`));
   const addedKeys = new Set(added.map((r) => refKey(r)));
   const remaining = docs.filter((h) => {
+    if (isMemoryGroup(h.group)) return false;
     const key = `${h.sourceScope}\u0000${h.group}\u0000${h.name}`;
     return !associatedKeys.has(key) && !addedKeys.has(key);
   });
@@ -710,6 +712,15 @@ export async function addRefs(
         'REF_ALREADY_ASSOCIATED',
         `「${doc.name}」已作为关联文档挂在事件 #${event.shortId} 上，无需再加为参考文档`,
         { group: doc.group, name: doc.name, sourceScope: src },
+      );
+    }
+
+    // ②b 记忆文档（REQ-20261224-004）：不进事件参考（生命周期固定 wiki、不参与事件阶段与收口）
+    if (isMemoryGroup(doc.group)) {
+      throw new GovernanceError(
+        'MEMORY_GROUP_RESERVED',
+        `「${doc.group}/${doc.name}」是记忆文档，不能作为事件参考文档`,
+        { sourceScope: src, group: doc.group, name: doc.name },
       );
     }
 
@@ -945,7 +956,8 @@ export function searchDocsForAdd(
   const hits = searchDocsInScope(scope, q, {
     limit,
     withRelation: true,
-    filter: (hit) => !excluded?.has(docSearchKey(scope, hit.group, hit.name)),
+    // 记忆文档不进事件关联/参考候选（记忆有自己的入口与治理边界）
+    filter: (hit) => !isMemoryGroup(hit.group) && !excluded?.has(docSearchKey(scope, hit.group, hit.name)),
   });
   if (hits.length === 0) return [];
 

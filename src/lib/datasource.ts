@@ -1754,6 +1754,8 @@ async function importAndPersist(args: {
     result = await handleDirectImport({
       scope,
       sourceDir: record.dir,
+      memoryImportVia: '数据源同步',
+      memoryImportActor: '数据源同步',
       ...(record.group ? { group: record.group } : {}),
       conflictMode: record.conflictMode,
       conflictSuffix: record.conflictSuffix,

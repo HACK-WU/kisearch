@@ -136,6 +136,9 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
    * revision 乐观锁），但"改事件"的性质不变，只读库同样不许改。
    */
   'event-pin',
+  // 知识治理 · 记忆（REQ-20261224-004）：只读库同禁止逐条写记忆
+  'memory-save',
+  'memory-delete',
 ]);
 
 /** 判定某 op 的归属；`unknown` = 未登记（按拦截处理，并由单测报警） */

@@ -11,6 +11,7 @@
 import path from 'node:path';
 // 关系名复用 chunk 命名实现（`chunker` 零依赖，不会把引擎链路拖进来）
 import { deriveRelationText } from './chunk-entries.js';
+import { MEMORY_DIR_NAME, MEMORY_DISPLAY_NAME, isMemoryGroup } from './memory/constants.js';
 
 /** 相对路径统一为 posix 风格（跨平台路径分隔符差异不外泄） */
 export function toPosixPath(value: string): string {
@@ -44,11 +45,17 @@ export function isRootGroup(group: string): boolean {
  * 用于一切「group 拼文件路径」的地方，避免在用户目录里凭空出现 `__root__/` 文件夹。
  */
 export function groupToRelDir(group: string): string {
+  if (isMemoryGroup(group)) {
+    // 记忆根组固定 memories/；若出现子组路径 `__memory__/x` 保留剩余段，避免不同子组同名文件互相覆盖
+    const segs = group.split('/').filter(Boolean);
+    return segs.length <= 1 ? MEMORY_DIR_NAME : [MEMORY_DIR_NAME, ...segs.slice(1)].join('/');
+  }
   return isRootGroup(group) ? '' : group;
 }
 
-/** Group → 展示名（根组显示为「根」；其余原样） */
+/** Group → 展示名（根组显示为「根」、记忆组显示为「记忆」；其余原样） */
 export function groupDisplayName(group: string): string {
+  if (isMemoryGroup(group)) return MEMORY_DISPLAY_NAME;
   return isRootGroup(group) ? '根' : group;
 }
 
@@ -101,7 +108,8 @@ export function isSafeGroupPath(group: string): boolean {
  *   `ki sync-relation --group`）必须用本函数；内部生成值只走 `isSafeGroupPath`。
  */
 export function isUserAssignableGroup(group: string): boolean {
-  return isSafeGroupPath(group) && !isRootGroup(group);
+  // 记忆（REQ-20261224-004）：内部保留键 `__memory__` 只能经记忆页/记忆导入写入
+  return isSafeGroupPath(group) && !isRootGroup(group) && !isMemoryGroup(group);
 }
 
 /**

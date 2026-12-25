@@ -111,6 +111,14 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['PUT', '/governance/trash/settings', 'knowledge.write'],
   ['GET', '/governance/diagnostics', 'knowledge.read'],
   ['GET', '/governance/counts', 'knowledge.read'],
+  // 记忆（REQ-20261224-004）
+  ['GET', '/governance/memories', 'knowledge.read'],
+  ['POST', '/governance/memories', 'knowledge.write'],
+  ['PATCH', '/governance/memories/m_1', 'knowledge.write'],
+  ['PUT', '/governance/memories/m_1', 'knowledge.write'],
+  ['DELETE', '/governance/memories/m_1', 'knowledge.write'],
+  ['GET', '/governance/memories/activities', 'knowledge.read'],
+  ['GET', '/governance/memories/wiki-candidates', 'knowledge.read'],
 ];
 
 const READ_TOOLS = ['ki_lifecycle_list', 'ki_event_list', 'ki_event_type_list'];
@@ -118,7 +126,7 @@ const WRITE_TOOLS = ['ki_event_edit', 'ki_event_record'];
 const FORBIDDEN_CREATE_TOOLS = ['ki_event_create', 'ki_lifecycle_create', 'ki_event_type_create', 'ki_event_delete', 'ki_event_type_write'];
 
 describe('① 路由权限登记（漏一条就是 404）', () => {
-  it('56 条全部命中 permission 且能力正确', () => {
+  it('63 条全部命中 permission 且能力正确', () => {
     const problems: string[] = [];
     for (const [method, p, capability] of ROUTES) {
       const match = matchRoute(method, p);
@@ -133,8 +141,8 @@ describe('① 路由权限登记（漏一条就是 404）', () => {
     assert.deepEqual(problems, [], `以下路由登记有误：\n${problems.join('\n')}`);
   });
 
-  it('表里正好 56 条（新增/删除路由必须同步这张表）', () => {
-    assert.equal(ROUTES.length, 56);
+  it('表里正好 63 条（新增/删除路由必须同步这张表）', () => {
+    assert.equal(ROUTES.length, 63);
   });
 
   it('未登记的治理子路径仍被判 unknown（防"多登记"造成越权面扩大）', () => {

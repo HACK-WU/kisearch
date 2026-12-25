@@ -370,6 +370,21 @@ export const GOVERNANCE_CODE_NUMBERS = {
   SINK_WIKI_EXISTS: 1653,
   /** 聊天事件工具自主删除被 provenance 护栏拦截（未读正文 / 手写 wiki / 理由缺证据 / 超量）（REQ-20261217-003） */
   SINK_DELETE_REQUIRES_EVIDENCE: 1654,
+  // ── 知识治理 · 记忆（REQ-20261224-004，1400-1499 业务分段）──
+  /** 记忆字段校验失败（超限 / 锚点非法 / 关键词超限 / 关联坐标非法） */
+  MEMORY_VALIDATION: 1430,
+  /** 记忆不存在（或已被删除） */
+  MEMORY_NOT_FOUND: 1431,
+  /** 普通写入通道携带内置记忆专属标签（P-02） */
+  RESERVED_TAG_FORBIDDEN: 1432,
+  /** 普通写入通道试图写内置记忆保留组 `__memory__` */
+  MEMORY_GROUP_RESERVED: 1433,
+  /** 记忆写入或删除失败（底层 KB / 存储写失败） */
+  MEMORY_WRITE_FAILED: 1434,
+  /** 记忆不可通过通用治理入口改分类 / 删除等（生命周期锁定 wiki） */
+  MEMORY_IMMUTABLE: 1435,
+  // 记忆删除写入回收站失败（REQ-20261224-004）
+  MEMORY_DELETE_FAILED: 1436,
 } as const;
 
 export type GovernanceErrorCode = keyof typeof GOVERNANCE_CODE_NUMBERS;
@@ -500,6 +515,14 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   SINK_DISCLOSURE_REQUIRED: 403,
   SINK_WIKI_EXISTS: 409,
   SINK_DELETE_REQUIRES_EVIDENCE: 400,
+  // ── 知识治理 · 记忆（REQ-20261224-004）──
+  MEMORY_NOT_FOUND: 404,
+  MEMORY_VALIDATION: 400,
+  RESERVED_TAG_FORBIDDEN: 400,
+  MEMORY_GROUP_RESERVED: 400,
+  MEMORY_WRITE_FAILED: 500,
+  MEMORY_IMMUTABLE: 409,
+  MEMORY_DELETE_FAILED: 500,
 };
 
 /**

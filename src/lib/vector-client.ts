@@ -1352,6 +1352,11 @@ export async function vectorSearch(params: {
   query: string;
   limit?: number;
   tags?: string | string[]; // 数组：tag 值本身可能含逗号，join/split 往返会错拆；字符串：逗号分隔多 tag
+  /**
+   * 可选：要求同时包含全部这些标签（contain_all 交集）。仅记忆检索服务使用；
+   * 不传时与既有行为完全一致（REQ-20261224-004）。
+   */
+  tagsAll?: string | string[];
   threshold?: number;
   /** 查询 embedding 超时（ms）；未传时使用 embedding.queryTimeoutMs。 */
   timeoutMs?: number;
@@ -1398,6 +1403,12 @@ export async function vectorSearch(params: {
     : params.tags
       ? params.tags.split(',').map((t) => t.trim()).filter(Boolean)
       : undefined;
+  const tagsAllNorm = normalizeTags(params.tagsAll);
+  // 记忆检索依赖 contain_all 隔离：传了 tagsAll 但归一化后为空会退化成「不过滤」，返回普通文档
+  if (params.tagsAll !== undefined && tagsAllNorm.length === 0) {
+    throw new Error('tagsAll 不能为空：记忆检索依赖 contain_all 隔离，空标签集合会导致越权命中普通文档');
+  }
+  const tagAllList = tagsAllNorm.length > 0 ? tagsAllNorm : undefined;
   // fan-out 前只做一次 embedding；engine 侧改用预计算 vector + fts，
   // 保证多 scope 搜索不会按 scope 数量重复调用 embedding 服务。
   const existingScopes = scopes.filter((scope) => scopeCollectionExists(scope));
@@ -1454,7 +1465,7 @@ export async function vectorSearch(params: {
    */
   const engineRanking = multiScopeRequest ? params.ranking : SINGLE_SCOPE_RANKING;
   const perScope = await Promise.all(existingScopes.map(async (scope): Promise<Hit[]> => {
-    const filter = buildScopeTagFilter([scope], tagList);
+    const filter = buildScopeTagFilter([scope], tagList, tagAllList);
     try {
       const run = withEngine(scope, (engine) => engine.hybridSearch({
         ...(queryVector !== undefined ? { vector: queryVector } : {}),
@@ -1537,6 +1548,8 @@ export async function fullTextSearch(params: {
   query: string;
   limit?: number;
   tags?: string | string[];
+  /** 同 {@link vectorSearch} 的 tagsAll：要求同时包含全部标签（记忆检索专用，缺省不启用） */
+  tagsAll?: string | string[];
   /** 同 {@link vectorSearch} 的 onScopeError：提供后单成员失败只跳过该成员 */
   onScopeError?: (scope: string, error: Error) => void;
 }): Promise<VectorSearchResult[]> {
@@ -1549,6 +1562,12 @@ export async function fullTextSearch(params: {
     : params.tags
       ? params.tags.split(',').map((t) => t.trim()).filter(Boolean)
       : undefined;
+  const tagsAllNorm = normalizeTags(params.tagsAll);
+  // 记忆检索依赖 contain_all 隔离：传了 tagsAll 但归一化后为空会退化成「不过滤」，返回普通文档
+  if (params.tagsAll !== undefined && tagsAllNorm.length === 0) {
+    throw new Error('tagsAll 不能为空：记忆检索依赖 contain_all 隔离，空标签集合会导致越权命中普通文档');
+  }
+  const tagAllList = tagsAllNorm.length > 0 ? tagsAllNorm : undefined;
 
   /** 统一的单成员失败处理：有回回调就跳过该成员，否则按原行为抛出 */
   const handleScopeFailure = (scope: string, err: unknown): VectorSearchResult[] => {
@@ -1566,7 +1585,7 @@ export async function fullTextSearch(params: {
 
   const hybridScopes = scopes.filter((scope) => scopeCollectionExists(scope));
   const hybridHits = await Promise.all(hybridScopes.map(async (scope) => {
-    const filter = buildScopeTagFilter([scope], tagList);
+    const filter = buildScopeTagFilter([scope], tagList, tagAllList);
     try {
       const hits = await withEngine(scope, (engine) => engine.ftsSearch({
         match: params.query,
@@ -1591,7 +1610,7 @@ export async function fullTextSearch(params: {
   // 标签过滤走 contain_any，不再按 tag 拆成 N 次请求。
   const ftsOnlyHits = await Promise.all(scopes.map(async (scope) => {
     try {
-      const hits = await ftsOnlySearch({ scope, query: params.query, limit, tags: tagList });
+      const hits = await ftsOnlySearch({ scope, query: params.query, limit, tags: tagList, ...(tagAllList ? { tagsAll: tagAllList } : {}) });
       return hits.map((hit) => ({
         memoryId: hit.ftsId,
         indexType: 'fts' as const,
@@ -1936,13 +1955,20 @@ const TAG_FETCH_BATCH = 5_000;
  * `Contain_* rel expr only works with array data type`。超过 32 个值由
  * `compiler.ts` 自动分批（对调用方透明）。
  */
-function buildScopeTagFilter(scopes: string[], tags?: string[]): Filter {
+function buildScopeTagFilter(scopes: string[], tags?: string[], tagsAll?: string[]): Filter {
   if (scopes.length === 0) throw new Error('scope 不能为空：至少传入一个 scope');
   const scopeConds: Filter[] = scopes.map((s) => ({ field: SCOPE_FIELD, op: '==', value: s }));
   const scopeCond: Filter = scopeConds.length === 1 ? scopeConds[0] : { or: scopeConds };
   const cleaned = (tags ?? []).map((t) => normalizeTag(t)).filter((t) => t.length > 0);
-  if (cleaned.length === 0) return scopeCond;
-  return { and: [scopeCond, { field: TAG_FIELD, op: 'contain_any', values: cleaned }] };
+  const cleanedAll = (tagsAll ?? []).map((t) => normalizeTag(t)).filter((t) => t.length > 0);
+  if (tagsAll !== undefined && tagsAll.length > 0 && cleanedAll.length === 0) {
+    throw new Error('tagsAll 不能为空：contain_all 标签集归一化后为空，拒绝退化为不过滤查询');
+  }
+  const conds: Filter[] = [scopeCond];
+  if (cleaned.length > 0) conds.push({ field: TAG_FIELD, op: 'contain_any', values: cleaned });
+  // 记忆检索专用（REQ-20261224-004）：必须同时含全部标签（内置记忆标签 + 锚点编码标签）
+  if (cleanedAll.length > 0) conds.push({ field: TAG_FIELD, op: 'contain_all', values: cleanedAll });
+  return conds.length === 1 ? scopeCond : { and: conds };
 }
 
 /** 只读路径使用：不存在/空 Collection 视为空 scope，避免查询意外创建新库。 */

@@ -12,6 +12,7 @@ import type { Relation } from './scoring.js';
 import { discardUnpublishedIndex, finishRelationEditNow } from './relation-edit-publish.js';
 import { assertNoPendingVectorMigration } from './vector-client.js';
 import { resolveWikiDocPath } from './wiki-doc-path.js';
+import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
 
 interface RelationRecord {
   text: string;
@@ -167,8 +168,41 @@ function dataSourceHint(scope: string): { type: 'git' | 'directory'; target: str
   }
 }
 
-export function readDocumentForEdit(identity: DocumentIdentity) {
+export interface ReadableDocument {
+  ok: true;
+  scope: string;
+  group: string;
+  relation: string;
+  content: string;
+  revision: string;
+  indexMode: 'fts' | 'dense';
+  tags: string[];
+  sourceConfigured: boolean;
+  memory?: true;
+  sourceRevision?: string;
+  sourceError?: string;
+  sourceErrorCode?: SourceErrorCode;
+  sourceFile?: string;
+  dataSource?: { type: 'git' | 'directory'; target: string };
+  warning?: string;
+}
+
+export function readDocumentForEdit(identity: DocumentIdentity): ReadableDocument {
   const doc = loadDocument(identity);
+  // 记忆文档（REQ-20261224-004）：允许只读查看，但通用编辑不适用（结构/字数/锚点/关键词需走记忆服务）
+  if (isMemoryGroup(identity.group)) {
+    return {
+      ok: true as const,
+      ...identity,
+      content: doc.content,
+      revision: contentRevision(doc.content),
+      indexMode: relationIndexMode(doc.relation as Relation),
+      tags: doc.relation.tags ?? [],
+      sourceConfigured: Boolean(configuredSourceDir(identity.scope)),
+      memory: true as const,
+      warning: `该文档是记忆文档：请到${MEMORY_UI_HINT}编辑（通用编辑会绕过锚点/关键词/字数校验）`,
+    };
+  }
   const sourceConfigured = Boolean(configuredSourceDir(identity.scope));
   let sourceRevision: string | undefined;
   let sourceError: string | undefined;
@@ -231,6 +265,10 @@ function writeSourceAtomically(file: string, content: string, expectedContent: s
 
 export async function saveDocumentEdit(input: EditDocumentInput) {
   assertNoPendingVectorMigration(input.scope);
+  // 记忆文档固定走记忆服务保存（REQ-20261224-004 · REQ-05 / NEG-03）：通用保存会绕过校验并丢元数据同步
+  if (isMemoryGroup(input.group)) {
+    reject(409, 'MEMORY_IMMUTABLE', `记忆文档请在${MEMORY_UI_HINT}编辑；通用编辑器不会同步更新锚点、关键词、关联与同名 JSON`);
+  }
   const doc = loadDocument(input);
   if (!input.expectedRevision || typeof input.content !== 'string' || !input.content.trim()) {
     reject(400, 'DOC_EDIT_INVALID', '保存需要非空正文和 expectedRevision');

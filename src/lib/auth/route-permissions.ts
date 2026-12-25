@@ -327,6 +327,14 @@ const RULES: Rule[] = [
   exact('PUT', '/governance/trash/settings', 'permission', 'knowledge.write'),
   exact('GET', '/governance/diagnostics', 'permission', 'knowledge.read'),
   exact('GET', '/governance/counts', 'permission', 'knowledge.read'),
+  // ── 知识治理 · 记忆（REQ-20261224-004）：6 条，读 knowledge.read / 写 knowledge.write ──
+  exact('GET', '/governance/memories', 'permission', 'knowledge.read'),
+  exact('POST', '/governance/memories', 'permission', 'knowledge.write'),
+  pattern('PATCH', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),
+  pattern('PUT', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),
+  pattern('DELETE', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),
+  exact('GET', '/governance/memories/activities', 'permission', 'knowledge.read'),
+  exact('GET', '/governance/memories/wiki-candidates', 'permission', 'knowledge.read'),
 
   // ── Wiki 回写一键开启（REQ-20261223-001）：仅管理员本人（admin 会话 / local-admin），Token 一律 403 ──
   adminQueryScoped('GET', '/wiki-sync/preview', 'knowledge.read'),

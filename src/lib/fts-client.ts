@@ -16,6 +16,7 @@ import {
   type ZvecEngineConfig,
 } from '../../dist/zvec-engine/index.js';
 import { loadConfig, resolveScope } from './config.js';
+import { parseContentTags } from './constants.js';
 import { getScopeFtsCollectionPath } from './scope-collection.js';
 
 const COLLECTION_NAME = 'kisearch_fts';
@@ -280,12 +281,22 @@ async function withEngine<T>(scope: string, op: (engine: ZvecEngine) => Promise<
   }
 }
 
-function filterForScope(scope: string, group?: string, relation?: string, tags?: string[]): Filter {
+function filterForScope(scope: string, group?: string, relation?: string, tags?: string[], tagsAll?: string[]): Filter {
   const clauses: Filter[] = [{ field: SCOPE_FIELD, op: '==', value: scope }];
   if (group !== undefined) clauses.push({ field: GROUP_FIELD, op: '==', value: group });
   if (relation !== undefined) clauses.push({ field: RELATION_FIELD, op: '==', value: relation });
   // FIX-4：tags 是数组字段，只能用包含式；不传则不过滤
   if (tags && tags.length > 0) clauses.push({ field: TAG_FIELD, op: 'contain_any', values: tags });
+  // 记忆检索专用（REQ-20261224-004）：同时包含全部标签（内置记忆标签 + 锚点编码标签）
+  // 与 vector-client.buildScopeTagFilter 同口径：trim + 小写 + 去空，避免大小写/空串导致 contain_all 静默零命中
+  if (tagsAll && tagsAll.length > 0) {
+    // 与 vector-client 同口径：归一化后为空时拒绝退化成不过滤查询（记忆隔离边界）
+    const cleaned = parseContentTags(tagsAll.join(','));
+    if (cleaned.length === 0) {
+      throw new Error('tagsAll 不能为空：contain_all 标签集归一化后为空，拒绝退化为不过滤查询');
+    }
+    clauses.push({ field: TAG_FIELD, op: 'contain_all', values: cleaned });
+  }
   return clauses.length === 1 ? clauses[0] : { and: clauses };
 }
 
@@ -347,13 +358,15 @@ export async function ftsSearch(params: {
   group?: string;
   relation?: string;
   tags?: string[];
+  /** 同时包含全部标签（contain_all）；缺省不启用 */
+  tagsAll?: string[];
 }): Promise<FtsSearchResult[]> {
   const scope = resolveScope(loadConfig(), params.scope);
   if (!collectionExists(scope)) return [];
   const hits = await withEngine(scope, (engine) => engine.ftsSearch({
     match: params.query,
     topk: params.limit ?? 10,
-    filter: filterForScope(scope, params.group, params.relation, params.tags),
+    filter: filterForScope(scope, params.group, params.relation, params.tags, params.tagsAll),
   }));
   return hits.map(toResult);
 }

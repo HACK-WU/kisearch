@@ -27,6 +27,7 @@ import { getTasks, scopeImportRunning, type TaskRecord } from '@/api/tasksApi';
 import { getDocContent, type DocItem, type HeatLevel } from '@/api/httpApi';
 import { kiSearch, type SearchHit, type SearchResult } from '@/api/mcpClient';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
+import { MEMORY_GROUP_KEY } from '@/lib/memoryModel';
 import { ChatToggleButton } from '@/chat/ChatToggleButton';
 import { ConditionBar } from '@/components/ConditionBuilder';
 import { HoverTip } from '@/components/HoverTip';
@@ -1612,8 +1613,17 @@ export function BrowsePage(): JSX.Element {
     }
   }, [queryClient]);
 
+  const isMemoryGroupPath = (g: string | undefined): boolean => {
+    if (!g) return false;
+    return g.split('/').some((seg) => seg === MEMORY_GROUP_KEY);
+  };
+
   const renderViewer = (asDrawer: boolean, slot?: ReactNode): JSX.Element | null => {
     if (!currentViewing) return null;
+    /* 真实 group 解析一次（视图模式解树路径；单库原样）——group prop 与 editable 判断共用，避免两处重复计算漂移 */
+    const resolvedGroup = viewMembers.length > 0
+      ? decodeGroupPath(currentViewing.group ?? '', viewMembers, scope).group
+      : (currentViewing.apiGroup ?? currentViewing.group);
     return (
       <ModuleDrawer
         /* `scope` 是**导航值**（视图模式下 = 视图名），正文读取、列表缓存、重挂载键都沿用它；
@@ -1636,12 +1646,12 @@ export function BrowsePage(): JSX.Element {
          * `apiGroup` 只作为反解不出时的补充（深链首帧 members 可能还没到）。
          * 单库模式 viewMembers 为空 → 原样透传，行为与改造前一致。
          */
-        group={viewMembers.length > 0
-          ? decodeGroupPath(currentViewing.group ?? '', viewMembers, scope).group
-          : (currentViewing.apiGroup ?? currentViewing.group)}
+        group={resolvedGroup}
         highlightQuery={currentViewing.highlightQuery}
         targetAnchor={currentViewing.anchor}
-        editable
+        /* 记忆文档（内置组 __memory__ 及其子组）：浏览页只读查看，编辑/删除/移动统一走「知识治理 → 记忆」页（后端同样拒绝通用通道）；
+           视图首帧未拿到 members 时树路径形如 `<member>/__memory__`，按“包含 __memory__ 段”提前判定避免闪烁 */
+        editable={!isMemoryGroupPath(resolvedGroup) && !isMemoryGroupPath(currentViewing.apiGroup)}
         /* 抽屉（检索结果打开）关闭时**保留文档**，避免头部回落到页级工具栏（见 closeSearchDrawer） */
         onClose={asDrawer ? closeSearchDrawer : closeDocument}
         // 正文读取走 read 通道的 HTTP 接口（不再用 MCP）：导入/向量化期间不被排队

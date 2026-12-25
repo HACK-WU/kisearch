@@ -27,6 +27,19 @@ import { calculateScore, recordUse } from './lib/scoring.js';
 import type { Relation } from './lib/scoring.js';
 import type { PartitionConfig } from './lib/constants.js';
 import { DEFAULT_PARTITION_CONFIG, parseContentTags } from './lib/constants.js';
+
+/** 标签入参兼容：数组（不拆逗号，标签本身可含逗号）或逗号分隔字符串 */
+function parseTagsParam(tags?: string | string[]): string[] {
+  if (Array.isArray(tags)) {
+    const out = new Set<string>();
+    for (const raw of tags) {
+      const t = String(raw ?? '').trim().toLowerCase();
+      if (t.length > 0) out.add(t);
+    }
+    return [...out];
+  }
+  return parseContentTags(tags);
+}
 import { resolveGroupPath } from './lib/group-resolve.js';
 import { loadCacheShape, persistCacheShape, migrateLegacyRelationsCache, hasShardedLayout, hasNoRelationsData, type LegacyRelationsCacheShape } from './lib/group-cache.js';
 // 根保留键（Group 留空 → 根）：用户不能手写，系统内部使用
@@ -45,6 +58,7 @@ import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
 import { writeBackToWiki, isUnsafeRelationName } from './lib/wiki-sync.js';
 import { loadConfig, resolveScope } from './lib/config.js';
+import { assertNoReservedMemoryTags, isMemoryGroup, MEMORY_ERR_GROUP_RESERVED, MEMORY_TAG } from './lib/memory/constants.js';
 import { closeFtsEngine, ftsBulkStore, ftsDeleteByIds, getFtsDocId } from './lib/fts-client.js';
 // S-04 I2 补口（2026-10-10）：分片落盘必须入「元数据提交窗口」
 import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
@@ -471,6 +485,11 @@ export interface SyncRelationParams {
   /** 仅 event：事件 id（`evt_…`）或 `#3`；可用 ki_event_list 查、ki_event_create 新建 */
   eventId?: string;
   /**
+   * 内部受信写入（记忆服务专用）：允许写 `__memory__` 组并携带内置记忆标签。
+   * 普通入口（MCP / CLI / Web 编辑）一律不传，走保留名与标签拦截。
+   */
+  internalMemoryWrite?: boolean;
+  /**
    * 该篇的可见性指定（REQ-20261207-001）：
    *   · `stage`（缺省语义）= 清除指定、跟随事件阶段
    *   · `searchable` = 可检索（落 `visibilityOverride='full'`，所有阶段都盖过阶段档位）
@@ -573,7 +592,7 @@ export type BulkSyncRelationResult =
       /** Group 路径解析提示（自动补全 / 多候选歧义 / 未匹配），按出现顺序收集 */
       hints?: string[];
     }
-  | { ok: false; error: string; scope?: string; total?: number; succeeded?: number; failed?: number; skipped?: number; results?: BulkSyncResultItem[]; vectorStored?: boolean; stopReason?: VectorizationStopReason };
+  | { ok: false; error: string; code?: string; scope?: string; total?: number; succeeded?: number; failed?: number; skipped?: number; results?: BulkSyncResultItem[]; vectorStored?: boolean; stopReason?: VectorizationStopReason };
 
 /**
  * 写入独立 FTS-only Collection。该路径不创建 embedding provider，也不触碰
@@ -584,10 +603,11 @@ export async function fullTextWriteBack(params: {
   group: string;
   relation: string;
   moduleInfo: string;
-  tags?: string;
+  /** 自定义标签：字符串（逗号分隔）或数组（标签值本身可含逗号，不走 split） */
+  tags?: string | string[];
   previousIds?: string[];
 }): Promise<{ stored: boolean; ids: string[]; reason?: string }> {
-  const customTags = parseContentTags(params.tags);
+  const customTags = parseTagsParam(params.tags);
   // FIX-4：一条内容一条 FTS 文档，自定义标签存数组
   const entries = [
     { text: params.moduleInfo, scope: params.scope, group: params.group, relation: params.relation, tags: customTags },
@@ -707,6 +727,15 @@ async function executeBulkSyncRelationLocal(params: {
 
     if (!Array.isArray(items) || items.length === 0) {
       return { ok: false, error: 'items 不能为空' };
+    }
+    // 内置记忆标签（P-02）：普通批量写入显式携带一律报错（不静默丢弃）
+    for (const it of items) {
+      if (!it || typeof it !== 'object') return { ok: false, error: 'items 含非法条目（应为对象）' };
+      try { assertNoReservedMemoryTags(parseContentTags(it.tags)); }
+      catch (err) { return { ok: false, error: (err as Error).message, code: (err as { code?: string }).code }; }
+      if (isMemoryGroup(String(it.group ?? ''))) {
+        return { ok: false, error: `group 不能使用记忆保留组「${String(it.group)}」；记忆内容请通过记忆页维护`, code: MEMORY_ERR_GROUP_RESERVED };
+      }
     }
 
     validateScope(scope);
@@ -1431,8 +1460,8 @@ export async function vectorWriteBack(params: {
   group: string;
   moduleInfo: string;
   scope: string;
-  /** 文档内容自定义标签（无内置默认标签） */
-  tags?: string;
+  /** 文档内容自定义标签（无内置默认标签）；数组直传不拆逗号 */
+  tags?: string | string[];
 }): Promise<{ stored: boolean; reason?: string }> {
   const { relation, group, moduleInfo, scope, tags } = params;
 
@@ -1443,7 +1472,7 @@ export async function vectorWriteBack(params: {
       return { stored: false, reason: avail.reason || '向量服务不可用' };
     }
 
-    const customTags = parseContentTags(tags);
+    const customTags = parseTagsParam(tags);
     // FIX-4：一份内容一条向量，自定义标签存数组（内建 ki-search / ki-relation 均不再写）
     const contentEntries = [{ text: moduleInfo, tags: customTags }];
 
@@ -1523,6 +1552,19 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     // 用户不能自己写保留键：根只能由"Group 留空"到达，否则会以为建了个普通目录
     if (!groupFellBack && isRootGroup(rawGroup.trim()) && params.allowRootGroup !== true) {
       return { ok: false, error: `--group 不能使用保留名「${ROOT_GROUP_KEY}」；要写入根目录请留空 Group` };
+    }
+    // 记忆（REQ-20261224-004）：内置记忆分组只能经记忆服务写入，普通通道拒绝（内部通道传 internalMemoryWrite）
+    if (isMemoryGroup(rawGroup) && params.internalMemoryWrite !== true) {
+      return {
+        ok: false,
+        error: `--group 不能使用记忆保留组「${rawGroup}」；记忆内容请通过「知识治理 → 记忆」页或记忆目录导入维护`,
+        code: MEMORY_ERR_GROUP_RESERVED,
+      };
+    }
+    // 内置记忆标签（P-02）：普通写入显式携带一律报错，不静默丢弃
+    if (params.internalMemoryWrite !== true) {
+      try { assertNoReservedMemoryTags(parseContentTags(params.tags)); }
+      catch (err) { return { ok: false, error: (err as Error).message, code: (err as { code?: string }).code }; }
     }
     // 批次 2（护栏 #7）：组键归一（布局感知，见 normalizeGroupKeyForWrite；入口一次性判定）
     let group = normalizeGroupKeyForWrite(hasShardedLayout(scope), groupFellBack ? ROOT_GROUP_KEY : rawGroup);
@@ -1798,16 +1840,49 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     // 但把写入结果透出到返回值（vectorStored/vectorReason），避免部分写入被静默吞掉。
     // 非向量化模式（vector=false）：FTS ID 已由 fullTextWriteBack 回写；此处只跳过
     // dense embedding 与 memoryId 回写，不应再描述为“仅写 KB 层”。
-    const vec = (writeFtsOnly || hiddenByStage)
-      ? {
+    let vec: { stored: boolean; reason?: string };
+    if (writeFtsOnly || hiddenByStage) {
+      vec = {
         stored: false,
         reason: hiddenByStage
           ? `阶段不可见（hidden），跳过索引写入${visibility.warning ? `；${visibility.warning}` : ''}`
           : ftsOnlyByStage
             ? '当前档位为 fts-only（仅全文），跳过 dense 向量写入'
             : '非向量化模式（--no-vector），不写 dense 向量',
+      };
+    } else {
+      vec = await vectorWriteBack({ relation, group, moduleInfo, scope, tags: params.tags });
+      /*
+       * 向量（embedding）不可用自动降级全文检索（REQ-20261224-004 · P-10）：
+       * 记忆页/普通写入在 AI 不可用时写入仍成功，但必须同时写 FTS-only 索引，
+       * 否则「AI 不可用 → 降级全文」也搜不到刚写入的记忆。
+       * 只在 dense 未写入成功且当时没有 FTS 索引时补写；后续 dense 成功会按既有逻辑清理旧 FTS。
+       */
+      if (!vec.stored && !relRec?.ftsIds?.length) {
+        const fallbackFts = await fullTextWriteBack({
+          scope,
+          group,
+          relation,
+          moduleInfo,
+          tags: params.tags,
+          previousIds: previousFtsIds,
+        });
+        if (fallbackFts.stored && relRec) {
+          relRec.ftsIds = fallbackFts.ids;
+          relRec.ftsIndexComplete = true;
+          // WAL 落盘：FTS ID 与 relation 元数据同批持久化（上面的持久化发生在本分支之前）
+          migrateLegacyRelationsCache(scope);
+          getSharedOperationCoordinator().withMetadataCommitSync(scope, () => persistCacheShape(scope, cache as unknown as LegacyRelationsCacheShape, new Set([group])));
+        }
+        const fallbackNote = fallbackFts.stored
+          ? '已降级写入全文索引'
+          : `全文索引降级失败（${fallbackFts.reason ?? '未知原因'}）`;
+        vec = {
+          stored: false,
+          reason: vec.reason ? `${vec.reason}；${fallbackNote}` : fallbackNote,
+        };
       }
-      : await vectorWriteBack({ relation, group, moduleInfo, scope, tags: params.tags });
+    }
 
     // 覆盖写可能把旧索引带回来（之前是 full / 摘除曾失败）：补一次同步摘除。
     // `from` 用改字段前的有效档位：写死 full 会让 fts-only → hidden 的 FTS 摘除被跳过。
@@ -1966,6 +2041,36 @@ export async function executeSyncRelation(params: SyncRelationParams): Promise<S
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }
+}
+
+/**
+ * 记忆服务专用写入原语（REQ-20261224-004）：受信写入 `__memory__` 组并携带内置记忆标签。
+ *
+ * - 必须先经记忆服务校验与序列化再调用；普通入口不会走到这里（普通通道对
+ *   `__memory__` 组与 `ki-mem-internal-v1` 标签均做硬拦截）；
+ * - 固定 lifecycle=wiki 长期保留；跳过 daemon 路由（由记忆服务自身持写锁）。
+ */
+export async function writeMemoryRelation(params: {
+  scope: string;
+  group: string;
+  relation: string;
+  moduleInfo: string;
+  /** 数组直传（记忆标签值含编码字符与逗号风险，禁止 join/split 往返） */
+  tags: string | string[];
+}): Promise<SyncRelationResult> {
+  if (!isMemoryGroup(params.group) || !parseTagsParam(params.tags).includes(MEMORY_TAG)) {
+    throw new Error('writeMemoryRelation 仅限记忆保留组与内置记忆标签（内部受信通道）');
+  }
+  const scope = resolveScope(loadConfig(), params.scope);
+  return executeSyncRelationLocal({
+    scope,
+    group: params.group,
+    relation: params.relation,
+    moduleInfo: params.moduleInfo,
+    tags: Array.isArray(params.tags) ? params.tags.join(',') : params.tags,
+    lifecycle: 'wiki',
+    internalMemoryWrite: true,
+  });
 }
 
 // ─── CLI ───

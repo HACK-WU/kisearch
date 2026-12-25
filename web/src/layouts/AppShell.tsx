@@ -24,6 +24,7 @@ import {
 import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 import { govFailedMembers } from '@/lib/governanceView';
 import { listRunningAnalyses } from '@/api/governanceApi';
+import { countMemories } from '@/api/memoryApi';
 import {
   EVENTS_UNREAD_CHANGED_EVENT, EVENT_NOTICE_POLL_MS, hasEventNotice, isStorageAvailable,
   readEventsSeenAt, readEventsUnreadCount, readSeenAnalysis, readSeenAsk, readSeenSink,
@@ -158,6 +159,7 @@ const GOVERNANCE_LABELS: ReadonlyArray<readonly [string, string]> = [
   ['/governance/lifecycle', '分类'],
   ['/governance/events', '事件'],
   ['/governance/trash', '回收站'],
+  ['/governance/memories', '记忆'],
 ];
 
 function useTheme(): { theme: string; toggle: () => void } {
@@ -276,6 +278,8 @@ export function AppShell(): JSX.Element {
     docs: number; eventsOpen: number; trash: number; eventsMaxUpdatedAt: number;
     docsMaxCreatedAt: number; docsMaxUpdatedAt: number;
   } | null>(null);
+  /** 记忆条数（REQ-20261224-004）：走 /api/governance/memories?count=1（轻量计数），只统计本范围记忆，不进分类页口径 */
+  const [memoryCount, setMemoryCount] = useState<number | undefined>(undefined);
   /**
    * 计数请求里**读取失败**的成员库（视图下才有）：三个数字都只统计成功库，
    * 失败库会让数字静默偏小 —— 加 `*` + tooltip，别让用户拿它当准确值（#57 复审补漏）。
@@ -301,6 +305,7 @@ export function AppShell(): JSX.Element {
      * 用户会以为「这个视图就等于那个库」）。清空期间 badge 不渲染。
      */
     setGovCounts(null);
+    setMemoryCount(undefined);
     setGovCountsFailed([]);
     /**
      * 30s 轮询（2026-11-25）：红点要「及时亮」，只在切 scope 时拉一次就不够了。
@@ -348,6 +353,10 @@ export function AppShell(): JSX.Element {
           ));
         })
         .catch(() => { /* 计数失败不影响导航 */ });
+      // 记忆计数单独取（只统计记忆域，不进分类页 docs 口径）
+      void countMemories(scope)
+        .then((n) => { if (alive) setMemoryCount(n); })
+        .catch(() => { /* 记忆计数失败不影响导航 */ });
     };
     load();
     const timer = window.setInterval(load, EVENT_NOTICE_POLL_MS);
@@ -981,12 +990,15 @@ export function AppShell(): JSX.Element {
             { to: '/governance/lifecycle', label: '分类', icon: 'sliders', count: govCounts?.docs },
             { to: '/governance/events', label: '事件', icon: 'warn', count: govCounts?.eventsOpen },
             { to: '/governance/trash', label: '回收站', icon: 'trash', count: govCounts?.trash },
+            /* 记忆（REQ-20261224-004）：第 4 项，图标 spark（侧栏唯一，不与前几组撞形）；
+               计数来自 /api/governance/memories?count=1，不进入分类页统计。 */
+            { to: '/governance/memories', label: '记忆', icon: 'spark', count: memoryCount },
           ].map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
               className={({ isActive }) => `ki-nav-item${isActive ? ' ki-nav-item--active' : ''}`}
-              title={govCountsFailed.length > 0
+              title={item.to !== '/governance/memories' && govCountsFailed.length > 0
                 ? `有成员库读取失败：${govCountsFailed.join('、')} —— 数字只统计成功库，可能偏小，请切到具体知识库核对`
                 : undefined}
             >
@@ -1009,7 +1021,7 @@ export function AppShell(): JSX.Element {
               {typeof item.count === 'number' ? (
                 <span className="ki-nav-item__count">
                   {item.count}
-                  {govCountsFailed.length > 0 ? <span aria-label="计数可能偏小">*</span> : null}
+                  {item.to !== '/governance/memories' && govCountsFailed.length > 0 ? <span aria-label="计数可能偏小">*</span> : null}
                 </span>
               ) : null}
             </NavLink>

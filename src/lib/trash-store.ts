@@ -71,6 +71,11 @@ export interface TrashItem {
   sizeBytes: number;
   /** 仅 doc */
   relationSnapshot?: Omit<Relation, SnapshotOmit>;
+  /**
+   * 仅记忆文档（REQ-20261224-004）：删除瞬间的记忆结构化元数据快照，
+   * 恢复时据此还原 `.memory/memories.json` 记录（锚点 / 关键词 / 关联 / 稳定 id）。
+   */
+  memorySnapshot?: Record<string, unknown>;
   /** 仅 group：组快照统计；每篇的明细在 `docs/NNNN/doc.json` */
   groupSnapshot?: GroupSnapshot;
   /**
@@ -238,6 +243,8 @@ export interface WriteTrashArgs {
   restoreCount?: number;
   /** REQ-20261204-001 · S-03：删除时的 wiki 文件坐标（不存正文，恢复时按 KB 重算路径重写） */
   wikiSnapshot?: WikiSnapshot;
+  /** 仅记忆文档（REQ-20261224-004）：记忆元数据快照 */
+  memorySnapshot?: Record<string, unknown>;
 }
 
 function dirSizeBytes(dir: string): number {
@@ -338,6 +345,7 @@ export function writeTrashItem(args: WriteTrashArgs): TrashItem {
     ...(snapshot ? { relationSnapshot: snapshot } : {}),
     // S-03：wiki 文件坐标（不存正文）。缺省不写 = 旧条目语义，恢复时不重写
     ...(args.wikiSnapshot ? { wikiSnapshot: args.wikiSnapshot } : {}),
+    ...(args.memorySnapshot ? { memorySnapshot: args.memorySnapshot } : {}),
   };
 
   writeJson(path.join(target, 'meta.json'), item as unknown as Record<string, unknown>);

@@ -38,10 +38,10 @@ export interface ConsumeResult {
 export interface ConsumeDeps {
   /** 读原文（默认从 local KB）；测试可注入 */
   readContent?: (group: string, relation: string) => string | null;
-  /** 写 dense（默认 vectorWriteBack）；返回是否成功 */
-  writeDense?: (args: { scope: string; group: string; relation: string; content: string }) => Promise<{ ok: boolean; reason?: string }>;
-  /** 写 FTS（默认 fullTextWriteBack）；返回写入的 id 列表 */
-  writeFts?: (args: { scope: string; group: string; relation: string; content: string; previousIds: string[] }) => Promise<{ ok: boolean; ids?: string[]; reason?: string }>;
+  /** 写 dense（默认 vectorWriteBack）；返回是否成功；tags 为关系自定义标签（记忆文档需原样回写） */
+  writeDense?: (args: { scope: string; group: string; relation: string; content: string; tags: string[] }) => Promise<{ ok: boolean; reason?: string }>;
+  /** 写 FTS（默认 fullTextWriteBack）；返回写入的 id 列表；tags 同上 */
+  writeFts?: (args: { scope: string; group: string; relation: string; content: string; previousIds: string[]; tags: string[] }) => Promise<{ ok: boolean; ids?: string[]; reason?: string }>;
   now?: () => number;
 }
 
@@ -123,6 +123,18 @@ export async function consumePending(scope: string, deps: ConsumeDeps = {}): Pro
   const keep: PendingIndexWrite[] = [];
 
   const readContent = deps.readContent ?? ((group, relation) => defaultReadContent(scope, group, relation));
+  /** 每组只读一次分片（loadGroupCache 不缓存）：查 tags / previousIds 复用同一份关系表 */
+  const groupCache = new Map<string, Map<string, { tags?: string[]; ftsIds?: string[] }>>();
+  const relationsOf = (group: string): Map<string, { tags?: string[]; ftsIds?: string[] }> => {
+    let map = groupCache.get(group);
+    if (!map) {
+      map = new Map();
+      const doc = loadGroupCache(scope, group);
+      for (const rel of doc?.hot_relations ?? []) map.set(rel.text, { tags: rel.tags, ftsIds: rel.ftsIds });
+      groupCache.set(group, map);
+    }
+    return map;
+  };
 
   for (const item of file.items) {
     if (item.attempts >= MAX_ATTEMPTS) {
@@ -138,21 +150,22 @@ export async function consumePending(scope: string, deps: ConsumeDeps = {}): Pro
 
     const reasons: string[] = [];
     const writtenKinds: IndexKind[] = [];
+    const relMeta = relationsOf(item.group).get(item.relation);
+    const relTags = relMeta?.tags ?? [];
+    const previousIds = relMeta?.ftsIds ?? [];
 
     for (const kind of item.kinds) {
       try {
         if (kind === 'dense') {
           const res = deps.writeDense
-            ? await deps.writeDense({ scope, group: item.group, relation: item.relation, content })
-            : await defaultWriteDense(scope, item.group, item.relation, content);
+            ? await deps.writeDense({ scope, group: item.group, relation: item.relation, content, tags: relTags })
+            : await defaultWriteDense(scope, item.group, item.relation, content, relTags);
           if (res.ok) writtenKinds.push(kind);
           else reasons.push(res.reason ?? 'dense 写入失败');
         } else if (kind === 'fts') {
-          const doc = loadGroupCache(scope, item.group);
-          const previousIds = doc?.hot_relations.find((r) => r.text === item.relation)?.ftsIds ?? [];
           const res = deps.writeFts
-            ? await deps.writeFts({ scope, group: item.group, relation: item.relation, content, previousIds })
-            : await defaultWriteFts(scope, item.group, item.relation, content, previousIds);
+            ? await deps.writeFts({ scope, group: item.group, relation: item.relation, content, previousIds, tags: relTags })
+            : await defaultWriteFts(scope, item.group, item.relation, content, previousIds, relTags);
           if (res.ok) {
             writtenKinds.push(kind);
             if (res.ids) persistIndexIds(scope, item.group, item.relation, { ftsIds: res.ids });
@@ -192,8 +205,20 @@ export async function consumePending(scope: string, deps: ConsumeDeps = {}): Pro
   return { consumed, failed, blocked, remaining: keep.length };
 }
 
-async function defaultWriteDense(scope: string, group: string, relation: string, content: string): Promise<{ ok: boolean; reason?: string }> {
-  const res = await vectorWriteBack({ scope, group, relation, moduleInfo: content });
+/**
+ * 默认写 dense / FTS：tags 由调用方传入（`consumePending` 按组预读一次分片）；
+ * 记忆文档的 `ki-mem-internal-v1` + 锚点标签存在 relation.tags，重建不带标签会让
+ * 记忆检索引擎过滤（tagsAll）再也命不中恢复后的记忆（REQ-20261224-004 · REQ-06）。
+ * 以数组直传（不经 join/split），避免标签值本身含逗号时被拆错。
+ */
+async function defaultWriteDense(
+  scope: string,
+  group: string,
+  relation: string,
+  content: string,
+  tags: string[],
+): Promise<{ ok: boolean; reason?: string }> {
+  const res = await vectorWriteBack({ scope, group, relation, moduleInfo: content, ...(tags.length > 0 ? { tags } : {}) });
   return { ok: res.stored, reason: res.reason };
 }
 
@@ -203,8 +228,9 @@ async function defaultWriteFts(
   relation: string,
   content: string,
   previousIds: string[],
+  tags: string[],
 ): Promise<{ ok: boolean; ids?: string[]; reason?: string }> {
-  const res = await fullTextWriteBack({ scope, group, relation, moduleInfo: content, previousIds });
+  const res = await fullTextWriteBack({ scope, group, relation, moduleInfo: content, previousIds, ...(tags.length > 0 ? { tags } : {}) });
   return { ok: res.stored, ids: res.ids, reason: res.reason };
 }
 

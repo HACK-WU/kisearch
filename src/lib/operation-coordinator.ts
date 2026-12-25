@@ -64,6 +64,11 @@ const READ_OPERATIONS = new Set<string>([
   // 任务中心「重试未完成」入口的只读判据（2026-10-13）：只读清单文件 + 源目录存在性，
   // 不打开引擎、不写元数据 ⇒ 登记为 read（否则导入期间任务详情查询会被排到队尾）。
   'import-incomplete-api',
+  // 知识治理 · 记忆（REQ-20261224-004）只读端点：只读本地元数据/缓存，不写任何东西；
+  // 不登记会缺省落 `write`（与导入长任务串行阻塞几十秒，见 A-03 验证结论）。
+  'memory-list-api',
+  'memory-activities-api',
+  'memory-wiki-candidates-api',
   // ⚠️ 刻意**不登记** `doc-list`（CLI `ki doc list`）：它是向量层管理面扫描
   //（executeDocList 打开引擎列举向量文档），不是"纯元数据读"，且其结果在导入期间
   // 本就是中间态 —— 保持 write 串行更稳（浏览页用的是 `doc-list-api`，不受影响）。

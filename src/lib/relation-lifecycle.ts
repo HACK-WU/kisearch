@@ -24,6 +24,7 @@ import type { EventRecord, Visibility } from './events/types.js';
 import type { GovernanceErrorCode } from './governance-errors.js';
 import type { Relation } from './scoring.js';
 import { applyVisibility, resolveVisibilityOfRelation, type IndexKind } from './visibility-index.js';
+import { isMemoryGroup, MEMORY_ERR_IMMUTABLE, MEMORY_UI_HINT } from './memory/constants.js';
 
 export type LifecycleSource = 'explicit' | 'group-default' | 'preserved' | 'fallback-wiki';
 
@@ -84,6 +85,24 @@ export function precheckLifecycle(args: PrecheckArgs): PrecheckOutput {
   );
   if (!validation.ok) {
     return { ok: false, code: validation.code, message: validation.message };
+  }
+
+  // 记忆（REQ-20261224-004 · REQ-09）：记忆锁定 lifecycle=wiki 长期保留，禁止改成 temp/event
+  if (isMemoryGroup(group)) {
+    if (validation.specified && validation.kind !== 'wiki') {
+      return {
+        ok: false,
+        code: MEMORY_ERR_IMMUTABLE,
+        message: `记忆文档固定为长期保留（wiki），不支持修改分类；请在${MEMORY_UI_HINT}维护`,
+        details: { group, relation },
+      };
+    }
+    // 显式 wiki 或未传：一律落回 wiki（不套 group 默认 temp，也不受 isImported 锁定影响）
+    return {
+      ok: true,
+      plan: { action: 'clear' },
+      summary: { lifecycle: 'wiki', source: validation.specified ? 'explicit' : (existing ? 'preserved' : 'fallback-wiki') },
+    };
   }
 
   if (locked && validation.specified) {

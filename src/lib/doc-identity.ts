@@ -8,12 +8,13 @@
  *   └─ 「这篇文档是不是数据源同步下来的」必须由同一条规则回答
  *      —— 两者对它的**处置**不同（移动阻断、删除放行但预告），但判据本身不能各写一套
  */
+import { isMemoryGroup, MEMORY_UI_HINT } from './memory/constants.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { getKbDir } from './scope.js';
 import { isUnsafeRelationName } from './wiki-sync.js';
-import { isRootGroup } from './import-path.js';
+import { groupDisplayName, isRootGroup } from './import-path.js';
 import { DocumentEditError } from './document-editor.js';
 
 /** 统一抛「可被 HTTP 层翻译成状态码 + code」的错误（见 mcp-http-api.ts::sendDocEditError） */
@@ -29,9 +30,13 @@ export function reject(status: number, code: string, message: string, details?: 
  *   目标侧放行（用户在选择器里显式点「根目录」）；
  *   删除放行 —— 根散文件本来就存在于 users 的库里，不给删等于留一个删不掉的孤儿。
  */
-export function normalizeGroup(raw: string, field: string, allowRoot = false): string {
+export function normalizeGroup(raw: string, field: string, allowRoot = false, actionLabel = ''): string {
   const group = String(raw ?? '').trim().replace(/^\/+|\/+$/g, '');
   if (!group) reject(400, 'DOC_ID_INVALID', `缺少${field}`);
+  if (isMemoryGroup(group)) {
+    const action = actionLabel ? `，不支持通用${actionLabel}` : '';
+    reject(409, 'MEMORY_IMMUTABLE', `「${groupDisplayName(group)}」是记忆保留组：记忆文档只通过${MEMORY_UI_HINT}维护${action}。`);
+  }
   if (isRootGroup(group)) {
     if (allowRoot) return group;
     reject(400, 'DOC_ID_INVALID',

@@ -42,6 +42,7 @@ import { getSharedOperationCoordinator } from './lib/operation-coordinator.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
 import { unlink, inspect, type WikiSkipReason } from './lib/wiki-sync.js';
+import { isMemoryGroup } from './lib/memory/constants.js';
 import { ftsDeleteByIds } from './lib/fts-client.js';
 import { activeDrafts } from './lib/relation-edit-draft.js';
 import { moveToTrash, purgeExpired } from './lib/trash-service.js';
@@ -151,13 +152,17 @@ export interface DeleteRelationParams {
    * 置 false 走旧行为（硬删，不可恢复）。**不要**长期关掉——那等于放弃「删除可逆」。
    */
   trashEnabled?: boolean;
+  /** 仅记忆文档（REQ-20261224-004）：记忆元数据快照，随回收站条目保存并用于恢复 */
+  memorySnapshot?: Record<string, unknown>;
+  /** 内部受信删除（记忆服务专用）：仅此标志可删 `__memory__` 组文档；普通/RPC 通道不传 */
+  internalMemoryDelete?: boolean;
 }
 
 export type DeleteRelationOutcome =
   | { ok: true; scope: string; result: DeleteResult }
   | { ok: false; error: string };
 
-async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise<DeleteRelationOutcome> {
+export async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise<DeleteRelationOutcome> {
   /** S-03：入站时记录的 wiki 文件探测结果，删完用于回填 `removed` */
   let wikiProbe: ReturnType<typeof inspect> | undefined;
   try {
@@ -184,6 +189,12 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
       return { ok: false, error: `Group "${group}" 未匹配到任何节点` };
     }
     const resolvedGroup = resolved.resolvedPath;
+    // 记忆（REQ-20261224-004）：记忆只能经记忆服务删除（带 memorySnapshot 写入回收站，
+    // 恢复时同步还原元数据与关联）；通用删除/批量删除/数据源清理一律拒绝，避免产生
+    // 「KB 删了、记忆元数据还在」或「回收站无快照、恢复丢锚点」的半态。
+    if (isMemoryGroup(resolvedGroup) && params.internalMemoryDelete !== true) {
+      return { ok: false, error: '记忆文档只能通过「知识治理 → 记忆」页删除（需随回收站保存元数据快照）；通用删除通道不适用' };
+    }
 
     const groupData = cache.groups[resolvedGroup];
     // groupData 可能为空（cache 已清但 wiki/mem 残留），继续清理 wiki + mem
@@ -280,6 +291,7 @@ async function executeDeleteRelationLocal(params: DeleteRelationParams): Promise
           deletedAt: Date.now(),
           removed: false,
         },
+        ...(params.memorySnapshot ? { memorySnapshot: params.memorySnapshot } : {}),
       });
       if (!trashed.ok) {
         return { ok: false, error: `${trashed.code}: ${trashed.error}（未删除任何数据）` };

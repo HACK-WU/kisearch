@@ -22,16 +22,18 @@ import path from 'path';
 import { validateScope } from './lib/scope.js';
 import { loadConfig, resolveScope } from './lib/config.js';
 import { vectorBulkStore, ensureVectorAvailable, closeEngine } from './lib/vector-client.js';
+import { parseContentTags } from './lib/constants.js';
 import type { BulkStoreItemResult } from './lib/vector-client.js';
 import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
+import { assertNoReservedMemoryTags } from './lib/memory/constants.js';
 
 // ─── 纯函数（供 MCP / CLI 共享） ───
 
 export type BulkStoreResult =
   | { ok: true; scope: string; total: number; succeeded: number; failed: number; results: BulkStoreItemResult[] }
   | { ok: false; error: string; scope: string; total: number; attempted?: number; succeeded: number; failed: number; notProcessed?: number; cancelled?: number; results: BulkStoreItemResult[]; stopReason: NonNullable<Awaited<ReturnType<typeof vectorBulkStore>>['stopReason']> }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: string };
 
 async function executeBulkStoreLocal(params: {
   scope?: string;
@@ -74,6 +76,18 @@ async function executeBulkStoreLocal(params: {
       return { ok: false, error: `输入文件解析失败: ${(err as Error).message}` };
     }
 
+    // 内置记忆标签（P-02）：普通批量向量存储禁止显式携带
+    for (const [i, entry] of entries.entries()) {
+      if (entry.tags !== undefined
+        && typeof entry.tags !== 'string'
+        && !(Array.isArray(entry.tags) && entry.tags.every((t) => typeof t === 'string'))) {
+        return { ok: false, error: `第 ${i} 条 tags 必须是字符串或字符串数组` };
+      }
+      const tags = Array.isArray(entry.tags)
+        ? entry.tags.flatMap((t) => parseContentTags(t))
+        : parseContentTags(entry.tags);
+      assertNoReservedMemoryTags(tags);
+    }
     const result = await vectorBulkStore({ scope, entries });
     if (result.stopReason) {
       return {
@@ -86,7 +100,8 @@ async function executeBulkStoreLocal(params: {
     }
     return { ok: true, scope, ...result };
   } catch (err) {
-    return { ok: false, error: (err as Error).message };
+    const code = (err as { code?: string }).code;
+    return { ok: false, error: (err as Error).message, ...(code ? { code } : {}) };
   }
 }
 

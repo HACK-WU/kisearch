@@ -15,12 +15,14 @@ import { loadConfig, resolveScope } from './lib/config.js';
 import { withScopeWriteLock } from './lib/scope-write-lock.js';
 import { vectorStore, ensureVectorAvailable, closeEngine } from './lib/vector-client.js';
 import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
+import { assertNoReservedMemoryTags } from './lib/memory/constants.js';
+import { parseContentTags } from './lib/constants.js';
 
 // ─── 纯函数（供 MCP / CLI 共享） ───
 
 export type StoreResult =
   | { ok: true; scope: string; docId: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: string };
 
 async function executeStoreLocal(params: {
   scope?: string;
@@ -31,6 +33,8 @@ async function executeStoreLocal(params: {
     // scope 护栏：default 模式下缺省回退 default，strict 模式下强制显式且须注册
     const scope = resolveScope(loadConfig(), params.scope);
     validateScope(scope);
+    // 内置记忆标签（P-02）：普通向量存储通道禁止显式携带
+    assertNoReservedMemoryTags(parseContentTags(params.tags));
 
     const avail = await ensureVectorAvailable();
     if (!avail.available) {
@@ -48,7 +52,8 @@ async function executeStoreLocal(params: {
 
     return { ok: true, scope, docId: result.docId };
   } catch (err) {
-    return { ok: false, error: (err as Error).message };
+    const code = (err as { code?: string }).code;
+    return { ok: false, error: (err as Error).message, ...(code ? { code } : {}) };
   }
 }
 

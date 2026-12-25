@@ -5888,6 +5888,9 @@ export async function runImportJob(job: Job, args: RunImportArgs, requestConfig:
         onlyRelPaths: args.onlyRelPaths,
         // REQ-20261019-002：跳过疑似重复（缺省 undefined = 不计算跳过集，行为与改前一致）
         skipDuplicates: args.skipDuplicates,
+        // 记忆导入来源区分 Web 上传通道（变动流水按真实渠道记录）
+        memoryImportVia: 'Web 导入',
+        memoryImportActor: 'Web 上传导入',
         // REQ-20261019-001：清理候选（缺省 undefined = 不计算，ImportResult 无 prune 字段）
         pickMode: args.pickMode,
         pruneStale: args.pruneStale,
