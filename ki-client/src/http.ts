@@ -80,6 +80,8 @@ interface RequestOptions {
   /** 二进制响应（下载）；JSON 请求自动序列化 */
   body?: unknown;
   headers?: Record<string, string>;
+  /** 可选取消信号（仅显式传入时挂到 fetch；缺省不挂以保持既有调用行为） */
+  signal?: AbortSignal;
 }
 
 async function request(remote: ResolvedRemote, pathname: string, opts: RequestOptions = {}): Promise<Response> {
@@ -102,6 +104,7 @@ async function request(remote: ResolvedRemote, pathname: string, opts: RequestOp
       method: opts.method ?? 'GET',
       headers,
       ...(payload !== undefined ? { body: payload } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
     });
   } catch (err) {
     throw new ClientError(
@@ -182,14 +185,22 @@ function defaultHintFor(status: number): string {
   return '查看服务端日志定位；若为反向代理拦截，先确认代理放行了该路径与请求体大小';
 }
 
-/** 取 JSON（服务端契约返回 `{ ok, ... }`） */
+/** 取 JSON（服务端契约返回 `{ ok, ... }`）；opts.timeoutMs 传入时超时中止请求，缺省不超时 */
 export async function getJson<T = Record<string, unknown>>(
   remote: ResolvedRemote,
   pathname: string,
   query?: Record<string, string | undefined>,
+  opts?: { timeoutMs?: number },
 ): Promise<T> {
-  const res = await request(remote, pathname, { query });
-  return (await res.json()) as T;
+  const timeoutMs = opts?.timeoutMs !== undefined && opts.timeoutMs > 0 ? opts.timeoutMs : undefined;
+  const controller = timeoutMs !== undefined ? new AbortController() : undefined;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  try {
+    const res = await request(remote, pathname, controller ? { query, signal: controller.signal } : { query });
+    return (await res.json()) as T;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /** 取二进制 + 声明的 Content-Type（附带响应头：下载类命令要核对 X-Md-Digest 之类） */

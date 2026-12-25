@@ -21,6 +21,7 @@ import { runCommit } from './commands/commit.js';
 import { runUpload } from './commands/upload.js';
 import { runAtlas } from './commands/atlas.js';
 import { runContext } from './commands/context.js';
+import { runHook } from './commands/hook.js';
 import { getJson } from './http.js';
 
 const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git remote）
@@ -64,6 +65,16 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            --scope 显式优先；--cwd 缺省 = 当前目录（服务端按映射精确反查）
                            --cwd <路径> --set-scope <库>   把路径写入映射（需可写 Token）
                            --create-scope <新库>           显式新建 scope（需可写 Token）
+  hook install <agent> [--remote <源>] [--force]
+                           安装会话启动上下文 Hook（首版仅支持 codebuddy；<agent> 必填）
+                           走本地插件市场 + codebuddy plugin install，不改用户 settings.json
+  hook install-settings <agent> [--remote <源>] [--force]
+                           A1 回退安装：幂等合并写入 ~/.codebuddy/settings.json（仅插件 Hook 不可用时用）
+  hook uninstall <agent>   卸载插件（或摘除 settings.json 中本工具的 hook 条目），保留凭据与目录映射
+  hook status <agent> [--json]
+                           查看安装模式、所用源、预算参数与最近执行结果
+  hook doctor <agent> [--cwd <路径>] [--json]
+                           用真实目录取一遍上下文：显示归一目录、命中库、裁剪前后字节与预览
   status --task <id>       查看一次导入进度
   events --scope <库> --event <#N|evt_…>
                            查单个事件：存在 / 是否收口 / 阶段可见性 / 终态动作（收口不搬文档）
@@ -173,6 +184,10 @@ async function main(argv: string[]): Promise<number> {
       const remote = resolveRemote(readConfig(configPath), args.string('remote'));
       return runContext(subArgs, remote);
     }
+
+    case 'hook':
+      // 不在这里提前 resolveRemote：uninstall 等离线子命令不应因源配置问题失败
+      return runHook(subArgs, configPath);
 
     case 'status': {
       const taskId = args.string('task')?.trim();

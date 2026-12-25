@@ -293,6 +293,88 @@ ki-client atlas get --remote prod --scope prod-atlas     # 落 <项目根>/.ki-a
 
 ---
 
+## 启动注入上下文：context
+
+`context` 读取某个物理库在 ki 上配置的「启动注入上下文」，装配口径由服务端唯一入口 `buildContextBundle` 产出，包含五块（空块不显示标题）：
+
+1. **规则**（含全局 `__global__` 规则）
+2. **关联知识库**
+3. **关联资源目录**（只列资源名和「可用 `ki_ask` 查」提示，不塞长摘要）
+4. **最近 24 小时更新的事件**（只列 `#号 + 标题 + 当前阶段`，最多 10 条，不含描述）
+5. **知识视图**（该库所属视图及成员提示）
+
+```bash
+ki-client context --scope kisearch                     # 指定物理库（显式 --scope 优先，不做目录反查）
+ki-client context --cwd /root/project                  # 按目录反查库（缺省 cwd = 当前目录）
+ki-client context --cwd /root/project --raw            # 只输出纯文本 block（供脚本拼接）
+ki-client context --cwd /root/project --set-scope <库> # 把目录写进映射（需可写 Token）
+ki-client context --cwd /root/project --create-scope <新库> --set-scope <新库>  # 先建库再写映射
+```
+
+约定与边界：
+
+- **输出**：默认输出 JSON（含 `scope`、`source`、`block`、`sections`（五块分块原文）、`views`），`--raw` 只输出 `block` 文本。
+- **目录匹配是精确等值**：服务端把归一化后的 `cwd` 与 `shared.targetDirs.byScope` 里的映射目录做精确比对（`path.resolve` 后等值，不做子目录前缀包含）。在仓库子目录读取时要传仓库根目录（Hook 会自动向上找 `.git` 根目录）。
+- **一库一目录、一目录一库**：一个 `scope` 只保存一个主目录，**同一 `scope` 再次 `--set-scope` 会覆盖它原来的目录**（接口返回的 `previous` 字段是旧路径）；同一目录分配给两个不同的库会被 `400` 拒绝。
+- **未命中不回落 `default`**：目录未命中时服务端返回 `200 + unmatched: true`，CLI 在 stdout 打印完整 JSON、stderr 打印映射候选提示，**退出码为 1**（脚本里看到退出码 1 先看是不是 `unmatched`，不要当网络故障）。
+- **权限**：读取只需**只读 Token**（服务端开启 `downloadApi`）；`--set-scope` / `--create-scope` 写入需要**可写 Token**（`uploadApi`），视图名不支持（必须用物理库名）。
+
+## 会话启动 Hook：hook
+
+`hook` 把 `context` 的五块启动上下文通过宿主的 Hook 机制自动送进对话上下文，省去每次开会话手动召回规则。
+
+- **按 Agent 独立组织（可扩展）**：不同宿主的 Hook 模板、事件键、安装与回退规则放在各自独立目录 `ki-client/src/hook/<agent>/`（当前实装 `codebuddy`；后续接 `qoder` 等宿主时新增 `<agent>/` 并在 `src/hook/registry.ts` 注册，互不改对方代码）。通用状态机、预算裁剪、状态锁在 `src/hook/core/`（不含任何宿主专属逻辑）。
+- **本地目录也按 Agent 隔离**：每个 agent 的插件市场包、入口脚本、安装记录、会话状态与日志全部放在 `~/.ki-client/hook/<agent>/` 内（0700 目录、0600 文件），卸载某个 agent 不会碰到其它 agent 的文件。
+
+### 命令一览
+
+```bash
+# <agent> 必填（首版仅支持 codebuddy）；省略或不支持的名字报 USAGE，不写任何文件
+ki-client hook install codebuddy --remote local        # 安装（首选：本地插件市场，不改用户 settings.json）
+ki-client hook doctor codebuddy [--cwd <路径>] [--json] # 自检当前目录会命中哪个库、裁剪后多大、预览注入文本
+ki-client hook status codebuddy [--json]                # 查看安装模式、源、预算与最近执行结果
+
+ki-client hook uninstall codebuddy                     # 卸载插件并注销自有市场（仅注销来源指向本 agent 目录的），保留凭据与目录映射
+
+# A1 条件回退（仅当实测证明插件 Hook 在你的环境不触发时才用）：
+ki-client hook install-settings codebuddy --remote local  # 幂等合并写用户级 settings.json（卸载时精准只删本工具条目）
+```
+
+### 安装机制与 `hooks.json`（以 `codebuddy` 为例）
+
+- **首选本地市场插件**：安装器在 `~/.ki-client/hook/codebuddy/marketplace/` 生成标准本地市场（`.codebuddy-plugin/marketplace.json` 与 `plugins/ki-context/`），调用官方 `codebuddy plugin marketplace add ... -n ki`、`codebuddy plugin marketplace update ki` 和 `codebuddy plugin install ki-context@ki -s user` 安装并 `enable`；若插件已安装则改走 `codebuddy plugin update ki-context@ki` 刷新宿主缓存。市场与插件版本号带模板内容哈希（如 `0.1.0+a1b2c3d4`），入口或配置模板变化时版本随之变化，重跑同一命令即可幂等升级，且不动 `~/.codebuddy/settings.json`。
+- **生效时机**：新建对话窗会话生效；已打开的会话可执行 `/reload-plugins`。
+- **入口执行方式**：`hooks.json` 用 `ELECTRON_RUN_AS_NODE=1 "${CODEBUDDY_NODE_BIN:-node}"` 调用插件内 `hook.mjs`（CodeBuddy 宿主自带 Node，不依赖 GUI 环境 PATH 里的 node），进程内直接调 `runHookForAgent`（不 spawn `ki-client` 子进程，不写 stderr，写完 stdout 立即 `process.exit(0)` 防 HTTP keep-alive 连接池拖住退出）。
+- **`SessionStart` 的 `matcher` 固定为 `""`**：因为需要在宿主抛出 `source="compact"` / `"resume"` 时也能进脚本记欠账；写 `"startup"` 会被宿主在进脚本前过滤掉。
+- **多源**：配了多个源时必须用 `--remote <源>`（或环境变量 `KI_REMOTE`）在安装时指定一次；源名保存在 `~/.ki-client/hook/<agent>/install.json`（**只存源名，绝不存 Token**，Token 仍从 `~/.ki-client/config.yaml` 读取）。
+- **Windows**：不依赖 `${CODEBUDDY_PLUGIN_ROOT}` 在 shell 里的展开，改用绝对正斜杠路径；若安装路径含 `"`、`` ` ``、`$` 或中文双引号会被拒绝并提示换目录。注意命令仍采用 `ELECTRON_RUN_AS_NODE=1 ...` 的 POSIX 环境变量前缀语法（依赖宿主在 Windows 上使用 bash/MSYS 执行 hook），本机仅在 Linux 实机验证过，Windows 实机未验证。
+
+### 注入行为（三阶段闭环）与预算参数
+
+| 宿主触发 | Hook 行为 | 是否请求服务端 |
+|---|---|---|
+| 首次启动 `SessionStart`（`source` 非 `compact`/`resume`） | 按目录向上找 `.git` 根查映射 → 注入五块内容（带 2s 去重窗与在途拉取去重，重复触发跳过但保留欠账给后续 prompt 补投） | 发 1 次（约 3s 超时） |
+| 合法 JSON 的启动事件但缺有效 `session_id` | 降级为无状态直查注入（不写会话状态文件） | 发 1 次 |
+| `PreCompact` 或 `SessionStart(compact/resume)` | **只原子写入本地欠账标记文件**（`<state>/<sid>.json.debt`，并同步展示用 `profileStale`），不注入 | 不发（纯本地毫秒级） |
+| 下一次真人提问 `UserPromptSubmit`（有欠账、`is_internal_continuation` 非 true） | 补投一次并清欠账（并发同时触发同一笔欠账时最多一个进程投递）；网络/超时/权限失败保留欠账下次再试 | 有欠账才发 |
+| 无欠账的普通提问、`is_internal_continuation: true`、无 `session_id` 的提问、空 stdin 或非 JSON 对象 stdin | 直接放行 `{}` | **不发（零网络）** |
+
+- **欠账不丢、不重复消费、不被旧请求误清**：欠账真源是原子落盘的 `.debt` 标记文件（内含唯一 token）；写欠账时即使 600ms 内没抢到会话锁也会无锁原子写标记兜底。所有 HTTP 请求都在文件锁外执行；锁只用于极短的本地去重占位与结果落盘（锁文件含属主 token，释放时只删自己的锁）。请求完成落盘前在短锁内严格按欠账 token 比对结算：若拉取期间发生了新的压缩欠账（token 变化），**不投递旧结果也不清新欠账**；若该笔欠账已被并发同伴消费清除，**不重复投递，也不因本轮报错重新写欠账**。
+- **成功即清欠账**：只要 `/open/v1/context` 正常返回该目录已匹配的结果（哪怕五块全空），就清掉欠账，后续提问恢复零请求；`unmatched`（目录确实没绑库）属于确定性结果也清欠账并跳过，避免未绑定项目每次提问都重试。目录未命中**绝不回落 `default`**。
+- **默认参数与调整**：默认预算 **9000 UTF-8 字节**（超限时按规则优先裁剪并标注完整查询方式，若 `sections` 全空而原始 `block` 非空超预算则回退截断 `block`；未超预算与 `context` 的 `block` 一致）、单次请求超时 **3000ms**。可在对应 agent 的 `~/.ki-client/hook/<agent>/install.json` 里改 `maxBytes` / `timeoutMs`（改完无需重装，下次触发即生效；`timeoutMs` 有效区间收敛在 50–6000ms；`install` 默认会写回默认值）。
+- **Token 权限**：日常 Hook 注入只调只读接口 `GET /open/v1/context`，**只读 Token 即可**；只有绑定目录映射（`--set-scope`）才需要可写 Token。Hook 永远不会自动执行 `--set-scope` 或 `--create-scope`。
+
+### 安全与排障
+
+- **不读工作区配置**：源、Token、预算只认 `~/.ki-client/` 下的文件与环境变量，绝不读项目目录里的任何配置文件（防止 clone 恶意仓库劫持远端地址）。
+- **失败不打扰对话**：目录未绑定、Token 失效、服务超时或任何内部异常，Hook 都返回 `{}` 并以退出码 0 结束，不往 stderr 打堆栈、不在聊天里刷警告。排查用 `ki-client hook status codebuddy` 看最近结果摘要，或看 `~/.ki-client/hook/codebuddy/logs/hook.log`。
+- **怎么确认真的注入了**：新开会话直接问模型「启动上下文里有哪些规则或最近 24h 事件」。在 IDE 5.1.1 中也可以查对应会话 transcript JSONL 里的 `<system-reminder data-role="hook" data-hook-event="...">` 块。
+- **Web 预览与 Hook 的差异**：Web「AI 资源」的「上下文注入预览」展示的是完整五块；Hook 在内容超过预算（默认 9000B）时会按规则优先裁剪并附裁剪说明。
+- **A1 `settings.json` 回退卸载安全性**：`hook install-settings codebuddy` 写入前会备份原 `settings.json` 到 `~/.ki-client/hook/codebuddy/settings.backup-*.json`；`hook uninstall codebuddy` 只移除 command 指向本工具 `hook.mjs` 的条目，保留其他插件/手写 hooks 和所有其它顶层键。注意 CodeBuddy 的 `hooks` 若按事件合并而非覆盖，回退模式下重复安装是幂等的，但建议不要同时启用同名插件与回退配置（先 `uninstall` 清理再切换模式）。
+- **headless（`codebuddy -p`）限制**：压缩后的补投靠 `UserPromptSubmit` 触发，官方实测该事件在 CLI `<2.185.0` 的 headless `-p` 模式下不触发；日常 IDE 交互对话窗正常使用不受影响。
+
+---
+
 ## 配置文件与凭据
 
 `~/.ki-client/config.yaml`（目录权限 `0700`、文件 `0600`），**里面有明文 Token，不要提交到仓库**：

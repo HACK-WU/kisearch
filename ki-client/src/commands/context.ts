@@ -18,7 +18,7 @@ import { ClientError } from '../errors.js';
 import { assertContextCapability, getJson, pingRemote, postJson } from '../http.js';
 import type { ResolvedRemote } from '../remote.js';
 
-interface ContextReadResponse {
+export interface ContextReadResponse {
   ok: boolean;
   scope?: string;
   source?: 'scope' | 'cwd';
@@ -30,6 +30,76 @@ interface ContextReadResponse {
   conflict?: string[];
   available?: Array<{ scope: string; dir: string }>;
   hint?: string;
+}
+
+export interface ContextSections {
+  rules: string;
+  links: string;
+  resources: string;
+  events: string;
+  views: string;
+}
+
+export type ContextFetchResult =
+  | { kind: 'matched'; scope: string; block: string; sections: ContextSections; raw: ContextReadResponse }
+  | { kind: 'unmatched'; raw: ContextReadResponse };
+
+export interface FetchContextOptions {
+  /** 单次 HTTP 请求超时（毫秒）；不传则不设置超时 */
+  timeoutMs?: number;
+  /** 是否做 tryPingCapability 预检；缺省 true（CLI 行为），Hook 传 false 单次直打端点 */
+  precheck?: boolean;
+}
+
+/**
+ * `/open/v1/context` 纯读函数（CLI `runContext` 与 Hook 共用）。
+ *
+ * 不打印任何 stdout/stderr：unmatched 以 `{ kind: 'unmatched', raw }` 返回（退出码由 CLI 外壳决定），
+ * 网络/超时/HTTP 错误抛 `ClientError`（404 `OPEN_API_NOT_FOUND` 已映射为 `CONTRACT_TOO_OLD`）。
+ */
+export async function fetchContextPackage(
+  remote: ResolvedRemote,
+  query: { scope?: string; cwd?: string },
+  opts?: FetchContextOptions,
+): Promise<ContextFetchResult> {
+  const scopeArg = query.scope?.trim() ?? '';
+  const cwd = query.cwd?.trim() || process.cwd();
+  const finalQuery: Record<string, string> = scopeArg ? { scope: scopeArg } : { cwd };
+
+  if (opts?.precheck !== false) {
+    const precheck = await tryPingCapability(remote, scopeArg || undefined, 'read');
+    if (precheck === 'unsupported') {
+      assertContextCapability({ contractVersion: 0, capabilities: { context: { read: false, mapping: false } } } as never, 'read', remote.name);
+    }
+  }
+
+  let data: ContextReadResponse;
+  try {
+    data = await getJson<ContextReadResponse>(
+      remote,
+      '/open/v1/context',
+      finalQuery,
+      opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined,
+    );
+  } catch (err) {
+    throw mapContextCallError(err, remote.name, 'read');
+  }
+
+  if (data.unmatched) return { kind: 'unmatched', raw: data };
+  const s = data.sections;
+  return {
+    kind: 'matched',
+    scope: data.scope ?? scopeArg,
+    block: data.block ?? '',
+    sections: {
+      rules: typeof s?.rules === 'string' ? s.rules : '',
+      links: typeof s?.links === 'string' ? s.links : '',
+      resources: typeof s?.resources === 'string' ? s.resources : '',
+      events: typeof s?.events === 'string' ? s.events : '',
+      views: typeof s?.views === 'string' ? s.views : '',
+    },
+    raw: data,
+  };
 }
 
 export async function runContext(args: ParsedArgs, remote: ResolvedRemote): Promise<number> {
@@ -71,21 +141,10 @@ export async function runContext(args: ParsedArgs, remote: ResolvedRemote): Prom
 
   // ── 读路径：--scope 优先；否则 --cwd（缺省 = 当前目录）──
   const cwd = cwdArg || process.cwd();
-  const query: Record<string, string> = scopeArg ? { scope: scopeArg } : { cwd };
+  const result = await fetchContextPackage(remote, scopeArg ? { scope: scopeArg } : { cwd });
 
-  const precheck = await tryPingCapability(remote, scopeArg || undefined, 'read');
-  if (precheck === 'unsupported') {
-    assertContextCapability({ contractVersion: 0, capabilities: { context: { read: false, mapping: false } } } as never, 'read', remote.name);
-  }
-
-  let data: ContextReadResponse;
-  try {
-    data = await getJson<ContextReadResponse>(remote, '/open/v1/context', query);
-  } catch (err) {
-    throw mapContextCallError(err, remote.name, 'read');
-  }
-
-  if (data.unmatched) {
+  if (result.kind === 'unmatched') {
+    const data = result.raw;
     console.log(JSON.stringify({ ...data, remote: remote.name }, null, 2));
     const candidates = (data.available ?? []).map((a) => `${a.scope} → ${a.dir}`).join('\n  ');
     const lines = [
@@ -99,10 +158,10 @@ export async function runContext(args: ParsedArgs, remote: ResolvedRemote): Prom
   }
 
   if (raw) {
-    console.log(data.block ?? '');
+    console.log(result.block);
     return 0;
   }
-  console.log(JSON.stringify({ ...data, remote: remote.name }, null, 2));
+  console.log(JSON.stringify({ ...result.raw, remote: remote.name }, null, 2));
   return 0;
 }
 
