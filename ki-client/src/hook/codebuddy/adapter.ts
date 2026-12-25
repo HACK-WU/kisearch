@@ -2,9 +2,7 @@
  * CodeBuddy 宿主运行时适配器（依据 2026-12-24 本机 IDE 5.1.1 与 CLI 2.160.0 探针实测）。
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-
+import { findGitRootDir } from '../core/paths.js';
 import type { HostHookAdapter, HookStage } from '../core/types.js';
 
 const ARGV_STAGE_MAP: Record<string, HookStage> = {
@@ -27,20 +25,7 @@ const STAGE_EVENT_NAME: Record<HookStage, string> = {
   'pre-compact': 'PreCompact',
 };
 
-export function findGitRootDir(startDir: string): string {
-  const fallback = path.resolve(startDir);
-  let current = fallback;
-  for (;;) {
-    try {
-      if (fs.existsSync(path.join(current, '.git'))) return current;
-    } catch {
-      return fallback;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return fallback;
-    current = parent;
-  }
-}
+export { findGitRootDir } from '../core/paths.js';
 
 export const codebuddyAdapter: HostHookAdapter = {
   id: 'codebuddy',

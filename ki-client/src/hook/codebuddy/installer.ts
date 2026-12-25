@@ -14,7 +14,18 @@ import { ClientError } from '../../errors.js';
 import { fetchContextPackage } from '../../commands/context.js';
 import { readConfig, resolveConfigPath } from '../../config.js';
 import { resolveRemote } from '../../remote.js';
-import { assertShellSafePath, createSpawnCliRunner, defaultRuntimeApiPath, looksLikeAlreadyExists, renderThinHookMjs } from '../core/install-utils.js';
+import {
+  assertShellSafePath,
+  createSpawnCliRunner,
+  defaultRuntimeApiPath,
+  looksLikeAlreadyExists,
+  marketItemSourcePaths,
+  nonJsonLineHasOwnMarket,
+  normalizeMarketPathKey,
+  ownedCommandPredicate,
+  renderThinHookMjs,
+  swapDirectory,
+} from '../core/install-utils.js';
 import {
   assertPathInside,
   ensurePrivateDir,
@@ -91,14 +102,6 @@ export function buildCodebuddyMarketplaceFiles(runtimeApiAbs: string, canonicalS
   ]);
 }
 
-function ownedCommandPredicate(canonicalScriptAbs: string): (command: string) => boolean {
-  const target = canonicalScriptAbs.replace(/\\/g, '/');
-  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // 完整路径 token 边界匹配（两侧为引号/空白/起止）：不误伤 hook.mjs.bak 等同前缀脚本
-  const re = new RegExp(`(?:^|["'\\s])${escaped}(?=$|["'\\s])`);
-  return (command: string) => re.test(command.replace(/\\/g, '/'));
-}
-
 export function mergeCodebuddySettingsHooks(existingText: string, scriptAbsPath: string, removeOnly = false): { text: string; changed: boolean } {
   const commands: Record<string, string> = {};
   if (!removeOnly) {
@@ -111,20 +114,6 @@ export function mergeCodebuddySettingsHooks(existingText: string, scriptAbsPath:
 
 function defaultSettingsPath(explicit?: string): string {
   return path.resolve(explicit?.trim() || process.env.KI_SETTINGS_PATH?.trim() || path.join(os.homedir(), '.codebuddy', 'settings.json'));
-}
-
-function swapDirectory(stagedDir: string, targetDir: string): void {
-  ensurePrivateDir(path.dirname(targetDir));
-  const backup = `${targetDir}.old-${process.pid}`;
-  fs.rmSync(backup, { recursive: true, force: true });
-  if (fs.existsSync(targetDir)) fs.renameSync(targetDir, backup);
-  try {
-    fs.renameSync(stagedDir, targetDir);
-  } catch (err) {
-    if (fs.existsSync(backup)) fs.renameSync(backup, targetDir);
-    throw err;
-  }
-  fs.rmSync(backup, { recursive: true, force: true });
 }
 
 function manualHint(marketplaceDir: string): string {
@@ -227,38 +216,6 @@ async function installCodebuddy(ctx: AgentHookContext, via: 'plugin' | 'settings
   notes.push(`CodeBuddy 专属本地市场已注册：${marketplaceDir}`);
   notes.push('新建对话窗会话生效（已打开会话可执行 /reload-plugins）');
   return { mode: 'plugin', agent: 'codebuddy', remote: remote.name, notes, details: { installFile, marketplaceDir } };
-}
-
-function normalizeMarketPathKey(p: string): string {
-  const normalized = path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-function marketItemSourcePaths(item: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  if (typeof item.description === 'string') {
-    const m = /Marketplace from\s+(.+?)\s*$/i.exec(item.description);
-    if (m?.[1]) out.push(m[1]);
-  }
-  for (const key of ['path', 'source'] as const) {
-    const v = item[key];
-    if (typeof v === 'string' && v.trim()) out.push(v.trim());
-  }
-  return out;
-}
-
-function escapeRegExpText(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function nonJsonLineHasOwnMarket(line: string, marketplaceDir: string, marketName: string): boolean {
-  // 市场名必须是独立 token（不能是 /tmp/ki-hook-* 之类路径的子串）
-  const tokens = line.split(/[\s,;"'[\]()=:]+/).filter(Boolean);
-  if (!tokens.includes(marketName)) return false;
-  // 路径后面不允许紧贴目录名字符（排除 marketplace2 / marketplace.bak 等相邻目录）
-  const normDir = marketplaceDir.replace(/\\/g, '/');
-  const dirRe = new RegExp(`${escapeRegExpText(normDir)}(?![A-Za-z0-9_.-])`, process.platform === 'win32' ? 'i' : '');
-  return dirRe.test(line.replace(/\\/g, '/'));
 }
 
 async function uninstallCodebuddy(ctx: AgentHookContext): Promise<AgentUninstallResult> {

@@ -27,6 +27,22 @@ export function resolveAgentHome(agent: string, explicitRoot?: string): string {
   return assertPathInside(root, path.join(root, agent));
 }
 
+/** 从 startDir 向上找第一个含 .git 的目录；找不到返回解析后的 startDir */
+export function findGitRootDir(startDir: string): string {
+  const fallback = path.resolve(startDir);
+  let current = fallback;
+  for (;;) {
+    try {
+      if (fs.existsSync(path.join(current, '.git'))) return current;
+    } catch {
+      return fallback;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return fallback;
+    current = parent;
+  }
+}
+
 export function ensurePrivateDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {

@@ -8,7 +8,7 @@ description: 用 ki-client 完成远端 ki 的取件、上传、图集部署、�
 ## 概述
 
 - **目的**：远端 ki 的命令行通道封装——MCP 只给图片清单与正文指针，**字节要靠 HTTP 取**；本地文件上传、会话启动 Hook 安装、提交记录上报同走此通道。多源管理类比 git remote，凭据集中在 `~/.ki-client/config.yaml`。
-- **功能**：`remote`（多源）、`ping`（连通/鉴权/能力）、`asset get` / `doc get`（取件）、`upload` / `upload-dir`（上传）、`events`（挂事件预检）、`commit add`（提交上报）、`atlas upload|status|get`（图集）、`context`（读启动注入上下文 + 目录↔库映射）、`hook`（宿主会话启动 Hook 安装/卸载/自检，首版仅 codebuddy）。
+- **功能**：`remote`（多源）、`ping`（连通/鉴权/能力）、`asset get` / `doc get`（取件）、`upload` / `upload-dir`（上传）、`events`（挂事件预检）、`commit add`（提交上报）、`atlas upload|status|get`（图集）、`context`（读启动注入上下文 + 目录↔库映射）、`hook`（宿主会话启动 Hook 安装/卸载/自检，支持 codebuddy / qoder / qoder-cn）。
 - **使用场景**：看图的像素内容；跨机取回正文+附件；把本地文档/目录传到远端 ki；图集装机核对基线；提交上报到事件；**让 CodeBuddy 对话窗打开就自动带上项目上下文**（"装启动 Hook"、"把 /path/to/repo 绑到某库"、"这个目录会注入什么上下文"、"hook doctor"、"ki hook"）。
 - **不适用**：单条知识读写 → `use_skill("ki-memories")` 的 MCP 工具；文件与 ki 同机 → `ki import --source`；只是提问 → `ki_ask`；事件/可见性判据 → `use_skill("event-report")`。
 
@@ -31,7 +31,7 @@ description: 用 ki-client 完成远端 ki 的取件、上传、图集部署、�
 | 不知道远端支持什么 | `ki-client ping --remote <源>` |
 | 某目录当前会注入什么 / 反查映射 | `ki-client context --cwd <目录>` |
 | 把目录绑到库（cwd↔scope 映射） | `ki-client context --cwd <目录> --set-scope <库>` |
-| 对话窗启动自动注入 | `ki-client hook install codebuddy` |
+| 对话窗启动自动注入 | `ki-client hook install codebuddy`（Qoder：`hook install qoder` / `hook install qoder-cn`） |
 
 ## 上传通道选择（本机文件 → 远端 ki）
 
@@ -105,7 +105,7 @@ ki-client context --cwd /path --create-scope <新库> --set-scope <新库>   # �
 
 ## 会话启动 Hook：hook
 
-`hook` 把 `context` 的五块内容经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。首版仅 `codebuddy`；**`<agent>` 必填位置参数**。
+`hook` 把 `context` 的五块内容经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。支持 `codebuddy` / `qoder` / `qoder-cn`；**`<agent>` 必填位置参数**。Qoder 两构建：`qoder` = `qodercli` + `~/.qoder`，`qoder-cn` = `qoderclicn`（缺失回退 `qodercli --config-dir`）+ `~/.qoder-cn`；Qoder CN IDE 只保证读 settings.json，IDE 用 `install-settings qoder-cn`（与插件通道二选一）。
 
 ```bash
 # 前提：目标目录已 --set-scope 绑定（见上节），否则 Hook 静默跳过
@@ -114,9 +114,11 @@ ki-client hook doctor codebuddy [--cwd <路径>] [--json]  # 自检：归一目�
 ki-client hook status codebuddy [--json]             # 安装模式/源/预算/最近执行记录
 ki-client hook uninstall codebuddy                   # 卸载插件 + 注销自有 ki 市场（仅来源精确指向本 agent 目录）+ 摘净 settings 条目
 ki-client hook install-settings codebuddy            # A1 回退：仅实测插件 Hook 不触发时用，幂等合并写 settings.json（自动备份，卸载精准摘除）
+ki-client hook install qoder-cn --remote <源>        # Qoder CN：本地插件市场 + qoderclicn/qodercli --config-dir 安装
+ki-client hook install-settings qoder-cn --remote <源>  # Qoder CN IDE 通道：写 ~/.qoder-cn/settings.json（与插件二选一）
 ```
 
-- **生效时机**：新建会话生效；已开会话 `/reload-plugins`。重跑 `install` 幂等升级（版本号带模板内容哈希）
+- **生效时机**：新建会话生效；已开会话 CodeBuddy 用 `/reload-plugins`，Qoder 用 `/plugins reload` 或重开会话。重跑 `install` 幂等升级（版本号带模板内容哈希）
 - **注入行为**：首次 `SessionStart(startup)` 直注 → `PreCompact` 与 `SessionStart(compact|resume)` 只写欠账标记（`~/.ki-client/hook/<agent>/state/<sid>.json.debt`）→ 下一次非内部续写的 `UserPromptSubmit` 补投一次并清账；正常多轮零网络不重复注入；`unmatched` 与瞬时失败的处理见用户手册
 - **容错**：目录未绑定、Token 失效、服务超时、任何内部异常都 fail-open（输出 `{}`、exit 0、零 stderr），不阻塞对话、不刷屏
 - **预算与超时**：默认 9000 UTF-8 字节（超限规则优先裁剪并附完整查询提示）、单次请求 3000ms；改 `~/.ki-client/hook/<agent>/install.json` 的 `maxBytes` / `timeoutMs`（50–6000ms）即生效，无需重装

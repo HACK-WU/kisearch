@@ -66,10 +66,11 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            --cwd <路径> --set-scope <库>   把路径写入映射（需可写 Token）
                            --create-scope <新库>           显式新建 scope（需可写 Token）
   hook install <agent> [--remote <源>] [--force]
-                           安装会话启动上下文 Hook（首版仅支持 codebuddy；<agent> 必填）
-                           走本地插件市场 + codebuddy plugin install，不改用户 settings.json
+                           安装会话启动上下文 Hook（<agent> 必填：codebuddy | qoder | qoder-cn）
+                           优先走本地插件市场 + 宿主 CLI 安装，不改用户 settings.json
+                           qoder 用 qodercli（~/.qoder），qoder-cn 用 qoderclicn 或 qodercli --config-dir（~/.qoder-cn）
   hook install-settings <agent> [--remote <源>] [--force]
-                           A1 回退安装：幂等合并写入 ~/.codebuddy/settings.json（仅插件 Hook 不可用时用）
+                           settings 级 Hook 安装：幂等合并写入对应宿主 settings.json（Qoder IDE 通道 / Qoder 回退）
   hook uninstall <agent>   卸载插件（或摘除 settings.json 中本工具的 hook 条目），保留凭据与目录映射
   hook status <agent> [--json]
                            查看安装模式、所用源、预算参数与最近执行结果

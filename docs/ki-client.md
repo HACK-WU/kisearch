@@ -323,31 +323,62 @@ ki-client context --cwd /root/project --create-scope <新库> --set-scope <新�
 
 `hook` 把 `context` 的五块启动上下文通过宿主的 Hook 机制自动送进对话上下文，省去每次开会话手动召回规则。
 
-- **按 Agent 独立组织（可扩展）**：不同宿主的 Hook 模板、事件键、安装与回退规则放在各自独立目录 `ki-client/src/hook/<agent>/`（当前实装 `codebuddy`；后续接 `qoder` 等宿主时新增 `<agent>/` 并在 `src/hook/registry.ts` 注册，互不改对方代码）。通用状态机、预算裁剪、状态锁在 `src/hook/core/`（不含任何宿主专属逻辑）。
+- **按 Agent 独立组织（可扩展）**：不同宿主的 Hook 模板、事件键、安装与回退规则放在各自独立目录 `ki-client/src/hook/<agent>/`（当前实装 `codebuddy`、`qoder`、`qoder-cn`；新增宿主时加 `<agent>/` 并在 `src/hook/registry.ts` 注册，互不改对方代码）。通用状态机、预算裁剪、状态锁在 `src/hook/core/`（不含任何宿主专属逻辑）；`qoder-cn` 与 `qoder` 共享协议实现，只换 CLI 与配置根。
 - **本地目录也按 Agent 隔离**：每个 agent 的插件市场包、入口脚本、安装记录、会话状态与日志全部放在 `~/.ki-client/hook/<agent>/` 内（0700 目录、0600 文件），卸载某个 agent 不会碰到其它 agent 的文件。
 
 ### 命令一览
 
 ```bash
-# <agent> 必填（首版仅支持 codebuddy）；省略或不支持的名字报 USAGE，不写任何文件
+# <agent> 必填：codebuddy | qoder | qoder-cn；省略或不支持的名字报 USAGE，不写任何文件
 ki-client hook install codebuddy --remote local        # 安装（首选：本地插件市场，不改用户 settings.json）
+ki-client hook install qoder --remote local            # Qoder 国际版（qodercli → ~/.qoder）
+ki-client hook install qoder-cn --remote local         # Qoder CN（qoderclicn → ~/.qoder-cn；缺失时回退 qodercli --config-dir）
 ki-client hook doctor codebuddy [--cwd <路径>] [--json] # 自检当前目录会命中哪个库、裁剪后多大、预览注入文本
 ki-client hook status codebuddy [--json]                # 查看安装模式、源、预算与最近执行结果
 
-ki-client hook uninstall codebuddy                     # 卸载插件并注销自有市场（仅注销来源指向本 agent 目录的），保留凭据与目录映射
+ki-client hook uninstall <agent>                      # 卸载插件并注销自有市场（仅注销来源指向本 agent 目录的），保留凭据与目录映射
 
-# A1 条件回退（仅当实测证明插件 Hook 在你的环境不触发时才用）：
+# settings 级 Hook（CodeBuddy 的 A1 回退 / Qoder 双入口通道）：
 ki-client hook install-settings codebuddy --remote local  # 幂等合并写用户级 settings.json（卸载时精准只删本工具条目）
+ki-client hook install-settings qoder --remote local      # 写 ~/.qoder/settings.json（IDE 只读 settings，不保证加载插件目录）
+ki-client hook install-settings qoder-cn --remote local   # 写 ~/.qoder-cn/settings.json
 ```
 
 ### 安装机制与 `hooks.json`（以 `codebuddy` 为例）
 
 - **首选本地市场插件**：安装器在 `~/.ki-client/hook/codebuddy/marketplace/` 生成标准本地市场（`.codebuddy-plugin/marketplace.json` 与 `plugins/ki-context/`），调用官方 `codebuddy plugin marketplace add ... -n ki`、`codebuddy plugin marketplace update ki` 和 `codebuddy plugin install ki-context@ki -s user` 安装并 `enable`；若插件已安装则改走 `codebuddy plugin update ki-context@ki` 刷新宿主缓存。市场与插件版本号带模板内容哈希（如 `0.1.0+a1b2c3d4`），入口或配置模板变化时版本随之变化，重跑同一命令即可幂等升级，且不动 `~/.codebuddy/settings.json`。
-- **生效时机**：新建对话窗会话生效；已打开的会话可执行 `/reload-plugins`。
+- **生效时机**：新建对话窗会话生效；已打开的会话可执行 `/reload-plugins`（Qoder 为 `/plugins reload` 或重开会话）。
 - **入口执行方式**：`hooks.json` 用 `ELECTRON_RUN_AS_NODE=1 "${CODEBUDDY_NODE_BIN:-node}"` 调用插件内 `hook.mjs`（CodeBuddy 宿主自带 Node，不依赖 GUI 环境 PATH 里的 node），进程内直接调 `runHookForAgent`（不 spawn `ki-client` 子进程，不写 stderr，写完 stdout 立即 `process.exit(0)` 防 HTTP keep-alive 连接池拖住退出）。
 - **`SessionStart` 的 `matcher` 固定为 `""`**：因为需要在宿主抛出 `source="compact"` / `"resume"` 时也能进脚本记欠账；写 `"startup"` 会被宿主在进脚本前过滤掉。
 - **多源**：配了多个源时必须用 `--remote <源>`（或环境变量 `KI_REMOTE`）在安装时指定一次；源名保存在 `~/.ki-client/hook/<agent>/install.json`（**只存源名，绝不存 Token**，Token 仍从 `~/.ki-client/config.yaml` 读取）。
 - **Windows**：不依赖 `${CODEBUDDY_PLUGIN_ROOT}` 在 shell 里的展开，改用绝对正斜杠路径；若安装路径含 `"`、`` ` ``、`$` 或中文双引号会被拒绝并提示换目录。注意命令仍采用 `ELECTRON_RUN_AS_NODE=1 ...` 的 POSIX 环境变量前缀语法（依赖宿主在 Windows 上使用 bash/MSYS 执行 hook），本机仅在 Linux 实机验证过，Windows 实机未验证。
+
+### 宿主对照（`codebuddy` / `qoder` / `qoder-cn`）
+
+| agent | 宿主 CLI | 配置根（环境变量可覆盖） | 默认通道 | 启动事件入参 | 备注 |
+|---|---|---|---|---|---|
+| `codebuddy` | `codebuddy`（`CODEBUDDY_BIN`） | `~/.codebuddy` | 插件市场 | `source`，无 `cwd` 时用 `CODEBUDDY_PROJECT_DIR` / `process.cwd()` | 首版实现，见上节 |
+| `qoder` | `qodercli`（`QODER_BIN`） | `~/.qoder`（`QODER_CONFIG_DIR`） | 插件市场（CLI 主通道） | `source`（`startup`/`resume`/`clear`/`new`/`compact`）+ `cwd`/`session_id` | 国际版 |
+| `qoder-cn` | `qoderclicn`（`QODERCN_BIN`），缺失回退 `qodercli --config-dir` | `~/.qoder-cn`（`QODERCN_CONFIG_DIR`） | IDE：`install-settings`；CLI：插件市场 | CLI 用 `source`；CN IDE 用 `type`（当前传 `startup`）+ `cwd`/`session_id` | 与 `qoder` 共享实现，独立配置根与状态目录 |
+
+```bash
+ki-client hook install qoder --remote local          # Qoder 国际版：qodercli 插件市场
+ki-client hook install qoder-cn --remote local       # Qoder CN：qoderclicn（或回退 qodercli --config-dir）
+ki-client hook install-settings qoder-cn --remote local  # Qoder CN IDE 建议走 settings 级 Hook（与插件通道二选一）
+ki-client hook uninstall qoder-cn                    # 卸载插件 + 摘除 settings 条目 + 注销自有市场
+ki-client hook status qoder-cn --json                # 安装模式、configRoot、pluginListedInQoderCn
+ki-client hook doctor qoder-cn --cwd <项目目录>       # 自检：归一目录、命中库、注入字节
+```
+
+### Qoder / Qoder CN 适配（`qoder` / `qoder-cn`）
+
+- **双构建**：`qoder` → CLI `qodercli`（`QODER_BIN` 可覆盖），配置根 `~/.qoder`（`QODER_CONFIG_DIR` 可覆盖）；`qoder-cn` → CLI `qoderclicn`（`QODERCN_BIN` 可覆盖），配置根 `~/.qoder-cn`（`QODERCN_CONFIG_DIR` 可覆盖）。`qoderclicn` 不在 PATH 时自动回退 `qodercli --config-dir <CN 配置根>`（实测 `qodercli` 不识别 `QODERCN_CONFIG_DIR`，因此所有调用都显式带 `--config-dir`）。
+- **插件通道（CLI 主通道）**：在 `~/.ki-client/hook/<agent>/marketplace/` 生成 `.qoder-plugin/marketplace.json`（`name: ki`、`owner`、`plugins[].source: ./plugins/ki-context`）、`plugins/ki-context/.qoder-plugin/plugin.json`、`hooks/hooks.json` 与 `hook.mjs`，然后依次调 `--config-dir <root> plugins marketplace add <dir>`（已存在不阻断）→ `plugins marketplace update ki` → `plugins install ki-context@ki -s user --json`（已装改 `plugins update`）→ `plugins enable ki-context@ki -s user`。`hooks/hooks.json` 保留外层 `hooks` 键，事件固定 `SessionStart` / `UserPromptSubmit` / `PreCompact`，`SessionStart`/`PreCompact` 不写 `matcher`（全收），命令为 `node "${QODER_PLUGIN_ROOT}/hook.mjs" <event>`（`${QODER_PLUGIN_ROOT}` 由 shell 展开、必须双引号），显式 `timeout` 10 / 8 / 5 秒（IDE 默认 30s、CLI 默认 600s 都偏大）。Windows 下 CLI ≥ 1.1.88 用 exec form（`command: node` + `args`），更旧版本走 shell 形式（Windows 实机未验证）。
+- **settings 通道（Qoder CN IDE 主路径 / 回退）**：Qoder 官方 IDE 文档（`docs.qoder.cn/user-guide/hooks`）只列 `~/.qoder-cn/settings.json` 与项目 `.qoder/settings*.json` 作为 Hook 配置来源，**未说明 IDE 是否加载 `~/.qoder-cn/plugins` 下的插件 Hook**；两入口共用同一份 `settings.json`、各入口只执行自身支持的事件。`install-settings qoder|qoder-cn` 用绝对路径写入三个事件（settings 里没有 `${QODER_PLUGIN_ROOT}`），写前备份，卸载时只摘除 command 指向本 agent `hook.mjs` 的组，保留 `mcpServers` / `enabledPlugins` / 其它 hooks。**插件通道与 settings 通道会重复注入，二选一**（先 `uninstall` 再切）。
+- **事件入参差异**：CLI `SessionStart` 用 `source`（`startup`/`resume`/`clear`/`new`/`compact`）；Qoder CN IDE `SessionStart` 用 `type`（当前传 `startup`）。适配器两种字段都读：`compact`/`resume` 只记欠账，其余直注。两入口都必有 `cwd` 与 `session_id`；目录归一链为 `payload.cwd` → `QODER_PROJECT_DIR` → `QODER_CWD` → `process.cwd()`，再向上找 `.git` 根。Qoder 没有 `is_internal_continuation` 字段，`UserPromptSubmit` 按真人提问处理。
+- **输出形状**：只用 `hookSpecificOutput: { hookEventName, additionalContext }`（必须带 `hookEventName`），不带顶层 `continue`/`decision`；恒 exit 0（Qoder 对 `UserPromptSubmit` exit 2 会阻断本轮提交）。
+- **卸载**：`plugins uninstall ki-context@ki -s user` → 仅当 `plugins marketplace list --json` 中 `ki` 的来源路径精确等于本 agent `marketplaceDir` 时 `plugins marketplace remove ki` → 清理 `<configRoot>/plugins/cache/ki`（宿主只打 `.orphaned_at` 不删，且仅当 `ki` 市场确认是本 agent 自有时才清）与 agentHome 内自有文件；不碰其它市场（如 `qoder-plugins`）和另一 Qoder agent 目录。
+- **已实测行为（2026-12-25，本机 `qodercli 1.2.5`，默认根 `~/.qoder` 已登录）**：`hook install qoder` 后 `qodercli -p` 首轮模型能复述绑定库 scope；transcript（`~/.qoder/projects/<cwd-slug>/<session_id>.jsonl`）出现 `attachment` 记录 `hookEventName: SessionStart` 与 `<ki-context scope="…">` 全文；`/compact` 只生成 `<state>/<sid>.json.debt` 不注入，下一次 `-p -c` 提问自动补投并清欠账；`hook status/doctor` 显示 `pluginListedInQoder=true` 与注入字节；`hook uninstall qoder` 后插件、市场、缓存零残留。**注意**：`qodercli -p -c` 每一轮都会被宿主当作 resume 触发一次 prompt 补投（交互式 TUI 下应只在恢复/压缩后触发一次，需以 TUI 实测为准）。Qoder CN 根（`~/.qoder-cn`）已验安装/清单/卸载与 settings 写入，真机会话注入因本机该根未登录未验（`qodercli --config-dir ~/.qoder-cn -p` 返回 `Not logged in`）。
 
 ### 注入行为（三阶段闭环）与预算参数
 
@@ -367,9 +398,10 @@ ki-client hook install-settings codebuddy --remote local  # 幂等合并写用�
 ### 安全与排障
 
 - **不读工作区配置**：源、Token、预算只认 `~/.ki-client/` 下的文件与环境变量，绝不读项目目录里的任何配置文件（防止 clone 恶意仓库劫持远端地址）。
-- **失败不打扰对话**：目录未绑定、Token 失效、服务超时或任何内部异常，Hook 都返回 `{}` 并以退出码 0 结束，不往 stderr 打堆栈、不在聊天里刷警告。排查用 `ki-client hook status codebuddy` 看最近结果摘要，或看 `~/.ki-client/hook/codebuddy/logs/hook.log`。
-- **怎么确认真的注入了**：新开会话直接问模型「启动上下文里有哪些规则或最近 24h 事件」。在 IDE 5.1.1 中也可以查对应会话 transcript JSONL 里的 `<system-reminder data-role="hook" data-hook-event="...">` 块。
-- **Web 预览与 Hook 的差异**：Web「AI 资源」的「上下文注入预览」展示的是完整五块；Hook 在内容超过预算（默认 9000B）时会按规则优先裁剪并附裁剪说明。
+- **失败不打扰对话**：目录未绑定、Token 失效、服务超时或任何内部异常，Hook 都返回 `{}` 并以退出码 0 结束，不往 stderr 打堆栈、不在聊天里刷警告。排查用 `ki-client hook status <agent>` 看最近结果摘要，或看 `~/.ki-client/hook/<agent>/logs/hook.log`。
+- **怎么确认真的注入了**：新开会话直接问模型「启动上下文里有哪些规则或最近 24h 事件」。在 IDE 5.1.1 中也可以查对应会话 transcript JSONL 里的 `<system-reminder data-role="hook" data-hook-event="...">` 块。Qoder 系可查 `~/.qoder/projects/<cwd-slug>/<session_id>.jsonl`（CN 为 `~/.qoder-cn/projects/...`）里的 `attachment` 记录（`hookEventName` + `additionalContext`），或看 `~/.ki-client/hook/<agent>/logs/hook.log` 的 `outcome=injected` 与 `hook status <agent>` 的 `recentRuns`。
+- **Qoder 排障**：`qodercli -p` 返回 `Not logged in` → 先在该配置根登录（`qodercli` 与 `qodercli --config-dir ~/.qoder-cn` 是两个独立登录态）；`qoderclicn` 不在 PATH 时 `qoder-cn` 会自动回退 `qodercli --config-dir <CN 根>`（`qodercli` 不识别 `QODERCN_CONFIG_DIR`，所以命令里都显式带 `--config-dir`）；`install-settings` 与插件通道不要同时启用（会重复注入），切换时先 `hook uninstall <agent>`；`install-settings` 卸载后 `settings.json` 的 `hooks` 下可能留空数组键（不影响执行）。
+- **Web 预览与 Hook 的差异**：Web「记忆」页「上下文预览」分段（2026-12-25 自 AI 资源迁入）展示的是完整五块；Hook 在内容超过预算（默认 9000B）时会按规则优先裁剪并附裁剪说明。
 - **A1 `settings.json` 回退卸载安全性**：`hook install-settings codebuddy` 写入前会备份原 `settings.json` 到 `~/.ki-client/hook/codebuddy/settings.backup-*.json`；`hook uninstall codebuddy` 只移除 command 指向本工具 `hook.mjs` 的条目，保留其他插件/手写 hooks 和所有其它顶层键。注意 CodeBuddy 的 `hooks` 若按事件合并而非覆盖，回退模式下重复安装是幂等的，但建议不要同时启用同名插件与回退配置（先 `uninstall` 清理再切换模式）。
 - **headless（`codebuddy -p`）限制**：压缩后的补投靠 `UserPromptSubmit` 触发，官方实测该事件在 CLI `<2.185.0` 的 headless `-p` 模式下不触发；日常 IDE 交互对话窗正常使用不受影响。
 

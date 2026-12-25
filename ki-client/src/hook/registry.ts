@@ -3,16 +3,22 @@
  *
  * 新增宿主（例如 qoder）时：
  *   1. 在 `src/hook/<agent>/` 新建该 agent 专属目录实现自己的 `AgentHookModule`；
- *   2. 在下方 `AGENT_MODULES` 加一行注册即可，`core/` 与 `codebuddy/` 都不用改。
+ *   2. 在下方 `AGENT_MODULES` 加一行注册即可，`core/` 与其它 agent 都不用改。
+ *
+ * 当前已注册：codebuddy（CodeBuddy 对话窗 / CLI）、qoder（Qoder CLI 国际版）、qoder-cn（Qoder CN）。
  */
 
 import { ClientError } from '../errors.js';
 import { AGENT_ID_RE } from './core/paths.js';
 import type { AgentHookModule } from './core/types.js';
 import { codebuddyModule } from './codebuddy/index.js';
+import { qoderModule } from './qoder/index.js';
+import { qoderCnModule } from './qoder-cn/index.js';
 
 const AGENT_MODULES: Record<string, AgentHookModule> = {
   codebuddy: codebuddyModule,
+  qoder: qoderModule,
+  'qoder-cn': qoderCnModule,
 };
 
 export function listSupportedAgents(): string[] {

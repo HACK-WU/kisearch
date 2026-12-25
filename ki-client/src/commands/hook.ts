@@ -64,7 +64,7 @@ export async function runHook(args: ParsedArgs, configPath: string): Promise<num
     if (args.bool('json')) {
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.log(`${res.mode === 'settings' ? '已通过 A1 回退模式安装（settings.json）' : '已安装 Hook 插件'}（agent=${res.agent}，源=${res.remote}）`);
+      console.log(`${res.mode === 'settings' ? '已通过 settings 级 Hook 安装（settings.json）' : '已安装 Hook 插件'}（agent=${res.agent}，源=${res.remote}）`);
       for (const line of res.notes) console.log(`  - ${line}`);
       console.log('\n下一步（把项目目录绑定到库，只需一次）：');
       console.log(`  ki-client context --cwd <项目目录> --set-scope <库> --remote ${res.remote}`);
