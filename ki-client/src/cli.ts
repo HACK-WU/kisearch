@@ -96,7 +96,7 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
   --remote <名字>          指定用哪个源（配置多个源时必须给）
   --config <路径>          指定配置文件（默认 ~/.ki-client/config.yaml）
   --json                   机器可读输出
-  --help / --version
+  -h / --help              查看帮助（-v / --version 看版本号；无参数时也打印帮助）
 
 环境变量：
   CODEX_BIN                Codex CLI 路径（默认 codex）

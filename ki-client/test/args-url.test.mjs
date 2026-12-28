@@ -54,6 +54,22 @@ describe('parseArgs：值型 / 布尔 / 未知', () => {
     expectCode(() => parseArgs(['--scop', 'demo']), 'USAGE');
   });
 
+  it('-h / -v 短参数分别等价于 --help / --version', () => {
+    assert.equal(parseArgs(['-h']).bool('help'), true);
+    assert.equal(parseArgs(['-v']).bool('version'), true);
+    // 不带值，不影响位置参数
+    const args = parseArgs(['ping', '-h']);
+    assert.deepEqual(args.positionals, ['ping']);
+    assert.equal(args.bool('help'), true);
+  });
+
+  it('未知短参数报错，而不是变成位置参数', () => {
+    expectCode(() => parseArgs(['-x']), 'USAGE');
+    // 位置参数以 - 开头时可用 -- 分隔
+    const args = parseArgs(['--', '-x']);
+    assert.deepEqual(args.positionals, ['-x']);
+  });
+
   it('值型 flag 缺值立刻报错', () => {
     expectCode(() => parseArgs(['--scope']), 'USAGE');
     expectCode(() => parseArgs(['--scope', '--json']), 'USAGE');

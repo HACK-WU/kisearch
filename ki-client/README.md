@@ -132,7 +132,7 @@ ki-client upload-dir --scope kb ./docs --no-state  # 不读不写状态文件
 
 **缺图默认算失败**：正文引用了、但上传列表里没有的图，服务端不会报错（md 导入成功、`errors: 0`，图变死链）——客户端会逐条列出并按退出码 1 返回。确认这些图本来就不需要时，加 `--allow-missing-assets` 降级为警告。注意「全部文件未变化」的空跑也会复算一次，不会因为增量跳过而把上次的缺图吞掉。
 
-全局参数：`--remote`、`--config`、`--json`、`--help`、`--version`。
+全局参数：`--remote`、`--config`、`--json`、`--help`（`-h`）、`--version`（`-v`）。
 
 `asset get` 的口径：
 

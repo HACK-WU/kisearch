@@ -48,6 +48,12 @@ const BOOL_FLAGS = new Set([
   'raw',
 ]);
 
+/** 短参数别名（映射到长参数名；单字母，不支持合并写法如 -hv） */
+const SHORT_ALIASES: Record<string, string> = {
+  '-h': 'help',
+  '-v': 'version',
+};
+
 export interface ParsedArgs {
   positionals: string[];
   /** 取字符串值；flag 形态（`--json`）返回 undefined */
@@ -67,11 +73,23 @@ export function parseArgs(argv: string[]): ParsedArgs {
       positionals.push(...argv.slice(i + 1));
       break;
     }
-    if (!token.startsWith('--')) {
+    if (!token.startsWith('-') || token === '-') {
       positionals.push(token);
       continue;
     }
-    const body = token.slice(2);
+    let normalized = token;
+    if (!token.startsWith('--')) {
+      const longName = SHORT_ALIASES[token];
+      if (!longName) {
+        throw new ClientError(
+          'USAGE',
+          `未知参数 ${token}`,
+          '用 ki-client --help 查看可用参数；位置参数以 - 开头时用 -- 分隔',
+        );
+      }
+      normalized = `--${longName}`;
+    }
+    const body = normalized.slice(2);
     if (!body) continue;
 
     const eq = body.indexOf('=');
