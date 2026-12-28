@@ -33,7 +33,6 @@ import {
   computeMemoryStats,
   filterMemoryList,
   formatMemoryShortTime,
-  matchesMemoryWindow,
   memoryChangeKind,
   memoryRelTime,
   MEMORY_WINDOWS,
@@ -215,15 +214,6 @@ export function MemoryPage(): JSX.Element {
   );
   const detailMemory = detailId ? items.find((m) => m.id === detailId) ?? null : null;
 
-  const tabCount = useMemo(() => {
-    const now = Date.now();
-    return {
-      all: items.length,
-      new: items.filter((m) => matchesMemoryWindow(m, 'new', windowKey, now)).length,
-      updated: items.filter((m) => matchesMemoryWindow(m, 'updated', windowKey, now)).length,
-    };
-  }, [items, windowKey]);
-
   const applyFilter = (
     next: Partial<{ tab: Tab; anchor: string; query: string; unresolvedOnly: boolean }>,
     opts: { skipReload?: boolean } = {},
@@ -327,6 +317,33 @@ export function MemoryPage(): JSX.Element {
         </span>
       </p>
       <div className="gov-head__actions">
+        {/*
+         * 页内分段：记忆列表 | 上下文预览 | 本地工作空间（2026-12-25 新增）
+         * 与页头操作按钮同一行、位于最左（2026-12-28 按用户反馈从独立一行移入页头）。
+         */}
+        <div className="ki-segmented ki-page-tabs mem-tabs" role="tablist" aria-label="记忆页视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pane === 'list'}
+            tabIndex={pane === 'list' ? 0 : -1}
+            onClick={() => setPane('list')}
+          >记忆列表<span className="mem-tabs__count" aria-hidden="true">{items.length}</span></button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pane === 'context'}
+            tabIndex={pane === 'context' ? 0 : -1}
+            onClick={() => setPane('context')}
+          >上下文预览</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pane === 'mapping'}
+            tabIndex={pane === 'mapping' ? 0 : -1}
+            onClick={() => setPane('mapping')}
+          >本地工作空间{mappingCount !== null ? <span className="mem-tabs__count" aria-hidden="true">{mappingCount}</span> : null}</button>
+        </div>
         <button
           className="gov-btn gov-btn--sm"
           onClick={() => setImportOpen(true)}
@@ -380,7 +397,6 @@ export function MemoryPage(): JSX.Element {
       <div className="mem-stats-head">
         <div className="mem-stats-head__title">
           <strong>记忆统计与动态</strong>
-          <span className="gov-hint">新增 / 变更只在这里统计与留痕，不进入「分类」页、不点亮分类红点</span>
         </div>
         <div className="mem-stats-head__actions">
           <div className="mem-page gov-timebar" role="group" aria-label="统计时间窗口">
@@ -438,21 +454,18 @@ export function MemoryPage(): JSX.Element {
 
   const toolbar = (
     <div className="gov-toolbar mem-page" id="memToolbar" role="search" aria-label="记忆筛选与检索">
-      <div className="gov-seg" role="group" aria-label="按变动类型筛选">
-        {([
-          ['all', `全部 ${tabCount.all}`],
-          ['new', `新增 ${tabCount.new}`],
-          ['updated', `变更 ${tabCount.updated}`],
-        ] as Array<[Tab, string]>).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={tab === key}
-            onClick={() => applyFilter({ tab: key, unresolvedOnly: false })}
-          >{label}</button>
-        ))}
+      {/* 冷热过滤置于「全部锚点」左侧（2026-12-28）；原「全部 / 新增 / 变更」分段与上方统计卡重复，已移除 */}
+      <div className="mem-heat-row" id="memHeatRow" role="group" aria-label="按冷热档位过滤记忆">
+        <HeatLegend
+          showScopeSelect={false}
+          subjectLabel="记忆"
+          className="mem-heat-legend"
+          activeHeat={heatFilter as HeatFilter | undefined}
+          onChangeHeat={(next) => { setHeatFilter(next as HeatFilter | undefined); setPage(1); }}
+          scope="doc"
+          onScopeChange={() => { /* 记忆页不使用范围切换（showScopeSelect=false） */ }}
+        />
       </div>
-      <label className="gov-cell-muted mem-toolbar-label" htmlFor="mem-anchor-select">记忆锚点</label>
       <select
         id="mem-anchor-select"
         className="gov-select"
@@ -474,18 +487,6 @@ export function MemoryPage(): JSX.Element {
           onKeyDown={(e) => { if (e.key === 'Enter') submitSearch(); }}
         />
         <button className="gov-btn" type="button" onClick={submitSearch}>查询</button>
-      </div>
-      <div className="mem-heat-row" id="memHeatRow" role="group" aria-label="按冷热档位过滤记忆">
-        <span className="mem-heat-row__label">冷热</span>
-        <HeatLegend
-          showScopeSelect={false}
-          subjectLabel="记忆"
-          className="mem-heat-legend"
-          activeHeat={heatFilter as HeatFilter | undefined}
-          onChangeHeat={(next) => { setHeatFilter(next as HeatFilter | undefined); setPage(1); }}
-          scope="doc"
-          onScopeChange={() => { /* 记忆页不使用范围切换（showScopeSelect=false） */ }}
-        />
       </div>
       <div className="mem-toolbar-right">
         {/* 混合正常态不再常驻提示（内置标签限定是固定实现细节）；仅在向量降级为全文时就地告警 */}
@@ -777,31 +778,6 @@ export function MemoryPage(): JSX.Element {
       {header}
       {hasNotices ? notices : null}
 
-      {/* 页内分段：记忆列表 | 上下文预览 | 本地工作空间（2026-12-25 新增） */}
-      <div className="ki-segmented ki-page-tabs mem-tabs" role="tablist" aria-label="记忆页视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={pane === 'list'}
-          tabIndex={pane === 'list' ? 0 : -1}
-          onClick={() => setPane('list')}
-        >记忆列表<span className="mem-tabs__count" aria-hidden="true">{items.length}</span></button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={pane === 'context'}
-          tabIndex={pane === 'context' ? 0 : -1}
-          onClick={() => setPane('context')}
-        >上下文预览</button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={pane === 'mapping'}
-          tabIndex={pane === 'mapping' ? 0 : -1}
-          onClick={() => setPane('mapping')}
-        >本地工作空间{mappingCount !== null ? <span className="mem-tabs__count" aria-hidden="true">{mappingCount}</span> : null}</button>
-      </div>
-
       <div className="mem-pane" role="tabpanel" aria-label="记忆列表" hidden={pane !== 'list'}>
       {statsHead}
       {toolbar}
@@ -828,10 +804,6 @@ export function MemoryPage(): JSX.Element {
       <div className="gov-card" id="memTableRegion" aria-live="polite">
         {renderTable()}
       </div>
-
-      <p className="gov-hint" style={{ margin: 0 }}>
-        记忆独立管理：列表、总数、新增/变更统计与变动留痕只在「记忆」页记录，不进入「分类」页；记忆在普通语义搜索中仍可被召回。
-      </p>
       </div>
 
       {pane === 'context' ? (

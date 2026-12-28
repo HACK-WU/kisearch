@@ -345,7 +345,7 @@ export function GroupTreePanel({
           <div className="ki-empty" style={{ padding: 16 }}>
             <div>
               <h3>当前没有该档位的目录</h3>
-              <p>点击底部「默认」可清除冷热过滤。</p>
+              <p>点击底部「全部」可清除冷热过滤。</p>
             </div>
           </div>
         ) : visibleTree.length === 1
