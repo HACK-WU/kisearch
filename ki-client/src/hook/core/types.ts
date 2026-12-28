@@ -50,6 +50,8 @@ export interface AgentUninstallResult {
 }
 
 export interface AgentStatusExtra {
+  /** 无法确认预览与安装配置一致时，给出原因并阻止 doctor 请求。 */
+  doctorBlocked?: string;
   [key: string]: unknown;
 }
 
@@ -59,5 +61,5 @@ export interface AgentHookModule {
   install(ctx: AgentHookContext, via: 'plugin' | 'settings'): Promise<AgentInstallResult>;
   uninstall(ctx: AgentHookContext): Promise<AgentUninstallResult>;
   /** 该 agent 自己的插件/配置在宿主侧是否已登记（用于 status/doctor 展示） */
-  statusExtra(ctx: { agentHome: string; runCli?: CliRunner }): Promise<AgentStatusExtra>;
+  statusExtra(ctx: { agentHome: string; configPath?: string; runCli?: CliRunner }): Promise<AgentStatusExtra>;
 }

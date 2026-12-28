@@ -54,8 +54,14 @@ export function defaultRuntimeApiPath(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'runtime-api.js');
 }
 
-/** 生成薄入口 .mjs：按 agentId 调 runtime-api 的 runHookForAgent；写完 stdout 立即退出 */
-export function renderThinHookMjs(apiAbsPath: string, agentId: string): string {
+type HookDeps = NonNullable<Parameters<typeof import('../runtime-api.js').runHookForAgent>[3]>;
+
+/** 可选路径快照供 Desktop 使用，优先于启动时的 KI_CLIENT_CONFIG 和 KI_HOOK_HOME。 */
+export function renderThinHookMjs(
+  apiAbsPath: string,
+  agentId: string,
+  deps?: Required<Pick<HookDeps, 'configPath' | 'homeDir'>>,
+): string {
   const apiHref = pathToFileURL(apiAbsPath).href;
   return `#!/usr/bin/env node
 // 由 ki-client hook install 生成，请勿手改（重跑 install 会覆盖）
@@ -69,7 +75,7 @@ process.stdin.on('end', () => {
     try {
       const raw = Buffer.concat(chunks).toString('utf8');
       const mod = await import(${JSON.stringify(apiHref)});
-      const r = await mod.runHookForAgent(${JSON.stringify(agentId)}, hint, raw);
+      const r = await mod.runHookForAgent(${JSON.stringify(agentId)}, hint, raw${deps ? `, ${JSON.stringify(deps)}` : ''});
       if (typeof r === 'string' && r.trim()) out = r;
     } catch {
       out = '{}';

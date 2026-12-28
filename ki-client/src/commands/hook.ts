@@ -87,7 +87,7 @@ export async function runHook(args: ParsedArgs, configPath: string): Promise<num
   }
 
   const cfg = readInstallConfig(agentHome);
-  const extra = await mod.statusExtra({ agentHome });
+  const extra = await mod.statusExtra({ agentHome, configPath });
 
   if (sub === 'status') {
     const summary = {
@@ -115,7 +115,12 @@ export async function runHook(args: ParsedArgs, configPath: string): Promise<num
     return 0;
   }
 
-  // doctor
+  // doctor：先检查安装时路径，不能用当前配置的预览冒充已安装脚本的结果。
+  if (extra.doctorBlocked) {
+    if (args.bool('json')) console.log(JSON.stringify({ agent: mod.id, ...extra }, null, 2));
+    else console.error(extra.doctorBlocked);
+    return 1;
+  }
   const cwdArg = args.string('cwd')?.trim() ?? '';
   const resolvedDir = mod.adapter.resolveWorkspaceDir(cwdArg ? { cwd: cwdArg } : {});
   const remote = resolveRemote(readConfig(configPath), args.string('remote') || cfg.remote);

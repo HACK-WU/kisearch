@@ -21,6 +21,7 @@ import { runCommit } from './commands/commit.js';
 import { runUpload } from './commands/upload.js';
 import { runAtlas } from './commands/atlas.js';
 import { runContext } from './commands/context.js';
+import { listSupportedAgents } from './hook/registry.js';
 import { runHook } from './commands/hook.js';
 import { getJson } from './http.js';
 
@@ -66,8 +67,10 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
                            --cwd <路径> --set-scope <库>   把路径写入映射（需可写 Token）
                            --create-scope <新库>           显式新建 scope（需可写 Token）
   hook install <agent> [--remote <源>] [--force]
-                           安装会话启动上下文 Hook（<agent> 必填：codebuddy | qoder | qoder-cn）
+                           安装会话启动上下文 Hook（<agent> 必填：${listSupportedAgents().join(' | ')}）
                            优先走本地插件市场 + 宿主 CLI 安装，不改用户 settings.json
+                           codex 用 Codex CLI 安装，CLI 和 Desktop 共用同一 CODEX_HOME，安装后需审阅 Hook
+                           codex 不支持 install-settings；切换配置文件请重装，迁移 KI_HOOK_HOME 前先用原目录卸载
                            qoder 用 qodercli（~/.qoder），qoder-cn 用 qoderclicn 或 qodercli --config-dir（~/.qoder-cn）
   hook install-settings <agent> [--remote <源>] [--force]
                            settings 级 Hook 安装：幂等合并写入对应宿主 settings.json（Qoder IDE 通道 / Qoder 回退）
@@ -96,6 +99,9 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
   --help / --version
 
 环境变量：
+  CODEX_BIN                Codex CLI 路径（默认 codex）
+  CODEX_HOME               Codex 配置目录（默认 ~/.codex）
+  KI_HOOK_HOME             Hook 数据目录（默认 ~/.ki-client/hook）
   KI_CLIENT_CONFIG         配置文件路径（低于 --config）
   KI_REMOTE                默认源名（低于 --remote）
   KI_TOKEN_<源名>          该源的 token（覆盖配置里的 token；源名转大写，非字母数字转下划线）

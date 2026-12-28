@@ -324,13 +324,13 @@ ki-client context --cwd /root/project --create-scope <新库> --set-scope <新�
 
 `hook` 把 `context` 的启动上下文（当前知识库 + 五块，共六块）通过宿主的 Hook 机制自动送进对话上下文，省去每次开会话手动召回规则。
 
-- **按 Agent 独立组织（可扩展）**：不同宿主的 Hook 模板、事件键、安装与回退规则放在各自独立目录 `ki-client/src/hook/<agent>/`（当前实装 `codebuddy`、`qoder`、`qoder-cn`；新增宿主时加 `<agent>/` 并在 `src/hook/registry.ts` 注册，互不改对方代码）。通用状态机、预算裁剪、状态锁在 `src/hook/core/`（不含任何宿主专属逻辑）；`qoder-cn` 与 `qoder` 共享协议实现，只换 CLI 与配置根。
+- **支持的宿主** 包括 CodeBuddy、Codex CLI 和 Desktop、Qoder 及 Qoder CN。选择对应的名称安装即可。
 - **本地目录也按 Agent 隔离**：每个 agent 的插件市场包、入口脚本、安装记录、会话状态与日志全部放在 `~/.ki-client/hook/<agent>/` 内（0700 目录、0600 文件），卸载某个 agent 不会碰到其它 agent 的文件。
 
 ### 命令一览
 
 ```bash
-# <agent> 必填：codebuddy | qoder | qoder-cn；省略或不支持的名字报 USAGE，不写任何文件
+# <agent> 必填：codebuddy | codex | qoder | qoder-cn；省略或不支持的名字报 USAGE，不写任何文件
 ki-client hook install codebuddy --remote local        # 安装（首选：本地插件市场，不改用户 settings.json）
 ki-client hook install qoder --remote local            # Qoder 国际版（qodercli → ~/.qoder）
 ki-client hook install qoder-cn --remote local         # Qoder CN（qoderclicn → ~/.qoder-cn；缺失时回退 qodercli --config-dir）
@@ -354,11 +354,12 @@ ki-client hook install-settings qoder-cn --remote local   # 写 ~/.qoder-cn/sett
 - **多源**：配了多个源时必须用 `--remote <源>`（或环境变量 `KI_REMOTE`）在安装时指定一次；源名保存在 `~/.ki-client/hook/<agent>/install.json`（**只存源名，绝不存 Token**，Token 仍从 `~/.ki-client/config.yaml` 读取）。
 - **Windows**：不依赖 `${CODEBUDDY_PLUGIN_ROOT}` 在 shell 里的展开，改用绝对正斜杠路径；若安装路径含 `"`、`` ` ``、`$` 或中文双引号会被拒绝并提示换目录。注意命令仍采用 `ELECTRON_RUN_AS_NODE=1 ...` 的 POSIX 环境变量前缀语法（依赖宿主在 Windows 上使用 bash/MSYS 执行 hook），本机仅在 Linux 实机验证过，Windows 实机未验证。
 
-### 宿主对照（`codebuddy` / `qoder` / `qoder-cn`）
+### 宿主对照
 
 | agent | 宿主 CLI | 配置根（环境变量可覆盖） | 默认通道 | 启动事件入参 | 备注 |
 |---|---|---|---|---|---|
 | `codebuddy` | `codebuddy`（`CODEBUDDY_BIN`） | `~/.codebuddy` | 插件市场 | `source`，无 `cwd` 时用 `CODEBUDDY_PROJECT_DIR` / `process.cwd()` | 首版实现，见上节 |
+| `codex` | `codex`（`CODEX_BIN`） | `~/.codex`（`CODEX_HOME`） | 本地插件市场 | 会话工作目录 | CLI 和 Desktop 均需检查 Hook 信任状态 |
 | `qoder` | `qodercli`（`QODER_BIN`） | `~/.qoder`（`QODER_CONFIG_DIR`） | 插件市场（CLI 主通道） | `source`（`startup`/`resume`/`clear`/`new`/`compact`）+ `cwd`/`session_id` | 国际版 |
 | `qoder-cn` | `qoderclicn`（`QODERCN_BIN`），缺失回退 `qodercli --config-dir` | `~/.qoder-cn`（`QODERCN_CONFIG_DIR`） | IDE：`install-settings`；CLI：插件市场 | CLI 用 `source`；CN IDE 用 `type`（当前传 `startup`）+ `cwd`/`session_id` | 与 `qoder` 共享实现，独立配置根与状态目录 |
 
@@ -370,6 +371,29 @@ ki-client hook uninstall qoder-cn                    # 卸载插件 + 摘除 set
 ki-client hook status qoder-cn --json                # 安装模式、configRoot、pluginListedInQoderCn
 ki-client hook doctor qoder-cn --cwd <项目目录>       # 自检：归一目录、命中库、注入字节
 ```
+
+### Codex CLI 和 Desktop
+
+在运行 Codex 的环境里安装。需要支持 `codex plugin` 命令的 Codex CLI。CLI 与 Desktop 使用同一个 `CODEX_HOME` 时，只需安装一次。以下示例用 `local` 作为已配置的源名。
+
+```bash
+ki-client hook install codex --remote local
+ki-client hook doctor codex --cwd /path/to/project
+ki-client hook status codex --json
+```
+
+1. 在 CLI 输入 `/hooks`，或打开 Desktop 的「设置 → Hooks」。审阅 `ki-context@ki-client` 的三个 Hook，确认信任后新建会话。更新插件后可能需要重新审阅。
+2. `doctor` 检查当前目录能否取到上下文。未绑定时按提示绑定项目根目录。独立 Git 工作树只使用自己的目录绑定。
+3. `status` 显示插件是否已安装、启用和最近执行记录。启用后仍需审阅，看到 `injected` 表示脚本已输出上下文。若没有记录，先确认两端的配置目录、Hook 信任状态以及 Node 和 ki-client 的安装位置。移动安装位置后请重新安装插件。
+4. 新建会话时注入一次，压缩或恢复后在下一次提问时补充一次。普通连续提问不会重复取件。目录未绑定或服务离线时对话照常继续。
+
+**切换配置时**，Codex Hook 仍使用安装时的配置文件和数据目录。若 `status` 返回 `doctorBlocked`，`doctor` 会停止预览并返回退出码 1。按提示处理后再试。
+
+- 切换了 `KI_CLIENT_CONFIG` 或 `--config` 时，比较 `installedConfig` 和 `currentConfig`。检查原安装请用 `--config` 指向原文件。要使用新配置，请在新配置下重跑安装命令。
+- 迁移 `KI_HOOK_HOME` 或 `CODEX_HOME` 时，请先恢复原目录并卸载，再切换目录安装。
+- 旧版没有安装路径记录时，确认当前配置后重装插件。若事件与命令不匹配，本次注入会跳过，Hook 日志会记录 `invalid-stage`。
+
+Codex 仅提供插件安装方式，不支持 `install-settings`。卸载使用 `ki-client hook uninstall codex`，保留 KI 凭据、目录绑定和历史日志。
 
 ### Qoder / Qoder CN 适配（`qoder` / `qoder-cn`）
 

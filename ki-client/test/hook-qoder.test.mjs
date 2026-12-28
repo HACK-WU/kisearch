@@ -127,8 +127,10 @@ afterEach(() => {
 });
 
 describe('Qoder agent 注册与目录守护', () => {
-  it('registry 支持 codebuddy / qoder / qoder-cn 且各自有独立目录', () => {
-    assert.deepEqual(listSupportedAgents(), ['codebuddy', 'qoder', 'qoder-cn']);
+  it('registry 注册两个 Qoder 宿主', () => {
+    const agents = listSupportedAgents();
+    assert.ok(agents.includes('qoder'));
+    assert.ok(agents.includes('qoder-cn'));
     assert.equal(qoderAdapter.id, 'qoder');
     assert.equal(qoderCnAdapter.id, 'qoder-cn');
     assert.equal(qoderModule.id, 'qoder');

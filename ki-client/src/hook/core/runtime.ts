@@ -121,7 +121,11 @@ export async function runHookEventWithAdapter(
     const payload = safePayload(rawStdin);
     if (!payload) return empty();
     const stage = adapter.resolveStage(argvHint, payload);
-    if (!stage) return empty();
+    if (!stage) {
+      // 不记录原始事件名或输入内容，避免把用户提问等宿主数据写入日志。
+      appendHookLog(agentHome, { outcome: 'invalid-stage', hasHint: !!argvHint, hasEvent: payload.hook_event_name !== undefined });
+      return empty();
+    }
     const sessionId = adapter.extractSessionId(payload);
 
     // 1) 只记欠账不注入：标记文件原子落盘，绝不因锁超时丢欠账
