@@ -42,7 +42,7 @@ import { resumeFilePath } from '../src/lib/events/analysis-resume.js';
 
 const ROOT = process.cwd();
 
-/** 54 条治理路由：`[method, path, 期望能力]`。改路由必须同步改这张表（表就是契约） */
+/** 66 条治理路由：`[method, path, 期望能力]`。改路由必须同步改这张表（表就是契约） */
 const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['GET', '/governance/lifecycle/list', 'knowledge.read'],
   ['POST', '/governance/lifecycle/apply', 'knowledge.write'],
@@ -119,6 +119,8 @@ const ROUTES: Array<[string, string, 'knowledge.read' | 'knowledge.write']> = [
   ['DELETE', '/governance/memories/m_1', 'knowledge.write'],
   ['GET', '/governance/memories/activities', 'knowledge.read'],
   ['GET', '/governance/memories/wiki-candidates', 'knowledge.read'],
+  // 记忆详情打开计数（REQ-20261225-003 · S-04）
+  ['POST', '/governance/memories/m_1/use', 'knowledge.read'],
   // 记忆导入导出（2026-12-25）
   ['GET', '/governance/memories/export', 'knowledge.read'],
   ['POST', '/governance/memories/import', 'knowledge.write'],
@@ -129,7 +131,7 @@ const WRITE_TOOLS = ['ki_event_edit', 'ki_event_record'];
 const FORBIDDEN_CREATE_TOOLS = ['ki_event_create', 'ki_lifecycle_create', 'ki_event_type_create', 'ki_event_delete', 'ki_event_type_write'];
 
 describe('① 路由权限登记（漏一条就是 404）', () => {
-  it('65 条全部命中 permission 且能力正确', () => {
+  it('66 条全部命中 permission 且能力正确', () => {
     const problems: string[] = [];
     for (const [method, p, capability] of ROUTES) {
       const match = matchRoute(method, p);
@@ -144,8 +146,8 @@ describe('① 路由权限登记（漏一条就是 404）', () => {
     assert.deepEqual(problems, [], `以下路由登记有误：\n${problems.join('\n')}`);
   });
 
-  it('表里正好 65 条（新增/删除路由必须同步这张表）', () => {
-    assert.equal(ROUTES.length, 65);
+  it('表里正好 66 条（新增/删除路由必须同步这张表）', () => {
+    assert.equal(ROUTES.length, 66);
   });
 
   it('未登记的治理子路径仍被判 unknown（防"多登记"造成越权面扩大）', () => {

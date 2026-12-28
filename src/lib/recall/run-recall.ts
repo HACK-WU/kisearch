@@ -19,6 +19,7 @@
 import type { ChatTurn, LlmStreamPart, ToolDef } from '../chat/llm-client.js';
 import { getRecallTool } from '../chat/mcp-tool-registry.js';
 import { RecallKernelError } from './codes.js';
+import { isMemoryGroup } from '../memory/constants.js';
 import type { NeedMoreItem, NextAction, RecallHit } from './types.js';
 
 /**
@@ -49,6 +50,21 @@ export interface GroundedToolOutcome {
    * 照抄入参会让面板把一次降级检索显示成"语义+全文"。
    */
   searchMode?: 'hybrid' | 'fulltext';
+  /**
+   * `ki_search` 返回的记忆分区（REQ-20261225-003 · S-03）：内核据此收集 memoryTrace，
+   * 事件页总结里追加「相关记忆」段（记忆不进参考/附加候选）。
+   */
+  memoryHits?: Array<{ title: string; anchor: string; content: string; score?: number }>;
+}
+
+/** 内核收集到的记忆线索（REQ-20261225-003 · S-03） */
+export interface GroundedMemoryTrace {
+  scope: string;
+  group: string;
+  name: string;
+  title: string;
+  anchor: string;
+  content: string;
 }
 
 export type GroundedToolRunner = (
@@ -97,6 +113,8 @@ export interface GroundedInput {
 export interface GroundedResult {
   summary: string;
   candidates: RecallHit[];
+  /** 本次工具轨迹中命中的记忆（去重；REQ-20261225-003 · S-03） */
+  memoryTrace?: GroundedMemoryTrace[];
   uncertainties: string[];
   needMore: NeedMoreItem[];
   nextActions: NextAction[];
@@ -249,6 +267,9 @@ export async function runGroundedRecall(input: GroundedInput): Promise<GroundedR
   };
   /** 本次真正读到的文档：key = group\0name（`~` 前缀 = 只读到片段） */
   const readDocs = new Map<string, { scope: string; group: string; name: string; truncated: boolean }>();
+  /** 本次工具轨迹命中的记忆（去重；REQ-20261225-003 · S-03） */
+  const memoryTrace: GroundedMemoryTrace[] = [];
+  const memoryTraceSeen = new Set<string>();
   const messages: ChatTurn[] = [
     { role: 'system', content: input.systemPrompt },
     { role: 'user', content: input.userMessage },
@@ -386,6 +407,34 @@ export async function runGroundedRecall(input: GroundedInput): Promise<GroundedR
       } else if (outcome.read) {
         readDocs.set(`~${outcome.read.group}\u0000${outcome.read.name}`, outcome.read);
       }
+      // 记忆轨迹（REQ-20261225-003 · S-03）：不依赖模型输出，服务端从工具结果收集
+      if (outcome.read && isMemoryGroup(outcome.read.group)) {
+        const key = `${outcome.read.scope}\u0000${outcome.read.name}`;
+        if (!memoryTraceSeen.has(key)) {
+          memoryTraceSeen.add(key);
+          // 记忆正文由 readMemories 反查补齐（title/anchor 暂留空，由 deep-find-core 统一补全）
+          memoryTrace.push({
+            scope: outcome.read.scope,
+            group: outcome.read.group,
+            name: outcome.read.name,
+            title: '',
+            anchor: '',
+            content: '',
+          });
+        }
+      }
+      if (Array.isArray(outcome.memoryHits)) {
+        const usedScope = outcome.scopeUsed && outcome.scopeUsed.length > 0 ? outcome.scopeUsed.join(',') : '';
+        for (const mh of outcome.memoryHits) {
+          const title = String(mh?.title ?? '').trim();
+          if (!title) continue;
+          const anchor = String(mh?.anchor ?? '').trim();
+          const key = `${usedScope}\u0000${title}\u0000${anchor}`;
+          if (memoryTraceSeen.has(key)) continue;
+          memoryTraceSeen.add(key);
+          memoryTrace.push({ scope: usedScope, group: '', name: '', title, anchor, content: String(mh?.content ?? '') });
+        }
+      }
       messages.push({ role: 'tool', content: outcome.text, tool_call_id: call.id });
     }
 
@@ -434,6 +483,7 @@ export async function runGroundedRecall(input: GroundedInput): Promise<GroundedR
   const parsed = parseGroundedOutput(finalText);
   if (!parsed) {
     return {
+      ...(memoryTrace.length > 0 ? { memoryTrace } : {}),
       summary: finalText.trim().slice(0, 600)
         || `模型在 ${rounds} 轮内未给出结论（可能轮次不够或输入过泛）；请补强线索或缩小范围后重试`,
       candidates: [],
@@ -498,6 +548,7 @@ export async function runGroundedRecall(input: GroundedInput): Promise<GroundedR
   const summary = `${baseSummary}${droppedNote}`;
 
   return {
+    ...(memoryTrace.length > 0 ? { memoryTrace } : {}),
     summary: summary.slice(0, 600),
     candidates,
     uncertainties: parsed.uncertainties,

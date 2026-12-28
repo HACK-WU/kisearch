@@ -15,8 +15,13 @@ import { createPortal } from 'react-dom';
 import '@/styles/governance.css';
 import '@/styles/memory.css';
 import '@/styles/ai-resources.css';
-import { useNavigate } from 'react-router-dom';
+import '@/styles/memory-search.css';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useScope, useScopeValue } from '@/lib/scopeContext';
+import { scopeError } from '@/lib/validators';
+import { HeatLegend } from '@/components/HeatLegend';
+import { heatTitle } from '@/lib/heatDisplay';
+import { heatLabel, type HeatFilter } from '@/lib/browseFilters';
 import { useAuth } from '@/lib/authContext';
 import { useScopeList } from '@/lib/hooks';
 import { Notice } from '@/components/Notice';
@@ -46,6 +51,7 @@ import {
   listMemoryActivities,
   loadMemories,
   listWikiCandidates,
+  markMemoryViewed,
   updateMemory,
   type WikiCandidate,
 } from '@/api/memoryApi';
@@ -59,6 +65,20 @@ import { MemoryActivityDrawer } from '@/components/memory/MemoryActivityDrawer';
 type Tab = 'all' | MemoryKind;
 
 const PAGE_SIZE = 10;
+
+/** 打开记忆详情时上报一次查看（S-04 计数）；成功后静默刷新列表以更新冷热徽标 */
+function MemoryViewedBeacon({ scopePath, memoryId, onViewed }: { scopePath: string; memoryId: string; onViewed?: () => void }): null {
+  const reportedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const key = `${scopePath}::${memoryId}`;
+    if (reportedRef.current.has(key)) return;
+    reportedRef.current.add(key);
+    void markMemoryViewed(scopePath, memoryId).then(() => {
+      onViewed?.();
+    });
+  }, [scopePath, memoryId, onViewed]);
+  return null;
+}
 
 export function MemoryPage(): JSX.Element {
   const scope = useScopeValue();
@@ -85,6 +105,8 @@ export function MemoryPage(): JSX.Element {
   const [query, setQuery] = useState('');
   const [searchDraft, setSearchDraft] = useState('');
   const [unresolvedOnly, setUnresolvedOnly] = useState(false);
+  /** 冷热档位过滤（REQ-20261225-003 · S-04）：本地过滤，undefined = 全部 */
+  const [heatFilter, setHeatFilter] = useState<HeatFilter | undefined>(undefined);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
@@ -107,8 +129,33 @@ export function MemoryPage(): JSX.Element {
     setDeleteTarget(null);
     setExportOpen(false);
     setImportOpen(false);
+    setHeatFilter(undefined);
     setPage(1);
   }, [scope]);
+
+  /* ─── 深链：？scope=<物理库>&id=<memoryId>（MCP ki_memory 写入返回的 URL 落点，S-04） ─── */
+  const [searchParams] = useSearchParams();
+  const requestedScope = searchParams.get('scope');
+  const requestedId = searchParams.get('id');
+  const deepScopeAppliedRef = useRef(false);
+  useEffect(() => {
+    if (deepScopeAppliedRef.current) return;
+    deepScopeAppliedRef.current = true;
+    if (requestedScope && !scopeError(requestedScope) && requestedScope !== scope) {
+      setScope(requestedScope);
+    }
+  }, [requestedScope, scope, setScope]);
+  /** 待打开的深链记忆 id：等 items 加载完再由下方 effect 消费一次（避免刚切 scope 时误报「不存在」） */
+  const pendingDeepIdRef = useRef<string | null>(requestedId);
+  useEffect(() => {
+    if (!requestedId || loading || pendingDeepIdRef.current !== requestedId) return;
+    pendingDeepIdRef.current = null;
+    if (items.some((m) => m.id === requestedId)) {
+      setDetailId(requestedId);
+    } else if (!loadError) {
+      toast.push({ tone: 'info', text: '该记忆不存在或已删除', autoDismiss: true });
+    }
+  }, [requestedId, loading, items, loadError]);
 
   const canWrite = canWriteCap && !isView && authStatus !== 'loading';
   let readOnlyHint: string | undefined;
@@ -156,8 +203,9 @@ export function MemoryPage(): JSX.Element {
       query: serverSearch ? '' : query,
       unresolvedOnly,
       windowKey,
+      heatFilter,
     }),
-    [items, tab, anchor, query, serverSearch, activeAnchor, unresolvedOnly, windowKey],
+    [items, tab, anchor, query, serverSearch, activeAnchor, unresolvedOnly, windowKey, heatFilter],
   );
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -195,6 +243,7 @@ export function MemoryPage(): JSX.Element {
   };
 
   const resetFilters = (): void => {
+    setHeatFilter(undefined);
     applyFilter({ tab: 'all', anchor: '', query: '', unresolvedOnly: false });
   };
 
@@ -385,6 +434,7 @@ export function MemoryPage(): JSX.Element {
   if (anchor) filterChips.push({ key: 'anchor', label: `锚点 = ${anchor}` });
   if (query) filterChips.push({ key: 'query', label: `检索词 = ${query}` });
   if (unresolvedOnly) filterChips.push({ key: 'unresolved', label: '仅看关联未解析' });
+  if (heatFilter) filterChips.push({ key: 'heat', label: `冷热 = ${heatLabel(heatFilter)}` });
 
   const toolbar = (
     <div className="gov-toolbar mem-page" id="memToolbar" role="search" aria-label="记忆筛选与检索">
@@ -425,12 +475,23 @@ export function MemoryPage(): JSX.Element {
         />
         <button className="gov-btn" type="button" onClick={submitSearch}>查询</button>
       </div>
+      <div className="mem-heat-row" id="memHeatRow" role="group" aria-label="按冷热档位过滤记忆">
+        <span className="mem-heat-row__label">冷热</span>
+        <HeatLegend
+          showScopeSelect={false}
+          subjectLabel="记忆"
+          className="mem-heat-legend"
+          activeHeat={heatFilter as HeatFilter | undefined}
+          onChangeHeat={(next) => { setHeatFilter(next as HeatFilter | undefined); setPage(1); }}
+          scope="doc"
+          onScopeChange={() => { /* 记忆页不使用范围切换（showScopeSelect=false） */ }}
+        />
+      </div>
       <div className="mem-toolbar-right">
+        {/* 混合正常态不再常驻提示（内置标签限定是固定实现细节）；仅在向量降级为全文时就地告警 */}
         {searchMode === 'fulltext' || degradedReason ? (
           <span className="mem-mode-pill mem-mode-pill--down">全文检索（已降级）· 标签限定</span>
-        ) : (
-          <span className="mem-mode-pill">混合检索 · 内置标签限定</span>
-        )}
+        ) : null}
         <button
           className="gov-btn gov-btn--primary"
           type="button"
@@ -465,14 +526,16 @@ export function MemoryPage(): JSX.Element {
       );
     }
     if (visible.length === 0) {
-      const hasFilter = tab !== 'all' || Boolean(anchor) || Boolean(query) || unresolvedOnly;
+      const hasFilter = tab !== 'all' || Boolean(anchor) || Boolean(query) || unresolvedOnly || heatFilter !== undefined;
       return (
         <div className="mem-statebox">
           <div className="mem-statebox__icon"><Icon name="spark" /></div>
           <h3 className="mem-statebox__title">{hasFilter ? '没有符合筛选条件的记忆' : '暂无记忆'}</h3>
           <p className="mem-statebox__desc">
             {hasFilter
-              ? '当前锚点、关键词或时间窗口下没有命中结果。可清除筛选，或新建一条记忆。'
+              ? (heatFilter
+                ? `当前冷热「${heatLabel(heatFilter)}」与 tab / 锚点 / 检索词下没有命中结果。可清除筛选，或新建一条记忆。`
+                : '当前锚点、关键词或时间窗口下没有命中结果。可清除筛选，或新建一条记忆。')
               : '把值得长期记住的结论、经验与约束沉淀为记忆。保存后只在记忆页记录统计，不会进入分类页。'}
           </p>
           <div className="mem-statebox__actions">
@@ -489,6 +552,21 @@ export function MemoryPage(): JSX.Element {
       );
     }
 
+    const heatBadge = (m: MemoryListView): JSX.Element | null => {
+      const h = m.heat ?? 'unused';
+      if (h === 'unused') return null;
+      const title = heatTitle(h);
+      return (
+        <span
+          className={`ki-doc-heat-badge ki-heat-${h}`}
+          title={title}
+          aria-label={title.split('：')[0]}
+        >
+          {h === 'emerging' ? <span className="ki-doc-heat-dot" aria-hidden="true" /> : null}
+          {title.split('：')[0]}
+        </span>
+      );
+    };
     const rowFor = (m: MemoryListView, asCard: boolean): JSX.Element => {
       const ck = memoryChangeKind(m);
       const un = m.unresolved;
@@ -509,9 +587,12 @@ export function MemoryPage(): JSX.Element {
         return (
           <article key={m.id} className="mem-mcard">
             <div className="mem-mcard__top">
-              <button type="button" className="mem-title-btn" title="查看记忆详情" onClick={() => setDetailId(m.id)}>
-                <span className="mem-title-btn__text">{m.title}</span>
-              </button>
+              <div className="mem-title-row">
+                {heatBadge(m)}
+                <button type="button" className="mem-title-btn" title="查看记忆详情" onClick={() => setDetailId(m.id)}>
+                  <span className="mem-title-btn__text">{m.title}</span>
+                </button>
+              </div>
               {m.anchor
                 ? <button type="button" className="mem-anchor-btn" title={`按锚点「${m.anchor}」过滤`} onClick={() => applyFilter({ anchor: anchor === m.anchor ? '' : m.anchor })}><span>【{m.anchor}】</span></button>
                 : null}
@@ -535,9 +616,12 @@ export function MemoryPage(): JSX.Element {
       return (
         <tr key={m.id}>
           <td>
-            <button type="button" className="mem-title-btn" title="查看记忆详情" onClick={() => setDetailId(m.id)}>
-              <span className="mem-title-btn__text">{m.title}</span>
-            </button>
+            <div className="mem-title-row">
+              {heatBadge(m)}
+              <button type="button" className="mem-title-btn" title="查看记忆详情" onClick={() => setDetailId(m.id)}>
+                <span className="mem-title-btn__text">{m.title}</span>
+              </button>
+            </div>
             {isView ? <span className="mem-scope-mini">库：{m.scope}</span> : null}
             <div className="mem-kw-list">{m.keywords.length > 0 ? kws : <span className="gov-hint">无关键词</span>}</div>
           </td>
@@ -733,6 +817,7 @@ export function MemoryPage(): JSX.Element {
                 if (c.key === 'anchor') applyFilter({ anchor: '' });
                 else if (c.key === 'query') applyFilter({ query: '' });
                 else if (c.key === 'unresolved') applyFilter({ unresolvedOnly: false });
+                else if (c.key === 'heat') { setHeatFilter(undefined); setPage(1); }
               }}
             >{c.label} <span aria-hidden="true">×</span></button>
           ))}
@@ -762,6 +847,8 @@ export function MemoryPage(): JSX.Element {
         <MemoryMappingPanel scope={scope} isView={isView} onCountChange={setMappingCount} />
       ) : null}
 
+      {/* 详情打开即计数（POST /api/governance/memories/:id/use，S-04）；失败静默不影响查看 */}
+      {detailMemory ? <MemoryViewedBeacon scopePath={detailMemory.scope || scope} memoryId={detailMemory.id} onViewed={() => void reload({ silent: true, q: activeQuery, anchor: activeAnchor })} /> : null}
       {detailMemory ? (
         <MemoryDetailDrawer
           memory={detailMemory}

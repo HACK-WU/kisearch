@@ -65,6 +65,8 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, Capability>> = {
   ki_edit_relation: 'knowledge.write',
   ki_group_create: 'knowledge.write',
   ki_delete_relation: 'knowledge.write',
+  /** 记忆增删改（REQ-20261225-003 · S-02）：单工具 ki_memory（action=create/update/delete） */
+  ki_memory: 'knowledge.write',
   ki_group_delete_empty: 'knowledge.write',
   // 事件 CRUD 与文档/阶段编辑（REQ-20261116-004；2026-11-23 三个工具合并为 ki_event_edit）
   ki_event_create: 'knowledge.write',

@@ -233,12 +233,23 @@ export function makeRecallToolRunner(opts: ToolRunnerOptions): GroundedToolRunne
       // 一次多库：由本次生效范围决定（模型传了就用它的，没传用默认）
       const res = await doSearch({ scope: picked.sc.physical.join(','), query, mode, limit });
       const hits = (res as { results?: Array<{ scope?: string; group?: string; relation?: string; score?: number }> }).results ?? [];
+      // 记忆分区（REQ-20261225-003 · S-03）：返回给模型并回传内核收集 memoryTrace
+      const memRaw = (res as { memories?: Array<{ title?: string; anchor?: string; content?: string; score?: number }> }).memories;
+      const memories = Array.isArray(memRaw)
+        ? memRaw.map((m) => ({
+            title: String(m.title ?? ''),
+            anchor: String(m.anchor ?? ''),
+            content: String(m.content ?? ''),
+            ...(typeof m.score === 'number' ? { score: m.score } : {}),
+          }))
+        : undefined;
       // 实际模式（语义侧不可用时引擎会降级）：让调用方如实显示「仅全文」
       const actualMode = (res as { mode?: 'hybrid' | 'fulltext' }).mode ?? mode;
       return {
-        text: clip(JSON.stringify({ results: hits, scope: picked.sc.display })),
+        text: clip(JSON.stringify({ results: hits, ...(memories ? { memories } : {}), scope: picked.sc.display })),
         searchMode: actualMode,
         scopeUsed: picked.sc.display,
+        ...(memories !== undefined ? { memoryHits: memories } : {}),
       };
     }
 

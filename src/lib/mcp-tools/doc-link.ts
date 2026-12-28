@@ -68,6 +68,31 @@ export function docUrl(
   }
 }
 
+/**
+ * 生成记忆页的深链（REQ-20261225-003 · S-02/S-04）：
+ * `<base>/governance/memories?scope=<物理库>&id=<memoryId>`，前端 MemoryPage 按 `scope` + `id`
+ * 切换顶栏库并自动打开对应记忆详情抽屉。
+ * 取址规则与 docUrl 完全一致（同一 resolveBase）；取不到返回 undefined（不输出字段）。
+ */
+export function memoryUrl(
+  target: { scope: string; id: string },
+  ctx?: DocLinkContext,
+  runtime?: WebRuntime,
+): string | undefined {
+  try {
+    const { scope, id } = target;
+    if (!scope || !id) return undefined;
+    const resolved = resolveBase(ctx ?? {}, runtime);
+    if (!resolved) return undefined;
+    const url = new URL(resolved.base);
+    url.pathname = `${resolved.basePath}/governance/memories`;
+    url.search = new URLSearchParams({ scope, id }).toString();
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 /** 便捷合并：`url` 为 undefined 时结果里不出现该字段 */
 export function withUrl<T extends object>(result: T, url: string | undefined): T & { url?: string } {
   return url ? { ...result, url } : result;

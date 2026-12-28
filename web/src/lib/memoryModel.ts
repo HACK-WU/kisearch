@@ -10,6 +10,7 @@
  */
 
 import { docChangeKind, relTime } from '@/lib/browseFilters';
+import type { HeatLevel } from '@/api/httpApi';
 
 /** 字段限额（与需求文档 §5-P01 拍板默认值一致） */
 export const MEMORY_LIMITS = {
@@ -101,6 +102,13 @@ export interface MemoryListView extends Omit<MemoryRecord, 'associations'> {
   unresolved: number;
   /** 关联目标总数 */
   associationTotal: number;
+  /**
+   * 冷热档位（REQ-20261225-003 · S-04）：后端按 wiki 同一套 relation-heat 分档下发；
+   * 旧 daemon 不下发时缺失 → 按「无调用」处理（不染色）。
+   */
+  heat?: HeatLevel;
+  /** 稳定 relationKey（后端下发；用于与 __memory__ 分片的冷热对齐，旧数据可缺省） */
+  relationKey?: string;
 }
 
 export interface MemoryDraft {
@@ -330,6 +338,8 @@ export interface MemoryListFilter {
   query: string;
   unresolvedOnly: boolean;
   windowKey: MemoryWindowKey;
+  /** 冷热档位过滤（undefined = 全部；精确匹配，与浏览页 matchesDirHeat 同口径） */
+  heatFilter?: HeatLevel;
   now?: number;
 }
 
@@ -342,6 +352,7 @@ export function filterMemoryList(list: readonly MemoryListView[], f: MemoryListF
       if (f.tab !== 'all' && !matchesMemoryWindow(m, f.tab, f.windowKey, now)) return false;
       if (f.anchor && m.anchor !== f.anchor) return false;
       if (f.unresolvedOnly && m.unresolved === 0) return false;
+      if (f.heatFilter && (m.heat ?? 'unused') !== f.heatFilter) return false;
       if (q) {
         const hay = [m.title, m.content, m.anchor, m.keywords.join(' ')].join('\n').toLowerCase();
         if (!hay.includes(q)) return false;

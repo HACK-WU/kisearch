@@ -46,6 +46,8 @@ export interface ToolProjection {
   }>;
   /** 命中总数（`SearchResult.total ?? hits.length`） */
   total: number;
+  /** 记忆分区投影（REQ-20261225-003 · S-01）：title/锚点/正文摘录，不占 hits 名额 */
+  memoryHits?: Array<{ title: string; anchor?: string; snippet: string }>;
   /** 如 `"仅返回前 5 条"` / `"语义检索降级为全文"` */
   note?: string;
 }
@@ -151,6 +153,18 @@ export function toToolProjection(result: SearchResult, budget = CHAT_BUDGET): To
 
   const total = result.total ?? results.length;
   const projection: ToolProjection = { hits, total };
+  // 记忆分区投影（REQ-20261225-003 · S-01）：只保留 title/锚点/正文摘录
+  const mem = (result as { memories?: Array<{ title?: unknown; anchor?: unknown; content?: unknown }> }).memories;
+  if (Array.isArray(mem) && mem.length > 0) {
+    projection.memoryHits = mem
+      .filter((m) => m && typeof m.title === 'string')
+      .slice(0, budget.maxHitsPerCall)
+      .map((m) => ({
+        title: String(m.title ?? ''),
+        ...(typeof m.anchor === 'string' && m.anchor ? { anchor: m.anchor } : {}),
+        snippet: String(m.content ?? '').slice(0, budget.snippetChars),
+      }));
+  }
   if (notes.length > 0) projection.note = notes.join('；');
   return projection;
 }

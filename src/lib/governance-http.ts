@@ -48,6 +48,8 @@ import {
   listActivities,
   listWikiCandidates,
   searchMemories,
+  recordMemoryUse,
+  computeMemoryHeats,
   MemoryError,
 } from './memory/service.js';
 import { readMemories } from './memory/store.js';
@@ -3214,6 +3216,35 @@ export async function handleGovernanceRoutes(
         const scope = scopeFromBody(b);
         const memory = await createMemory(scope, readMemoryDraft(b), auditFields(b));
         return sendJson(res, 200, { ok: true, scope, memory });
+      }
+
+      // 记忆详情打开计数（REQ-20261225-003 · S-04）：POST /:id/use → recordMemoryUse（5 分钟防刷）
+      // 视图只读聚合不计数（返回 counted:false，不报错）；只读 Token 允许（只写使用计数元数据）
+      if (segs[1] && segs[2] === 'use' && method === 'POST') {
+        const id = decodeURIComponent(segs[1]);
+        const b = await body();
+        const requested = String(b.scope ?? q.get('scope') ?? 'default').trim() || 'default';
+        assertScope(requested);
+        await getSharedOperationCoordinator().submit(
+          { operation: 'memory-use-api', params: { scope: requested } },
+          async () => {
+            const targets = readTargets(requested);
+            if (targets.view) {
+              sendJson(res, 200, { ok: true, scope: targets.requested, view: targets.view, id, counted: false });
+              return;
+            }
+            const scope = targets.members[0] ?? requested;
+            const rec = readMemories(scope).find((m) => m.id === id);
+            if (!rec) throw new MemoryError('MEMORY_NOT_FOUND', '记忆不存在或已被删除', 404);
+            const key = rec.relationKey || id;
+            recordMemoryUse(scope, [key]);
+            const heat = computeMemoryHeats(scope, [rec]).get(key) ?? 'unused';
+            sendJson(res, 200, { ok: true, scope, id, counted: true, heat });
+          },
+          [requested],
+          'read',
+        );
+        return true;
       }
 
       // 编辑 / 删除（/:id）；子资源名不可当作记忆 id

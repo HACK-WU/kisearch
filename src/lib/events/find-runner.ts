@@ -193,6 +193,8 @@ export interface UnconfirmedCandidate {
 
 export interface DeepFindResult {
   candidates: RefCandidate[];
+  /** 本次查找命中的记忆（REQ-20261225-003 · S-03）：只写进总结，不进参考候选 */
+  memories?: Array<{ scope: string; relationKey: string; title: string; anchor: string; reason: string }>;
   /** 模型给出但未通过校验的项 */
   unconfirmed: UnconfirmedCandidate[];
   steps: RefSearchStep[];

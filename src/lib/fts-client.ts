@@ -281,7 +281,14 @@ async function withEngine<T>(scope: string, op: (engine: ZvecEngine) => Promise<
   }
 }
 
-function filterForScope(scope: string, group?: string, relation?: string, tags?: string[], tagsAll?: string[]): Filter {
+function filterForScope(
+  scope: string,
+  group?: string,
+  relation?: string,
+  tags?: string[],
+  tagsAll?: string[],
+  excludeTags?: string[],
+): Filter {
   const clauses: Filter[] = [{ field: SCOPE_FIELD, op: '==', value: scope }];
   if (group !== undefined) clauses.push({ field: GROUP_FIELD, op: '==', value: group });
   if (relation !== undefined) clauses.push({ field: RELATION_FIELD, op: '==', value: relation });
@@ -296,6 +303,13 @@ function filterForScope(scope: string, group?: string, relation?: string, tags?:
       throw new Error('tagsAll 不能为空：contain_all 标签集归一化后为空，拒绝退化为不过滤查询');
     }
     clauses.push({ field: TAG_FIELD, op: 'contain_all', values: cleaned });
+  }
+  // 来源隔离（REQ-20261225-003 · S-01）：排除含任一标签的文档（引擎 NOT CONTAIN_ANY）
+  if (excludeTags && excludeTags.length > 0) {
+    const cleanedExclude = parseContentTags(excludeTags.join(','));
+    if (cleanedExclude.length > 0) {
+      clauses.push({ field: TAG_FIELD, op: 'not_contain_any', values: [...new Set(cleanedExclude)] });
+    }
   }
   return clauses.length === 1 ? clauses[0] : { and: clauses };
 }
@@ -360,13 +374,15 @@ export async function ftsSearch(params: {
   tags?: string[];
   /** 同时包含全部标签（contain_all）；缺省不启用 */
   tagsAll?: string[];
+  /** 排除包含任一这些标签的文档（not_contain_any）；缺省不启用（REQ-20261225-003 · S-01） */
+  excludeTags?: string[];
 }): Promise<FtsSearchResult[]> {
   const scope = resolveScope(loadConfig(), params.scope);
   if (!collectionExists(scope)) return [];
   const hits = await withEngine(scope, (engine) => engine.ftsSearch({
     match: params.query,
     topk: params.limit ?? 10,
-    filter: filterForScope(scope, params.group, params.relation, params.tags, params.tagsAll),
+    filter: filterForScope(scope, params.group, params.relation, params.tags, params.tagsAll, params.excludeTags),
   }));
   return hits.map(toResult);
 }

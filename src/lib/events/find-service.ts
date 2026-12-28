@@ -62,6 +62,14 @@ export interface DeepFindSearchResult extends RefSearchResult {
   unconfirmed: UnconfirmedCandidate[];
   /** `false` = 模型输出不是可解析的候选数组（前端据此区分"模型没给出结果"与"确实没有"） */
   parsed: boolean;
+  /** 模型写的整体结论（已含记忆段；REQ-20261225-003 · S-03） */
+  summary?: string;
+  /** 本次命中的记忆（只进总结，不进参考候选；REQ-20261225-003 · S-03） */
+  memories?: Array<{ scope: string; relationKey: string; title: string; anchor: string; reason: string }>;
+  /** 模型判断不了的点 */
+  uncertainties?: string[];
+  /** 模型提到但未通过校验（没读全 / 重复）被剔除的条数 */
+  droppedCount?: number;
 }
 
 /** 工具面缺省（配置缺字段时按全开兜住，老客户端不因此变空） */
@@ -289,6 +297,7 @@ export async function runDeepFindAsSearchResult(
 
   return {
     candidates: result.candidates,
+    ...(result.memories && result.memories.length > 0 ? { memories: result.memories } : {}),
     /*
      * 排队耗时挂在首个步骤上：面板据此说"排队等了 N 秒"，而不是把等待算进检索耗时。
      * 没有步骤（模型一次工具都没调）时无处可挂，直接省略。
@@ -755,19 +764,31 @@ function composeAutoSummary(
   outcome: AutoAddOutcome,
   candidateCount: number,
   modelSummary?: string,
+  memories?: Array<{ scope: string; relationKey: string; title: string; anchor: string; reason: string }>,
 ): string {
+  /** 短路分支补记忆段（唯一追加点在 deep-find-core，modelSummary 缺失时这里补回） */
+  const withMemory = (head: string): string => {
+    if (!memories || memories.length === 0) return head;
+    if (head.includes('相关记忆（')) return head;
+    const lines = memories.slice(0, 5).map((m) => {
+      const anchor = m.anchor ? `【${m.anchor}】` : '';
+      const reason = (m.reason || '').trim().slice(0, 120);
+      return `- ${anchor}${m.title}${reason ? `：${reason}` : ''}`;
+    });
+    return `${head}\n相关记忆（${Math.min(memories.length, 5)} 条）：\n${lines.join('\n')}`;
+  };
   if (outcome.eventDeleted) return '';
   if (outcome.eventClosed) {
     // 当前单进程下 addRefs 同步成串、加入中途被关闭无法交错（added 恒为 0）；
     // 带计数是防御口径——addRefs 一旦变异步或多进程写入，汇总仍与 refs 实际一致。
-    return outcome.added > 0
+    return withMemory(outcome.added > 0
       ? `自动查找完成：事件已关闭，已加入 ${outcome.added} 篇，其余未加入`
-      : '自动查找完成：事件已关闭，未加入参考文档';
+      : '自动查找完成：事件已关闭，未加入参考文档');
   }
   if (candidateCount === 0) {
-    return modelSummary
+    return withMemory(modelSummary
       ? `自动查找完成：没有找到可加入的文档；${modelSummary}`
-      : '自动查找完成：没有找到可加入的文档';
+      : '自动查找完成：没有找到可加入的文档');
   }
   const notAdded = outcome.attempted - outcome.added;
   const reasons = [...outcome.rejected.entries()]
@@ -870,7 +891,8 @@ async function executeFindBackground(args: ExecuteFindArgs): Promise<void> {
         authScopes,
         args.autoAdd.max,
       );
-      summaryText = composeAutoSummary(outcome, result.candidates.length, result.summary) || undefined;
+      // 记忆段已在 deep-find-core 的 summary 里追加过一次；这里传 memories 仅供短路分支补回
+      summaryText = composeAutoSummary(outcome, result.candidates.length, result.summary, result.memories) || undefined;
       if (outcome.addedKeys.length > 0) autoAddedKeys = outcome.addedKeys;
     }
     /*

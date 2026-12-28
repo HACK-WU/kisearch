@@ -36,7 +36,7 @@ import { findReadOnlyViolation } from '../src/lib/mcp-http.js';
 import { buildKiMcpServer } from '../src/lib/mcp-server-factory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-/** 15 个写工具（知识库写入 / 事件写入 / 文档屏蔽 + 2 个 AI 规则写入，与 mcp-server.ts 写块一致） */
+/** 16 个写工具（知识库写入 / 事件写入 / 文档屏蔽 / 2 个 AI 规则写入 / 记忆 ki_memory，与 mcp-server.ts 写块一致） */
 const WRITE_TOOLS = [
   'ki_store',
   'ki_bulk_store',
@@ -53,6 +53,8 @@ const WRITE_TOOLS = [
   'ki_doc_block',
   'ki_rule_add',
   'ki_rule_delete',
+  // REQ-20261225-003 · S-02：记忆增删改单工具
+  'ki_memory',
 ];
 
 let tmpDir: string;

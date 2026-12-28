@@ -330,6 +330,8 @@ const RULES: Rule[] = [
   // ── 知识治理 · 记忆（REQ-20261224-004）：6 条，读 knowledge.read / 写 knowledge.write ──
   exact('GET', '/governance/memories', 'permission', 'knowledge.read'),
   exact('POST', '/governance/memories', 'permission', 'knowledge.write'),
+  // 记忆详情打开计数（REQ-20261225-003 · S-04）：只写使用计数元数据，读能力即可
+  pattern('POST', /^\/governance\/memories\/[^/]+\/use$/, 'permission', 'knowledge.read'),
   pattern('PATCH', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),
   pattern('PUT', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/memories\/(?!activities$|wiki-candidates$)[^/]+$/, 'permission', 'knowledge.write'),

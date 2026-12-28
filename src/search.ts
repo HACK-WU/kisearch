@@ -31,6 +31,16 @@ import {
 import { parseIntArg, parseFloatArg } from './lib/cli-args.js';
 import { callDaemon, shouldUseDaemonClient } from './lib/daemon-client.js';
 import { DEFAULT_QUERY_EMBED_TIMEOUT_MS, timeoutSecondsToMs } from './lib/query-timeout.js';
+import { getPrecomputedQueryVector } from './lib/query-vector-precompute.js';
+import { MEMORY_TAG } from './lib/memory/constants.js';
+import {
+  searchMemoryHits,
+  recordMemoryUse,
+  MEMORY_HIT_CONTENT_MAX,
+  MEMORY_HIT_DEFAULT_LIMIT,
+  MEMORY_HIT_MAX_LIMIT,
+} from './lib/memory/service.js';
+import type { MemorySearchHit } from './lib/memory/service.js';
 
 /**
  * tag 优先级：默认搜全部时，ki-search（内容）优先，其次 ki-relation / ki-path
@@ -198,6 +208,8 @@ export interface SearchHit extends VectorSearchResult {
   totalLines?: number;
 }
 
+export type SearchSource = 'all' | 'wiki' | 'memory';
+
 function fullTextDocumentKey(hit: Pick<SearchHit, 'scope' | 'group' | 'relation' | 'indexType' | 'ftsId' | 'memoryId'>): string {
   return hit.group && hit.relation
     ? JSON.stringify([hit.scope ?? '', hit.group, hit.relation])
@@ -217,7 +229,16 @@ export type SearchResult =
        * `views: ViewInfo[]`（对象数组），同名不同类型在实现时极易混用。
        */
       matchedViews?: string[];
+      /** wiki 分区（REQ-20261225-003 · S-01）：不含记忆文档（记忆在 memories 分区） */
       results: SearchHit[];
+      /** 记忆分区（source=all/memory 时出现；source=wiki 省略）：只含 title/anchor/content/score/truncated? */
+      memories?: MemorySearchHit[];
+      /** 记忆命中候选池总数（被 memory_limit 截断时 > memories.length） */
+      memoryTotal?: number;
+      /** 记忆分区降级（向量不可用等）时的原因 */
+      memoryDegradedReason?: string;
+      /** 本次来源（all/wiki/memory） */
+      source?: SearchSource;
       /** 被跳过或受召回上限影响的 scope 及原因（多 scope 未注册 / 任意 scope 缺向量 Collection / 单成员检索失败 / 引擎候选上限导致的召回受限；无则省略） */
       skipped?: { scope: string; reason: string }[];
       /**
@@ -358,6 +379,8 @@ async function executeSearchLocalInner(params: {
   semanticBonus?: number;
   threshold?: number;
   tags?: string;
+  source?: SearchSource;
+  memoryLimit?: number;
   /** 查询 embedding 超时（ms）；CLI/MCP/Web 的 timeout 按秒转换后传入。 */
   timeoutMs?: number;
   /** REQ-09：是否返回 local KB 文件级原文（默认 false；CLI --original / MCP include_original 显式开启） */
@@ -449,13 +472,15 @@ async function executeSearchLocalInner(params: {
       );
     }
 
+    const searchSource: SearchSource = params.source === 'memory' ? 'memory' : params.source === 'wiki' ? 'wiki' : 'all';
     // ★ let 而非 const：默认 hybrid 但向量库无任何 tag（库内全是 FTS-only 文档）时，
     //   下方会回退为全文检索 —— 那次查询的语义与返回字段（mode/total、原文命中行号生成）
     //   都必须按全文处理，否则会返回"有结果却没有 excerpt/行号"的半成品。
     let isFullText = params.mode === 'fulltext';
 
     // 全文模式不依赖 embedding provider，也不要求 hybrid Collection 存在。
-    if (!isFullText) {
+    // source=memory 时不查 wiki 分区，避免无谓的可用性检测/Collection 缺失提示。
+    if (!isFullText && searchSource !== 'memory') {
       // 向量服务可用性检测（以首个 scope 触发中断标记前置检测引导）
       const avail = await ensureVectorAvailable(scopes[0]);
       if (!avail.available) {
@@ -476,7 +501,7 @@ async function executeSearchLocalInner(params: {
     // 「已解析为合法 scope、但 Collection 目录不存在或为空」的分片（避免查询意外
     // 创建新库）。不上报就是静默漏召回：存量未迁移或目录被外部删除都会表现为
     // “搜不到”且零可诊断信息，故在此显式记录并给出出路。
-    const missingCollections = isFullText ? [] : findMissingScopeCollections(scopes);
+    const missingCollections = isFullText || searchSource === 'memory' ? [] : findMissingScopeCollections(scopes);
     for (const missing of missingCollections) {
       skipped.push({
         scope: missing,
@@ -539,7 +564,9 @@ async function executeSearchLocalInner(params: {
     };
     let raw: VectorSearchResult[];
     let fullTextCandidateLimit = 0;
-    if (isFullText) {
+    if (searchSource === 'memory') {
+      raw = [];
+    } else if (isFullText) {
       const requestedCandidateLimit = Math.max((params.limit ?? 10) * 10, 50) + hiddenHeadroom;
       fullTextCandidateLimit = Math.min(requestedCandidateLimit, SEARCH_TOPK_MAX);
       if (requestedCandidateLimit > fullTextCandidateLimit) {
@@ -555,6 +582,8 @@ async function executeSearchLocalInner(params: {
         // 避免同一文档的多个 chunk 占满 MCP 的文档结果名额。
         limit: fullTextCandidateLimit,
         tags: params.tags,
+        // source=all/wiki：results 只含 wiki，检索层用 not_contain_any 排除记忆（REQ-20261225-003 · S-01）
+        excludeTags: [MEMORY_TAG],
         onScopeError,
       });
     } else {
@@ -589,6 +618,7 @@ async function executeSearchLocalInner(params: {
           query: params.query,
           limit: fullTextCandidateLimit,
           tags: params.tags,
+          excludeTags: [MEMORY_TAG],
           onScopeError,
         });
         isFullText = true;
@@ -614,6 +644,7 @@ async function executeSearchLocalInner(params: {
           limit: topk,
           threshold: params.threshold,
           tags: params.tags,
+          excludeTags: [MEMORY_TAG],
           timeoutMs: params.timeoutMs,
           onDegrade: (reason) => { degradeReason ??= reason; },
           onScopeError,
@@ -927,6 +958,82 @@ async function executeSearchLocalInner(params: {
       }
     }
 
+    // 记忆分区（REQ-20261225-003 · S-01）：source=all/memory 时查记忆并补全 title/锚点/正文。
+    // 只进 memories 分区，不混入 results（results 恒为 wiki 分区）。
+    let memories: MemorySearchHit[] | undefined;
+    let memoryTotal: number | undefined;
+    let memoryDegradedReason: string | undefined;
+    if (searchSource !== 'wiki') {
+      const memoryLimit = Math.min(
+        MEMORY_HIT_MAX_LIMIT,
+        Math.max(1, Math.floor(params.memoryLimit ?? MEMORY_HIT_DEFAULT_LIMIT)),
+      );
+      const collected: Array<{
+        scope: string;
+        relationKey: string;
+        title: string;
+        anchor: string;
+        content: string;
+        score: number;
+        truncated?: boolean;
+      }> = [];
+      let totalHits = 0;
+      const degradeNotes: string[] = [];
+      // 复用 HTTP 预计算的查询向量（无预计算时 searchMemoryHits 内部自行 embed）
+      const memTimeoutMs = params.timeoutMs ?? loadConfig().embedding.queryTimeoutMs ?? DEFAULT_QUERY_EMBED_TIMEOUT_MS;
+      const precomputedVector = !isFullText
+        ? getPrecomputedQueryVector(params.query, memTimeoutMs)
+        : undefined;
+      const sharedQueryVector = precomputedVector?.kind === 'vector' ? precomputedVector.vector : undefined;
+      for (const sc of scopes) {
+        try {
+          const hitRes = await searchMemoryHits(sc, params.query, {
+            ...(sharedQueryVector !== undefined ? { queryVector: sharedQueryVector } : {}),
+            // 多取候选再按分数全局截断（memoryLimit 是最终返回上限）
+            limit: MEMORY_HIT_MAX_LIMIT,
+            mode: isFullText ? 'fulltext' : 'hybrid',
+            ...(params.threshold !== undefined ? { threshold: params.threshold } : {}),
+            ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
+          });
+          totalHits += hitRes.total;
+          if (hitRes.degradedReason) degradeNotes.push(hitRes.degradedReason);
+          for (const it of hitRes.items) collected.push(it);
+        } catch (err) {
+          skipped.push({ scope: sc, reason: `记忆检索失败：${(err as Error).message}` });
+        }
+      }
+      // 按相关度排序（冷热不参与排序）；跨 scope 分数口径可能不同，仅作稳定排序
+      collected.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'zh-CN'));
+      const picked = collected.slice(0, memoryLimit);
+      memories = picked.map((it) => ({
+        title: it.title,
+        anchor: it.anchor,
+        content: it.content,
+        score: it.score,
+        ...(it.truncated ? { truncated: true } : {}),
+      }));
+      memoryTotal = totalHits;
+      // 命中计数（REQ-20261225-003 · S-03）：只对本次实际返回的记忆触发 recordUse（5 分钟防刷）
+      try {
+        const keysByScope = new Map<string, string[]>();
+        for (const it of picked) {
+          const list = keysByScope.get(it.scope) ?? [];
+          list.push(it.relationKey);
+          keysByScope.set(it.scope, list);
+        }
+        for (const [sc, keys] of keysByScope) recordMemoryUse(sc, keys);
+      } catch { /* 计数失败不阻断检索 */ }
+      if (degradeNotes.length > 0) memoryDegradedReason = [...new Set(degradeNotes)].join('；');
+    }
+    const memoryFields = memories !== undefined
+      ? {
+          source: searchSource,
+          memories,
+          ...(memoryTotal !== undefined ? { memoryTotal } : {}),
+          ...(memoryDegradedReason ? { memoryDegradedReason } : {}),
+        }
+      : { source: searchSource };
+
     // 响应结构：单 scope 保持现状（向后兼容）；多 scope 增量返回 scopes 与命中级 scope。
     // skipped 不再仅限多 scope：单 scope 的 Collection 缺失同样是漏召回，必须显式标记。
     const degradeFields = degradeReason !== undefined
@@ -936,8 +1043,8 @@ async function executeSearchLocalInner(params: {
     const viewFields = targets.views.length > 0 ? { matchedViews: targets.views } : {};
     const coverageFields = matchedByScope ? { matchedByScope } : {};
     return multi
-      ? { ok: true, scope: scopes[0], scopes, ...viewFields, ...coverageFields, results, ...(isFullText ? { total: results.length } : {}), ...(skipped.length > 0 ? { skipped } : {}), ...(isFullText ? { mode: 'fulltext' as const } : {}), ...degradeFields }
-      : { ok: true, scope: scopes[0], ...viewFields, ...coverageFields, results, ...(isFullText ? { total: results.length } : {}), ...(skipped.length > 0 ? { skipped } : {}), ...(isFullText ? { mode: 'fulltext' as const } : {}), ...degradeFields };
+      ? { ok: true, scope: scopes[0], scopes, ...viewFields, ...coverageFields, results, ...memoryFields, ...(isFullText ? { total: results.length } : {}), ...(skipped.length > 0 ? { skipped } : {}), ...(isFullText ? { mode: 'fulltext' as const } : {}), ...degradeFields }
+      : { ok: true, scope: scopes[0], ...viewFields, ...coverageFields, results, ...memoryFields, ...(isFullText ? { total: results.length } : {}), ...(skipped.length > 0 ? { skipped } : {}), ...(isFullText ? { mode: 'fulltext' as const } : {}), ...degradeFields };
   } catch (err) {
     const e = err as Error & { code?: string };
     // 保留 code：HTTP/MCP 两条出口都按 code 透传，前端才能区分"维度不匹配需重建"与普通失败
@@ -975,6 +1082,13 @@ export async function executeSearch(params: {
   ranking?: MultiRankingAlgorithm;
   /** 语义补充系数（仅 calibrated-semantic 生效）；未传时用 scoring.ts 的默认值 */
   semanticBonus?: number;
+  /**
+   * 检索来源（REQ-20261225-003 · S-01）：`all`（默认，wiki + 记忆）/ `wiki`（只搜 wiki）/ `memory`（只搜记忆）。
+   * `results` 恒只含 wiki，记忆在 `memories` 分区。
+   */
+  source?: SearchSource;
+  /** 记忆分区条数上限（默认 5，钳制 1~20） */
+  memoryLimit?: number;
 }): Promise<SearchResult> {
   if (shouldUseDaemonClient()) {
     // CLI/stdio 通过 daemon 时也要使用调用方配置文件的默认值，不能因请求未显式

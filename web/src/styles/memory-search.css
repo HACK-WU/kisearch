@@ -1,0 +1,50 @@
+/* =========================================================
+   语义搜索页 · 来源分区与记忆展示（REQ-20261225-003 · S-01）
+   只新增局部类，不覆盖 ki.css 既有类；全部 token 取自 ki.css。
+   ========================================================= */
+
+/* 结果卡内按来源分区（wiki / 记忆）：沿用 doc-search__group 视觉语言 */
+.ki-results .ki-doc-search__group + .ki-doc-search__group { border-top: 1px solid var(--ki-color-border); }
+.ki-results .ki-doc-search__group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 20px 6px;
+  font-size: var(--ki-font-size-xs); font-weight: 650; letter-spacing: 0.04em;
+  color: var(--ki-color-text-subtle);
+}
+
+/* 记忆分区行：结构同 ki-qr-item，但不可跳转（无详情 URL），无 hover 手型 */
+.ki-qr-item--mem { cursor: default; }
+.ki-qr-item--mem .ki-qr-content { margin-top: 8px; -webkit-line-clamp: 3; }
+.ki-qr-item--mem .ki-qr-score { min-width: 76px; }
+
+/* 记忆锚点 chip（仅展示，不可点击筛选） */
+.ki-mem-anchor {
+  display: inline-flex; align-items: center;
+  padding: 2px 7px; border-radius: var(--ki-radius-tag);
+  background: var(--ki-color-primary-soft); color: var(--ki-color-primary);
+  font-size: var(--ki-font-size-xs); font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+
+/* 记忆页冷热过滤（S-04）：与搜索栏同一行，位于搜索框之后、右操作组之前；去掉图例容器的边线/底色 */
+.mem-heat-row { display: flex; align-items: center; gap: 4px; flex: none; margin-left: var(--ki-space-2); }
+.mem-heat-row__label { font-size: var(--ki-font-size-md); color: var(--ki-color-text-muted); white-space: nowrap; }
+.mem-heat-legend.ki-tree-heat-legend { border-top: 0; background: transparent; padding: 0; flex: none; }
+.mem-heat-legend .ki-tree-heat-legend__items { margin-left: 0; flex-wrap: nowrap; }
+@media (max-width: 1080px) {
+  /* 窄桌面：工具条折行时冷热行贴右端或独占一行（flex-wrap 由 .gov-toolbar 承担） */
+  .mem-heat-row { flex: 0 1 auto; }
+}
+@media (max-width: 640px) {
+  .mem-heat-row { flex: 1 1 100%; margin-left: 0; }
+  .mem-heat-legend .ki-tree-heat-legend__items { flex-wrap: wrap; }
+}
+
+/* 记忆标题前冷热徽标：与标题按钮同排，标题省略、徽标不缩 */
+.mem-title-row { display: inline-flex; align-items: center; gap: 0; min-width: 0; max-width: 100%; }
+.mem-title-row .mem-title-btn { min-width: 0; }
+.mem-mcard__top .mem-title-row { flex: 1 1 auto; min-width: 120px; }
+
+@media (max-width: 640px) {
+  .ki-qr-item--mem .ki-qr-score { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; justify-content: flex-end; min-width: 0; }
+  .ki-qr-item--mem .ki-qr-score .ki-score-bar-bg { margin-top: 0; width: 120px; }
+}

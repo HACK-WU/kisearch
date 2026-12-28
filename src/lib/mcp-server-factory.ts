@@ -21,6 +21,7 @@ import { registerRuleDeleteTool } from './mcp-tools/rule-delete.js';
 import { registerStoreTool } from './mcp-tools/store.js';
 import { registerBulkStoreTool } from './mcp-tools/bulk-store.js';
 import { registerDeleteRelationTool } from './mcp-tools/delete-relation.js';
+import { registerMemoryTool } from './mcp-tools/memory.js';
 import { registerScopeListTool } from './mcp-tools/scope-list.js';
 import { registerViewListTool } from './mcp-tools/view-list.js';
 import { registerTagListTool } from './mcp-tools/tag-list.js';
@@ -117,6 +118,8 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
     registerStoreTool(server);
     registerBulkStoreTool(server);
     registerDeleteRelationTool(server);
+    // 记忆增删改（REQ-20261225-003 · S-02）：写入成功返回记忆页深链
+    registerMemoryTool(server);
 
     // AI 规则写工具（S-04）：只写 AI 池，人工规则只能走设置页
     registerRuleAddTool(server, auth?.id ?? 'local');

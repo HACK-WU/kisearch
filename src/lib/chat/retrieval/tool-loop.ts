@@ -1334,10 +1334,11 @@ async function* toolLoopPath(
       // 结果归一：底层 execute 多以 {ok:false,error} 表示业务失败（不抛）→ 统一提取为 runError
       let hits = 0;
       if (!runError && result !== null && typeof result === 'object') {
-        const r = result as { ok?: unknown; error?: unknown; results?: unknown[] };
+        const r = result as { ok?: unknown; error?: unknown; results?: unknown[]; memories?: unknown[] };
         if (r.ok === false) {
           runError = typeof r.error === 'string' && r.error.length > 0 ? r.error : '工具执行失败';
         } else if (Array.isArray(r.results)) {
+          // 记忆分区不占 hits 名额（REQ-20261225-003 · S-01），hits 只计 wiki 分区
           hits = r.results.length;
         }
       }

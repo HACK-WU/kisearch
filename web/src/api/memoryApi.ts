@@ -122,6 +122,21 @@ export async function listMemories(
   };
 }
 
+/**
+ * 记忆详情打开计数（REQ-20261225-003 · S-04）：POST /api/governance/memories/:id/use
+ * 只写使用计数元数据（5 分钟防刷），失败不阻断打开详情。
+ */
+export async function markMemoryViewed(scope: string, id: string): Promise<void> {
+  try {
+    await req(`${MEMORIES_BASE}/${encodeURIComponent(id)}/use`, {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    });
+  } catch {
+    /* 计数失败不影响查看 */
+  }
+}
+
 /** 侧栏计数用：轻量 count 接口（只返回条数，不下发全量记忆；不再拉 /api/views + 全表） */
 export async function countMemories(scope: string, opts: { view?: boolean } = {}): Promise<number> {
   const params = new URLSearchParams({ scope, count: '1' });

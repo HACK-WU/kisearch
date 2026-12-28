@@ -639,26 +639,45 @@ describe('C/D/E. HTTP 接口、分类隔离与记忆检索', () => {
     assert.deepEqual(none.body.items, []);
   });
 
-  it('ki_search（executeSearch）语义不变：无 tags 能搜到记忆、tags=T 只出记忆、混传仍为 OR', async () => {
+  it('ki_search（executeSearch）来源分区（REQ-20261225-003）：默认 all=wiki+记忆分区、不混在 results；tags 只作用 wiki 分区', async () => {
+    // 默认 all：results 恒为 wiki（不含记忆组），记忆在 memories 分区（title/anchor/content，无 keywords）
     const all = await executeSearch({ scope: SCOPE_B, query: '续费', mode: 'fulltext', limit: 20 });
     assert.equal(all.ok, true, all.ok ? '' : (all as { error: string }).error);
     if (!all.ok) return;
     const allGroups = new Set(all.results.map((r) => r.group));
-    assert.equal(allGroups.has(MEMORY_GROUP_KEY), true, '不传 tags 允许包含记忆');
+    assert.equal(allGroups.has(MEMORY_GROUP_KEY), false, 'results 不得包含记忆组（记忆进 memories 分区）');
     assert.equal(allGroups.has('运维'), true, '普通文档照常返回');
+    assert.ok(Array.isArray(all.memories) && all.memories.length >= 3, '默认同时搜记忆');
+    assert.ok(all.memories!.every((m) => typeof m.title === 'string' && typeof m.anchor === 'string' && typeof m.content === 'string'));
+    assert.equal(all.memories!.some((m) => 'keywords' in (m as unknown as Record<string, unknown>)), false, '记忆分区不展示关键词');
 
-    const memOnly = await executeSearch({ scope: SCOPE_B, query: '续费', mode: 'fulltext', limit: 20, tags: MEMORY_TAG });
+    // source=wiki：不返回记忆分区
+    const wikiOnly = await executeSearch({ scope: SCOPE_B, query: '续费', mode: 'fulltext', limit: 20, source: 'wiki' });
+    assert.equal(wikiOnly.ok, true);
+    if (!wikiOnly.ok) return;
+    assert.equal(wikiOnly.results.some((r) => r.group === MEMORY_GROUP_KEY), false, '只搜 wiki 不含记忆');
+    assert.equal(wikiOnly.memories, undefined, 'source=wiki 不返回 memories 分区');
+    assert.equal(new Set(wikiOnly.results.map((r) => r.group)).has('运维'), true);
+
+    // source=memory：results 为空数组，只返回记忆
+    const memOnly = await executeSearch({ scope: SCOPE_B, query: '续费', mode: 'fulltext', limit: 20, source: 'memory' });
     assert.equal(memOnly.ok, true);
     if (!memOnly.ok) return;
-    assert.ok(memOnly.results.length >= 3);
-    assert.ok(memOnly.results.every((r) => r.group === MEMORY_GROUP_KEY));
+    assert.deepEqual(memOnly.results, []);
+    assert.ok((memOnly.memories ?? []).length >= 3);
 
+    // tags 仅作用 wiki 分区：传 T 时 wiki 仍不含记忆，记忆分区照常返回
+    const withTag = await executeSearch({ scope: SCOPE_B, query: '续费', mode: 'fulltext', limit: 20, tags: MEMORY_TAG });
+    assert.equal(withTag.ok, true);
+    if (!withTag.ok) return;
+    assert.equal(withTag.results.some((r) => r.group === MEMORY_GROUP_KEY), false);
+    assert.ok((withTag.memories ?? []).length >= 3);
+
+    // 混传 tags 仍按 OR 并集处理 wiki 分区
     const orUnion = await executeSearch({ scope: SCOPE_B, query: '续费', mode: 'fulltext', limit: 20, tags: `${MEMORY_TAG},other-tag` });
     assert.equal(orUnion.ok, true);
     if (!orUnion.ok) return;
-    const orGroups = new Set(orUnion.results.map((r) => r.group));
-    assert.equal(orGroups.has(MEMORY_GROUP_KEY), true, '混传 tags 仍按 OR 并集，不被强制 AND/拒绝');
-    assert.equal(orGroups.has('运维'), true);
+    assert.equal(new Set(orUnion.results.map((r) => r.group)).has('运维'), true);
   });
 
   it('operation-coordinator 登记：记忆写 op=write，读 op=read', () => {
@@ -667,6 +686,7 @@ describe('C/D/E. HTTP 接口、分类隔离与记忆检索', () => {
     assert.equal(kindForOperation('memory-list-api'), 'read');
     assert.equal(kindForOperation('memory-activities-api'), 'read');
     assert.equal(kindForOperation('memory-wiki-candidates-api'), 'read');
+    assert.equal(kindForOperation('memory-use-api'), 'read');
   });
 });
 

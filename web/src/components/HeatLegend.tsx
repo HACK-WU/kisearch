@@ -17,6 +17,15 @@ export interface HeatLegendProps {
   /** 冷热标记 / 过滤作用范围（默认 group） */
   scope: HeatScope;
   onScopeChange: (next: HeatScope) => void;
+  /**
+   * 是否显示左侧「分组 / 文档 / 全部」范围切换（默认 true，保持浏览页 / GroupTreePanel 行为）。
+   * 记忆页（REQ-20261225-003 · S-04）没有分组/文档之分，传 false 只保留档位图例。
+   */
+  showScopeSelect?: boolean;
+  /** 图例文案里的对象名（默认「目录」；记忆页传「记忆」）。 */
+  subjectLabel?: string;
+  /** 图例外层放的位置类名（记忆页在工具条下方自带一行容器）。 */
+  className?: string;
 }
 
 export function HeatLegend({
@@ -24,16 +33,19 @@ export function HeatLegend({
   onChangeHeat,
   scope,
   onScopeChange,
+  showScopeSelect = true,
+  subjectLabel = '目录',
+  className,
 }: HeatLegendProps): JSX.Element {
   const interactive = Boolean(onChangeHeat);
   const allActive = activeHeat === undefined;
   return (
-    <div className="ki-tree-heat-legend" aria-label="目录冷热过滤">
-      <HeatScopeSelect scope={scope} onScopeChange={onScopeChange} />
+    <div className={className ? `ki-tree-heat-legend ${className}` : 'ki-tree-heat-legend'} aria-label={`${subjectLabel}冷热过滤`}>
+      {showScopeSelect ? <HeatScopeSelect scope={scope} onScopeChange={onScopeChange} /> : null}
       <div className="ki-tree-heat-legend__items">
         {HEAT_LEGEND.map((item) => {
           const active = activeHeat === (item.key as HeatFilter);
-          const label = `${item.label}${interactive ? (active ? '（点击取消过滤）' : '（点击只看该档位的目录）') : ''}`;
+          const label = `${item.label}${interactive ? (active ? '（点击取消过滤）' : `（点击只看该档位的${subjectLabel}）`) : ''}`;
           const inner = (
             <>
               <span className="ki-tree-heat-legend__dot" aria-hidden="true" />
@@ -65,7 +77,7 @@ export function HeatLegend({
             type="button"
             className={`ki-tree-heat-legend__item ki-tree-heat-legend__item--default${allActive ? ' is-active' : ''}`}
             aria-pressed={allActive}
-            title={allActive ? '当前显示全部目录' : '清除冷热过滤，显示全部目录'}
+            title={allActive ? `当前显示全部${subjectLabel}` : `清除冷热过滤，显示全部${subjectLabel}`}
             onClick={() => onChangeHeat?.(undefined)}
           >
             <span className="ki-tree-heat-legend__dot" aria-hidden="true" />

@@ -298,6 +298,8 @@ export interface MemoryListView extends Omit<MemoryRecord, 'associations'> {
   associations: MemoryAssociationView[];
   unresolved: number;
   associationTotal: number;
+  /** 冷热档位（REQ-20261225-003 · S-04）：由 relation-heat 分档下发；缺省按 unused 处理 */
+  heat?: import('../relation-heat.js').HeatLevel;
 }
 
 /** 给前端列表 / 详情补关联解析态 */

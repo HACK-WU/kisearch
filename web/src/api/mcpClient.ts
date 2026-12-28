@@ -130,8 +130,28 @@ export interface SearchHit {
   [k: string]: unknown;
 }
 
+/** 检索来源（REQ-20261225-003 · S-01）：all=wiki+记忆（默认），wiki 只搜文档，memory 只搜记忆 */
+export type SearchSource = 'all' | 'wiki' | 'memory';
+
+/**
+ * 记忆分区条目（`SearchResult.memories`）：只展示 title / 锚点 / 正文。
+ * 不含 keywords / memoryId / scope / relation（查询结果不需要详情 URL）。
+ */
+export interface MemorySearchHit {
+  title: string;
+  anchor: string;
+  content: string;
+  score?: number;
+  /** 正文被查询侧截断（写入限 2000 字，查询最多展示 500 字）时为 true */
+  truncated?: boolean;
+}
+
 export interface SearchResult {
   results?: SearchHit[];
+  /** 记忆分区（REQ-20261225-003）：source=wiki 或不含记忆时缺省 */
+  memories?: MemorySearchHit[];
+  /** 记忆命中候选池总数（被 memory_limit 截断时 > memories.length） */
+  memoryTotal?: number;
   total?: number;
   /** O1：语义侧降级为关键词检索（查询 embedding 超时/网络失败）时为 true，此时 score 为 BM25 原始分 */
   degraded?: boolean;
@@ -382,11 +402,17 @@ export async function kiSearch(
     ranking?: 'semantic-similarity' | 'semantic-fts-dominant' | 'semantic-fts-boost' | 'weighted' | 'dynamic-ratio' | 'semantic-first' | 'calibrated-semantic' | 'calibrated-adaptive';
     /** 语义补充系数（仅 calibrated-semantic 生效） */
     semanticBonus?: number;
+    /** 检索来源（缺省 all = wiki + 记忆；旧 daemon 不识别该参数时忽略） */
+    source?: SearchSource;
+    /** 记忆分区条数上限（1~20，缺省 5；仅 source=all/memory 生效） */
+    memoryLimit?: number;
   } = {},
 ): Promise<SearchResult> {
   return callTool<SearchResult>('ki_search', {
     query,
     ...(opts.scope ? { scope: opts.scope } : {}),
+    ...(opts.source && opts.source !== 'all' ? { source: opts.source } : {}),
+    ...(opts.memoryLimit !== undefined ? { memory_limit: opts.memoryLimit } : {}),
     ...(opts.tags && opts.tags.length > 0 ? { tags: opts.tags.join(',') } : {}),
     ...(opts.threshold !== undefined ? { threshold: opts.threshold } : {}),
     ...(opts.limit !== undefined ? { limit: opts.limit } : {}),

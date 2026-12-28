@@ -69,6 +69,8 @@ const READ_OPERATIONS = new Set<string>([
   'memory-list-api',
   'memory-activities-api',
   'memory-wiki-candidates-api',
+  // 记忆详情打开计数（REQ-20261225-003 · S-04）：只写使用计数元数据，走 read 车道
+  'memory-use-api',
   // ⚠️ 刻意**不登记** `doc-list`（CLI `ki doc list`）：它是向量层管理面扫描
   //（executeDocList 打开引擎列举向量文档），不是"纯元数据读"，且其结果在导入期间
   // 本就是中间态 —— 保持 write 串行更稳（浏览页用的是 `doc-list-api`，不受影响）。

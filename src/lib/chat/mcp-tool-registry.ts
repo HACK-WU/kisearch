@@ -47,6 +47,7 @@ import { executeScopeList } from '../../scope.js';
 import { pageScopes, projectViews, type ScopeSortKey, type ScopeWindowDays, type ViewsMode } from '../scope-list-page.js';
 import { executeGroupCreate } from '../group-create.js';
 import { executeGroupDelete } from '../group-delete.js';
+import { executeMemoryTool, type MemoryToolArgs } from '../mcp-tools/memory.js';
 import { executeStore } from '../../store.js';
 import { executeBulkStore } from '../../bulk-store.js';
 import { executeSyncRelation, executeBulkSyncRelation } from '../../sync-relation.js';
@@ -1492,6 +1493,88 @@ export const CHAT_MCP_TOOLS: readonly ChatMcpToolEntry[] = [
         executeGroupDelete({ scope: target, path: a.path as string, requireEmpty: true }),
         TOOL_TIMEOUT.WRITE,
         'ki_group_delete_empty',
+      ), undefined, ctx),
+  }),
+  makeEntry({
+    name: 'ki_memory',
+    readOnly: false,
+    def: {
+      type: 'function',
+      function: {
+        name: 'ki_memory',
+        description: '记忆（知识治理 → 记忆页）增删改：单值 action=create/update/delete。create/update 为整篇草稿语义（title/anchor/content 必填；keywords/associations 可选缺省空），缺必填或超限返回字段级 MEMORY_VALIDATION；delete 移入回收站（可恢复）。仅 create/update 成功时返回记忆页深链 url。当前是视图时需用 member 指定目标知识库。',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['create', 'update', 'delete'], description: '要做的唯一一类操作' },
+            id: { type: 'string', description: '[update/delete] 记忆稳定 id（m_…）；create 不允许传' },
+            title: { type: 'string', description: '[create/update] 标题（必填，≤100 字）' },
+            anchor: { type: 'string', description: '[create/update] 单值记忆锚点（必填，≤50 字，禁「】」与换行）' },
+            content: { type: 'string', description: '[create/update] 正文（必填，≤2000 字）' },
+            keywords: { type: 'array', items: { type: 'string' }, description: '[create/update] 关键词（可选，0~10 个）' },
+            associations: {
+              type: 'array',
+              description: '[create/update] 关联 wiki 文档（可选，≤50 篇）',
+              items: {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['wiki'], description: '固定 wiki' },
+                  target: {
+                    type: 'object',
+                    properties: {
+                      group: { type: 'string', description: 'Group 路径' },
+                      relation: { type: 'string', description: '文档名' },
+                    },
+                    required: ['group', 'relation'],
+                  },
+                },
+                required: ['type', 'target'],
+              },
+            },
+            member: { type: 'string', description: '视图会话里指定目标知识库（必须是当前视图的成员）；单成员视图可省略，多成员视图必填' },
+          },
+          required: ['action'],
+        },
+      },
+    },
+    specs: [
+      { key: 'action', type: 'enum', values: ['create', 'update', 'delete'], required: true },
+      { key: 'id', type: 'string' },
+      { key: 'title', type: 'string' },
+      { key: 'anchor', type: 'string' },
+      { key: 'content', type: 'string' },
+      { key: 'keywords', type: 'stringArray', maxItems: 10 },
+      {
+        key: 'associations',
+        type: 'objectArray',
+        maxItems: 50,
+        itemKeys: ['type', 'target'],
+        itemRequired: ['type', 'target'],
+      },
+      { key: 'member', type: 'string' },
+    ],
+    describe: (args: ChatToolArgs): ChatToolDescribe => {
+      const out: ChatToolArgsDisplay = {};
+      for (const k of ['action', 'id', 'title', 'anchor'] as const) {
+        const v = args[k];
+        if (typeof v === 'string' && v !== '') out[k] = v;
+      }
+      return { args: out };
+    },
+    run: (scope, a, ctx) => submitWriteTool('ki_memory', scope, a.member as string | undefined, (target) =>
+      withTimeout(
+        executeMemoryTool({
+          scope: target,
+          action: a.action as MemoryToolArgs['action'],
+          ...(a.id !== undefined ? { id: a.id as string } : {}),
+          ...(a.title !== undefined ? { title: a.title as string } : {}),
+          ...(a.anchor !== undefined ? { anchor: a.anchor as string } : {}),
+          ...(a.content !== undefined ? { content: a.content as string } : {}),
+          ...(a.keywords !== undefined ? { keywords: a.keywords as string[] } : {}),
+          ...(a.associations !== undefined ? { associations: a.associations as MemoryToolArgs['associations'] } : {}),
+        }),
+        TOOL_TIMEOUT.WRITE,
+        'ki_memory',
       ), undefined, ctx),
   }),
   // ── 源码只读 4（REQ-20261127-001）：静态定义，根由 tool-loop 按会话 scope 注入 ──

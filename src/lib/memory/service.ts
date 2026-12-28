@@ -40,7 +40,10 @@ import {
 } from './store.js';
 import { writeMemoryWikiSidecar, removeMemoryWikiSidecar } from './wiki.js';
 import { withScopeWriteLock } from '../scope-write-lock.js';
-import { readAllGroupCaches } from '../group-cache.js';
+import { readAllGroupCaches, loadGroupCache, loadPartitionConfig, writeGroupCache } from '../group-cache.js';
+import { calculateScore, recordUse, type Relation } from '../scoring.js';
+import { computeDocListHeats, type HeatLevel } from '../relation-heat.js';
+import { getSharedOperationCoordinator } from '../operation-coordinator.js';
 import { searchDocsInScope } from '../doc-search.js';
 import { loadConfig, resolveScope } from '../config.js';
 import { validateScope } from '../scope.js';
@@ -71,12 +74,96 @@ function buildResolver(scope: string): (group: string, relation: string) => bool
 export function listMemories(scope: string): MemoryListView[] {
   const resolved = buildResolver(scope);
   const activities = readMemoryActivities(scope);
-  return readMemories(scope).map((rec) => {
+  const records = readMemories(scope);
+  // 冷热（REQ-20261225-003 · S-04）：按全量记忆算档（不受 q/锚点过滤影响），缺分片/损坏一律 unused
+  const heats = computeMemoryHeats(scope, records);
+  return records.map((rec) => {
     // history 以变动流水为准（元数据里存的只作兜底）
     const history = historyOf(activities, rec.id);
     const merged: MemoryRecord = { ...rec, history: history.length > 0 ? history : rec.history };
-    return withAssociationView(merged, resolved);
+    const relationKey = ensureRelationKey(rec);
+    return { ...withAssociationView(merged, resolved), heat: heats.get(relationKey) ?? 'unused' };
   });
+}
+
+/**
+ * 记忆冷热档位（REQ-20261225-003 · S-04）：复用 wiki 的 relation-heat 分档，
+ * 数据来源是 `__memory__` 分片里 Relation 的 `useCount/lastUsedTime`（与 wiki 同一份使用计数）。
+ * 分片缺失/损坏 → 返回空 Map（调用方按 unused 处理，不阻断列表）。
+ */
+export function computeMemoryHeats(
+  scope: string,
+  records: ReadonlyArray<{ relationKey?: string; id?: string; title?: string }>,
+  now: number = Date.now(),
+): Map<string, HeatLevel> {
+  const out = new Map<string, HeatLevel>();
+  if (records.length === 0) return out;
+  try {
+    const shard = loadGroupCache(scope, MEMORY_GROUP_KEY);
+    const usage = new Map<string, { useCount: number; lastUsedTime: number | null }>();
+    for (const rel of shard?.hot_relations ?? []) {
+      usage.set(rel.text, {
+        useCount: Number.isFinite(rel.useCount) ? rel.useCount : 0,
+        lastUsedTime: typeof rel.lastUsedTime === 'number' && Number.isFinite(rel.lastUsedTime)
+          ? rel.lastUsedTime
+          : null,
+      });
+    }
+    const docs = records.map((r) => ({
+      group: MEMORY_GROUP_KEY,
+      name: r.relationKey || ensureRelationKey(r as MemoryRecord),
+    }));
+    const { docHeat } = computeDocListHeats(
+      docs,
+      (key) => usage.get(key.slice(MEMORY_GROUP_KEY.length + 1)),
+      now,
+      loadPartitionConfig(scope),
+    );
+    for (const doc of docs) {
+      out.set(doc.name, docHeat.get(`${MEMORY_GROUP_KEY}\u0000${doc.name}`) ?? 'unused');
+    }
+  } catch {
+    /* 分片损坏/缺失：按 unused 处理，不阻断列表 */
+  }
+  return out;
+}
+
+/**
+ * 记忆使用计数（REQ-20261225-003 · S-01/S-04）：复用 scoring.ts::recordUse（5 分钟防刷、上限 10），
+ * 写回 `__memory__` 分片并计入元数据提交窗口。计数失败静默（不阻断读/写业务）。
+ * 分片或条目缺失 → 跳过该 relationKey（不报错、不凭空造 Relation）。
+ */
+export function recordMemoryUse(scope: string, relationKeys: string[], now: number = Date.now()): void {
+  const keys = [...new Set(relationKeys.map((k) => String(k ?? '').trim()).filter(Boolean))];
+  if (keys.length === 0) return;
+  try {
+    const shard = loadGroupCache(scope, MEMORY_GROUP_KEY);
+    if (!shard || !Array.isArray(shard.hot_relations) || shard.hot_relations.length === 0) return;
+    const config = loadPartitionConfig(scope);
+    let changed = false;
+    const next: Relation[] = shard.hot_relations.map((rel) => {
+      if (!keys.includes(rel.text)) return rel;
+      const updated = recordUse(rel, now);
+      if (updated === rel) return rel;
+      changed = true;
+      return {
+        ...updated,
+        score: calculateScore(updated.useCount, updated.lastUsedTime, now, config.halfLifeHours),
+      };
+    });
+    if (!changed) return;
+    getSharedOperationCoordinator().withMetadataCommitSync(scope, () => {
+      writeGroupCache(scope, MEMORY_GROUP_KEY, {
+        version: 1,
+        scope,
+        hot_relations: next,
+        keywords: shard.keywords ?? [],
+        updatedAt: null,
+      });
+    });
+  } catch {
+    /* 计数失败不阻断业务 */
+  }
 }
 
 export function listActivities(scope: string): MemoryActivity[] {
@@ -181,8 +268,11 @@ export async function createMemory(scopeInput: string, draft: MemoryDraft, opts:
     }
     writeMemoryWikiSidecar(scope, relationKey);
     appendMemoryActivity(scope, activity);
+    // 写入即一次使用（REQ-20261225-003 · S-04）：新写入的记忆进入新兴热区
+    recordMemoryUse(scope, [relationKey], now);
     const resolved = buildResolver(scope);
-    return withAssociationView({ ...rec, history: [activity] }, resolved);
+    const heat = computeMemoryHeats(scope, [rec], now).get(relationKey) ?? 'unused';
+    return { ...withAssociationView({ ...rec, history: [activity] }, resolved), heat };
   });
 }
 
@@ -214,7 +304,8 @@ export async function updateMemory(
     const relationKey = old.relationKey || safeMemoryStem(old);
     if (!changed) {
       const resolved = buildResolver(scope);
-      const memory = withAssociationView({ ...oldForCompare, relationKey }, resolved);
+      const heat = computeMemoryHeats(scope, [oldForCompare], Date.now()).get(relationKey) ?? 'unused';
+      const memory = { ...withAssociationView({ ...oldForCompare, relationKey }, resolved), heat };
       return { memory, changed: false };
     }
     const now = Date.now();
@@ -254,8 +345,13 @@ export async function updateMemory(
     }
     writeMemoryWikiSidecar(scope, relationKey);
     appendMemoryActivity(scope, activity);
+    recordMemoryUse(scope, [relationKey], now);
     const resolved = buildResolver(scope);
-    return { memory: withAssociationView({ ...updated, history: [activity, ...oldForCompare.history] }, resolved), changed: true };
+    const heat = computeMemoryHeats(scope, [updated], now).get(relationKey) ?? 'unused';
+    return {
+      memory: { ...withAssociationView({ ...updated, history: [activity, ...oldForCompare.history] }, resolved), heat },
+      changed: true,
+    };
   });
 }
 
@@ -362,6 +458,166 @@ export function listWikiCandidates(scopeInput: string, query: string): WikiCandi
     if (out.length >= 50) break;
   }
   return out;
+}
+
+/**
+ * 记忆分区检索（REQ-20261225-003 · S-01）：给 `ki_search` 的 `memories` 分区用。
+ * - `limit` 独立（默认 5，调用方钳制），只返回对外字段（title/anchor/content/score/truncated?）；
+ * - `content` 用元数据 rec.content（不含「关键词：」行），超 MEMORY_HIT_CONTENT_MAX 截断并带 truncated；
+ * - 汇总候选池大小 `total`（被 limit 截断时调用方可判断）；
+ * - 向量不可用/失败降级全文并带 degradedReason；
+ * - 元数据损坏抛错（由调用方记 skipped，不阻断 wiki 分区）。
+ */
+export const MEMORY_HIT_CONTENT_MAX = 500;
+export const MEMORY_HIT_DEFAULT_LIMIT = 5;
+export const MEMORY_HIT_MAX_LIMIT = 20;
+
+/** 对外记忆命中（REQ-20261225-003 · S-01）：严格只含这 5 个字段，不含 keywords/memoryId/scope/relation */
+export interface MemorySearchHit {
+  title: string;
+  anchor: string;
+  content: string;
+  score: number;
+  truncated?: boolean;
+}
+
+export interface MemorySearchHitInternal extends MemorySearchHit {
+  relationKey: string;
+  scope: string;
+  /** 元数据原文长度（仅内部诊断用，不对外） */
+  rawLength?: number;
+}
+
+export interface MemorySearchHitsResult {
+  items: MemorySearchHitInternal[];
+  total: number;
+  dropped: number;
+  mode: 'hybrid' | 'fulltext';
+  degradedReason?: string;
+}
+
+function toMemoryHit(
+  rec: MemoryRecord,
+  score: number,
+  scope: string,
+): MemorySearchHitInternal {
+  const relationKey = rec.relationKey || safeMemoryStem(rec);
+  const raw = rec.content ?? '';
+  const truncated = raw.length > MEMORY_HIT_CONTENT_MAX;
+  const content = truncated ? `${raw.slice(0, MEMORY_HIT_CONTENT_MAX)}…` : raw;
+  return {
+    relationKey,
+    title: rec.title,
+    anchor: rec.anchor,
+    content,
+    score,
+    ...(truncated ? { truncated: true } : {}),
+    scope,
+  };
+}
+
+export async function searchMemoryHits(
+  scopeInput: string,
+  query: string,
+  opts: {
+    limit?: number;
+    mode?: 'hybrid' | 'fulltext';
+    timeoutMs?: number;
+    threshold?: number;
+    queryVector?: number[];
+  } = {},
+): Promise<MemorySearchHitsResult> {
+  const scope = resolveScope(loadConfig(), scopeInput);
+  validateScope(scope);
+  const q = query.trim();
+  const limit = Math.min(MEMORY_HIT_MAX_LIMIT, Math.max(1, Math.floor(opts.limit ?? MEMORY_HIT_DEFAULT_LIMIT)));
+  const records = readMemories(scope);
+  if (records.length === 0) {
+    return { items: [], total: 0, dropped: 0, mode: opts.mode ?? 'hybrid' };
+  }
+  const byKey = new Map<string, MemoryRecord>();
+  for (const rec of records) byKey.set(rec.relationKey || safeMemoryStem(rec), rec);
+  const { getRelationMap } = await import('../relation-map.js');
+  const relationMap = getRelationMap(scope);
+  const mapHits = (hits: Array<{ memoryId?: string; ftsId?: string; score?: number }>): Array<{ rec: MemoryRecord; score: number }> => {
+    const out: Array<{ rec: MemoryRecord; score: number }> = [];
+    const seen = new Set<string>();
+    for (const h of hits) {
+      const id = h.ftsId ?? h.memoryId;
+      if (!id) continue;
+      const meta = relationMap.get(id);
+      if (!meta || !isMemoryGroup(meta.group) || !meta.relation) continue;
+      const rec = byKey.get(meta.relation);
+      if (!rec || seen.has(meta.relation)) continue;
+      seen.add(meta.relation);
+      out.push({ rec, score: typeof h.score === 'number' ? h.score : 0 });
+    }
+    return out;
+  };
+  let mode: 'hybrid' | 'fulltext' = opts.mode === 'fulltext' ? 'fulltext' : 'hybrid';
+  let degradedReason: string | undefined;
+  let ranked: Array<{ rec: MemoryRecord; score: number }> = [];
+  try {
+    const { vectorSearch, fullTextSearch, ensureVectorAvailable } = await import('../vector-client.js');
+    const tagsAll = [MEMORY_TAG];
+    if (mode === 'fulltext') {
+      const fts = await fullTextSearch({ scope, query: q, limit: 50, tagsAll });
+      ranked = mapHits(fts);
+    } else {
+      const avail = await ensureVectorAvailable(scope);
+      if (!avail.available) {
+        mode = 'fulltext';
+        degradedReason = `向量检索不可用（${avail.reason || '未检测到向量服务'}），已降级为全文检索`;
+      }
+      if (mode === 'fulltext') {
+        const fts = await fullTextSearch({ scope, query: q, limit: 50, tagsAll });
+        ranked = mapHits(fts);
+      } else {
+        let fullTextRan = false;
+        const hits = await vectorSearch({
+          scope,
+          query: q,
+          limit: 50,
+          tagsAll,
+          ...(opts.threshold !== undefined ? { threshold: opts.threshold } : {}),
+          ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts.queryVector !== undefined ? { queryVector: opts.queryVector } : {}),
+          onDegrade: (reason) => {
+            mode = 'fulltext';
+            degradedReason = reason;
+            fullTextRan = true;
+          },
+        });
+        ranked = mapHits(hits);
+        if (!fullTextRan && ranked.length === 0) {
+          const fts = await fullTextSearch({ scope, query: q, limit: 50, tagsAll });
+          fullTextRan = true;
+          const ftsHits = mapHits(fts);
+          if (ftsHits.length > 0) {
+            ranked = ftsHits;
+            mode = 'fulltext';
+            degradedReason = '向量检索无命中，已用全文检索补充';
+          }
+        }
+      }
+    }
+  } catch (err) {
+    mode = 'fulltext';
+    degradedReason = `记忆检索不可用（${(err as Error).message}），已降级为全文检索`;
+    try {
+      const { fullTextSearch } = await import('../vector-client.js');
+      const fts = await fullTextSearch({ scope, query: q, limit: 50, tagsAll: [MEMORY_TAG] });
+      ranked = mapHits(fts);
+    } catch (ftsErr) {
+      degradedReason = `${degradedReason}；全文检索失败：${(ftsErr as Error).message}`;
+      ranked = [];
+    }
+  }
+  // 只保留元数据存在的有效记忆；排序按相关度（score 降序），冷热不参与排序
+  ranked.sort((a, b) => b.score - a.score || a.rec.title.localeCompare(b.rec.title, 'zh-CN'));
+  const total = ranked.length;
+  const items = ranked.slice(0, limit).map(({ rec, score }) => toMemoryHit(rec, score, scope));
+  return { items, total, dropped: 0, mode, ...(degradedReason ? { degradedReason } : {}) };
 }
 
 /** 记忆检索（REQ-04）：内置标签 T + 可选锚点 contain_all；向量不可用降级全文并回传降级原因 */

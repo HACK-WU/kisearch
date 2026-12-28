@@ -12,6 +12,8 @@ export function registerSearchTool(server: McpServer, opts?: { readOnly?: boolea
   server.tool(
     'ki_search',
     '语义检索知识库内容（按意思找相似片段，适合不知落在哪一篇时）；'
+    + '默认同时检索 wiki 文档与记忆（结果分区：results=wiki，memories=记忆，各含 title/锚点/正文），'
+    + '可用 source 只搜其一；'
     + '默认不随结果返回项目规则：若本会话还没拿到过该库规则，首次调用请把 include_rules 设为 true'
     + '（同一知识库静默超过 10 分钟后，服务端会自动返回一次，无需手动开启）；'
     + '已知确切 Group / Relation 名、要读完整原文时改用 ki_group_list + ki_get_module_info；'
@@ -32,6 +34,8 @@ export function registerSearchTool(server: McpServer, opts?: { readOnly?: boolea
       mode: z.enum(['hybrid', 'fulltext']).optional().default('hybrid').describe('检索模式：hybrid=语义+全文（默认，可能调用 embedding）；fulltext=仅全文，不调用 embedding'),
       semantic_bonus: z.number().min(0).max(1).optional().describe('语义补充系数（仅 calibrated-semantic 生效，默认 0.1）。越大语义越主导'),
       ranking: z.enum(['semantic-similarity', 'semantic-fts-dominant', 'semantic-fts-boost', 'weighted', 'dynamic-ratio', 'semantic-first', 'calibrated-semantic', 'calibrated-adaptive']).optional().describe('多库（视图）排序算法，默认 semantic-similarity（绝对相似度 + 字面加成）。semantic-fts-dominant=字面线性主导、semantic-fts-boost=字面强命中跳级，均为对比用，验证后会收敛为一个'),
+      source: z.enum(['all', 'wiki', 'memory']).optional().default('all').describe('检索来源：all=wiki+记忆（默认，结果分区返回）、wiki=只搜 wiki 文档、memory=只搜记忆。source=wiki 时 memories 不返回；source=memory 时 results 为空数组'),
+      memory_limit: z.number().int().min(1).max(20).optional().describe('记忆分区返回条数上限（1~20，默认 5）；仅 source=all/memory 生效；与 limit（wiki 分区上限）互不占用'),
     },
     async (args) => {
       /**
@@ -53,6 +57,8 @@ export function registerSearchTool(server: McpServer, opts?: { readOnly?: boolea
             mode: args.mode,
             ranking: args.ranking,
             semanticBonus: args.semantic_bonus,
+            source: args.source,
+            memoryLimit: args.memory_limit,
           }),
           TOOL_TIMEOUT.WRITE,
           'ki_search'

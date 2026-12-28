@@ -24,6 +24,8 @@ import { readAllGroupCaches } from '../group-cache.js';
 import { loadConfig, type KiConfig } from '../config.js';
 import { FIND_DEFAULT_TOOL_CALLS } from '../chat/prompt-config.js';
 import { resolveVisibilityOfRelation } from '../visibility-index.js';
+import { isMemoryGroup, MEMORY_GROUP_KEY } from '../memory/constants.js';
+import { readMemories } from '../memory/store.js';
 import { buildFindContext, type DeepFindDeps, type DeepFindResult, type UnconfirmedCandidate } from './find-runner.js';
 import type { RefCandidate, RefSearchStep } from './refs-service.js';
 import type { Visibility } from './types.js';
@@ -83,6 +85,50 @@ export interface DeepFindCoreArgs {
   cachesOf?: (scope: string) => ReturnType<typeof readAllGroupCaches>;
   /** 工具执行器（测试注入，避免真检索） */
   runTool?: Parameters<typeof runGroundedRecall>[0]['runTool'];
+}
+
+/** 总结里的记忆条目（REQ-20261225-003 · S-03） */
+export interface MemorySummaryItem {
+  scope: string;
+  relationKey: string;
+  title: string;
+  anchor: string;
+  reason: string;
+}
+
+export const MEMORY_SUMMARY_MAX = 5;
+const MEMORY_SUMMARY_REASON_MAX = 120;
+
+/** 关系键：按 scope 取 relationKey 反查内存记忆（失败静默返回空） */
+function memoryRecordLookup(scope: string): Map<string, { title: string; anchor: string }> {
+  const out = new Map<string, { title: string; anchor: string }>();
+  try {
+    for (const rec of readMemories(scope)) {
+      out.set(rec.relationKey, { title: rec.title, anchor: rec.anchor });
+    }
+  } catch {
+    /* 元数据损坏：跳过记忆段，不影响候选与模型总结 */
+  }
+  return out;
+}
+
+/**
+ * 服务端追加「相关记忆」段（REQ-20261225-003 · S-03）：唯一追加点在 deep-find-core，
+ * 防模型编造（NEG-10）。已有记忆段则不重复追加。
+ */
+export function appendMemorySection(summary: string | undefined, memories: MemorySummaryItem[]): string | undefined {
+  const base = (summary ?? '').trim();
+  if (memories.length === 0) return summary;
+  if (base.includes('相关记忆（')) return summary;
+  const lines = memories.slice(0, MEMORY_SUMMARY_MAX).map((m) => {
+    const anchor = m.anchor ? `【${m.anchor}】` : '';
+    const reason = (m.reason || '').trim().slice(0, MEMORY_SUMMARY_REASON_MAX);
+    return `- ${anchor}${m.title}${reason ? `：${reason}` : ''}`;
+  });
+  const head = `相关记忆（${Math.min(memories.length, MEMORY_SUMMARY_MAX)} 条）：`;
+  const more = memories.length > MEMORY_SUMMARY_MAX ? `\n（另有 ${memories.length - MEMORY_SUMMARY_MAX} 条未列出）` : '';
+  const section = `${head}\n${lines.join('\n')}${more}`;
+  return base ? `${base}\n${section}` : section;
 }
 
 function toolLabel(name: string): string {
@@ -227,6 +273,15 @@ export async function runDeepFindCore(args: DeepFindCoreArgs): Promise<DeepFindR
   const unconfirmed: UnconfirmedCandidate[] = [];
   const candidates: RefCandidate[] = [];
   const seen = new Set<string>();
+  // 记忆不进参考/关联文档候选（REQ-20261225-003 · S-03）：移入 memories 进总结
+  const memorySummary: MemorySummaryItem[] = [];
+  const memorySummarySeen = new Set<string>();
+  const pushMemorySummary = (item: MemorySummaryItem): void => {
+    const key = `${item.scope}\u0000${item.title}\u0000${item.anchor}`;
+    if (memorySummarySeen.has(key)) return;
+    memorySummarySeen.add(key);
+    memorySummary.push(item);
+  };
   const caches = new Map<string, ReturnType<typeof readAllGroupCaches>>();
   const cachesOf = (s: string): ReturnType<typeof readAllGroupCaches> => {
     if (args.cachesOf) return args.cachesOf(s);
@@ -243,6 +298,19 @@ export async function runDeepFindCore(args: DeepFindCoreArgs): Promise<DeepFindR
     // ① 范围（视图名不是库，同样算越界）
     if (!allowed.has(src) || args.viewOf(src) !== null) {
       unconfirmed.push({ group: hit.group, name: hit.name, sourceScope: src, reason: 'out-of-scope' });
+      continue;
+    }
+    // ①b 记忆候选（REQ-20261225-003 · S-03）：不进参考候选，转入总结记忆段（按 relationKey 反查 title/anchor）
+    if (isMemoryGroup(hit.group)) {
+      const lookup = memoryRecordLookup(src);
+      const rec = lookup.get(hit.name);
+      pushMemorySummary({
+        scope: src,
+        relationKey: hit.name,
+        title: rec?.title || hit.name,
+        anchor: rec?.anchor || '',
+        reason: (hit.why || '').trim().slice(0, MEMORY_SUMMARY_REASON_MAX),
+      });
       continue;
     }
     // ② 存在性
@@ -274,6 +342,40 @@ export async function runDeepFindCore(args: DeepFindCoreArgs): Promise<DeepFindR
       weak: false,
       visibility,
     });
+  }
+
+  // 合并内核从工具轨迹收集到的记忆（检索到/关联到的记忆都进总结），反查 title/anchor
+  const trace = grounded.memoryTrace ?? [];
+  if (trace.length > 0) {
+    const lookups = new Map<string, Map<string, { title: string; anchor: string }>>();
+    for (const t of trace) {
+      const sc = t.scope || args.targets[0] || '';
+      const key = t.group ? t.name : `${t.title}\u0000${t.anchor}`;
+      const seenKey = `${sc}\u0000${key}`;
+      if (memorySummarySeen.has(seenKey)) continue;
+      let title = t.title;
+      let anchor = t.anchor;
+      let relationKey = t.name;
+      if (t.group && isMemoryGroup(t.group)) {
+        let lookup = lookups.get(sc);
+        if (!lookup) {
+          lookup = memoryRecordLookup(sc);
+          lookups.set(sc, lookup);
+        }
+        const rec = lookup.get(t.name);
+        title = rec?.title || t.name;
+        anchor = rec?.anchor || '';
+      }
+      if (!title) continue;
+      // 去重由 pushMemorySummary 内部统一做（这里不再提前 add，否则会被自身判重跳过）
+      pushMemorySummary({
+        scope: sc,
+        relationKey,
+        title,
+        anchor,
+        reason: t.content ? `${t.content.slice(0, 40).replace(/\s+/g, ' ')}…` : '本次查找命中/读取到的记忆',
+      });
+    }
   }
 
   /*
@@ -308,8 +410,11 @@ export async function runDeepFindCore(args: DeepFindCoreArgs): Promise<DeepFindR
     }]
     : [];
 
+  const memories: MemorySummaryItem[] = memorySummary.slice(0, MEMORY_SUMMARY_MAX);
+  const finalSummary = appendMemorySection(grounded.summary, memories);
   return {
     candidates,
+    memories,
     unconfirmed,
     steps,
     query: '',
@@ -330,7 +435,8 @@ export async function runDeepFindCore(args: DeepFindCoreArgs): Promise<DeepFindR
     unconfirmedCount: unconfirmed.length,
     parsed: grounded.parsedOk,
     // 与 `ki_recall` 同源的结论字段：MCP 侧一直在用，面板也应当能看到同一份
-    ...(grounded.summary ? { summary: grounded.summary } : {}),
+    // 记忆段只在此处追加一次（REQ-20261225-003 · S-03）
+    ...(finalSummary ? { summary: finalSummary } : {}),
     ...(grounded.dropped > 0 ? { droppedCount: grounded.dropped } : {}),
     ...(grounded.uncertainties.length > 0 ? { uncertainties: grounded.uncertainties } : {}),
     // 内核按"实际发生的检索"聚合：全部降级才 fulltext，没有检索则不声称降级

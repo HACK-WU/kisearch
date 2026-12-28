@@ -188,7 +188,7 @@ export const MCP_TOOL_GROUPS: readonly McpToolGroup[] = [
     key: 'write',
     label: '写入',
     danger: true,
-    names: ['ki_store', 'ki_bulk_store', 'ki_sync_relation', 'ki_bulk_sync_relation', 'ki_edit_relation', 'ki_group_create'],
+    names: ['ki_store', 'ki_bulk_store', 'ki_sync_relation', 'ki_bulk_sync_relation', 'ki_edit_relation', 'ki_group_create', 'ki_memory'],
     descs: {
       ki_store: '写入向量',
       ki_bulk_store: '批量写入向量',
@@ -196,6 +196,7 @@ export const MCP_TOOL_GROUPS: readonly McpToolGroup[] = [
       ki_bulk_sync_relation: '批量写入关系',
       ki_edit_relation: '编辑既有关系（覆盖原内容）',
       ki_group_create: '在 Group 树中新建节点',
+      ki_memory: '记忆增删改（create/update/delete，写入成功返回记忆页链接）',
     },
   },
   {

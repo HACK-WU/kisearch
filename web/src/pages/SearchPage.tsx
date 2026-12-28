@@ -5,9 +5,10 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import '@/styles/memory-search.css';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useScope } from '@/lib/scopeContext';
-import { kiGetModuleInfo, kiSearch } from '@/api/mcpClient';
+import { kiGetModuleInfo, kiSearch, type MemorySearchHit, type SearchSource } from '@/api/mcpClient';
 import { fetchTags, getSearchConfig } from '@/api/httpApi';
 import { useDocList, useVectorAvailability, vectorAvailabilityHint } from '@/lib/hooks';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
@@ -84,6 +85,9 @@ interface Result {
    */
   sourcePath?: string;
 }
+
+/** 记忆分区条目（来自 SearchResult.memories，REQ-20261225-003 · S-01）：只展示 title / 锚点 / 正文 */
+type MemHit = MemorySearchHit;
 
 interface SearchHistoryEntry {
   query: string;
@@ -182,6 +186,12 @@ export function SearchPage(): JSX.Element {
   const effectiveFullTextOnly = fullTextOnly || !vectorAvailable;
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<Result[] | null>(null);
+  /** 记忆分区（REQ-20261225-003）：与 results 同一次检索返回；source=wiki 时为空数组 */
+  const [memories, setMemories] = useState<MemHit[]>([]);
+  /** 记忆命中候选池总数（被 memory_limit 截断时 > memories.length） */
+  const [memoryTotal, setMemoryTotal] = useState<number | undefined>(undefined);
+  /** 检索来源：all（默认，wiki + 记忆）/ wiki / memory */
+  const [source, setSource] = useState<SearchSource>('all');
   /** 与当前结果绑定的查询词/模式；输入框清空或修改后，结果仍保持原查询的高亮口径。 */
   const [resultQuery, setResultQuery] = useState('');
   const [resultMode, setResultMode] = useState<'hybrid' | 'fulltext' | null>(null);
@@ -308,6 +318,8 @@ export function SearchPage(): JSX.Element {
     setRecentSearches(readSearchHistory(scope));
     setHistoryStorageWarning('');
     setResults(null);
+    setMemories([]);
+    setMemoryTotal(undefined);
     setTotal(0);
     setResultQuery('');
     setResultMode(null);
@@ -471,6 +483,7 @@ export function SearchPage(): JSX.Element {
         threshold: searchMode === 'fulltext' ? undefined : searchThreshold || undefined,
         limit: searchLimit,
         mode: searchMode,
+        ...(source !== 'all' ? { source } : {}),
         ...(timeout !== undefined ? { timeout } : {}),
       });
       if (activeScopeRef.current !== searchScope) return;
@@ -490,6 +503,9 @@ export function SearchPage(): JSX.Element {
       const hits = (res.results ?? []) as Result[];
       setResults(hits);
       setTotal(hits.length);
+      const memHits = Array.isArray(res.memories) ? (res.memories as MemHit[]) : [];
+      setMemories(memHits);
+      setMemoryTotal(typeof res.memoryTotal === 'number' ? res.memoryTotal : undefined);
       setResultQuery(searchQuery);
       setResultMode(searchMode);
       const historyEntry: SearchHistoryEntry = {
@@ -611,6 +627,19 @@ export function SearchPage(): JSX.Element {
           >
             清空
           </button>
+          <div className="ki-segmented ki-search-mode" role="group" aria-label="检索来源">
+            {([['all', '全部'], ['wiki', 'wiki'], ['memory', '记忆']] as Array<[SearchSource, string]>).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={source === key}
+                title={key === 'all' ? '同时检索 wiki 与记忆（默认）' : key === 'wiki' ? '只搜 wiki 文档' : '只搜记忆'}
+                onClick={() => setSource(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="ki-segmented ki-search-mode" role="group" aria-label="检索模式">
             <button
               type="button"
@@ -636,9 +665,13 @@ export function SearchPage(): JSX.Element {
               </span>
             </div>
           )}
-          <div className="ki-query-option" style={{ flex: '1 0 100%' }}>
+          <div
+            className="ki-query-option"
+            style={{ flex: '1 0 100%', ...(source === 'memory' ? { opacity: 0.45 } : {}) }}
+            title={source === 'memory' ? 'Tags 只作用于 wiki 分区；当前只搜记忆，标签不生效' : undefined}
+          >
             <span className="ki-form-label" style={{ marginRight: 8 }}>Tags</span>
-            <div className="ki-tag-select">
+            <div className="ki-tag-select" style={source === 'memory' ? { pointerEvents: 'none' } : undefined}>
               <span
                 className={`ki-tag-chip${selectedTags.length === 0 ? ' ki-tag-chip--active' : ''}`}
                 onClick={() => setSelectedTags([])}
@@ -895,14 +928,22 @@ export function SearchPage(): JSX.Element {
                 <span className="ki-results__title">检索结果</span>
               </span>
               <span className="ki-results__meta">
-                {total} 条结果{loading ? ' · 搜索中…' : ''}
+                {(() => {
+                  if (total === 0 && memories.length === 0) return '0 条结果';
+                  const parts: string[] = [];
+                  if (source !== 'memory') parts.push(`${total} 条 wiki`);
+                  if (source !== 'wiki' && memories.length > 0) {
+                    parts.push(`${memories.length} 条记忆` + (memoryTotal !== undefined && memoryTotal > memories.length ? `（共 ${memoryTotal} 条候选）` : ''));
+                  }
+                  return parts.join(' · ');
+                })()}{loading ? ' · 搜索中…' : ''}
                 {!loading && searchedScopes.length > 1
                   ? ` · 覆盖 ${matchedByScope.length}/${searchedScopes.length} 个库`
                   : ''}
                 {durationLabel.text ? ` · ${durationLabel.text}` : ''}
               </span>
             </div>
-            {results.length === 0 && !loading ? (
+            {results.length === 0 && memories.length === 0 && !loading ? (
               <div className="ki-empty" style={{ border: 'none', padding: 40 }}>
                 <div>
                   <h3>未找到相关内容</h3>
@@ -919,7 +960,14 @@ export function SearchPage(): JSX.Element {
                 </div>
               </div>
             ) : (
-              results.map((r, i) => (
+              <>
+              {results.length > 0 && (
+                <section className="ki-doc-search__group" aria-label="wiki 结果">
+                  <div className="ki-doc-search__group-head">
+                    <span>wiki</span>
+                    <span>{results.length} 条</span>
+                  </div>
+              {results.map((r, i) => (
                 <div
                   key={i}
                   className="ki-qr-item"
@@ -1015,7 +1063,46 @@ export function SearchPage(): JSX.Element {
                     </div>
                   </div>
                 </div>
-              ))
+              ))}
+                </section>
+              )}
+              {memories.length > 0 && (
+                <section className="ki-doc-search__group" aria-label="记忆结果">
+                  <div className="ki-doc-search__group-head">
+                    <span>
+                      记忆 · 最多 5 条{memoryTotal !== undefined && memoryTotal > memories.length ? `（共 ${memoryTotal} 条）` : ''}
+                    </span>
+                    <span>{memories.length} 条</span>
+                  </div>
+                  {memories.map((m, i) => (
+                    <div key={`${m.title}-${i}`} className="ki-qr-item ki-qr-item--mem">
+                      <div className={`ki-qr-rank${i < 3 ? ' ki-qr-rank--top' : ''}`}>{i + 1}</div>
+                      <div className="ki-qr-body">
+                        <div className="ki-qr-title">
+                          <span className="ki-qr-name">{m.title}</span>
+                          {m.anchor ? <span className="ki-mem-anchor">【{m.anchor}】</span> : null}
+                        </div>
+                        <div
+                          className="ki-qr-content"
+                          title={m.truncated ? '正文已截断（写入最多 2000 字，查询最多展示 500 字）' : undefined}
+                        >
+                          {m.content}
+                        </div>
+                      </div>
+                      <div className="ki-qr-score">
+                        {(m.score ?? 0).toFixed(5)}
+                        <div className="ki-score-bar-bg">
+                          <div
+                            className="ki-score-bar"
+                            style={{ width: `${Math.min(100, Math.max(0, Math.round((m.score ?? 0) * 100)))}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+              </>
             )}
           </div>
         </section>
