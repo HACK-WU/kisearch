@@ -233,6 +233,8 @@ const RULES: Rule[] = [
   exact('POST', '/governance/event-types', 'permission', 'knowledge.write'),
   pattern('PATCH', /^\/governance\/event-types\/[^/]+$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/event-types\/[^/]+$/, 'permission', 'knowledge.write'),
+  queryScoped('GET', '/governance/event-pack/export', 'knowledge.read'),
+  exact('POST', '/governance/event-pack/import', 'permission', 'knowledge.write'),
   exact('GET', '/governance/events', 'permission', 'knowledge.read'),
   exact('POST', '/governance/events', 'permission', 'knowledge.write'),
   // 子路径必须先于单段短路（否则 /events/:id 会先命中）
@@ -241,6 +243,8 @@ const RULES: Rule[] = [
   // 关联文档增删（REQ-20261116-004）：漏登记会直接 404（matchRoute 未命中 = unknown = 404）
   // 置顶 / 取消置顶（2026-11-19）：漏登记同样是 404，不是 403
   pattern('POST', /^\/governance\/events\/[^/]+\/pin$/, 'permission', 'knowledge.write'),
+  // 标记 / 取消标记（2026-12-28）：漏登记同样是 404，不是 403
+  pattern('POST', /^\/governance\/events\/[^/]+\/mark$/, 'permission', 'knowledge.write'),
   pattern('POST', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/events\/[^/]+\/members$/, 'permission', 'knowledge.write'),
   // 行内改档（REQ-20261207-001）：写操作；漏登记 = 404，与上面两条同一坑

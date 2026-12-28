@@ -341,6 +341,7 @@ export function getEventDetail(scope: string, options: EventDetailOptions): Even
       terminated: isEventTerminated(event),
       terminatedAt: event.terminatedAt ?? null,
       pinnedAt: event.pinnedAt ?? null,
+      markedAt: event.markedAt ?? null,
       revision: event.revision,
       createdAt: event.createdAt,
       updatedAt: event.updatedAt,

@@ -52,6 +52,7 @@ import {
   computeMemoryHeats,
   MemoryError,
 } from './memory/service.js';
+import { EVENT_MARKER, exportEvents, importEvents, parseEvents } from './events/pack.js';
 import { readMemories } from './memory/store.js';
 import { loadMemoryPackFromSource, importMemoryPack } from './memory/import-pack.js';
 import {
@@ -84,7 +85,7 @@ import {
 } from './scope-policy.js';
 import { listTypes, createType, updateType, deleteType } from './events/type-service.js';
 import {
-  listEvents, createEventWithBinding, updateEvent, transitionEvent, deleteEvent, reopenEvent, setEventPinned,
+  listEvents, createEventWithBinding, updateEvent, transitionEvent, deleteEvent, reopenEvent, setEventPinned, setEventMarked,
   terminateEvent, continueEvent,
   type CreateEventOutcome,
 } from './events/event-service.js';
@@ -1233,10 +1234,42 @@ export async function handleGovernanceRoutes(
     }
 
     // ─── 事件 ───────────────────────────────────────────
+    if (segs[0] === 'event-pack' && segs.length === 2) {
+      if (method === 'GET' && segs[1] === 'export') {
+        const scope = scopeFromQuery();
+        assertNotScopeView(scope, 'event-export');
+        const pack = exportEvents(scope, str(q.get('id')));
+        const zip = createMemoryZip([{path: EVENT_MARKER, content: Buffer.from(JSON.stringify(pack))}]);
+        if (zip.length > MAX_ARCHIVE_BYTES) return sendJson(res, 413, {error: '事件包超过上限，请分事件导出'});
+        res.writeHead(200, {'Content-Type':'application/zip','Content-Disposition':'attachment; filename="events.zip"','Cache-Control':'no-store'});
+        res.end(zip);
+        return true;
+      }
+      if (method === 'POST' && segs[1] === 'import') {
+        const b = await readApiJsonBody(req, MAX_ARCHIVE_BYTES * 2) as Record<string, unknown>;
+        const scope = scopeFromBody(b);
+        assertNotScopeView(scope, 'event-update');
+        let pack;
+        try {
+          const bytes = Buffer.from(String(b.contentBase64 ?? ''), 'base64');
+          if (bytes.length > MAX_ARCHIVE_BYTES) throw Error('事件包超过上限');
+          const filename = String(b.fileName);
+          const entries = filename.endsWith('.json') ? [{path: EVENT_MARKER, bytes}] : unpackMemoryArchive(filename, bytes);
+          const markers = entries.filter(e => e.path === EVENT_MARKER || e.path.endsWith('/' + EVENT_MARKER));
+          if (markers.length !== 1) throw Error('请选择一个事件包或 Wiki 中的 _event-dir.json');
+          pack = parseEvents(markers[0].bytes.toString('utf8'));
+        } catch (err) {
+          return sendJson(res, 400, {error:'事件包无效：' + (err as Error).message});
+        }
+        const choices = b.choices && typeof b.choices === 'object' ? b.choices as Record<string,string> : {};
+        const result = await withScopeWriteLock(scope, 'event-update', () => importEvents(scope, pack, choices));
+        return sendJson(res, 200, {ok:true,...result});
+      }
+    }
     if (segs[0] === 'events') {
       if (method === 'GET' && !segs[1]) {
         const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
-        const status = (str(q.get('status')) ?? 'open') as 'open' | 'closed' | 'all';
+        const status = (str(q.get('status')) ?? 'open') as 'open' | 'closed' | 'all' | 'marked';
         const limit = num(q.get('limit')) ?? 20;
         const offset = num(q.get('offset')) ?? 0;
         const docsPreviewLimit = num(q.get('docsPreviewLimit')) ?? 3;
@@ -2246,6 +2279,26 @@ export async function handleGovernanceRoutes(
           hint: event.pinnedAt !== undefined
             ? `已将事件 #${event.shortId}「${event.title}」置顶`
             : `已取消置顶事件 #${event.shortId}「${event.title}」`,
+        });
+      }
+
+      /*
+       * 标记 / 取消标记（2026-12-28）。镜像 /pin：幂等、不要求 revision、缺省 `marked=true`。
+       * 与 /pin 分开而不是复用：两者语义不同（标记只是列表视觉标识，不参与排序与筛选免疫），
+       * hint 文案也要分开说。
+       */
+      if (id && segs[2] === 'mark' && method === 'POST' && !segs[3]) {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        const event = await setEventMarked(scope, id, b.marked !== false);
+        return sendJson(res, 200, {
+          ok: true,
+          scope,
+          event,
+          marked: event.markedAt !== undefined,
+          hint: event.markedAt !== undefined
+            ? `已标记事件 #${event.shortId}「${event.title}」`
+            : `已取消标记事件 #${event.shortId}「${event.title}」`,
         });
       }
 

@@ -245,6 +245,8 @@ export interface EventView {
   terminatedAt?: number | null;
   /** 置顶时间；有值 = 已置顶（2026-11-19）。缺省与 null 都表示未置顶 */
   pinnedAt?: number | null;
+  /** 标记时间；有值 = 已标记（2026-12-28）。缺省与 null 都表示未标记 */
+  markedAt?: number | null;
   revision: number;
   /** 创建时间（列表按创建时间排序时使用；后端 `...item.event` 一直有下发，此前前端未声明） */
   createdAt?: number;
@@ -266,7 +268,7 @@ export interface EventListResponse extends GovernanceViewMeta {
 export function listEvents(
   scope: ScopeSelector,
   opts: {
-    status?: 'open' | 'closed' | 'all';
+    status?: 'open' | 'closed' | 'all' | 'marked';
     type?: string;
     /** 显式多库专用：按类型名跨库匹配（与 `type` 二选一） */
     typeName?: string;
@@ -454,6 +456,23 @@ export function setEventPinned(
   return req(`/api/governance/events/${encodeURIComponent(eventId)}/pin`, {
     method: 'POST',
     body: JSON.stringify({ scope, pinned }),
+  });
+}
+
+/**
+ * 标记 / 取消标记（2026-12-28）。幂等：连点两次都返回 200。
+ *
+ * 与置顶同套取舍（不走 updateEvent：不要 revision、不 bump updatedAt），
+ * 但语义不同 —— 只是列表视觉标识，不参与排序与筛选免疫。
+ */
+export function setEventMarked(
+  scope: string,
+  eventId: string,
+  marked: boolean,
+): Promise<{ ok: true; scope: string; event: EventView; marked: boolean; hint: string }> {
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/mark`, {
+    method: 'POST',
+    body: JSON.stringify({ scope, marked }),
   });
 }
 
@@ -2013,4 +2032,17 @@ export async function confirmSinkDeletions(
     `/api/governance/events/${encodeURIComponent(eventId)}/sink/deletions/confirm`,
     { method: 'POST', body: JSON.stringify({ scope, token: input.token, selected: input.selected }) },
   );
+}
+
+export interface EventPackResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  conflicts: Array<{ id: string; title: string; token: string; localTitle: string; differences: string[]; local: number; incoming: number }>;
+  errors: Array<{path: string; error: string}>;
+}
+export function importEventPack(scope: string, fileName: string, contentBase64: string, choices: Record<string,string>) {
+  return req<EventPackResult>('/api/governance/event-pack/import', {
+    method: 'POST', body: JSON.stringify({scope, fileName, contentBase64, choices}),
+  });
 }

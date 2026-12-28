@@ -167,6 +167,11 @@ export function isEventPinned(event: Pick<EventRecord, 'pinnedAt'>): boolean {
   return typeof event.pinnedAt === 'number' && event.pinnedAt > 0;
 }
 
+/** 事件是否已标记（2026-12-28）：`markedAt` 有值即为已标记；取消标记是删字段 */
+export function isEventMarked(event: Pick<EventRecord, 'markedAt'>): boolean {
+  return typeof event.markedAt === 'number' && event.markedAt > 0;
+}
+
 // ─────────────────────────────────────────────────────────────
 // 写路径（B3）：事件 / 类型 / meta。调用方必须已持 scope 写锁
 // ─────────────────────────────────────────────────────────────
@@ -193,6 +198,7 @@ export function writeEvent(scope: string, event: EventRecord): void {
 export function removeEventFile(scope: string, eventId: string): void {
   try {
     fs.rmSync(getEventPath(scope, eventId), { force: true });
+    fs.rmSync(path.join(getEventsDir(scope), eventId + '.import.json'), { force: true });
   } catch (err) {
     console.warn(`[events] 删除事件文件失败 ${eventId}: ${(err as Error).message}`);
   }

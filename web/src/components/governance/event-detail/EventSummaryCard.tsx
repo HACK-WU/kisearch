@@ -6,9 +6,10 @@ import type { EventSummaryCardProps } from './types';
  * 事件概要卡（含事件描述内联编辑）。
  *
  * 检查点：A-05/B-01~B-09/C-01~C-15。
- * - 动作区顺序固定：`[置顶｜取消置顶] [AI 沉淀] [AI 分析] [重新打开｜流转｜继续事件] [删除事件]`（C-05，
+ * - 动作区顺序固定：`[标记｜取消标记] [置顶｜取消置顶] [AI 沉淀] [AI 分析] [重新打开｜流转｜继续事件] [删除事件]`（C-05，
  *   2026-11-19 在最左追加置顶开关：它是「列表偏好」，比其它动作优先级低、破坏性也低，
- *   放最左既不打乱主操作的位置，也不会让「删除事件」离「流转」更远）。
+ *   放最左既不打乱主操作的位置，也不会让「删除事件」离「流转」更远；2026-12-28 在置顶左侧
+ *   再追加标记开关，同属「列表偏好」层级、破坏性更低）。
  * - 描述并入本卡（C-06），编辑态由父级 `descEdit` 承载（C-12：输入不丢焦点）。
  * - 未分析时给一行入口引导（C-15）——现状那句引导在「代码位置」空态里，改版后该段并入分析卡会消失。
  * - 描述编辑框高度随内容自适应（2026-11-24 用户反馈：读态整段展开，点「编辑」后塌成 4 行看不全）。
@@ -17,9 +18,9 @@ import type { EventSummaryCardProps } from './types';
  */
 export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
-    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, canWrite, busy, delConfirm, llmReady = true,
+    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, marked, canWrite, busy, delConfirm, llmReady = true,
     descEdit, expectEdit, stageSlot, workspace, showAnalyzeGuide, sinkStatus,
-    onAnalyze, onSink, onDiscuss, onTogglePin, onReopen, onContinue, onDelete, onTransition,
+    onAnalyze, onSink, onDiscuss, onTogglePin, onToggleMark, onReopen, onContinue, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
   } = props;
@@ -120,6 +121,26 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
         <span className="gov-dcard__title">事件概要</span>
         <span className="gov-dcard__hint">阶段与可见性决定这些文档能被谁搜到</span>
         <span className="gov-dcard__actions">
+          {/*
+            标记开关（2026-12-28）：放在置顶左侧 —— 同属「列表偏好」层级、破坏性更低，
+            排在更左。图标是五角星（与列表行内星标同源），已标记时变「取消标记」。
+            `aria-pressed` 同置顶：状态开关，不是两个不同动作。
+          */}
+          <button
+            type="button"
+            className="gov-btn gov-btn--sm gov-btn--mark"
+            aria-pressed={marked}
+            disabled={busy || !canWrite}
+            title={readOnlyTitle ?? (marked
+              ? '取消标记：移除列表里的星标'
+              : '标记：在事件列表里显示星标，方便一眼认出')}
+            onClick={onToggleMark}
+          >
+            <svg className="gov-btn__mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2.4l2.95 5.98 6.6.96-4.77 4.65 1.13 6.57L12 17.46l-5.91 3.1 1.13-6.57L2.45 9.34l6.6-.96L12 2.4z" />
+            </svg>
+            {marked ? '取消标记' : '标记'}
+          </button>
           {/*
             置顶开关（2026-11-19）。`aria-pressed` 而不是两套按钮：
             它是一个状态开关，屏幕阅读器要能读出「当前已置顶」，而不是听到两个不同动作。

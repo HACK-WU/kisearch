@@ -135,7 +135,7 @@ describe('③ EventRecord 字段必须全部进入列表响应', () => {
   const view = toEventListView({
     event: {
       id: 'evt_test', shortId: 1, scope: 'kb', title: 'T', description: 'D',
-      typeId: 'et_1', stageKey: 'st_1', stageIndex: 0, closedAt: null, pinnedAt: 5,
+      typeId: 'et_1', stageKey: 'st_1', stageIndex: 0, closedAt: null, pinnedAt: 5, markedAt: 6,
       revision: 1, createdAt: 1, updatedAt: 2,
     },
     type: null,

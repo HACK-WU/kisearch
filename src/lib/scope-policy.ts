@@ -136,6 +136,13 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
    * revision 乐观锁），但"改事件"的性质不变，只读库同样不许改。
    */
   'event-pin',
+  /**
+   * 事件标记（2026-12-28 补登记）。
+   *
+   * `event-mark` 修改事件记录的 `markedAt` 字段，与 `event-pin` 同性质：改的是库内事件数据，
+   * 只读库必须拦（漏登记会被单测判 unknown 报警）。
+   */
+  'event-mark',
   // 知识治理 · 记忆（REQ-20261224-004）：只读库同禁止逐条写记忆
   'memory-save',
   'memory-delete',

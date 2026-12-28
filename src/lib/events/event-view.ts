@@ -44,6 +44,7 @@ export function toEventListView(item: EventListItemView, scopeOf: string): Event
     // 无条件列出（契约守卫按 `f in view` 判 EventRecord 字段是否漏产）
     terminatedAt: e.terminatedAt ?? null,
     pinnedAt: e.pinnedAt,
+    markedAt: e.markedAt,
     revision: e.revision,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,

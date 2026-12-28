@@ -24,7 +24,7 @@ import { getKbDir } from '../scope.js';
 import { readJson, writeJson } from '../store.js';
 import { moveToTrash } from '../trash-service.js';
 import {
-  readAllEvents, isEventClosed, isEventTerminated, isEventPinned, writeEvent, removeEventFile, mustFindEvent,
+  readAllEvents, isEventClosed, isEventTerminated, isEventPinned, isEventMarked, writeEvent, removeEventFile, mustFindEvent,
   allocateShortId, newEventId,
 } from './store.js';
 import { appendStageLog, removeStageLog } from './stage-log.js';
@@ -77,7 +77,7 @@ function loadFullDocs(scope: string, groups: Iterable<string>): Map<string, Grou
 // ─────────────────────────────────────────────────────────────
 
 export interface ListEventsOptions {
-  status?: 'open' | 'closed' | 'all';
+  status?: 'open' | 'closed' | 'all' | 'marked';
   typeId?: string;
   q?: string;
   limit?: number;
@@ -142,6 +142,16 @@ export function listEvents(scope: string, opts: ListEventsOptions = {}): {
        * 「无论切到哪个筛选，置顶那条都在」。**只豁免状态与类型**：
        * 关键词搜索照旧严格匹配，否则搜 A 却冒出无关的 B 会让人以为搜索坏了。
        */
+      /*
+       * 标记筛选（2026-12-28）：`status=marked` 严格按 `markedAt` 过滤，**不受置顶免疫影响**
+       * —— 否则「只看已标记」会冒出未标记的置顶项；收口状态不参与，未收口 / 已收口都在。
+       */
+      if (status === 'marked') {
+        if (!isEventMarked(e)) return false;
+        if (opts.typeId && e.typeId !== opts.typeId) return false;
+        if (q && !`${e.title} #${e.shortId}`.toLowerCase().includes(q)) return false;
+        return true;
+      }
       const pinnedBypass = opts.includePinned === true && isEventPinned(e);
       if (!pinnedBypass) {
         if (status === 'open' && isEventClosed(e)) return false;
@@ -564,6 +574,25 @@ export async function setEventPinned(scope: string, eventRef: string, pinned: bo
     const next: EventRecord = { ...event };
     if (pinned) next.pinnedAt = Date.now();
     else delete next.pinnedAt;
+    writeEvent(scope, next);
+    return next;
+  });
+}
+
+/**
+ * 标记 / 取消标记（2026-12-28）。
+ *
+ * 与 `setEventPinned` 同一套取舍（幂等 / 不动 `revision` 与 `updatedAt` / 取消是删字段），
+ * 但**语义不同**：标记只是列表里的视觉标识，**不参与排序、不免疫筛选** ——
+ * 置顶已经承担「排最前、不受筛选影响」，把标记也做成免疫会让两套偏好互相打架。
+ */
+export async function setEventMarked(scope: string, eventRef: string, marked: boolean): Promise<EventRecord> {
+  return withScopeWriteLock(scope, 'event-mark', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    if (isEventMarked(event) === marked) return event;
+    const next: EventRecord = { ...event };
+    if (marked) next.markedAt = Date.now();
+    else delete next.markedAt;
     writeEvent(scope, next);
     return next;
   });

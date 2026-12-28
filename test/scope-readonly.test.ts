@@ -98,6 +98,7 @@ describe('只读判定与会话门禁', () => {
     // 2026-11-25 补登记的两个写通道（事件钉住 / 事件追问记录）：显式判 block。
     // 不能只断言"会抛"——unknown 走的是同一条默认拦截分支，那样回归时会静默变绿。
     assert.equal(policy.describeOperationPolicy('event-pin'), 'block');
+    assert.equal(policy.describeOperationPolicy('event-mark'), 'block');
     assert.equal(policy.describeOperationPolicy('analysis-ask'), 'block');
     assert.throws(
       () => policy.assertOperationWritable('demo', 'analysis-ask'),

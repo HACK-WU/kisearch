@@ -119,6 +119,8 @@ export interface EventListItem {
   terminatedAt: number | null;
   /** 置顶时间；缺省 = 未置顶（2026-11-19）。置顶项在列表里恒排最前 */
   pinnedAt?: number;
+  /** 标记时间；缺省 = 未标记（2026-12-28）。仅作列表星标与 `status=marked` 过滤 */
+  markedAt?: number;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -841,6 +843,8 @@ export interface EventDetailEventDto {
   terminatedAt: number | null;
   /** 置顶时间；null = 未置顶 */
   pinnedAt: number | null;
+  /** 标记时间；null = 未标记（2026-12-28） */
+  markedAt: number | null;
   revision: number;
   createdAt: number;
   updatedAt: number;

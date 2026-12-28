@@ -126,6 +126,14 @@ export interface EventRecord {
    * 「最近更新」排序莫名变化（用户会以为数据被动过）。
    */
   pinnedAt?: number;
+  /**
+   * 标记时间（2026-12-28）：非空 = 已标记，缺省 = 未标记（老数据无需迁移）。
+   *
+   * 与 `pinnedAt` 同口径：只记时间不参与 `updatedAt` / `revision`（标记是列表偏好，
+   * 不是内容变更）；取消标记是删字段。与置顶的区别是**不改变排序与筛选免疫** ——
+   * 列表只多一颗星，`status=marked` 时才按它过滤。
+   */
+  markedAt?: number;
   revision: number;
   createdAt: number;
   updatedAt: number;

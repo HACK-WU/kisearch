@@ -81,7 +81,7 @@
   grid-template-columns: 300px minmax(0, 1fr) auto;
   gap: var(--ki-space-4);
 }
-.gov-head--events .gov-head__actions { margin-left: 0; justify-self: end; }
+.gov-head--events .gov-head__actions { margin-left: 0; justify-self: end; flex-wrap: wrap; }
 /*
  * 左列固定 300px，但 scope 名可能是多库聚合视图（`kisearch-docs + kisearch-memory + …`）。
  * 不设限时 badge 会把「未收口 48 · 已收口 5」挤成竖排（2026-11-20 审查实测）。
@@ -1840,6 +1840,18 @@
 .gov-btn--pinned:hover:not(:disabled) { background: var(--ki-color-primary-soft); filter: brightness(0.97); }
 .gov-btn__pin { width: 12px; height: 12px; flex: none; }
 
+/* 行内星标（2026-12-28）：标记事件在列表行 meta 行显示黄色五角星。
+   颜色用 --gov-mark（明亮黄，深浅主题各自覆盖），不做底色、不抢当前选中 / 置顶的视觉；
+   尺寸 14px（原 11px 太小不明显，2026-12-28 用户反馈放大）。 */
+.gov-ev__mark { display: inline-flex; align-items: center; margin-right: 5px; color: var(--gov-mark); }
+.gov-ev__mark svg { width: 14px; height: 14px; display: block; }
+
+/* 动作区的标记开关（2026-12-28 用户要求）：无边框、给一点淡淡的黄色背景，避免太单调；
+   已标记与否靠文案「标记 / 取消标记」与 aria-pressed 表达。 */
+.gov-btn--mark { border-color: transparent; background: var(--gov-mark-soft); }
+.gov-btn--mark:hover:not(:disabled) { background: color-mix(in srgb, var(--gov-mark) 22%, transparent); }
+.gov-btn__mark { width: 13px; height: 13px; flex: none; color: var(--gov-mark); }
+
 /**
  * 类型徽标三色是**语义色**（bug / 性能 / 需求），不属于中性色板，因此单独提成变量：
  * 取值集中在这里，深色只需覆盖变量，不必复制一套选择器。
@@ -1862,6 +1874,11 @@
   --gov-closed-fg-weak: #9c9c9c;
   /* 列表行的分隔线：比 `--ki-color-border` 深一档，否则灰底行之间会看不出线 */
   --gov-line: #dcdcdc;
+  /* 事件标记星标黄（2026-12-28）：语义色 warning 是暗金棕，用户要求「五角星是黄色」，
+     单独取明亮黄；深色主题覆盖为更亮的黄，与冷热档位色同源。
+     --gov-mark-soft 是按钮的淡黄底（用户要求「来一点淡淡的黄色背景」）。 */
+  --gov-mark: #f5c211;
+  --gov-mark-soft: #fdf8e3;
 }
 
 [data-theme='dark'] .gov-page {
@@ -1876,6 +1893,8 @@
   --gov-closed-fg: #7d7d7d;
   --gov-closed-fg-weak: #6f6f6f;
   --gov-line: #333333;
+  --gov-mark: #ffd23f;
+  --gov-mark-soft: color-mix(in srgb, #ffd23f 14%, transparent);
 }
 
 .gov-badge--bug { background: var(--gov-badge-bug-bg); color: var(--gov-badge-bug-fg); }

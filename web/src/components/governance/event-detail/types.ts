@@ -87,6 +87,8 @@ export interface EventSummaryCardProps {
   sinkStatus?: { status: SinkStatus; mode: 'manual' | 'auto' } | null;
   /** 已置顶（pinnedAt 有值）：决定按钮文案与 aria-pressed（2026-11-19） */
   pinned: boolean;
+  /** 已标记（markedAt 有值）：决定「标记 / 取消标记」文案与 aria-pressed（2026-12-28） */
+  marked: boolean;
   canWrite: boolean;
   busy: boolean;
   delConfirm: boolean;
@@ -111,6 +113,8 @@ export interface EventSummaryCardProps {
   onDiscuss?: () => void;
   /** 置顶 / 取消置顶（2026-11-19）：置顶项不受列表筛选与排序影响 */
   onTogglePin: () => void;
+  /** 标记 / 取消标记（2026-12-28）：仅列表视觉标识，不参与排序与筛选免疫 */
+  onToggleMark: () => void;
   onReopen: () => void;
   /** 继续事件（REQ-20261217-004）：已终止事件恢复为未收口，留在原阶段 */
   onContinue?: () => void;

@@ -1,3 +1,4 @@
+import { EventPackActions } from '@/components/governance/EventPackActions';
 /**
  * 事件页（REQ-20261113-004 · S-07）
  *
@@ -68,7 +69,7 @@ import {
 import {
   addMembers, addRefs, clearEventCommits, continueEvent, createEvent, deleteEvent, deleteEventCommit, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
   getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
-  reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, terminateEvent, updateEvent, updateEventType,
+  reopenEvent, resetEventAnalysis, setEventMarked, setEventPinned, setEventStage, setMemberVisibility, terminateEvent, updateEvent, updateEventType,
   REF_LIMIT,
   GovernanceApiError,
   type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type ScopeSelector, type SinkStatus, type StagePatch,
@@ -78,7 +79,7 @@ import type { DeletionPlanDto, DocVisibilityChoiceDto } from '@/api/governanceCo
 import { choiceFromOverride, visBadgeText } from '@/components/governance/DocVisibilityChoice';
 import { DeleteEventPlanDialog } from '@/components/governance/DeleteEventPlanDialog';
 
-type Status = 'open' | 'closed' | 'all';
+type Status = 'open' | 'closed' | 'all' | 'marked';
 type Tab = 'list' | 'types';
 /**
  * 排序键（2026-11-17）：后端在**普通区**固定按 `updatedAt` 降序返回、置顶区按 `pinnedAt` 倒序
@@ -102,6 +103,11 @@ const SORT_LABEL: Record<SortKey, string> = {
 /** 已置顶 = `pinnedAt` 有正数（后端缺省为 undefined，详情 DTO 为 null） */
 function isPinnedEvent(e: Pick<EventView, 'pinnedAt'>): boolean {
   return typeof e.pinnedAt === 'number' && e.pinnedAt > 0;
+}
+
+/** 已标记 = `markedAt` 有正数（与置顶同口径；缺省 undefined / null 都表示未标记） */
+function isMarkedEvent(e: Pick<EventView, 'markedAt'>): boolean {
+  return typeof e.markedAt === 'number' && e.markedAt > 0;
 }
 
 /** 普通区排序（只重排当前已取回列表；置顶区另排） */
@@ -1747,7 +1753,7 @@ export function EventsPage(): JSX.Element {
     sort === 'updated-desc' ? relTime(e.updatedAt) : `创建 ${relTime(e.createdAt ?? e.updatedAt)}`;
 
   /** 状态筛选的显示名：下拉与置顶分区标题共用，避免两处措辞飘 */
-  const statusLabel = status === 'open' ? '未收口' : status === 'closed' ? '已收口' : '全部';
+  const statusLabel = status === 'open' ? '未收口' : status === 'closed' ? '已收口' : status === 'marked' ? '已标记' : '全部';
 
   /**
    * 单行事件卡。抽成函数而不是两段 JSX：置顶区与普通区必须**完全同构**，
@@ -1814,6 +1820,22 @@ export function EventsPage(): JSX.Element {
                 >
                   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z" />
+                  </svg>
+                </span>
+              ) : null}
+              {/*
+               * 标记星标（2026-12-28）：紧跟置顶图钉、编号之前；未标记不渲染，
+               * 与置顶图钉同一「说明性图标」形态（不描边、不成按钮）。
+               */}
+              {isMarkedEvent(event) ? (
+                <span
+                  className="gov-ev__mark"
+                  role="img"
+                  title="已标记"
+                  aria-label="已标记"
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2.4l2.95 5.98 6.6.96-4.77 4.65 1.13 6.57L12 17.46l-5.91 3.1 1.13-6.57L2.45 9.34l6.6-.96L12 2.4z" />
                   </svg>
                 </span>
               ) : null}
@@ -2065,6 +2087,7 @@ export function EventsPage(): JSX.Element {
               options={[
                 { value: 'open', label: '未收口' },
                 { value: 'closed', label: '已收口' },
+                { value: 'marked', label: '已标记' },
                 { value: 'all', label: '全部' },
               ]}
               onChange={(v) => setStatus(v as Status)}
@@ -2094,6 +2117,7 @@ export function EventsPage(): JSX.Element {
           ) : null}
         </div>
         <div className="gov-head__actions">
+          {tab === "list" && <EventPackActions key={singleWriteScope} scope={isViewScope || isGrouped ? null : singleWriteScope} current={active} canWrite={canWrite} refresh={refreshList} />}
           {/* 视图切换挪到主操作左侧：它切的是整页内容（列表 / 类型），属页面级，
               放在下一行左端会与「列表过滤器」混成一条，看起来像在过滤自己 */}
           <div className="gov-seg" role="group" aria-label="视图">
@@ -2580,6 +2604,7 @@ export function EventsPage(): JSX.Element {
                   closed={closed}
                   terminated={terminated}
                   pinned={isPinnedEvent(active)}
+                  marked={isMarkedEvent(active)}
                   sinkStatus={sinkState}
                   canWrite={canWrite}
                   busy={busy}
@@ -2663,6 +2688,11 @@ export function EventsPage(): JSX.Element {
                      * 文案由 `pinned` 决定（见 EventSummaryCard），两边必须同一口径。
                      */
                     const r = await setEventPinned(eventScope, active.id, !isPinnedEvent(active));
+                    return r.hint;
+                  })}
+                  onToggleMark={() => void run(async () => {
+                    // 与置顶同口径：取反当前态，文案由 `marked` 决定
+                    const r = await setEventMarked(eventScope, active.id, !isMarkedEvent(active));
                     return r.hint;
                   })}
                   onReopen={() => void run(async () => {
