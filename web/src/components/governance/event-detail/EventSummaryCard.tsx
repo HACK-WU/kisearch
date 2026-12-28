@@ -6,9 +6,10 @@ import type { EventSummaryCardProps } from './types';
  * 事件概要卡（含事件描述内联编辑）。
  *
  * 检查点：A-05/B-01~B-09/C-01~C-15。
- * - 动作区顺序固定：`[置顶｜取消置顶] [AI 沉淀] [AI 分析] [重新打开｜流转｜继续事件] [删除事件]`（C-05，
- *   2026-11-19 在最左追加置顶开关：它是「列表偏好」，比其它动作优先级低、破坏性也低，
- *   放最左既不打乱主操作的位置，也不会让「删除事件」离「流转」更远）。
+ * - 动作区顺序固定：`[置顶｜取消置顶] [归档｜取消归档] [AI 沉淀] [AI 分析] [重新打开｜流转｜继续事件] [删除事件]`（C-05，
+ *   2026-11-19 在最左追加置顶开关；2026-12-28 在置顶右侧追加归档开关（REQ-20261228-002）：
+ *   两者都是「列表偏好」，优先级低、破坏性低，放最左不打乱主操作的位置，
+ *   也不会让「删除事件」离「流转」更远）。
  * - 描述并入本卡（C-06），编辑态由父级 `descEdit` 承载（C-12：输入不丢焦点）。
  * - 未分析时给一行入口引导（C-15）——现状那句引导在「代码位置」空态里，改版后该段并入分析卡会消失。
  * - 描述编辑框高度随内容自适应（2026-11-24 用户反馈：读态整段展开，点「编辑」后塌成 4 行看不全）。
@@ -17,9 +18,9 @@ import type { EventSummaryCardProps } from './types';
  */
 export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
-    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, canWrite, busy, delConfirm, llmReady = true,
+    event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, archived, canWrite, busy, delConfirm, llmReady = true,
     descEdit, expectEdit, stageSlot, workspace, showAnalyzeGuide, sinkStatus,
-    onAnalyze, onSink, onDiscuss, onTogglePin, onReopen, onContinue, onDelete, onTransition,
+    onAnalyze, onSink, onDiscuss, onTogglePin, onToggleArchive, onReopen, onContinue, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
   } = props;
@@ -29,6 +30,13 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
   const sinkFailed = sinkStatus?.status === 'failed';
 
   const readOnlyTitle = canWrite ? undefined : '只读账号无法修改事件';
+  /** 归档按钮的提示文案（集中一处，避免页内多处措辞漂移；不嵌套三目） */
+  const archiveButtonTitle = (): string => {
+    if (!canWrite) return readOnlyTitle ?? '';
+    if (!closed) return '事件未关闭不能归档，请先流转到末位「已关闭」或终止事件';
+    if (archived === true) return '取消归档：事件回到已收口列表';
+    return '归档：从默认列表收起，可在「已归档」筛选查看或取消归档';
+  };
   const sinkTitleBase = terminated === true ? '事件已终止：AI 沉淀不可用' : (readOnlyTitle ?? 'AI 沉淀：先填写补充提示词（可留空）并确认，再把事件结论写成永久 wiki 并整理相关文档（结果在下方卡片）');
   const analyzeTitleBase = terminated === true ? '事件已终止：AI 分析不可用' : (readOnlyTitle ?? '基于事件描述与类型，分析并定位相关代码位置');
 
@@ -141,6 +149,23 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
             {pinned ? '取消置顶' : '置顶'}
           </button>
           {/*
+            归档 / 取消归档（REQ-20261228-002）：与置顶同级的列表状态开关，不是关闭。
+            只有已关闭（含已终止）事件可归档；归档后默认列表不再显示，可在「已归档」筛选查看。
+            未归档前不改变任何阶段 / 文档语义；重新打开 / 继续事件会清掉归档标记。
+          */}
+          {onToggleArchive ? (
+            <button
+              type="button"
+              className={`gov-btn gov-btn--sm${archived ? ' gov-btn--archived' : ''}`}
+              aria-pressed={archived === true}
+              disabled={busy || !canWrite || !closed}
+              title={archiveButtonTitle()}
+              onClick={onToggleArchive}
+            >
+              {archived ? '取消归档' : '归档'}
+            </button>
+          ) : null}
+          {/*
             两个 AI 入口收成一组（2026-12-09）：原先各自左右 9px 内边距 + 容器 6px 间距，
             文字到文字 24px，看起来像两个互不相干的按钮；成组后 12px，一眼是「AI 能力」这一组。
             顺序不变：沉淀在分析左侧（既有契约测试钉着）。
@@ -239,6 +264,18 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
               >
                 <span className="gov-summary__sink-dot" aria-hidden="true" />
                 已终止
+              </span>
+            </>
+          ) : null}
+          {archived === true ? (
+            <>
+              <span className="gov-summary__dot">·</span>
+              <span
+                className="gov-summary__sink gov-summary__sink--done gov-summary__sink--archived"
+                title="已归档：默认列表不显示，可在「已归档」筛选查看或取消归档"
+              >
+                <span className="gov-summary__sink-dot" aria-hidden="true" />
+                已归档
               </span>
             </>
           ) : null}

@@ -341,6 +341,7 @@ export function getEventDetail(scope: string, options: EventDetailOptions): Even
       terminated: isEventTerminated(event),
       terminatedAt: event.terminatedAt ?? null,
       pinnedAt: event.pinnedAt ?? null,
+      archivedAt: event.archivedAt ?? null,
       revision: event.revision,
       createdAt: event.createdAt,
       updatedAt: event.updatedAt,
@@ -351,6 +352,7 @@ export function getEventDetail(scope: string, options: EventDetailOptions): Even
         name: type.name,
         terminalAction: type.terminalAction,
         fallbackDays: type.fallbackDays,
+        archiveAfterDays: type.archiveAfterDays ?? null,
         stages: type.stages.map((s) => ({
           key: s.key,
           name: s.name,

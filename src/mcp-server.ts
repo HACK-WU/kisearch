@@ -1484,6 +1484,7 @@ export async function startMcpServer(): Promise<void> {
 
   const { startDataSourceScheduler, stopDataSourceScheduler } = await import('./lib/datasource-scheduler.js');
   const { startDirSyncScheduler, stopDirSyncScheduler } = await import('./lib/dir-sync-scheduler.js');
+  const { startEventArchiveScheduler, stopEventArchiveScheduler } = await import('./lib/events/event-archive-scheduler.js');
   const { cleanupOrphanEventWorkspaces } = await import('./lib/events/workspace-service.js');
   const { buildKiMcpServer } = await factory();
   const { startHttpMcpServer } = await mcpHttp();
@@ -1508,6 +1509,7 @@ export async function startMcpServer(): Promise<void> {
     onShutdown: () => {
       stopDataSourceScheduler();
       stopDirSyncScheduler();
+      stopEventArchiveScheduler();
       stopVersionGuard();
       daemonRpc.close();
     },
@@ -1515,6 +1517,8 @@ export async function startMcpServer(): Promise<void> {
   // HTTP 服务已监听成功后才启动调度（重复实例会在 startHttpMcpServer 内直接 exit）
   startDataSourceScheduler();
   startDirSyncScheduler();
+  // 自动归档首轮补扫延后 30s：避免 daemon 刚接流量时做全库同步读盘阻塞事件循环
+  startEventArchiveScheduler({ initialDelayMs: 30_000 });
   // 事件 AI 工作区：清理无主残留（异步、失败只告警，不阻塞启动）
   void cleanupOrphanEventWorkspaces()
     .then((res) => {

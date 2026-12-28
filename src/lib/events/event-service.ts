@@ -24,7 +24,7 @@ import { getKbDir } from '../scope.js';
 import { readJson, writeJson } from '../store.js';
 import { moveToTrash } from '../trash-service.js';
 import {
-  readAllEvents, isEventClosed, isEventTerminated, isEventPinned, writeEvent, removeEventFile, mustFindEvent,
+  readAllEvents, isEventClosed, isEventTerminated, isEventPinned, isEventArchived, writeEvent, removeEventFile, mustFindEvent,
   allocateShortId, newEventId,
 } from './store.js';
 import { appendStageLog, removeStageLog } from './stage-log.js';
@@ -49,7 +49,6 @@ import {
 } from './types.js';
 import type { Relation } from '../scoring.js';
 
-const DAY_MS = 86_400_000;
 
 // ─────────────────────────────────────────────────────────────
 // 成员聚合（Relation.eventId 反向索引）
@@ -76,8 +75,17 @@ function loadFullDocs(scope: string, groups: Iterable<string>): Map<string, Grou
 // 列表
 // ─────────────────────────────────────────────────────────────
 
+export type EventStatusFilter = 'open' | 'closed' | 'all' | 'archived';
+
+/** 事件列表状态筛选的合法值（单一事实源）：HTTP / OpenAPI / MCP 复用，防多处手写漂移 */
+export const EVENT_STATUSES = ['open', 'closed', 'all', 'archived'] as const;
+
 export interface ListEventsOptions {
-  status?: 'open' | 'closed' | 'all';
+  /**
+   * 状态筛选（REQ-20261228-002）：`open` / `closed` / `all` 默认排除已归档事件；
+   * `archived` 只返回已归档事件。已归档与关闭正交，归档不改 `closedAt`。
+   */
+  status?: EventStatusFilter;
   typeId?: string;
   q?: string;
   limit?: number;
@@ -142,6 +150,12 @@ export function listEvents(scope: string, opts: ListEventsOptions = {}): {
        * 「无论切到哪个筛选，置顶那条都在」。**只豁免状态与类型**：
        * 关键词搜索照旧严格匹配，否则搜 A 却冒出无关的 B 会让人以为搜索坏了。
        */
+      const archived = isEventArchived(e);
+      /*
+       * 归档筛选**不受置顶免疫**：置顶事件免疫的是「状态 / 类型」筛选，
+       * 但归档是用户主动「收起」的意图 —— 收起了就不该再被置顶塞回默认列表。
+       */
+      if (status === 'archived' ? !archived : archived) return false;
       const pinnedBypass = opts.includePinned === true && isEventPinned(e);
       if (!pinnedBypass) {
         if (status === 'open' && isEventClosed(e)) return false;
@@ -570,6 +584,53 @@ export async function setEventPinned(scope: string, eventRef: string, pinned: bo
 }
 
 // ─────────────────────────────────────────────────────────────
+// 归档（与关闭正交的列表收纳状态，REQ-20261228-002）
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 归档 / 取消归档（单条）。
+ *
+ * 约束（与 `setEventPinned` 同构，改前先看）：
+ *   · 仅已关闭（含已终止）事件可归档：未收口时关闭状态尚未确定，`EVENT_NOT_CLOSED`；
+ *   · 只写 / 删 `archivedAt`，**不碰** `closedAt` / 阶段 / 文档可见性 / `updatedAt` /
+ *     `revision` —— 归档不是内容变更，混进 `updatedAt` 会让「最近更新」排序与未读红点
+ *     莫名变化；
+ *   · 幂等：已在目标态直接返回；
+ *   · 取消归档是删字段（不是写 null）：`archivedAt !== undefined` 且非 null 才算已归档。
+ */
+export async function setEventArchived(scope: string, eventRef: string, archived: boolean): Promise<EventRecord> {
+  return withScopeWriteLock(scope, 'event-archive', async () => {
+    const event = mustFindEvent(scope, eventRef);
+    if (archived && !isEventClosed(event)) {
+      throw new GovernanceError(
+        'EVENT_NOT_CLOSED',
+        `事件「#${event.shortId} ${event.title}」尚未收口，不能归档；请先关闭或终止事件`,
+        { stageKey: event.stageKey, title: event.title, shortId: `#${event.shortId}` },
+      );
+    }
+    if (isEventArchived(event) === archived) return event;
+    const next = archived ? markArchived(event, Date.now()) : unmarkArchived(event);
+    writeEvent(scope, next);
+    return next;
+  });
+}
+
+/**
+ * 归档写入的单一变换（`setEventArchived` 与 `event-archive-scheduler` 共用，防两条路径漂移）：
+ * 只改 `archivedAt`，不碰 `closedAt` / 阶段 / 文档 / `updatedAt` / `revision`。
+ */
+export function markArchived(event: EventRecord, at: number): EventRecord {
+  return { ...event, archivedAt: at };
+}
+
+/** 取消归档的单一变换：删字段（不是写 null），`archivedAt === undefined` 才是未归档权威 */
+export function unmarkArchived(event: EventRecord): EventRecord {
+  const next: EventRecord = { ...event };
+  delete next.archivedAt;
+  return next;
+}
+
+// ─────────────────────────────────────────────────────────────
 // 流转（唯一状态写入口）
 // ─────────────────────────────────────────────────────────────
 
@@ -579,6 +640,12 @@ export interface TransitionInput {
   stage: string;
   note?: string;
   by?: 'user' | 'ai';
+  /**
+   * 批量关闭上下文标记（REQ-20261228-002）：透传到 `EventClosedPayload.batchClose`，
+   * 供自动沉淀钩子把任务投入串行队列（避免一次批量关闭并发启动 N 个 LLM 任务）。
+   * 不改流转语义、不落盘。
+   */
+  batchClose?: boolean;
 }
 
 export interface TransitionOutcome {
@@ -618,6 +685,8 @@ export interface EventClosedPayload {
   terminalAction?: 'keep' | 'trash';
   /** 收口时间（= `event.closedAt`，重开后重新计周期） */
   at: number;
+  /** 批量关闭触发的收口（REQ-20261228-002）：钩子据此走串行队列 */
+  batchClose?: true;
 }
 
 export type EventClosedHook = (payload: EventClosedPayload) => void | Promise<void>;
@@ -730,13 +799,14 @@ async function notifyEventCreated(
 }
 
 /** 通知钩子；任何异常只告警，绝不冒泡到流转链路 */
-function notifyEventClosed(scope: string, outcome: TransitionOutcome): void {
+function notifyEventClosed(scope: string, outcome: TransitionOutcome, batchClose?: boolean): void {
   if (!outcome.closed || eventClosedHook === null) return;
   const payload: EventClosedPayload = {
     scope,
     event: outcome.event,
     ...(outcome.terminalAction ? { terminalAction: outcome.terminalAction } : {}),
     at: outcome.event.closedAt ?? Date.now(),
+    ...(batchClose ? { batchClose: true as const } : {}),
   };
   void Promise.resolve()
     .then(() => eventClosedHook?.(payload))
@@ -877,7 +947,7 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
   });
 
   // 提交后触发（不再持有 scope 写锁）：沉淀入队失败不能影响「事件已收口」这个事实
-  notifyEventClosed(scope, outcome);
+  notifyEventClosed(scope, outcome, input.batchClose);
   return outcome;
 }
 
@@ -1561,6 +1631,8 @@ export async function continueEvent(scope: string, eventRef: string): Promise<Co
       revision: event.revision + 1,
       updatedAt: now,
     };
+    /* 继续事件同理：清归档标记，避免事件留在「已归档」视图 */
+    delete next.archivedAt;
     writeEvent(scope, next);
     appendStageLog(scope, {
       eventId: next.id,
@@ -1623,6 +1695,8 @@ export async function reopenEvent(scope: string, eventRef: string): Promise<Reop
       revision: event.revision + 1,
       updatedAt: now,
     };
+    /* 重新打开回到进行中：同时清归档标记，否则事件会留在「已归档」视图里不可见 */
+    delete next.archivedAt;
     writeEvent(scope, next);
 
     /*

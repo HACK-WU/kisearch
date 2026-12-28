@@ -18,9 +18,10 @@ import {
   setEventDeletedHook,
   setEventReopenedHook,
 } from './event-service.js';
-import { cancelSinkRun, forgetFinishedSink, recordSinkAutoFailure, startSinkRun } from './sink-service.js';
+import { cancelSinkRun, forgetFinishedSink, getSinkDoc, recordSinkAutoFailure, startSinkRun } from './sink-service.js';
 import { patchSinkDoc, readSinkDoc, removeSinkDoc } from './sink-store.js';
 import type { SinkRunnerDeps } from './sink-runner.js';
+import type { EventRecord } from './types.js';
 
 export interface InstallSinkAutoOptions {
   /** 全局自动开关（默认开）。B7 接入 `prompt-config.sink.autoRun` 后改由配置提供 */
@@ -39,6 +40,101 @@ let installed = false;
 let enabledFn: () => boolean = () => true;
 let llmReadyFn: () => boolean = () => true;
 let runnerDeps: SinkRunnerDeps | undefined;
+
+/**
+ * 批量关闭的自动沉淀串行队列（REQ-20261228-002 · D-2 = B）。
+ *
+ * 批量关闭 N 条事件会逐条触发关闭钩子；若全部立即并发启动，会一次排 N 个 LLM 任务
+ * 把模型额度与后台并发打满。批量上下文里钩子只把入队函数放进本队列，一次只跑一个：
+ * 前一个沉淀进入终态（ready / skipped / failed / cancelled）后再启动下一个。
+ * 单条关闭不经过队列（保持原有 fire-and-forget 语义不变）。
+ *
+ * 失败/取消不阻塞后续项；队列项在完成后再按终态轮询判断结束。
+ */
+const SERIAL_POLL_MS = 400;
+
+interface SerialSinkTask {
+  scope: string;
+  event: EventRecord;
+  deps?: SinkRunnerDeps;
+}
+
+const serialQueue: SerialSinkTask[] = [];
+let serialRunning = false;
+
+/** 串行队列长度上限：防持续批量关闭把内存堆高（超出部分丢弃并告警，用户可在事件详情手动沉淀） */
+const SERIAL_QUEUE_MAX = 200;
+/** 等待单条沉淀到终态的上限：超时后放弃等待继续下一项，防止一条卡死阻塞整队 */
+const SERIAL_MAX_WAIT_MS = 30 * 60 * 1000;
+
+/** 把一条自动沉淀放进串行队列（批量关闭钩子调用）：按 scope+eventId 去重并限长 */
+export function enqueueAutoSinkSerial(scope: string, event: EventRecord, deps?: SinkRunnerDeps): void {
+  const key = `${scope}\u0000${event.id}`;
+  if (serialQueue.some((t) => `${t.scope}\u0000${t.event.id}` === key)) return;
+  if (serialQueue.length >= SERIAL_QUEUE_MAX) {
+    console.warn(`[sink] 批量关闭自动沉淀队列已满（${SERIAL_QUEUE_MAX} 条），丢弃 ${scope}/${event.id}`);
+    return;
+  }
+  serialQueue.push({ scope, event, deps });
+  void pumpAutoSinkSerial();
+}
+
+async function pumpAutoSinkSerial(): Promise<void> {
+  if (serialRunning) return;
+  serialRunning = true;
+  const gen = serialGeneration;
+  try {
+    while (serialQueue.length > 0 && gen === serialGeneration) {
+      const task = serialQueue.shift()!;
+      const eventId = task.event.id;
+      // 出队时复核门禁：队列可能延迟几分钟，期间用户可能关掉自动沉淀 / LLM 配置失效
+      if (!enabledFn() || !safeLlmReady()) continue;
+      try {
+        await startSinkRun(task.scope, eventId, {
+          mode: 'auto',
+          actor: 'auto',
+          ...(task.deps ? { deps: task.deps } : {}),
+        });
+      } catch (err) {
+        const code = err instanceof GovernanceError ? err.code : 'SINK_FAILED';
+        console.warn(`[sink] 批量关闭自动沉淀入队失败 (${task.scope}/${eventId})：${code} ${(err as Error).message}`);
+        await recordSinkAutoFailure(task.scope, task.event, err).catch(() => null);
+        continue;
+      }
+      // 等该条沉淀到终态再启动下一个（不阻塞关闭响应，只串行后台队列）
+      await waitSinkSettled(task.scope, eventId);
+    }
+  } finally {
+    if (gen === serialGeneration) serialRunning = false;
+  }
+}
+
+async function waitSinkSettled(scope: string, eventId: string): Promise<void> {
+  const deadline = Date.now() + SERIAL_MAX_WAIT_MS;
+  for (;;) {
+    let doc: ReturnType<typeof getSinkDoc>;
+    try {
+      doc = getSinkDoc(scope, eventId);
+    } catch {
+      return; // 读盘失败不阻塞后续项
+    }
+    if (!doc || (doc.status !== 'queued' && doc.status !== 'running')) return;
+    if (Date.now() >= deadline) {
+      console.warn(`[sink] 批量关闭串行队列等待终态超时（${SERIAL_MAX_WAIT_MS}ms），跳过 ${scope}/${eventId}`);
+      return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, SERIAL_POLL_MS));
+  }
+}
+
+/** 测试用：清空串行队列（代际自增让进行中的 pump 在下一轮退出，不直接改 serialRunning 制造并发） */
+let serialGeneration = 0;
+export function resetAutoSinkSerialQueue(): void {
+  serialQueue.length = 0;
+  serialGeneration += 1;
+  // 不直接清 serialRunning：进行中的 pump 在下一轮检查代际后自行退出并在 finally 复位，
+  // 直接置 false 会让新的 pump 与仍在 await 的旧 pump 并发，破坏串行保证
+}
 
 export function isSinkAutoInstalled(): boolean {
   return installed;
@@ -66,9 +162,13 @@ export function installSinkAutoTrigger(opts?: InstallSinkAutoOptions): void {
   llmReadyFn = opts?.llmReady ?? (() => true);
   runnerDeps = opts?.deps;
 
-  setEventClosedHook(({ scope, event }) => {
+  setEventClosedHook(({ scope, event, batchClose }) => {
     if (!enabledFn()) return;
     if (!safeLlmReady()) return;
+    if (batchClose) {
+      enqueueAutoSinkSerial(scope, event, runnerDeps);
+      return;
+    }
     void startSinkRun(scope, event.id, {
       mode: 'auto',
       actor: 'auto',
@@ -114,6 +214,7 @@ export function resetSinkAutoTrigger(): void {
   enabledFn = () => true;
   llmReadyFn = () => true;
   runnerDeps = undefined;
+  resetAutoSinkSerialQueue();
   setEventClosedHook(null);
   setEventReopenedHook(null);
   setEventDeletedHook(null);

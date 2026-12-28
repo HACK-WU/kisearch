@@ -103,6 +103,8 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   'event-reopen',
   'event-terminate',
   'event-continue',
+  'event-archive',
+  'event-auto-archive',
   'event-type-write',
   'trash-move',
   'trash-restore',

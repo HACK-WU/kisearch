@@ -45,6 +45,8 @@ export function buildBuiltinTypes(scope: string, now = 0): EventTypeRecord[] {
       ]),
       terminalAction: 'keep',
       fallbackDays: 90,
+      /* 关闭后 1 天自动归档（2026-12-28：bug 修完即可收起） */
+      archiveAfterDays: 1,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -65,6 +67,8 @@ export function buildBuiltinTypes(scope: string, now = 0): EventTypeRecord[] {
       ]),
       terminalAction: 'trash',
       fallbackDays: 90,
+      /* 关闭后 2 天自动归档（优化结果需短期复核） */
+      archiveAfterDays: 2,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -83,6 +87,8 @@ export function buildBuiltinTypes(scope: string, now = 0): EventTypeRecord[] {
       ]),
       terminalAction: 'keep',
       fallbackDays: 90,
+      /* 关闭后 3 天自动归档（上线后观察期） */
+      archiveAfterDays: 3,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -110,6 +116,8 @@ export function buildBuiltinTypes(scope: string, now = 0): EventTypeRecord[] {
       ]),
       terminalAction: 'keep',
       fallbackDays: 90,
+      /* 关闭后 7 天自动归档（偿还完成后再留一周） */
+      archiveAfterDays: 7,
       revision: 1,
       createdAt: now,
       updatedAt: now,

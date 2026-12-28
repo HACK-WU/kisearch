@@ -178,6 +178,8 @@ export interface EventTypeView {
   builtin: boolean;
   terminalAction: 'keep' | 'trash';
   fallbackDays: number | null;
+  /** 关闭后自动归档天数（REQ-20261228-002）：1~365 或 null=关闭；默认开启，存量缺字段读取时回填默认天数 */
+  archiveAfterDays: number | null;
   revision: number;
   stages: EventStageView[];
   /** 视图模式下：类型所属库（`et_1` 每库都有，裸 id 必撞车） */
@@ -217,6 +219,7 @@ export function updateEventType(
     stages?: StagePatch[];
     terminalAction?: 'keep' | 'trash';
     fallbackDays?: number | null;
+    archiveAfterDays?: number | null;
   },
 ): Promise<{ ok: true; type: EventTypeView }> {
   return req(`/api/governance/event-types/${encodeURIComponent(id)}`, {
@@ -243,6 +246,8 @@ export interface EventView {
   closedAt: number | null;
   /** 终止时间（REQ-20261217-004）：非空 = 已「终止事件」（与 closedAt 同时写入） */
   terminatedAt?: number | null;
+  /** 归档时间（REQ-20261228-002）：非空 = 已归档；与 closedAt 正交，默认列表不含已归档。接口恒下发（未归档为 null） */
+  archivedAt: number | null;
   /** 置顶时间；有值 = 已置顶（2026-11-19）。缺省与 null 都表示未置顶 */
   pinnedAt?: number | null;
   revision: number;
@@ -266,7 +271,7 @@ export interface EventListResponse extends GovernanceViewMeta {
 export function listEvents(
   scope: ScopeSelector,
   opts: {
-    status?: 'open' | 'closed' | 'all';
+    status?: 'open' | 'closed' | 'all' | 'archived';
     type?: string;
     /** 显式多库专用：按类型名跨库匹配（与 `type` 二选一） */
     typeName?: string;
@@ -555,6 +560,90 @@ export function continueEvent(scope: string, event: string): Promise<{ ok: true;
   });
 }
 
+/**
+ * 归档 / 取消归档单条事件（REQ-20261228-002）：仅已关闭（含已终止）事件可归档。
+ * 只改列表收纳状态 `archivedAt`，不动阶段、文档与 `updatedAt`。
+ */
+export function setEventArchived(scope: string, event: string, archived: boolean): Promise<{
+  ok: true;
+  scope: string;
+  event: EventView;
+  archived: boolean;
+  hint: string;
+}> {
+  return req(`/api/governance/events/${encodeURIComponent(event)}/archive`, {
+    method: 'POST',
+    body: JSON.stringify({ scope, archived }),
+  });
+}
+
+export type EventBatchAction = 'archive' | 'unarchive' | 'close' | 'delete';
+
+export interface EventBatchItemInput {
+  scope: string;
+  id: string;
+  /** 仅 action=delete：预览返回的 planHash */
+  planHash?: string;
+}
+
+export interface EventBatchItemResult {
+  scope: string;
+  id: string;
+  shortId?: number;
+  title?: string;
+  ok: boolean;
+  skipped?: string;
+  code?: string;
+  error?: string;
+  /** 仅 action=delete 成功时回传的文档处置计数（与服务端 deleteEvent 同形状） */
+  affected?: { docs: number; failed: number; retained: number; trashed: number; unlinked: number; blocked: number };
+}
+
+export interface EventBatchResult {
+  ok: true;
+  action: EventBatchAction;
+  results: EventBatchItemResult[];
+  succeeded: number;
+  failed: number;
+  sinkQueued?: number;
+}
+
+/** 批量归档/取消归档/关闭/删除（REQ-20261228-002）：逐条执行、逐条回报，单条失败不中断 */
+export function runEventBatch(action: EventBatchAction, items: EventBatchItemInput[]): Promise<EventBatchResult> {
+  return req('/api/governance/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ action, items }),
+  });
+}
+
+export interface EventBatchDeletePreviewItem {
+  scope: string;
+  id: string;
+  shortId?: number;
+  title?: string;
+  deletable: boolean;
+  reason?: string;
+  code?: string;
+  plan?: DeletionPlanDto;
+}
+
+export interface EventBatchDeletePreview {
+  ok: true;
+  dryRun: true;
+  items: EventBatchDeletePreviewItem[];
+  summary: { retain: number; trash: number; unlink: number; block: number; failed: number };
+  deletable: number;
+  skipped: number;
+}
+
+/** 批量删除预览（只读）：未收口项标 deletable=false，已关闭项带删除计划；确认后逐条带 planHash 执行 */
+export function previewEventBatchDelete(items: EventBatchItemInput[]): Promise<EventBatchDeletePreview> {
+  return req('/api/governance/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'delete', items, dryRun: true }),
+  });
+}
+
 // ─── 回收站 ───────────────────────────────────────────
 
 export interface TrashItemView {
@@ -737,6 +826,8 @@ export interface GovernanceCounts extends GovernanceViewMeta {
   docs: number;
   eventsOpen: number;
   eventsClosed: number;
+  /** 已归档事件数（REQ-20261228-002）；旧 daemon 不返回 */
+  eventsArchived?: number;
   trash: number;
   pendingIndex: number;
   /**

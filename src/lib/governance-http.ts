@@ -85,9 +85,13 @@ import {
 import { listTypes, createType, updateType, deleteType } from './events/type-service.js';
 import {
   listEvents, createEventWithBinding, updateEvent, transitionEvent, deleteEvent, reopenEvent, setEventPinned,
-  terminateEvent, continueEvent,
-  type CreateEventOutcome,
+  terminateEvent, continueEvent, setEventArchived, EVENT_STATUSES,
+  type CreateEventOutcome, type EventStatusFilter,
 } from './events/event-service.js';
+import {
+  runEventBatch, previewEventBatchDelete, isEventBatchAction, EVENT_BATCH_ACTIONS,
+  type EventBatchItem, type EventBatchAction,
+} from './events/event-batch.js';
 // 列表响应形状的唯一组装点（返回类型绑契约 DTO，见 event-view.ts 头注释）
 import { toEventListView } from './events/event-view.js';
 import { bindMembers, unbindMember, setMemberVisibility, type BindMembersOutcome, type MemberVisibilityChoice } from './events/members.js';
@@ -107,7 +111,7 @@ import {
 import { confirmSinkDispositions } from './events/sink-disposition.js';
 import { isSinkAutoEnabled } from './events/sink-auto.js';
 import { createSearchAdapter, type RefSearchFn } from './events/refs-search.js';
-import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './events/store.js';
+import { readAllEvents, findEventIn, isEventClosed, isEventArchived, mustFindEvent } from './events/store.js';
 import { resolveFindTargets } from './events/find-targets.js';
 import { defaultFindConfig, readPromptConfig } from './chat/prompt-config.js';
 import { runDeepFindAsSearchResult, startEventFind, getFindView, cancelEventFind, findToolLabel, listActiveFindIds } from './events/find-service.js';
@@ -614,6 +618,24 @@ function buildDocsPayload(
 }
 
 /** 入参兼容：`ttl_days` 与 `ttlDays` 都收（前端用 camel，脚本/MCP 风格用 snake） */
+
+/** 读 body 字段是否显式存在（含 null）—— pick() 用 ?? 会把 null 吞成 undefined */
+function hasBodyKey(body: Record<string, unknown>, camel: string, snake: string): boolean {
+  return Object.prototype.hasOwnProperty.call(body, camel) || Object.prototype.hasOwnProperty.call(body, snake);
+}
+
+/**
+ * 自动归档天数入参解析（create / patch 共用）：未传→省略；null→关闭；其余原样交给
+ * `normalizeArchiveAfterDays` 校验（非法类型由它抛 `ARCHIVE_DAYS_INVALID`）。
+ * 用 `unknown` 而不是 `number | null`：边界故意把原始值交给 service 的统一校验，不在 HTTP 层做第二份规则。
+ */
+function archiveDaysArg(b: Record<string, unknown>): { archiveAfterDays?: unknown } {
+  if (!hasBodyKey(b, 'archiveAfterDays', 'archive_after_days')) return {};
+  // 不能走 pick()：它用 ?? 合并，显式传 null（关闭）会被吞成 undefined
+  const raw = Object.prototype.hasOwnProperty.call(b, 'archiveAfterDays') ? b.archiveAfterDays : b.archive_after_days;
+  return { archiveAfterDays: raw };
+}
+
 function pick<T>(body: Record<string, unknown>, camel: string, snake: string): T | undefined {
   return (body[camel] ?? body[snake]) as T | undefined;
 }
@@ -634,6 +656,25 @@ function num(value: unknown): number | undefined {
  * 前端已读水位比较。**视图必须取 max 而不是 sum** —— 「有没有新动态」是聚合问题，
  * 求和得到的数无法与任何时间点比较。
  */
+/** 事件三桶计数（单库与视图分支共用，避免两处手写漂移）：归档与关闭/未收口互斥 */
+function countEventBuckets(events: ReadonlyArray<{ closedAt: number | null | undefined; archivedAt?: number | null }>): {
+  eventsOpen: number;
+  eventsClosed: number;
+  eventsArchived: number;
+} {
+  let open = 0;
+  let closed = 0;
+  let archived = 0;
+  for (const e of events) {
+    const isArchived = e.archivedAt !== null && e.archivedAt !== undefined;
+    const isClosed = e.closedAt !== null && e.closedAt !== undefined;
+    if (isArchived) archived += 1;
+    else if (isClosed) closed += 1;
+    else open += 1;
+  }
+  return { eventsOpen: open, eventsClosed: closed, eventsArchived: archived };
+}
+
 function maxUpdatedAt(events: ReadonlyArray<{ updatedAt: number }>): number {
   let max = 0;
   for (const e of events) if (e.updatedAt > max) max = e.updatedAt;
@@ -1179,7 +1220,14 @@ export async function handleGovernanceRoutes(
                * `et_1/et_2/et_3` 每个库都有（内置类型 id 固定）—— 裸 id 合并必撞车，
                * 故补 `typeKey = scope:typeId`；前端下拉与筛选都用它。
                */
-              for (const t of list) types.push({ ...t, scope: member, typeKey: `${member}:${t.id}` });
+              for (const t of list) {
+                types.push({
+                  ...t,
+                  archiveAfterDays: t.archiveAfterDays ?? null,
+                  scope: member,
+                  typeKey: `${member}:${t.id}`,
+                });
+              }
             } catch (err) {
               buckets.push({ scope: member, error: (err as Error).message });
             }
@@ -1196,7 +1244,12 @@ export async function handleGovernanceRoutes(
             ...(targets.truncated ? { truncated: true } : {}),
           });
         }
-        return sendJson(res, 200, { ok: true, scope: targets.requested, types: listTypes(targets.members[0]) });
+        // 契约形状恒有 archiveAfterDays：正常由 listTypes 回填（默认开启），这里兜底 null 防旧记录缺键
+        return sendJson(res, 200, {
+          ok: true,
+          scope: targets.requested,
+          types: listTypes(targets.members[0]).map((t) => ({ ...t, archiveAfterDays: t.archiveAfterDays ?? null })),
+        });
       }
       if (method === 'POST' && !segs[1]) {
         const b = await body();
@@ -1208,6 +1261,7 @@ export async function handleGovernanceRoutes(
           ...(Array.isArray(b.stages) ? { stages: b.stages as Array<{ name: string; visibility: 'full' | 'fts-only' | 'hidden'; disabled?: boolean }> } : {}),
           ...(str(b.terminalAction) ? { terminalAction: str(b.terminalAction) as 'keep' | 'trash' } : {}),
           ...(pick(b, 'fallbackDays', 'fallback_days') !== undefined ? { fallbackDays: num(pick(b, 'fallbackDays', 'fallback_days')) ?? null } : {}),
+          ...archiveDaysArg(b),
         });
         return sendJson(res, 201, { ok: true, scope, type });
       }
@@ -1222,6 +1276,7 @@ export async function handleGovernanceRoutes(
           ...(Array.isArray(b.stages) ? { stages: b.stages as Array<{ key?: string; name: string; visibility: 'full' | 'fts-only' | 'hidden'; disabled?: boolean }> } : {}),
           ...(str(b.terminalAction) ? { terminalAction: str(b.terminalAction) as 'keep' | 'trash' } : {}),
           ...(pick(b, 'fallbackDays', 'fallback_days') !== undefined ? { fallbackDays: num(pick(b, 'fallbackDays', 'fallback_days')) ?? null } : {}),
+          ...archiveDaysArg(b),
         });
         return sendJson(res, 200, { ok: true, scope, type });
       }
@@ -1236,7 +1291,15 @@ export async function handleGovernanceRoutes(
     if (segs[0] === 'events') {
       if (method === 'GET' && !segs[1]) {
         const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
-        const status = (str(q.get('status')) ?? 'open') as 'open' | 'closed' | 'all';
+        const statusRaw = str(q.get('status')) ?? 'open';
+        if (!(EVENT_STATUSES as readonly string[]).includes(statusRaw)) {
+          throw new GovernanceError(
+            'EVENT_STATUS_INVALID',
+            `status 只能是 ${EVENT_STATUSES.join(' / ')}，收到「${statusRaw}」`,
+            { received: statusRaw, allowed: [...EVENT_STATUSES] },
+          );
+        }
+        const status = statusRaw as EventStatusFilter;
         const limit = num(q.get('limit')) ?? 20;
         const offset = num(q.get('offset')) ?? 0;
         const docsPreviewLimit = num(q.get('docsPreviewLimit')) ?? 3;
@@ -1461,6 +1524,85 @@ export async function handleGovernanceRoutes(
           finishedSinks,
           findIds,
         });
+      }
+
+      /*
+       * 批量操作（REQ-20261228-002）：必须排在 `const id = segs[1]` 单条路由之前，
+       * 否则 `POST /events/batch` 会掉进 `POST /events/:id/...` 分支。
+       */
+      if (method === 'POST' && segs[1] === 'batch' && !segs[2]) {
+        const b = await body();
+        const actionRaw = str(b.action);
+        if (!isEventBatchAction(actionRaw)) {
+          throw new GovernanceError(
+            'EVENT_BATCH_INVALID',
+            `批量操作 action 只能是 ${EVENT_BATCH_ACTIONS.join(' / ')}，收到「${String(actionRaw ?? '')}」`,
+            { allowed: [...EVENT_BATCH_ACTIONS] },
+          );
+        }
+        const rawItems = Array.isArray(b.items) ? (b.items as unknown[]) : [];
+        /* 先做形状校验：非对象项不要静默落成 {scope:'',id:''} 再报笼统错误 */
+        for (const raw of rawItems) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new GovernanceError('EVENT_BATCH_INVALID', '批量操作 items 的每一项必须是对象 { scope, id }');
+          }
+        }
+        const items: EventBatchItem[] = (rawItems as Array<Record<string, unknown>>).map((it) => {
+          const planHash = str(it.planHash) ?? str(it.plan_hash);
+          return {
+            scope: String(it.scope ?? ''),
+            id: String(it.id ?? ''),
+            ...(planHash ? { planHash } : {}),
+          };
+        });
+        /*
+         * 每项必须显式带 scope（不回落 default）：`id` 支持 `#N` 且 shortId 按库独立分配，
+         * 漏传 scope 的 `#N` 会命中 default 库里的同号事件 —— 对 delete 是不可逆的错库写。
+         * 批量里强制 `evt_` id（`#N` 跨库有歧义，单条详情路由同样拒绝视图下的 #N）。
+         */
+        for (const it of items) {
+          if (!it.scope.trim()) {
+            throw new GovernanceError(
+              'EVENT_BATCH_INVALID',
+              '批量操作每项必须带 scope（事件所属库），不能省略回落 default',
+              { id: it.id, hint: '每项传 { scope, id }，id 用 evt_… 事件 id' },
+            );
+          }
+          if (!/^evt_/.test(it.id)) {
+            throw new GovernanceError(
+              'EVENT_BATCH_INVALID',
+              `批量操作 id 必须使用事件 id（evt_…），收到「${it.id}」：#N 是各库独立编号，跨库有歧义`,
+              { id: it.id, scope: it.scope },
+            );
+          }
+          assertScope(it.scope);
+        }
+        const action = actionRaw;
+        const wantsPreview = b.dryRun === true || b.dry_run === true;
+        if (wantsPreview && action !== 'delete') {
+          throw new GovernanceError(
+            'EVENT_BATCH_INVALID',
+            `dryRun 仅支持 action=delete，收到 action「${String(action)}」`,
+            { action },
+          );
+        }
+        if (action === 'delete' && wantsPreview) {
+          const preview = await previewEventBatchDelete(items);
+          return sendJson(res, 200, { ok: true, dryRun: true, ...preview });
+        }
+        const outcome = await runEventBatch(action, items, wantsPreview ? { dryRun: true } : undefined);
+        /*
+         * 批量删除后清掉进程内「已结束分析 / 追问」登记（与单条 DELETE 同口径）：
+         * 事件删掉后列表行随之消失，不清会让侧栏红点永远算「有一份没看过的结论」。
+         */
+        if (action === 'delete') {
+          for (const r of outcome.results) {
+            if (!r.ok) continue;
+            forgetFinishedAnalysis(r.scope, r.id);
+            forgetFinishedAskForEvent(r.scope, r.id);
+          }
+        }
+        return sendJson(res, 200, { ok: true, ...outcome });
       }
 
       const id = segs[1];
@@ -2204,6 +2346,33 @@ export async function handleGovernanceRoutes(
            * 只读配置，不触发任何沉淀；真正的入队仍由 sink-auto 的关闭钩子负责。
            */
           ...(outcome.closed ? { sinkAutoEnabled: isSinkAutoEnabled() } : {}),
+        });
+      }
+
+      /*
+       * 归档 / 取消归档（REQ-20261228-002）：与「置顶」同级的列表状态开关，不要求 revision。
+       * 占位说明放 `id && segs[2] === 'archive'`；`id` 为 'batch' 已在上面单独拦掉。
+       */
+      if (id && segs[2] === 'archive' && method === 'POST' && !segs[3]) {
+        const b = await body();
+        const scope = scopeFromBody(b);
+        if (b.archived !== undefined && typeof b.archived !== 'boolean') {
+          throw new GovernanceError(
+            'EVENT_ARCHIVE_INVALID',
+            `archived 必须是 boolean（true=归档 / false=取消归档；省略按 true 处理），收到「${String(b.archived)}」`,
+            { archived: b.archived },
+          );
+        }
+        const archived = b.archived !== false;
+        const event = await setEventArchived(scope, id, archived);
+        return sendJson(res, 200, {
+          ok: true,
+          scope,
+          event,
+          archived: isEventArchived(event),
+          hint: archived
+            ? `已归档事件 #${event.shortId}「${event.title}」；默认列表不再显示，可在「已归档」筛选里查看或取消归档`
+            : `已取消归档事件 #${event.shortId}「${event.title}」`,
         });
       }
 
@@ -3629,7 +3798,7 @@ export async function handleGovernanceRoutes(
     if (segs[0] === 'counts' && method === 'GET') {
       const targets = readTargets(str(q.get('scope')), str(q.get('scopes')));
       const sum = {
-        docs: 0, eventsOpen: 0, eventsClosed: 0, trash: 0, pendingIndex: 0, eventsMaxUpdatedAt: 0,
+        docs: 0, eventsOpen: 0, eventsClosed: 0, eventsArchived: 0, trash: 0, pendingIndex: 0, eventsMaxUpdatedAt: 0,
         docsMaxCreatedAt: 0, docsMaxUpdatedAt: 0,
       };
 
@@ -3648,8 +3817,7 @@ export async function handleGovernanceRoutes(
             const row = {
               scope: member,
               docs: docStats.docs,
-              eventsOpen: events.filter((e) => !isEventClosed(e)).length,
-              eventsClosed: events.filter((e) => e.closedAt !== null).length,
+              ...countEventBuckets(events),
               /**
                * 最近一次事件改动的时间戳（2026-11-25）：侧栏「事件」红点的判据。
                * 与 `eventsOpen` 同一批 `readAllEvents` 结果上算，**零额外磁盘 I/O**；
@@ -3665,6 +3833,7 @@ export async function handleGovernanceRoutes(
             sum.docs += row.docs;
             sum.eventsOpen += row.eventsOpen;
             sum.eventsClosed += row.eventsClosed;
+            sum.eventsArchived += row.eventsArchived;
             sum.eventsMaxUpdatedAt = Math.max(sum.eventsMaxUpdatedAt, row.eventsMaxUpdatedAt);
             sum.docsMaxCreatedAt = Math.max(sum.docsMaxCreatedAt, row.docsMaxCreatedAt);
             sum.docsMaxUpdatedAt = Math.max(sum.docsMaxUpdatedAt, row.docsMaxUpdatedAt);
@@ -3696,8 +3865,7 @@ export async function handleGovernanceRoutes(
         ok: true,
         scope: targets.requested,
         docs: docStats.docs,
-        eventsOpen: events.filter((e) => !isEventClosed(e)).length,
-        eventsClosed: events.filter((e) => e.closedAt !== null).length,
+        ...countEventBuckets(events),
         // 与视图分支同口径（见上方注释）：侧栏红点判据，业务上「最近改动」
         eventsMaxUpdatedAt: maxUpdatedAt(events),
         docsMaxCreatedAt: docStats.maxCreatedAt,

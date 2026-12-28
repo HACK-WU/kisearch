@@ -179,6 +179,7 @@ export interface ViewCountsLike {
     eventsMaxUpdatedAt?: number;
     eventsOpen?: number;
     eventsClosed?: number;
+    eventsArchived?: number;
   }> | null;
 }
 
@@ -192,7 +193,7 @@ export interface ViewCountsLike {
  *   2) 视图 counts 可用（聚合 max 有限且 >0；buckets 覆盖全部可访问成员且无 error；
  *      未被截断——`truncated` / `skipped` 非空时聚合口径本身不完整）；
  *   3) 所有**含事件的**视图成员都被选中（未选成员 buckets 确认 eventsMaxUpdatedAt<=0
- *      且 eventsOpen/eventsClosed 均为 0）。
+ *      且 eventsOpen/eventsClosed/eventsArchived 均为 0）。
  * 不满足返回 null —— 不改视图键，红点按真实水位如实亮。
  */
 export function viewReconcilePlan(
@@ -221,7 +222,9 @@ export function viewReconcilePlan(
       : 0;
     const open = typeof row.eventsOpen === 'number' && Number.isFinite(row.eventsOpen) ? row.eventsOpen : 0;
     const closed = typeof row.eventsClosed === 'number' && Number.isFinite(row.eventsClosed) ? row.eventsClosed : 0;
-    if (at > 0 || open > 0 || closed > 0) return null;
+    // eventsArchived 对「归档不改 updatedAt」的库是冗余项；保留是防御旧 daemon 不下发 eventsMaxUpdatedAt 的情形
+    const archived = typeof row.eventsArchived === 'number' && Number.isFinite(row.eventsArchived) ? row.eventsArchived : 0;
+    if (at > 0 || open > 0 || closed > 0 || archived > 0) return null;
   }
   return { seenMax: viewMax, members: selected };
 }

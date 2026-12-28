@@ -117,6 +117,8 @@ export interface EventListItem {
   closedAt: number | null;
   /** 终止时间（REQ-20261217-004）：非空 = 已「终止事件」；与 closedAt 同时写入 */
   terminatedAt: number | null;
+  /** 归档时间（REQ-20261228-002）：非空 = 已归档；与 closedAt 正交。由 toEventListView 无条件为 null，必填 */
+  archivedAt: number | null;
   /** 置顶时间；缺省 = 未置顶（2026-11-19）。置顶项在列表里恒排最前 */
   pinnedAt?: number;
   revision: number;
@@ -196,6 +198,8 @@ export interface EventTypeDto {
   terminalAction: 'keep' | 'trash';
   /** 预留：兜底天数（默认 90，null 关闭）。**当前无清理任务消费**，配了不会自动收口（事件 #76） */
   fallbackDays: number | null;
+  /** 关闭后自动归档天数（REQ-20261228-002）：1~365 或 null=关闭；默认开启，存量缺字段读取时回填默认天数 */
+  archiveAfterDays: number | null;
   revision: number;
 }
 
@@ -841,6 +845,8 @@ export interface EventDetailEventDto {
   terminatedAt: number | null;
   /** 置顶时间；null = 未置顶 */
   pinnedAt: number | null;
+  /** 归档时间（REQ-20261228-002）；null = 未归档 */
+  archivedAt: number | null;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -852,6 +858,8 @@ export interface EventDetailTypeDto {
   name: string;
   terminalAction: 'keep' | 'trash';
   fallbackDays: number | null;
+  /** 关闭后自动归档天数（REQ-20261228-002）；null=关闭 */
+  archiveAfterDays: number | null;
   stages: Array<{
     key: string;
     name: string;

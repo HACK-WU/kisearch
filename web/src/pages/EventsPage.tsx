@@ -67,18 +67,26 @@ import {
 } from '@/lib/eventsNotice';
 import {
   addMembers, addRefs, clearEventCommits, continueEvent, createEvent, deleteEvent, deleteEventCommit, deleteEventIssue, getDeletionPlan, getEventDetail, getGovernanceCounts,
-  getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, removeConfirmedCodeLocation, removeMember, removeRef,
-  reopenEvent, resetEventAnalysis, setEventPinned, setEventStage, setMemberVisibility, terminateEvent, updateEvent, updateEventType,
+  getEventAnalysis, listEventTypes, listEvents, listRefs, listRunningAnalyses, previewEventBatchDelete, removeConfirmedCodeLocation, removeMember, removeRef,
+  reopenEvent, resetEventAnalysis, runEventBatch, setEventArchived, setEventPinned, setEventStage, setMemberVisibility, terminateEvent, updateEvent, updateEventType,
   REF_LIMIT,
   GovernanceApiError,
-  type DocVisibilityChoice, type EventAnalysis, type EventDetail, type EventTypeView, type EventView, type RefItem, type ScopeSelector, type SinkStatus, type StagePatch,
+  type DocVisibilityChoice, type EventAnalysis, type EventBatchAction, type EventBatchDeletePreview, type EventDetail, type EventTypeView, type EventView, type RefItem, type ScopeSelector, type SinkStatus, type StagePatch,
   type Visibility,
 } from '@/api/governanceApi';
 import type { DeletionPlanDto, DocVisibilityChoiceDto } from '@/api/governanceContract';
 import { choiceFromOverride, visBadgeText } from '@/components/governance/DocVisibilityChoice';
 import { DeleteEventPlanDialog } from '@/components/governance/DeleteEventPlanDialog';
+import { BatchDeletePlanDialog } from '@/components/governance/BatchDeletePlanDialog';
 
-type Status = 'open' | 'closed' | 'all';
+type Status = 'open' | 'closed' | 'all' | 'archived';
+/** 批量动作 → 成功提示里的动作名（Record 查表，避免嵌套三目） */
+const BATCH_ACTION_LABEL: Record<EventBatchAction, string> = {
+  archive: '归档',
+  unarchive: '取消归档',
+  close: '关闭',
+  delete: '删除',
+};
 type Tab = 'list' | 'types';
 /**
  * 排序键（2026-11-17）：后端在**普通区**固定按 `updatedAt` 降序返回、置顶区按 `pinnedAt` 倒序
@@ -377,6 +385,55 @@ export function EventsPage(): JSX.Element {
   }, [setSearchParams]);
   const [detail, setDetail] = useState<EventDetail | null>(null);
   /**
+   * 列表多选（REQ-20261228-002）：key = `${scope}:${id}`（视图/多库下 id 可能跨库重复，必须带库）。
+   * 勾选只作用于当前显示列表；列表刷新后只保留仍存在的选中项。
+   */
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  /**
+   * 批量操作模式（2026-12-28 用户要求）：默认关闭、列表行不显示复选框；
+   * 点列表工具条「批量操作」才进入（显示复选框 + 批量操作条），退出时清空勾选。
+   */
+  const [batchMode, setBatchMode] = useState(false);
+  /** 行唯一键：事件所属库可能不同（视图/多库），id 只保证库内唯一 */
+  const rowKeyOf = useCallback((e: Pick<EventView, 'id' | 'scope'>): string => `${e.scope ?? ''}:${e.id}`, []);
+  /** 当前显示列表的选中项（只保留仍在 events 里的，列表刷新后自动收缩） */
+  const selectedEvents = useMemo(
+    () => events.filter((e) => selectedKeys.has(rowKeyOf(e))),
+    [events, selectedKeys, rowKeyOf],
+  );
+  /** 勾选 / 取消勾选一条事件（行内复选框与批量条全选共用） */
+  const toggleSelect = useCallback((e: Pick<EventView, 'id' | 'scope'>): void => {
+    const key = rowKeyOf(e);
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, [rowKeyOf]);
+  /** 换范围/换库时清掉多选与批量删除预览（选中项跨库无意义） */
+  const lastSelectionScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastSelectionScopeRef.current === requestKey) return;
+    lastSelectionScopeRef.current = requestKey;
+    setSelectedKeys(new Set());
+    setBatchMode(false);
+    setBatchDelPreview(null);
+  }, [requestKey]);
+  /** 切 tab 不保留多选（类型页没有事件行） */
+  useEffect(() => {
+    if (tab !== 'list') {
+      setSelectedKeys(new Set());
+      setBatchMode(false);
+      setBatchDelPreview(null);
+    }
+  }, [tab]);
+  /** 退出批量模式：清勾选 + 关掉选择框；动作完成后也走它 */
+  const exitBatchMode = useCallback((): void => {
+    setBatchMode(false);
+    setSelectedKeys(new Set());
+  }, []);
+  /**
    * **事件相关请求**要用「事件所属库」：多库/视图下顶栏 scope 不是真实库。
    * 优先取当前列表行自带的所属库（切换事件当下就准确），其次取与选中事件匹配的详情，
    * 最后才退回请求目标 / 顶栏 scope —— 避免切到别的库事件时拿上一个事件的详情 scope 发请求。
@@ -413,7 +470,7 @@ export function EventsPage(): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [selectedTypeId, setSelectedTypeId] = useState<string | null>(null);
   /** 页头计数（与侧栏同源 `/governance/counts`）：列表被 status 过滤后自带数量会失真 */
-  const [counts, setCounts] = useState<{ open: number; closed: number } | null>(null);
+  const [counts, setCounts] = useState<{ open: number; closed: number; archived?: number } | null>(null);
   /** 当前 scope 是视图（事件列表本期不支持聚合，空列表要说明原因，而不是显示「暂无事件」） */
   const [isViewScope, setIsViewScope] = useState(false);
   /**
@@ -450,6 +507,8 @@ export function EventsPage(): JSX.Element {
    * 后者要能提交空串来清除描述。
    */
   const [descDraft, setDescDraft] = useState<string | null>(null);
+  /** 类型级「关闭后 N 天自动归档」输入草稿（REQ-20261228-002）：null = 非编辑态 */
+  const [archiveDaysDraft, setArchiveDaysDraft] = useState<string | null>(null);
   /** 递增触发一次 AI 分析（面板用 useRef 比对上次值，挂载时不会误触发） */
   const [startSignal, setStartSignal] = useState(0);
   /**
@@ -592,6 +651,8 @@ export function EventsPage(): JSX.Element {
    * 与 `delConfirm` 并存：后者控制按钮文案，前者控制弹窗。
    */
   const [delPlan, setDelPlan] = useState<DeletionPlanDto | null>(null);
+  /** 批量删除确认弹窗（服务端 dryRun 汇总）：null = 未打开 */
+  const [batchDelPreview, setBatchDelPreview] = useState<EventBatchDeletePreview | null>(null);
   const [addRefOpen, setAddRefOpen] = useState(false);
   /** 「上传文件」弹窗（REQ-20261118-001）：上传成功即成为本事件参考文档 */
   const [uploadRefOpen, setUploadRefOpen] = useState(false);
@@ -874,7 +935,11 @@ export function EventsPage(): JSX.Element {
         : null;
       setViewReconcile(planNow ? { view: topScope, requestKey, plan: planNow } : null);
       if (govCounts) {
-        setCounts({ open: govCounts.eventsOpen, closed: govCounts.eventsClosed });
+        setCounts({
+          open: govCounts.eventsOpen,
+          closed: govCounts.eventsClosed,
+          ...(typeof govCounts.eventsArchived === 'number' ? { archived: govCounts.eventsArchived } : {}),
+        });
         /*
          * 进事件页 = 拉到了最新状态（2026-11-30 改）。
          *
@@ -1527,6 +1592,8 @@ export function EventsPage(): JSX.Element {
      * 必须用 `!== undefined` 判断 —— 把空串当「没传」会让用户永远清不掉描述。
      */
     description?: string;
+    /** 自动归档天数（REQ-20261228-002）：`undefined` = 不改；null = 关闭；1~365 整数 */
+    archiveAfterDays?: number | null;
   }): Promise<void> => {
     if (!selectedType || !singleWriteScope) return;
     /*
@@ -1547,9 +1614,23 @@ export function EventsPage(): JSX.Element {
         ...(patch.stages ? { stages: patch.stages } : {}),
         ...(patch.terminalAction ? { terminalAction: patch.terminalAction } : {}),
         ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.archiveAfterDays !== undefined ? { archiveAfterDays: patch.archiveAfterDays } : {}),
       });
       return `「${res.type.name}」已更新`;
     });
+  };
+
+  /** 保存类型级自动归档天数（Enter 与「保存」按钮共用；留空 = 关闭） */
+  const saveArchiveDays = (): void => {
+    if (archiveDaysDraft === null) return;
+    const raw = archiveDaysDraft.trim();
+    const value = raw === '' ? null : Number(raw);
+    if (value !== null && (!Number.isInteger(value) || value < 1 || value > 365)) {
+      setMessage({ tone: 'err', text: '自动归档天数必须是 1~365 的整数，留空表示关闭' });
+      return;
+    }
+    setArchiveDaysDraft(null);
+    void patchType(() => ({ archiveAfterDays: value }));
   };
 
   /** 删除类型：内置不可删；仍有事件在用时服务端返回 TYPE_IN_USE */
@@ -1595,6 +1676,129 @@ export function EventsPage(): JSX.Element {
     } finally {
       setBusy(false);
     }
+  };
+
+  /**
+   * 批量操作执行器（REQ-20261228-002）：调 `POST /governance/events/batch`，
+   * 汇总成功/失败逐条回报；单条失败不影响其余。
+   */
+  const execBatch = async (action: EventBatchAction, targets: EventView[], planHashes?: Map<string, string>): Promise<string> => {
+    const allItems = targets.map((e) => ({
+      scope: e.scope ?? eventScope,
+      id: e.id,
+      ...(planHashes?.get(rowKeyOf(e)) ? { planHash: planHashes.get(rowKeyOf(e))! } : {}),
+    }));
+    /*
+     * 服务端单次上限 100 条（EVENT_BATCH_MAX_ITEMS）：全选超过 100 时分片串行请求，
+     * 每片独立回报并合并，避免整批被拒且选区锁死。
+     */
+    const chunks: typeof allItems[] = [];
+    for (let i = 0; i < allItems.length; i += 100) chunks.push(allItems.slice(i, i + 100));
+    const merged = { action, results: [] as Awaited<ReturnType<typeof runEventBatch>>['results'], succeeded: 0, failed: 0, sinkQueued: 0 };
+    for (const chunk of chunks) {
+      const r = await runEventBatch(action, chunk);
+      merged.results.push(...r.results);
+      merged.succeeded += r.succeeded;
+      merged.failed += r.failed;
+      merged.sinkQueued += r.sinkQueued ?? 0;
+    }
+    const res = merged;
+    const label = BATCH_ACTION_LABEL[action];
+    const skipCount = res.results.filter((r) => r.ok && r.skipped).length;
+    const failed = res.results.filter((r) => !r.ok);
+    const parts = [`批量${label}完成：成功 ${res.succeeded - skipCount} 条`];
+    if (skipCount > 0) parts.push(`跳过/无需操作 ${skipCount} 条`);
+    if (failed.length > 0) {
+      const first = failed[0];
+      parts.push(`失败 ${failed.length} 条（${first.shortId ? `#${first.shortId} ` : ''}${first.code ? `[${first.code}] ` : ''}${first.error ?? ''}${failed.length > 1 ? ' 等' : ''}）`);
+    }
+    if (action === 'close' && (res.sinkQueued ?? 0) > 0) parts.push(`${res.sinkQueued} 条 AI 沉淀排队中`);
+    if (action === 'delete') {
+      const sum = res.results.reduce((acc, r) => {
+        if (r.ok && r.affected) {
+          acc.retained += r.affected.retained;
+          acc.trashed += r.affected.trashed;
+          acc.blocked += r.affected.blocked;
+          acc.unlinked += r.affected.unlinked;
+        }
+        return acc;
+      }, { retained: 0, trashed: 0, blocked: 0, unlinked: 0 });
+      if (sum.retained + sum.trashed + sum.blocked + sum.unlinked > 0) {
+        const docs = [`保留 ${sum.retained} 篇`, `进回收站 ${sum.trashed} 篇`];
+        if (sum.blocked > 0) docs.push(`转屏蔽 ${sum.blocked} 篇`);
+        if (sum.unlinked > 0) docs.push(`解除引用 ${sum.unlinked} 篇`);
+        parts.push(`文档：${docs.join('、')}`);
+      }
+    }
+    if (action === 'delete') {
+      // 删掉的事件从选中里移除；刷新列表与详情
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        for (const r of res.results) if (r.ok) next.delete(`${r.scope}:${r.id}`);
+        return next;
+      });
+    }
+    return parts.join('；');
+  };
+
+  /** 批量关闭（未关闭项统一关闭、已关闭/已终止/已归档跳过） */
+  const batchClose = (targets: EventView[]): void => {
+    void run(async () => {
+      const text = await execBatch('close', targets);
+      exitBatchMode();
+      return text;
+    });
+  };
+  const batchArchive = (targets: EventView[]): void => {
+    void run(async () => {
+      const text = await execBatch('archive', targets);
+      exitBatchMode();
+      return text;
+    });
+  };
+  const batchUnarchive = (targets: EventView[]): void => {
+    void run(async () => {
+      const text = await execBatch('unarchive', targets);
+      exitBatchMode();
+      return text;
+    });
+  };
+  /** 批量删除第一步：只读预览（dryRun 汇总），弹确认框 */
+  const openBatchDeletePreview = async (targets: EventView[]): Promise<void> => {
+    if (targets.length === 0) return;
+    setBusy(true);
+    try {
+      const preview = await previewEventBatchDelete(targets.map((e) => ({ scope: e.scope ?? eventScope, id: e.id })));
+      setBatchDelPreview(preview);
+    } catch (err) {
+      const code = err instanceof GovernanceApiError && err.code ? `[${err.code}] ` : '';
+      setMessage({ tone: 'err', text: `${code}${(err as Error).message}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  /** 批量删除第二步：确认后逐条带 planHash 执行 */
+  const confirmBatchDelete = (): void => {
+    const preview = batchDelPreview;
+    if (!preview) return;
+    setBatchDelPreview(null);
+    const targets = preview.items.filter((it) => it.deletable && it.plan);
+    const planHashes = new Map<string, string>();
+    for (const it of targets) if (it.plan?.planHash) planHashes.set(`${it.scope}:${it.id}`, it.plan.planHash);
+    const eventsByKey = new Map(selectedEvents.map((e) => [rowKeyOf(e), e]));
+    const picked = targets.map((it) => eventsByKey.get(`${it.scope}:${it.id}`) ?? ({
+      id: it.id, scope: it.scope, shortId: it.shortId ?? 0, title: it.title ?? '', typeId: '', stageKey: '', stageIndex: 0, closedAt: null, revision: 0, createdAt: 0, updatedAt: 0,
+    } as EventView));
+    // 当前打开的事件若在被删目标里，先清掉详情选中态：否则 run 收尾刷新详情会拿已删 id 打 404，
+    // 且右栏残留已删事件的旧详情
+    if (activeIdRef.current && targets.some((it) => it.id === activeIdRef.current)) {
+      selectEvent(null);
+    }
+    void run(async () => {
+      const text = await execBatch('delete', picked, planHashes);
+      exitBatchMode();
+      return text;
+    });
   };
 
   /**
@@ -1747,7 +1951,7 @@ export function EventsPage(): JSX.Element {
     sort === 'updated-desc' ? relTime(e.updatedAt) : `创建 ${relTime(e.createdAt ?? e.updatedAt)}`;
 
   /** 状态筛选的显示名：下拉与置顶分区标题共用，避免两处措辞飘 */
-  const statusLabel = status === 'open' ? '未收口' : status === 'closed' ? '已收口' : '全部';
+  const statusLabel = status === 'open' ? '未收口' : status === 'closed' ? '已收口' : status === 'archived' ? '已归档' : '全部';
 
   /**
    * 单行事件卡。抽成函数而不是两段 JSX：置顶区与普通区必须**完全同构**，
@@ -1780,6 +1984,17 @@ export function EventsPage(): JSX.Element {
         onClick={() => selectEvent(event.id)}
       >
         <div className="gov-ev__title">
+          {/* 批量勾选（REQ-20261228-002）：仅批量模式下渲染；点击不触发行选中 */}
+          {batchMode ? (
+            <input
+              type="checkbox"
+              className="gov-ev__check"
+              aria-label={`选择事件 #${event.shortId} ${event.title}`}
+              checked={selectedKeys.has(rowKeyOf(event))}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => toggleSelect(event)}
+            />
+          ) : null}
           <div className="gov-ev__main">
             {/*
               * 标题缩略 1 行（2026-11-19 用户要求）：3-5 行折行会让行高在 60~120px 间跳，
@@ -1869,6 +2084,14 @@ export function EventsPage(): JSX.Element {
                   <span className="gov-ev__sep" aria-hidden="true">·</span>
                   <span className="gov-badge gov-ev__stage gov-ev__stage--closed" title="事件已终止：不触发 AI 沉淀，可继续事件或删除">
                     已终止
+                  </span>
+                </>
+              ) : null}
+              {event.archivedAt !== null && event.archivedAt !== undefined ? (
+                <>
+                  <span className="gov-ev__sep" aria-hidden="true">·</span>
+                  <span className="gov-badge gov-ev__stage gov-ev__stage--archived" title="已归档：默认列表不显示，可在「已归档」筛选查看或取消归档">
+                    已归档
                   </span>
                 </>
               ) : null}
@@ -1998,6 +2221,7 @@ export function EventsPage(): JSX.Element {
 
   const closed = active?.closedAt !== null && active?.closedAt !== undefined;
   const terminated = active?.terminatedAt !== null && active?.terminatedAt !== undefined;
+  const archived = active?.archivedAt !== null && active?.archivedAt !== undefined;
   const stageIdx = type && active ? type.stages.findIndex((s) => s.key === active.stageKey) : -1;
   const stageVis = stageIdx >= 0 ? type!.stages[stageIdx].visibility : 'full';
   const memberCount = detail?.members.length ?? active?.memberTotal ?? 0;
@@ -2016,7 +2240,10 @@ export function EventsPage(): JSX.Element {
           <span className="gov-badge gov-badge--kb" title={rangeBadge.title}>{rangeBadge.text}</span>
           {/* 计数读取失败时整段不渲染：留空 span 会让 flex gap 多出一段空白，也会让人以为"0 个" */}
           {counts ? (
-            <span className="gov-cell-muted">未收口 {counts.open} · 已收口 {counts.closed}</span>
+            <span className="gov-cell-muted">
+              未收口 {counts.open} · 已收口 {counts.closed}
+              {typeof counts.archived === 'number' ? ` · 已归档 ${counts.archived}` : ''}
+            </span>
           ) : null}
         </p>
         {/*
@@ -2065,6 +2292,7 @@ export function EventsPage(): JSX.Element {
               options={[
                 { value: 'open', label: '未收口' },
                 { value: 'closed', label: '已收口' },
+                { value: 'archived', label: '已归档' },
                 { value: 'all', label: '全部' },
               ]}
               onChange={(v) => setStatus(v as Status)}
@@ -2159,6 +2387,7 @@ export function EventsPage(): JSX.Element {
                   onClick={() => {
                     // 切类型时丢弃未保存的描述草稿，避免把 A 的描述写进 B
                     setDescDraft(null);
+                    setArchiveDaysDraft(null);
                     setSelectedTypeId(t.typeKey ?? t.id);
                   }}
                 >
@@ -2368,6 +2597,62 @@ export function EventsPage(): JSX.Element {
             </div>
           )) : null}
 
+          {/*
+            自动归档（REQ-20261228-002）：类型级「关闭后 N 天自动归档」。
+            存量库缺该字段视为关闭（不回溯）；新建类型默认 1 天。留空保存 = 关闭。
+          */}
+          {selectedType ? (
+            <div className="gov-typedesc gov-typedesc__archive">
+              <span className="gov-typedesc__label">关闭后自动归档</span>
+              {archiveDaysDraft === null ? (
+                <>
+                  <span className="gov-typedesc__text">
+                    {typeof selectedType.archiveAfterDays === 'number'
+                      ? `关闭 ${selectedType.archiveAfterDays} 天后自动归档（已终止事件不自动归档）`
+                      : '未开启（关闭）'}
+                  </span>
+                  <button
+                    type="button"
+                    className="gov-btn gov-btn--ghost gov-btn--sm gov-typedesc__edit"
+                    disabled={busy || libWriteBlocked}
+                    title={writeBlocked ? (isViewScope || isGrouped ? aggregateWriteHint : readOnlyHint) : '设置关闭后自动归档天数（留空保存 = 关闭）'}
+                    onClick={() => setArchiveDaysDraft(typeof selectedType.archiveAfterDays === 'number' ? String(selectedType.archiveAfterDays) : '')}
+                  >
+                    ✎ 编辑
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    step={1}
+                    className="gov-input gov-typedesc__archive-input"
+                    value={archiveDaysDraft}
+                    autoFocus
+                    placeholder="1~365"
+                    onChange={(e) => setArchiveDaysDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') { e.preventDefault(); setArchiveDaysDraft(null); }
+                      if (e.key === 'Enter') { e.preventDefault(); saveArchiveDays(); }
+                    }}
+                  />
+                  <span className="gov-hint">天</span>
+                  <button
+                    type="button"
+                    className="gov-btn gov-btn--sm gov-btn--primary"
+                    disabled={busy}
+                    onClick={saveArchiveDays}
+                  >
+                    保存
+                  </button>
+                  <button type="button" className="gov-btn gov-btn--sm" onClick={() => setArchiveDaysDraft(null)}>取消</button>
+                </>
+              )}
+            </div>
+          ) : null}
+
           {selectedType ? (
             <p className="gov-notice">
               <strong>为什么是三档而不是开关：</strong>
@@ -2390,6 +2675,23 @@ export function EventsPage(): JSX.Element {
              */}
             <div className="gov-pane__bar">
               <span className="gov-pane__bar-title">事件列表</span>
+              {/*
+                批量操作入口（2026-12-28 用户要求）：默认不显示行内复选框，避免干扰日常浏览；
+                点这里才进入批量模式（出现复选框与批量操作条），再点或点「退出批量」退出。
+              */}
+              <button
+                type="button"
+                className={`gov-btn gov-btn--ghost gov-btn--sm gov-pane__batch-toggle${batchMode ? ' is-active' : ''}`}
+                aria-pressed={batchMode}
+                disabled={events.length === 0 && !batchMode}
+                title={batchMode ? '退出批量操作（清空已选）' : '进入批量操作：显示复选框并批量归档 / 关闭 / 删除'}
+                onClick={() => {
+                  if (batchMode) exitBatchMode();
+                  else setBatchMode(true);
+                }}
+              >
+                {batchMode ? '退出批量' : '批量操作'}
+              </button>
               <button
                 type="button"
                 className={`gov-btn gov-btn--ghost gov-pane__refresh${(listLoading || refreshing) ? ' is-loading' : ''}`}
@@ -2432,6 +2734,57 @@ export function EventsPage(): JSX.Element {
                 >
                   全部标记已读
                 </button>
+              </div>
+            ) : null}
+            {/* 批量操作条（REQ-20261228-002）：批量模式下出现；未勾选时动作禁用，勾选后逐条回报 */}
+            {batchMode ? (
+              <div className="gov-pane__batch" role="group" aria-label="批量操作">
+                <label className="gov-pane__batch-all">
+                  <input
+                    type="checkbox"
+                    aria-label="全选当前列表"
+                    checked={events.length > 0 && selectedEvents.length === events.length}
+                    onChange={(e) => setSelectedKeys(e.target.checked ? new Set(events.map(rowKeyOf)) : new Set())}
+                  />
+                  已选 {selectedEvents.length} 条
+                </label>
+                {status === 'archived' ? (
+                  <button
+                    type="button"
+                    className="gov-btn gov-btn--sm"
+                    disabled={busy || !canWrite || selectedEvents.length === 0}
+                    title={readOnlyHint ?? (selectedEvents.length === 0 ? '请先在列表中勾选要取消归档的事件' : '取消归档所选事件')}
+                    onClick={() => batchUnarchive(selectedEvents)}
+                  >取消归档</button>
+                ) : (
+                  <button
+                    type="button"
+                    className="gov-btn gov-btn--sm"
+                    disabled={busy || !canWrite || selectedEvents.length === 0}
+                    title={readOnlyHint ?? (selectedEvents.length === 0 ? '请先在列表中勾选事件' : '把所选已关闭事件从默认列表收起（未关闭项会逐条报错，不影响其余）')}
+                    onClick={() => batchArchive(selectedEvents)}
+                  >批量归档</button>
+                )}
+                <button
+                  type="button"
+                  className="gov-btn gov-btn--sm"
+                  disabled={busy || !canWrite || selectedEvents.length === 0}
+                  title={readOnlyHint ?? (selectedEvents.length === 0 ? '请先在列表中勾选事件' : '关闭所选中未关闭的事件（已关闭 / 已终止 / 已归档项跳过）；关闭会触发 AI 自动沉淀（串行排队）')}
+                  onClick={() => batchClose(selectedEvents)}
+                >批量关闭</button>
+                <button
+                  type="button"
+                  className="gov-btn gov-btn--sm gov-btn--danger-ghost"
+                  disabled={busy || !canWrite || selectedEvents.length === 0}
+                  title={readOnlyHint ?? (selectedEvents.length === 0 ? '请先在列表中勾选事件' : '删除所选中已关闭事件（未收口项会被拒绝）；先预览文档去留再确认')}
+                  onClick={() => void openBatchDeletePreview(selectedEvents)}
+                >批量删除</button>
+                <button
+                  type="button"
+                  className="gov-btn gov-btn--ghost gov-btn--sm"
+                  onClick={exitBatchMode}
+                  title="退出批量操作并清空已选"
+                >取消</button>
               </div>
             ) : null}
             <div className="gov-pane__list" ref={listPaneRef}>
@@ -2579,6 +2932,7 @@ export function EventsPage(): JSX.Element {
                   refCount={refs.length}
                   closed={closed}
                   terminated={terminated}
+                  archived={archived}
                   pinned={isPinnedEvent(active)}
                   sinkStatus={sinkState}
                   canWrite={canWrite}
@@ -2657,6 +3011,10 @@ export function EventsPage(): JSX.Element {
                     toast.push({ tone: 'info', text: '正在启动分析…', autoDismiss: true, durationMs: EVENTS_TOAST_MS });
                     setStartSignal((n) => n + 1);
                   }}
+                  onToggleArchive={() => void run(async () => {
+                    const r = await setEventArchived(eventScope, active.id, !archived);
+                    return r.hint;
+                  })}
                   onTogglePin={() => void run(async () => {
                     /*
                      * 取反当前态而不是"永远置顶"：同一个按钮承担开关，
@@ -3291,6 +3649,15 @@ export function EventsPage(): JSX.Element {
         删除计划确认（REQ-20261207-001 · Q5）。计划来自服务端 dryRun，与真删同源；
         点「确认删除」才真正执行，且**不传 docAction**（auto = 按逐篇可见性判定）。
       */}
+      {batchDelPreview ? (
+        <BatchDeletePlanDialog
+          preview={batchDelPreview}
+          busy={busy}
+          onCancel={() => setBatchDelPreview(null)}
+          onConfirm={confirmBatchDelete}
+        />
+      ) : null}
+
       {delPlan ? (
         <DeleteEventPlanDialog
           plan={delPlan}

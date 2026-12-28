@@ -43,6 +43,8 @@ export function toEventListView(item: EventListItemView, scopeOf: string): Event
     closedAt: e.closedAt,
     // 无条件列出（契约守卫按 `f in view` 判 EventRecord 字段是否漏产）
     terminatedAt: e.terminatedAt ?? null,
+    // 无条件列出：EventRecord.archivedAt（REQ-20261228-002）是可选字段，缺省亦写键
+    archivedAt: e.archivedAt ?? null,
     pinnedAt: e.pinnedAt,
     revision: e.revision,
     createdAt: e.createdAt,
