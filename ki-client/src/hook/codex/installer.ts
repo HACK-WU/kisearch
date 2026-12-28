@@ -12,7 +12,8 @@ import {
 } from '../core/install-utils.js';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic, writeTextAtomic } from '../core/paths.js';
 import type { AgentHookContext, AgentHookModule, AgentStatusExtra, CliRunner } from '../core/types.js';
-import { codexAdapter, codexEvents } from './adapter.js';
+import { sessionEvents, runCodexHook } from './session.js';
+import { codexAdapter } from './adapter.js';
 
 const MARKET = 'ki-client';
 const NAME = 'ki-context';
@@ -94,19 +95,19 @@ function buildMarket(ctx: AgentHookContext, dir: string, configPath: string) {
       }],
     });
     writeJsonAtomic(path.join(plugin, '.codex-plugin/plugin.json'), {
-      name: NAME, version: '1.0.0', description: '按当前项目目录注入 KI 启动上下文',
+      name: NAME, version: '1.1.0', description: '按当前项目目录注入 KI 启动上下文',
     });
     // Desktop 不一定继承终端的 PATH、KI_CLIENT_CONFIG 和 KI_HOOK_HOME。插件只保存路径，不复制凭据。
     const script = renderThinHookMjs(ctx.runtimeAbsPath ?? defaultRuntimeApiPath(), codexAdapter.id, {
       configPath, homeDir: path.dirname(ctx.agentHome),
     });
     writeTextAtomic(path.join(plugin, 'hook.mjs'), script, 0o755);
-    const hooks = Object.fromEntries(Object.entries(codexEvents).map(([hint, name]) => [
+    const hooks = Object.fromEntries(Object.entries(sessionEvents).map(([hint, name]) => [
       name, [{ hooks: [{
         type: 'command', command: `"${node}" "\${PLUGIN_ROOT}/hook.mjs" ${hint}`,
-        timeout: 10,
-        // PreCompact 仅标记待补投，Codex 不允许它输出 additionalContext。
-        ...(hint === 'pre-compact' ? {} : { additionalContextLimit: DEFAULT_HOOK_MAX_BYTES }),
+        timeout: name === 'SessionEnd' || name === 'Interrupt' ? 2 : 10,
+        // 仅向允许注入的事件声明上限。
+        ...(hint === 'start' || hint === 'prompt' ? { additionalContextLimit: DEFAULT_HOOK_MAX_BYTES } : {}),
       }] }],
     ]));
     writeJsonAtomic(path.join(plugin, 'hooks/hooks.json'), { hooks });
@@ -144,6 +145,7 @@ function comparePaths(agentHome: string, configPath?: string): AgentStatusExtra 
 export const codexModule: AgentHookModule = {
   id: 'codex',
   adapter: codexAdapter,
+  runHook: runCodexHook,
   async install(ctx, via) {
     if (via !== 'plugin') {
       throw new ClientError('USAGE', 'Codex 不支持 install-settings', '请使用 ki-client hook install codex');

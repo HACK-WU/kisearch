@@ -82,6 +82,7 @@ interface RequestOptions {
   headers?: Record<string, string>;
   /** 可选取消信号（仅显式传入时挂到 fetch；缺省不挂以保持既有调用行为） */
   signal?: AbortSignal;
+  rejectRedirect?: boolean;
 }
 
 async function request(remote: ResolvedRemote, pathname: string, opts: RequestOptions = {}): Promise<Response> {
@@ -102,6 +103,7 @@ async function request(remote: ResolvedRemote, pathname: string, opts: RequestOp
   try {
     res = await fetch(url, {
       method: opts.method ?? 'GET',
+      ...(opts.rejectRedirect ? { redirect: 'error' } : {}),
       headers,
       ...(payload !== undefined ? { body: payload } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -220,8 +222,9 @@ export async function postJson<T = Record<string, unknown>>(
   pathname: string,
   body: unknown,
   query?: Record<string, string | undefined>,
+  options?: Pick<RequestOptions, 'signal' | 'rejectRedirect'>,
 ): Promise<T> {
-  const res = await request(remote, pathname, { method: 'POST', body, query });
+  const res = await request(remote, pathname, { method: 'POST', body, query, ...options });
   return (await res.json()) as T;
 }
 

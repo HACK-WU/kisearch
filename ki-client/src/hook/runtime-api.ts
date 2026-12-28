@@ -20,6 +20,7 @@ export async function runHookForAgent(
       ...(deps?.configPath ? { configPath: deps.configPath } : {}),
       ...(deps?.now ? { now: deps.now } : {}),
     };
+    if (mod.runHook) return await mod.runHook(agentHome, argvHint, rawStdin, mergedDeps);
     return await runHookEventWithAdapter(mod.adapter, agentHome, argvHint, rawStdin, mergedDeps);
   } catch {
     return stringifyHookJson({});

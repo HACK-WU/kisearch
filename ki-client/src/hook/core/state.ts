@@ -39,6 +39,14 @@ export interface HookSessionState {
   /** 在途 startup 拉取的开始时间戳（跨进程去重占位；完成后由属主清除，超时由 inflightStaleMs 兜底过期） */
   startupInflightAt?: number;
   lastRun?: HookLastRunInfo;
+  delivery?: {
+    scope: string;
+    binding: string;
+    epoch: string;
+    hashes: string[];
+    latest?: string;
+    receipt?: { requestId: string; keys: string[] };
+  };
 }
 
 const MAX_STATE_FILES = 200;
@@ -223,6 +231,7 @@ export async function withSessionState<T>(
       profileStale: readDebtToken(stateDir, sessionId) !== null,
       lastStartupAt: typeof stored?.lastStartupAt === 'number' ? stored.lastStartupAt : 0,
       ...(typeof stored?.startupInflightAt === 'number' ? { startupInflightAt: stored.startupInflightAt } : {}),
+      ...(stored?.delivery ? { delivery: stored.delivery } : {}),
       ...(stored?.lastRun && typeof stored.lastRun === 'object' ? { lastRun: stored.lastRun } : {}),
     };
     const { next, value } = await fn(current);

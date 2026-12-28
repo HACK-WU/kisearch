@@ -675,3 +675,42 @@ describe('④ 客户端 signal 中止', () => {
     assert.equal(getFindView(scope, body.event.id)?.status, 'running', '客户端断开不得取消后台查找');
   });
 });
+
+it('Codex MCP 元数据只按 threadId 对齐，绑定失败不改变事件创建结果', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const server = new McpServer({ name: 'test-ki', version: '1' });
+  const calls: unknown[] = [];
+  registerEventCreateTool(server, null, {
+    findConfig: fakeFindConfig({ autoRun: false }),
+    async linkOrigin(input) {
+      calls.push(input);
+      if (calls.length > 1) throw new Error('not exposed');
+      return 'linked';
+    },
+  });
+  const client = new Client({ name: 'test-host', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await client.connect(left);
+  try {
+    const create = async (_meta: Record<string, string>) => {
+      const result = await client.callTool({
+        name: 'ki_event_create', arguments: { scope, type: 'bug 排查', title: 'Codex 线程验证', waitFind: false }, _meta,
+      });
+      assert.ok(!result.isError);
+      return JSON.parse((result.content as {text: string}[])[0]!.text);
+    };
+    const origin = { threadId: 'thread-a', sessionId: 'root' };
+    const linked = await create(origin);
+    assert.equal(linked.sessionLink, 'linked');
+    assert.deepEqual(calls, [{scope, eventId: linked.event.id, origin}]);
+    assert.equal((await create({sessionId:'root'})).sessionLink, undefined);
+    assert.equal((await create({threadId:'bad id'})).sessionLink, undefined);
+    assert.equal((await create({threadId:'thread-b'})).sessionLink, 'failed');
+    assert.equal(calls.length, 2);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

@@ -78,8 +78,24 @@ export interface FindContext {
   summarySaveError?: string;
 }
 
-/** 仅单测注入（生产不传 = 真实配置 / 真实等待入口） */
+/** 宿主上送的来源提示，不能作为授权或已注册会话的证明。 */
+export interface CodexEventOrigin {
+  threadId: string;
+  sessionId?: string;
+}
+
+export function readCodexOrigin(meta: unknown): CodexEventOrigin | undefined {
+  if (!meta || typeof meta !== 'object') return undefined;
+  const { threadId, sessionId } = meta as Record<string, unknown>;
+  const valid = (id: unknown): id is string => typeof id === 'string' && /^[\w.:-]{1,160}$/.test(id);
+  if (!valid(threadId)) return undefined;
+  return { threadId, ...(valid(sessionId) ? { sessionId } : {}) };
+}
+
+
 export interface EventCreateToolDeps {
+  /** 只在 KI 服务有经过授权的线程登记表时接入，回调仅作短操作。 */
+  linkOrigin?: (input: { scope: string; eventId: string; origin: CodexEventOrigin }) => Promise<'linked' | 'unmatched'>;
   loadKiConfig?: () => KiConfig;
   findConfig?: FindConfig;
   cap?: Pick<RecallRuntimeConfig, 'hardTimeoutMs'>;
@@ -177,6 +193,17 @@ export function registerEventCreateTool(
         );
         if (outcome.pending.length > 0) void scheduleConsume(args.scope);
 
+        // extra.sessionId 是传输连接。仅使用当前 tools/call 的元数据。
+        // 事件已落盘，关联异常必须独立报告，不能导致调用方重建事件。
+        const origin = readCodexOrigin(extra?._meta);
+        let sessionLink: 'linked' | 'unmatched' | 'failed' | undefined;
+        if (origin && deps?.linkOrigin) {
+          try {
+            sessionLink = await deps.linkOrigin({ scope: args.scope, eventId: outcome.event.id, origin });
+          } catch {
+            sessionLink = 'failed';
+          }
+        }
         const find = await buildFindContext({
           scope: args.scope,
           eventId: outcome.event.id,
@@ -203,6 +230,7 @@ export function registerEventCreateTool(
             closed: false,
           },
           binding: outcome.binding,
+          ...(sessionLink ? { sessionLink } : {}),
           visibility: outcome.visibility,
           ...(outcome.pending.length > 0 ? { indexPending: outcome.pending } : {}),
           find,

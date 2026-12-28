@@ -6,6 +6,7 @@
  * - 网络 HTTP 请求一律在文件锁外执行；欠账清除用标记 token 比对（慢请求绝不清掉新压缩的欠账）。
  */
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { readConfig, resolveConfigPath } from '../../config.js';
@@ -59,8 +60,17 @@ export interface RunHookEventDeps {
   now?: () => number;
 }
 
+export function hookRemote(home: string, configPath?: string) {
+  const name = process.env.KI_REMOTE?.trim() || readInstallConfig(home).remote;
+  return resolveRemote(readConfig(resolveConfigPath(configPath)), name || undefined);
+}
+
+export function bindingKey(remote: ReturnType<typeof hookRemote>, cwd: string, scope: string): string {
+  return createHash('sha256').update(JSON.stringify([remote.name, remote.url, remote.token, cwd, scope])).digest('hex');
+}
+
 type FetchOutcome =
-  | { kind: 'matched'; text: string; scope: string }
+  | { kind: 'matched'; text: string; scope: string; binding?: string }
   | { kind: 'unmatched' }
   | { kind: 'error'; code: string; message: string };
 
@@ -74,13 +84,13 @@ async function doFetchOutsideLock(
 ): Promise<FetchOutcome> {
   try {
     const cwd = adapter.resolveWorkspaceDir(payload);
-    const installCfg = readInstallConfig(agentHome);
-    const requestedRemote = (process.env.KI_REMOTE?.trim() || '') || installCfg.remote;
-    const remote = resolveRemote(readConfig(resolveConfigPath(deps?.configPath)), requestedRemote || undefined);
+    const remote = hookRemote(agentHome, deps?.configPath);
     const fetched = await fetchContextPackage(remote, { cwd }, { timeoutMs, precheck: false });
     if (fetched.kind === 'unmatched') return { kind: 'unmatched' };
     const text = buildContextForBudget({ scope: fetched.scope, block: fetched.block, sections: fetched.sections, maxBytes });
-    return { kind: 'matched', text, scope: fetched.scope };
+    const binding = fetched.raw.sessionProtocol === 1 && fetched.raw.ok && fetched.raw.source === 'cwd' && fetched.scope
+      ? bindingKey(remote, cwd, fetched.scope) : undefined;
+    return { kind: 'matched', text, scope: fetched.scope, binding };
   } catch (err) {
     // DOMException（如读 body 阶段 abort）的 code 可能是数字（legacy code 20），归一成字符串契约
     const rawCode = (err as { code?: unknown })?.code;
@@ -227,6 +237,7 @@ export async function runHookEventWithAdapter(
         if (currentToken === null) writeDebtMarkerToken(stateDir, sessionId, `${now()}-${process.pid}-err`);
         const next: HookSessionState = {
           ...current,
+          delivery: undefined,
           profileStale: true,
           lastRun: { ...baseInfo, outcome: 'error', errorCode: res.code, detail: res.message.slice(0, 200) },
         };
@@ -237,7 +248,7 @@ export async function runHookEventWithAdapter(
       // unmatched（确定性未绑定）或 matched 成功响应：清欠账
       removeDebtMarker(stateDir, sessionId);
       if (res.kind === 'unmatched') {
-        const next: HookSessionState = { ...current, profileStale: false, lastRun: { ...baseInfo, outcome: 'unmatched' } };
+        const next: HookSessionState = { ...current, delivery: undefined, profileStale: false, lastRun: { ...baseInfo, outcome: 'unmatched' } };
         appendHookLog(agentHome, { event: stage, outcome: 'unmatched' });
         return { next: clearOwnStartInflight(next), value: adapter.emptyOutputObj() };
       }
@@ -246,6 +257,9 @@ export async function runHookEventWithAdapter(
       const next: HookSessionState = {
         ...current,
         profileStale: false,
+        delivery: res.binding ? current.delivery?.binding === res.binding ? current.delivery : {
+          scope: res.scope, binding: res.binding, epoch: 'initial', hashes: [],
+        } : undefined,
         lastRun: {
           ...baseInfo,
           outcome: outcomeLabel,

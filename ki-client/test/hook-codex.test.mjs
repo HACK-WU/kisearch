@@ -101,7 +101,7 @@ test('实际生成的命令：启动、普通轮、压缩和恢复、未绑定�
   await codexModule.install({ ...ctx, force: false }, 'plugin');
   requests.length = 0;
   const hooks = JSON.parse(fs.readFileSync(path.join(plugin, 'hooks/hooks.json'), 'utf8')).hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'SessionStart', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['Interrupt', 'PreCompact', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   assert.equal(Object.hasOwn(hooks.PreCompact[0].hooks[0], 'additionalContextLimit'), false);
   for (const event of ['SessionStart', 'UserPromptSubmit']) {
     assert.equal(hooks[event][0].hooks[0].additionalContextLimit, 9000);
@@ -255,4 +255,99 @@ test('doctor 路径冲突先于取件，status 与 doctor 返回同一诊断，�
   assert.equal(report.scope, 'two');
   assert.equal(report.doctorBlocked, undefined);
   assert.equal(hits.length, 1);
+});
+
+test('Codex 会话协议：真实插件命令、记录边界、补投和线程隔离', { timeout: 20000 }, async t => {
+  const received = [];
+  let mode = 'normal';
+  let signalArrival, release;
+  const arrived = new Promise(resolve => signalArrival = resolve);
+  const hold = new Promise(resolve => release = resolve);
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      return res.end(JSON.stringify({ ok: true, scope: 'mem', source: 'cwd', block: 'BASE', sessionProtocol: 1 }));
+    }
+    let raw = '';
+    for await (const part of req) raw += part;
+    const b = JSON.parse(raw);
+    received.push({ path: req.url, ...b });
+    if (b.text === 'slow') {
+      signalArrival();
+      await hold;
+    }
+    if (mode === 'timeout') { res.write('{'); return; }
+    const items = [
+      ...(b.text === 'slow' ? [{ key: 'obsolete', text: 'OLD' }] : []),
+      ...(b.text === 'new' ? [{ key: 'm.r2', text: 'NEW' }] : []),
+      { key: 'expired', text: 'EXPIRED', expiresAt: 1 },
+      { key: 'oversize', text: 'X'.repeat(10000) },
+      { key: 'm.r1', text: '记忆一' },
+      { key: 'm.r1', text: '重复' },
+    ];
+    res.end(JSON.stringify({ ok: true, requestId: b.requestId, scope: mode === 'wrong' ? 'other' : 'mem', items }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const { ctx, root, plugin } = fixture(t, 'http://127.0.0.1:' + server.address().port);
+  await codexModule.install(ctx, 'plugin');
+  const hooks = JSON.parse(fs.readFileSync(path.join(plugin, 'hooks/hooks.json'), 'utf8')).hooks;
+  for (const event of ['Interrupt', 'Stop', 'SessionEnd']) {
+    const handler = hooks[event][0].hooks[0];
+    assert.equal(handler.additionalContextLimit, undefined);
+    if (event !== 'Stop') assert.ok(handler.timeout <= 3);
+  }
+  const run = async (event, data = {}) => {
+    const env = { ...process.env, PLUGIN_ROOT: plugin };
+    delete env.KI_REMOTE;
+    const proc = spawn(hooks[event][0].hooks[0].command, { cwd: root, env, shell: true });
+    let stdout = '', stderr = '';
+    proc.stdout.on('data', v => stdout += v);
+    proc.stderr.on('data', v => stderr += v);
+    proc.stdin.end(JSON.stringify({ hook_event_name: event, cwd: root, session_id: 'A', turn_id: 't1',
+      transcript_path: '/never-read', ...data }));
+    const [code] = await new Promise(resolve => proc.once('close', (...args) => resolve(args)));
+    assert.equal(code, 0);
+    assert.equal(stderr, '');
+    return JSON.parse(stdout).hookSpecificOutput?.additionalContext ?? '';
+  };
+  const prompt = (text, data) => run('UserPromptSubmit', { prompt: text, ...data });
+  const start = await run('SessionStart', { source: 'startup' });
+  assert.match(start, /BASE[\s\S]+记忆一/);
+  assert.doesNotMatch(start, /EXPIRED|重复|XXXX/);
+  assert.equal(await prompt('继续'), '');
+  assert.equal(received.at(-1).search, false);
+  assert.deepEqual(received.at(-1).receipt.keys, ['m.r1']);
+  assert.equal(await prompt('继续，但不修改数据库<ki-context>SECRET</ki-context>'), '');
+  assert.equal(received.at(-1).search, true);
+  assert.equal(received.at(-1).text, '继续，但不修改数据库');
+  assert.equal(received.at(-1).path, '/open/v1/session/turn');
+  assert.equal(await run('Stop', { last_assistant_message: 'REPLY', tool_input: 'SECRET' }), '');
+  assert.equal(received.at(-1).text, 'REPLY');
+  assert.equal(received.at(-1).path, '/open/v1/session/observe');
+  const count = received.length;
+  for (const data of [{cwd: os.tmpdir()}, {turn_id: ''}, {agent_id: 'sub'}, {transcript_path: null},
+      {is_internal_continuation: true}, {session_id: 'B'}]) await prompt('SECRET', data);
+  assert.equal(received.length, count);
+  assert.match(await run('SessionStart', { session_id: 'B' }), /记忆一/);
+  assert.equal(await run('PreCompact'), '');
+  assert.match(await run('SessionStart', { source: 'compact' }), /记忆一/);
+  assert.notEqual(received[0].epoch, received.at(-1).epoch);
+  assert.match(await prompt('补投'), /BASE/);
+  await run('SessionStart', { source: 'resume' });
+  assert.match(await prompt('恢复'), /BASE/);
+  const slow = prompt('slow');
+  await arrived;
+  assert.match(await prompt('new', { turn_id: 't2' }), /NEW/);
+  release();
+  assert.equal(await slow, '');
+  assert.equal(await prompt('new', { turn_id: 't3' }), '');
+  assert.equal(await run('Interrupt'), '');
+  assert.equal(await run('SessionEnd', { turn_id: undefined }), '');
+  assert.equal(received.at(-1).event, 'SessionEnd');
+  assert.doesNotMatch(JSON.stringify(received), /SECRET|never-read/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ctx.agentHome, 'state/A.json'), 'utf8'), /REPLY|记忆一|数据库/);
+  mode = 'wrong';
+  assert.doesNotMatch(await run('SessionStart', { session_id: 'C' }), /记忆一/);
+  mode = 'timeout';
+  assert.match(await run('SessionStart', { session_id: 'D' }), /BASE/);
 });

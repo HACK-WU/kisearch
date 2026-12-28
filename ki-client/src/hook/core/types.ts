@@ -58,6 +58,7 @@ export interface AgentStatusExtra {
 export interface AgentHookModule {
   readonly id: string;
   readonly adapter: HostHookAdapter;
+  runHook?(home: string, hint: string, raw: string, deps: import('./runtime.js').RunHookEventDeps): Promise<string>;
   install(ctx: AgentHookContext, via: 'plugin' | 'settings'): Promise<AgentInstallResult>;
   uninstall(ctx: AgentHookContext): Promise<AgentUninstallResult>;
   /** 该 agent 自己的插件/配置在宿主侧是否已登记（用于 status/doctor 展示） */

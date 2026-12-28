@@ -19,6 +19,7 @@ import { assertContextCapability, getJson, pingRemote, postJson } from '../http.
 import type { ResolvedRemote } from '../remote.js';
 
 export interface ContextReadResponse {
+  sessionProtocol?: number;
   ok: boolean;
   scope?: string;
   source?: 'scope' | 'cwd';
