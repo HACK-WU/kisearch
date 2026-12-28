@@ -104,7 +104,9 @@ function buildMarket(ctx: AgentHookContext, dir: string, configPath: string) {
     const hooks = Object.fromEntries(Object.entries(codexEvents).map(([hint, name]) => [
       name, [{ hooks: [{
         type: 'command', command: `"${node}" "\${PLUGIN_ROOT}/hook.mjs" ${hint}`,
-        timeout: 10, additionalContextLimit: DEFAULT_HOOK_MAX_BYTES,
+        timeout: 10,
+        // PreCompact 仅标记待补投，Codex 不允许它输出 additionalContext。
+        ...(hint === 'pre-compact' ? {} : { additionalContextLimit: DEFAULT_HOOK_MAX_BYTES }),
       }] }],
     ]));
     writeJsonAtomic(path.join(plugin, 'hooks/hooks.json'), { hooks });

@@ -102,6 +102,10 @@ test('实际生成的命令：启动、普通轮、压缩和恢复、未绑定�
   requests.length = 0;
   const hooks = JSON.parse(fs.readFileSync(path.join(plugin, 'hooks/hooks.json'), 'utf8')).hooks;
   assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'SessionStart', 'UserPromptSubmit']);
+  assert.equal(Object.hasOwn(hooks.PreCompact[0].hooks[0], 'additionalContextLimit'), false);
+  for (const event of ['SessionStart', 'UserPromptSubmit']) {
+    assert.equal(hooks[event][0].hooks[0].additionalContextLimit, 9000);
+  }
   const run = (event, data = {}) => new Promise((resolve, reject) => {
     const env = { ...process.env, PLUGIN_ROOT: plugin };
     delete env.KI_REMOTE;
