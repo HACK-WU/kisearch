@@ -2034,6 +2034,11 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
   }
 }
 
+/** 事件包恢复已持锁，归属及可见性须在索引前携带，含已关闭事件。 */
+export function writeEventDocumentLocked(params: Pick<SyncRelationParams, "scope"|"group"|"relation"|"moduleInfo"|"tags"|"vector"|"carryOver"|"skipWikiWriteback">) {
+  return executeSyncRelationLocal(params);
+}
+
 export async function executeSyncRelation(params: SyncRelationParams): Promise<SyncRelationResult> {
   if (shouldUseDaemonClient()) return callDaemon<SyncRelationResult>('sync-relation', params);
   try {

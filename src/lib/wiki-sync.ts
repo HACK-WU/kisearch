@@ -18,6 +18,7 @@
  *   产生双 YAML 块。`ki export` 属新建产物、不覆盖用户文件，仍保留头部（见 markdown-gen.ts）。
  */
 
+import { writeEventMarker } from './events/pack.js';
 import fs from 'fs';
 import path from 'path';
 import { getRelationsCachePath, getLocalKbDir, getKbDir } from './scope.js';
@@ -253,7 +254,7 @@ function writeBackToWikiInner(
       isEmpty = !fs.existsSync(sourceDir) || fs.readdirSync(sourceDir).length === 0;
     } catch { /* stat 失败按非空处理，走正常写回 */ }
     if (isEmpty) {
-      const bf = backfillWiki(scope);
+      const bf = backfillWiki(scope, { documentsOnly: true });
       if (bf.ok && bf.stats.written + bf.stats.existed > 0) {
         process.stderr.write(
           `提示：wiki 目录不存在或为空，已自动补齐 ${bf.stats.written} 个历史关系文件` +
@@ -588,7 +589,7 @@ function readLocalKbIndex(scope: string, groupPath: string): Record<string, unkn
  *   - wikiSync.enabled 显式 false → 拒绝（与单条写回同一门禁）
  *   - 无可用 wiki 目标目录（source 块与 wikiSync 均未配置）→ 拒绝
  */
-export function backfillWiki(scope: string, opts: { force?: boolean; onProgress?: (done: number, total: number) => void } = {}): WikiBackfillResult {
+export function backfillWiki(scope: string, opts: { documentsOnly?: boolean; force?: boolean; onProgress?: (done: number, total: number) => void } = {}): WikiBackfillResult {
   const stats: WikiBackfillResult['stats'] = { total: 0, written: 0, skipped: 0, empty: 0, existed: 0, failed: 0 };
   let done = 0;
   const bump = (): void => {
@@ -693,5 +694,12 @@ export function backfillWiki(scope: string, opts: { force?: boolean; onProgress?
     }
   }
 
+  // 单篇编辑触发的自动补齐不导出整库的事件历史。
+  if (!opts.documentsOnly) {
+    try { writeEventMarker(scope, targetDir); }
+    catch (err) {
+      return { ok: false, action: 'wiki-backfill', scope, error: '事件导出失败：' + (err as Error).message, stats, skipped };
+    }
+  }
   return { ok: true, action: 'wiki-backfill', scope, targetDir, stats, skipped };
 }

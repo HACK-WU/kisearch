@@ -52,7 +52,7 @@ import {
   computeMemoryHeats,
   MemoryError,
 } from './memory/service.js';
-import { EVENT_MARKER, exportEvents, importEvents, parseEvents } from './events/pack.js';
+import { EVENT_MARKER, exportEventFiles, importEvents, parseEventPackage } from './events/pack.js';
 import { readMemories } from './memory/store.js';
 import { loadMemoryPackFromSource, importMemoryPack } from './memory/import-pack.js';
 import {
@@ -1238,32 +1238,57 @@ export async function handleGovernanceRoutes(
       if (method === 'GET' && segs[1] === 'export') {
         const scope = scopeFromQuery();
         assertNotScopeView(scope, 'event-export');
-        const pack = exportEvents(scope, str(q.get('id')));
-        const zip = createMemoryZip([{path: EVENT_MARKER, content: Buffer.from(JSON.stringify(pack))}]);
-        if (zip.length > MAX_ARCHIVE_BYTES) return sendJson(res, 413, {error: '事件包超过上限，请分事件导出'});
-        res.writeHead(200, {'Content-Type':'application/zip','Content-Disposition':'attachment; filename="events.zip"','Cache-Control':'no-store'});
+        const only = str(q.get('id'));
+        let entries;
+        try {
+          entries = exportEventFiles(scope, only);
+        } catch (err) {
+          if (only && (err as Error).message === '事件不存在') {
+            return sendJson(res, 404, { ok: false, error: (err as Error).message });
+          }
+          throw err;
+        }
+        const zip = createMemoryZip(entries);
+        if (zip.length > MAX_ARCHIVE_BYTES) return sendJson(res, 413, { error: '事件包超过上限，请分事件导出' });
+        res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="events.zip"', 'Cache-Control': 'no-store' });
         res.end(zip);
         return true;
       }
       if (method === 'POST' && segs[1] === 'import') {
-        const b = await readApiJsonBody(req, MAX_ARCHIVE_BYTES * 2) as Record<string, unknown>;
+        let b: Record<string, unknown>;
+        try {
+          b = await readApiJsonBody(req, MAX_ARCHIVE_BYTES * 2) as Record<string, unknown>;
+        } catch (err) {
+          const msg = (err as Error).message ?? '';
+          return sendJson(res, /too large/i.test(msg) ? 413 : 400, {
+            ok: false,
+            error: /too large/i.test(msg) ? '事件包超过上限，请分事件导出' : '请求体无法解析（应为 JSON）',
+          });
+        }
         const scope = scopeFromBody(b);
         assertNotScopeView(scope, 'event-update');
-        let pack;
-        try {
-          const bytes = Buffer.from(String(b.contentBase64 ?? ''), 'base64');
-          if (bytes.length > MAX_ARCHIVE_BYTES) throw Error('事件包超过上限');
-          const filename = String(b.fileName);
-          const entries = filename.endsWith('.json') ? [{path: EVENT_MARKER, bytes}] : unpackMemoryArchive(filename, bytes);
-          const markers = entries.filter(e => e.path === EVENT_MARKER || e.path.endsWith('/' + EVENT_MARKER));
-          if (markers.length !== 1) throw Error('请选择一个事件包或 Wiki 中的 _event-dir.json');
-          pack = parseEvents(markers[0].bytes.toString('utf8'));
-        } catch (err) {
-          return sendJson(res, 400, {error:'事件包无效：' + (err as Error).message});
+        const fileName = typeof b.fileName === 'string' ? b.fileName.trim() : '';
+        const contentBase64 = typeof b.contentBase64 === 'string' ? b.contentBase64 : '';
+        if (!fileName || !contentBase64) {
+          return sendJson(res, 400, { ok: false, error: '缺少导入文件（需要 fileName 与 contentBase64）' });
         }
-        const choices = b.choices && typeof b.choices === 'object' ? b.choices as Record<string,string> : {};
+        let pack;
+        let parseErrors: Array<{ path: string; error: string }> = [];
+        try {
+          const bytes = Buffer.from(contentBase64, 'base64');
+          if (bytes.length === 0) throw Error('导入文件为空');
+          if (bytes.length > MAX_ARCHIVE_BYTES) throw Error('事件包超过上限');
+          const entries = fileName.endsWith('.json') ? [{ path: EVENT_MARKER, bytes }] : unpackMemoryArchive(fileName, bytes);
+          const parsed = parseEventPackage(entries);
+          pack = parsed.pack;
+          parseErrors = parsed.errors;
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: '事件包无效：' + (err as Error).message });
+        }
+        const choices = b.choices && typeof b.choices === 'object' ? b.choices as Record<string, string> : {};
         const result = await withScopeWriteLock(scope, 'event-update', () => importEvents(scope, pack, choices));
-        return sendJson(res, 200, {ok:true,...result});
+        if (parseErrors.length) result.errors.unshift(...parseErrors);
+        return sendJson(res, 200, { ok: true, ...result });
       }
     }
     if (segs[0] === 'events') {

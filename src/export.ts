@@ -11,6 +11,7 @@
  */
 
 import fs from 'fs';
+import { writeEventMarker } from './lib/events/pack.js';
 import path from 'path';
 import { loadConfig, getScopeDataDir } from './lib/config.js';
 import {
@@ -392,6 +393,7 @@ export function handleExport(options: ExportOptions): ExportResult {
     }
   }
 
+  if (!group) writeEventMarker(scope, path.join(absOutputDir, exportRoot));
   return {
     ok: true,
     action: 'export',

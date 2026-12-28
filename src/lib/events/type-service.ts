@@ -182,7 +182,7 @@ function pinTerminalStage(stages: EventStage[], makeTerminal: () => EventStage):
   return [...rest, closing ?? makeTerminal()];
 }
 
-function validateStages(stages: EventStage[]): void {
+export function validateStages(stages: EventStage[]): void {
   if (!Array.isArray(stages) || stages.length < MIN_STAGES) {
     throw new GovernanceError('TYPE_STAGES_TOO_FEW', `事件类型至少需要 ${MIN_STAGES} 个阶段（末位为终态）`);
   }

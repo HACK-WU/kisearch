@@ -21,7 +21,7 @@ export function registerEventListTool(server: McpServer): void {
     '列出事件（分页）：id / #shortId / 标题 / 类型 / 当前阶段 / 可见性 / 关联文档预览 / 已确认代码位置预览；只读，创建事件用 ki_event_create',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
-      status: z.enum(['open', 'closed', 'all']).optional().default('open').describe('筛选：未收口（默认）/ 已收口 / 全部'),
+      status: z.enum(['open', 'closed', 'all', 'marked']).optional().default('open').describe('筛选：未收口（默认）/ 已收口 / 已标记 / 全部'),
       type: z.string().optional().describe('按事件类型 id 筛选（如 et_1）；可先调 ki_event_type_list 获取'),
       q: z.string().optional().describe('按标题或 #shortId 模糊匹配'),
       limit: z.number().int().min(1).max(100).optional().default(20).describe('每页条数，默认 20，上限 100'),
@@ -89,6 +89,7 @@ export function registerEventListTool(server: McpServer): void {
               // 置顶只是「人看的列表偏好」：这里如实返回供 AI 判断轻重，
               // 但**不影响本工具的筛选**（列表仍严格按 status/type 过滤）。
               ...(item.event.pinnedAt ? { pinnedAt: item.event.pinnedAt } : {}),
+              ...(item.event.markedAt ? { markedAt: item.event.markedAt } : {}),
               memberTotal: item.memberTotal,
               docsPreview: item.members.map((m) => ({ group: m.group, name: m.name })),
               ...(item.memberTotal > item.members.length

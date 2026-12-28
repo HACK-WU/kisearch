@@ -4093,3 +4093,17 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
 .event-link-mode-option--disabled { opacity: 0.72; }
 .event-link-mode-option--disabled label { cursor: not-allowed; }
 .event-link-block-reason { margin-top: 6px; color: var(--ki-color-danger-ink); }
+
+/* ── 事件导入导出弹窗（2026-12-28）：冲突处理卡片，复用 .mem-map-modal 外壳 ── */
+.event-pack-conflicts { display: grid; gap: 8px; }
+.event-pack-conflict {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ki-color-border);
+  border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-bg-secondary);
+}
+.event-pack-conflict__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.event-pack-conflict__head strong { font-size: var(--ki-font-size-sm); font-weight: 600; color: var(--ki-color-text); }
+.event-pack-conflict .gov-select { width: 100%; }

@@ -65,6 +65,7 @@ import {
 // 分类（2026-11-16）：上传通道的文档不再算「数据源文档」，分类与阶段可见性由本模块落地。
 // 只在上传通道（`isDatasourceDocument: false`）启用；数据源同步 / `ki import --source` 保持 R4 强制 wiki。
 import { precheckLifecycle, applyLifecyclePlan, type LifecyclePlan } from './relation-lifecycle.js';
+import { detectEvents, importEvents, type EventImportResult } from './events/pack.js';
 import { readAllEvents } from './events/store.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
 
@@ -357,6 +358,7 @@ export interface ImportResult {
    * `memories/` + `_memory-dir.json` 时出现；不留普通 wiki 组。
    */
   memoryImport?: MemoryImportSummary;
+  eventImport?: EventImportResult;
 }
 
 export interface HandleDirectImportArgs {
@@ -922,13 +924,26 @@ async function handleDirectImportUnlocked(
   // 记忆目录分流（REQ-20261224-004 · REQ-08 / P-06=D1）：
   // 目录导入且未显式 --group 子目录时，识别 memories/ + _memory-dir.json；命中后把该目录子树
   // 从普通 Markdown 扫描与 skippedNonMd 统计中分流，后续按记忆导入（不落普通 Group）。
+  const eventDir = sourceIsFile || group ? undefined : detectEvents(sourceDir);
+  let eventImport: EventImportResult | undefined;
+  if (eventDir) {
+    files = files.filter(rel => !eventDir.skip.has(toPosix(rel)));
+    skippedNonMd = skippedNonMd.filter(rel => !eventDir.skip.has(toPosix(rel)));
+  }
+  // ki export 的外层目录名是来源库，不能成为目标组前缀，否则同包的 refs 指向不存在的组。
+  const importGroup = (rel: string) => {
+    const prefix = eventDir?.prefix;
+    const normalized = toPosix(rel);
+    const inner = prefix && normalized.startsWith(prefix + '/') ? normalized.slice(prefix.length + 1) : rel;
+    return resolveGroupForSource(group, inner, scope);
+  };
   const memoryDirInfo = sourceIsFile ? null : detectMemoryDir(sourceDir, scope, group);
   const memoryPack = memoryDirInfo ? loadMemoryPack(memoryDirInfo.dir) : null;
   if (memoryDirInfo) {
     files = files.filter((rel) => !isUnderMemoryDir(toPosix(rel), memoryDirInfo.relPrefix));
     skippedNonMd = skippedNonMd.filter((rel) => !isUnderMemoryDir(toPosix(rel), memoryDirInfo.relPrefix));
   }
-  const hasMemoryContent = memoryPack !== null && (memoryPack.items.length > 0 || memoryPack.errors.length > 0);
+  const hasPackContent = !!eventDir || (memoryPack !== null && (memoryPack.items.length > 0 || memoryPack.errors.length > 0));
   const runMemoryImport = async (): Promise<MemoryImportSummary | undefined> => {
     if (!memoryPack) return undefined;
     return importMemoryPack(scope, memoryPack, {
@@ -936,24 +951,31 @@ async function handleDirectImportUnlocked(
       actor: args.memoryImportActor ?? 'CLI 导入',
     });
   };
-  // 记忆目录导入（REQ-20261224-004 · REQ-08）：三段顺序为 ①普通 wiki → ②记忆按 id 合并 → ③解析关联。
+  // 先完成普通 Wiki，恢复事件与受限文档后，记忆才能正确解析目标。
   // 记忆导入在「普通 wiki 导入完成后」统一执行一次（见下方 memoryImport 赋值点与早退分支的兜底调用）。
   let memoryImport: MemoryImportSummary | undefined;
-  const ensureMemoryImport = async (): Promise<MemoryImportSummary | undefined> => {
-    if (memoryImport !== undefined) return memoryImport;
+  const ensurePackImport = async (): Promise<void> => {
+    if (eventDir && !eventImport) {
+      eventImport = await importEvents(scope, eventDir.pack, {}, vector);
+      if (eventDir.errors.length) eventImport.errors.unshift(...eventDir.errors);
+    }
+    if (memoryImport !== undefined) return;
     try {
       memoryImport = await runMemoryImport();
     } catch (err) {
       memoryImport = { created: 0, updated: 0, unchanged: 0, unresolvedAssociations: [], errors: [{ path: memoryDirInfo?.relPrefix ?? '', error: (err as Error).message }] };
     }
-    return memoryImport;
   };
-  if (files.length === 0 && !hasMemoryContent) {
+  const packErrors = () => [
+    ...(memoryImport?.errors ?? []), ...(eventImport?.errors ?? []),
+    ...(eventImport?.conflicts ?? []).map(c => ({path: c.id, error: '事件冲突，已保留本地。请在事件列表导入事件包确认：' + c.title})),
+  ];
+  if (files.length === 0 && !hasPackContent) {
     throw new Error(`未发现 .md 文件（格式白名单：${extensions.join(', ')}）：${sourceDir}`);
   }
-  // 仅含记忆目录（无普通 md）→ 直接走记忆导入并返回最小结果（不创建 group-index.source）
-  if (files.length === 0 && hasMemoryContent) {
-    await ensureMemoryImport();
+  // 仅含记忆或事件目录（无普通 md）→ 直接走记忆导入并返回最小结果（不创建 group-index.source）
+  if (files.length === 0 && hasPackContent) {
+    await ensurePackImport();
     releaseImportLock(scope);
     lockAcquired = false;
     // 信号监听由 finally 统一移除
@@ -962,13 +984,13 @@ async function handleDirectImportUnlocked(
       action: 'import',
       scope,
       stats: {
-        total: 0, vectorized: 0, errors: memoryImport?.errors.length ?? 0, skipped: 0, vector,
+        total: 0, vectorized: 0, errors: packErrors().length, skipped: 0, vector,
         assets: 0, conflicts: 0, fullTextIndexed: 0,
         files: { total: 0, completed: 0, incomplete: 0, scanned: 0, skipped: 0, unchanged: 0, duplicatesSkipped: 0 },
       },
       partial: false,
       incomplete: [],
-      errors: memoryImport?.errors ?? [],
+      errors: packErrors(),
       conflicts: [],
       duplicatesSkipped: [],
       duplicatesSkippedTruncated: false,
@@ -982,10 +1004,10 @@ async function handleDirectImportUnlocked(
       source: { dir: sourceDir, chunkSize, chunkOverlap },
       assetWarnings: [],
       assetsMissing: 0,
-      ...(memoryImport ? { memoryImport } : {}),
+      ...(memoryImport ? { memoryImport } : {}), ...(eventImport ? { eventImport } : {}),
     };
   }
-  // 记忆目录标记存在但没有任何有效记忆（如孤立 .md 全部报错）且无普通文件 → 上面已覆盖 hasMemoryContent（errors 也算）
+  // 记忆目录标记存在但没有任何有效记忆（如孤立 .md 全部报错）且无普通文件 → 上面已覆盖 hasPackContent（errors 也算）
   // 注意：files 里现在为空但 memoryPack 为 null（未识别记忆目录）时仍按原逻辑报「未发现 .md 文件」
   // 保留名目录防护（challenger 2026-11-02）：源目录里若真有名为 `__root__` 的子目录，
   // 缺省 group 时它算出的 group 恰好等于根的保留键（`dir === ROOT_GROUP_KEY`），
@@ -1020,7 +1042,7 @@ async function handleDirectImportUnlocked(
       group,
       scannedRels: files,
       preserveRels: args.preserveRels,
-      importedGroups: [...new Set(files.map((rel) => resolveGroupForSource(group, rel, scope)))],
+      importedGroups: [...new Set(files.map((rel) => importGroup(rel)))],
       precheck: {
         pruneStale: true,
         pickMode: args.pickMode,
@@ -1320,7 +1342,7 @@ async function handleDirectImportUnlocked(
       continue;
     }
     const fileText = fs.readFileSync(absPath, 'utf-8');
-    const groupPath = resolveGroupForSource(group, rel, scope);
+    const groupPath = importGroup(rel);
     const originalRelation = deriveRelationText(rel); // 文件级 relation（basename 去 .md）
     const groupData = relationsCache0.groups[groupPath];
     const currentBatchRelations = plannedRelations.get(groupPath) ?? [];
@@ -1637,7 +1659,7 @@ async function handleDirectImportUnlocked(
   // 该分支**不做任何写入**（含不更新 group-index.source、不写 local KB/向量/元数据）——
   // 这正是增量导入"零重算"的含义；files.total 因此为 0，而 completed = 未变文件数。
   if (fileRecords.length === 0 && unchangedFileCount > 0) {
-    await ensureMemoryImport();
+    await ensurePackImport();
     releaseImportLock(scope);
     lockAcquired = false;
     return {
@@ -1647,7 +1669,7 @@ async function handleDirectImportUnlocked(
       stats: {
         total: 0,
         vectorized: 0,
-        errors: memoryImport?.errors.length ?? 0,
+        errors: packErrors().length,
         skipped: skipped.length + conflicts.filter((item) => item.action === 'skip').length + dupSkipCount,
         vector,
         assets: assetCopied.size,
@@ -1666,7 +1688,7 @@ async function handleDirectImportUnlocked(
       },
       partial: false,
       incomplete: [],
-      errors: memoryImport?.errors ?? [],
+      errors: packErrors(),
       conflicts,
       duplicatesSkipped: dupSkipDetail,
       duplicatesSkippedTruncated: dupSkipCount > dupSkipDetail.length,
@@ -1684,7 +1706,7 @@ async function handleDirectImportUnlocked(
       // 该分支在循环内已逐文件收集过附件告警（若无告警则为空数组，形状仍一致）
       assetWarnings: assetWarnings.slice(0, MAX_ASSET_WARNINGS),
       assetsMissing: assetsMissingKeys.size,
-      ...(memoryImport ? { memoryImport } : {}),
+      ...(memoryImport ? { memoryImport } : {}), ...(eventImport ? { eventImport } : {}),
     };
   }
   if (fileRecords.length === 0) {
@@ -1692,7 +1714,7 @@ async function handleDirectImportUnlocked(
     // 纯 skip 冲突不是系统失败：返回结构化冲突明细，让 CLI/HTTP/Web 都能告诉用户
     // 哪些文件被跳过；其他“没有可导入文件”场景继续 fail-loud。
     if (skipped.length === 0 && skippedConflictCount > 0) {
-      await ensureMemoryImport();
+      await ensurePackImport();
       releaseImportLock(scope);
       lockAcquired = false;
       return {
@@ -1702,7 +1724,7 @@ async function handleDirectImportUnlocked(
         stats: {
           total: 0,
           vectorized: 0,
-          errors: memoryImport?.errors.length ?? 0,
+          errors: packErrors().length,
           skipped: skippedConflictCount + dupSkipCount,
           vector,
           assets: 0,
@@ -1723,7 +1745,7 @@ async function handleDirectImportUnlocked(
         },
         partial: false,
         incomplete: [],
-        errors: memoryImport?.errors ?? [],
+        errors: packErrors(),
         conflicts,
         duplicatesSkipped: dupSkipDetail,
         duplicatesSkippedTruncated: dupSkipCount > dupSkipDetail.length,
@@ -1741,7 +1763,7 @@ async function handleDirectImportUnlocked(
         // 全部文件被跳过时循环仍执行过附件收集，告警要如实回传（空数组也填，形状一致）
         assetWarnings: assetWarnings.slice(0, MAX_ASSET_WARNINGS),
         assetsMissing: assetsMissingKeys.size,
-        ...(memoryImport ? { memoryImport } : {}),
+        ...(memoryImport ? { memoryImport } : {}), ...(eventImport ? { eventImport } : {}),
       };
     }
     // 分类锁定是**可判别的**失败：文案要点明"为什么没导进去"及出路，
@@ -2518,10 +2540,10 @@ async function handleDirectImportUnlocked(
     }
   }
 
-  // ② 记忆按 id 合并导入（在普通 wiki 主流程完成后执行 → 三段顺序 ①普通 → ②记忆 → ③关联）
-  await ensureMemoryImport();
+  // 普通 Wiki 完成后恢复事件、记忆及关联。
+  await ensurePackImport();
   // 记忆导入的逐条错误同时并入顶层 errors（客户端/CLI 既看 memoryImport.errors 也能统一看 errors）
-  const allErrors = [...importErrors, ...(memoryImport?.errors ?? [])];
+  const allErrors = [...importErrors, ...packErrors()];
 
   return {
     ok: true,
@@ -2582,7 +2604,7 @@ async function handleDirectImportUnlocked(
     // 必须回传——数据源同步靠它把「图没进库」显示成告警，而不是静默成功。
     assetWarnings: assetWarnings.slice(0, MAX_ASSET_WARNINGS),
     assetsMissing: assetsMissingKeys.size,
-    ...(memoryImport ? { memoryImport } : {}),
+    ...(memoryImport ? { memoryImport } : {}), ...(eventImport ? { eventImport } : {}),
     // 分类汇总（2026-11-16）：只在显式传了分类时出现，未传时既有消费方零影响
     ...(lifecycleRequested && lifecycleRequestedKind
       ? {
