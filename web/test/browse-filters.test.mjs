@@ -31,6 +31,7 @@ const {
   filterKey,
   heatLabel,
   isFilterEmpty,
+  matchesHeatFilter,
   sumUndated,
   toDocListParams,
 } = await vite.ssrLoadModule('/src/lib/browseFilters.ts');
@@ -97,16 +98,37 @@ describe('新增 / 更新判定', () => {
   });
 });
 
-describe('冷热标签（目录过滤用）', () => {
+describe('冷热标签与筛选条件', () => {
   it('heatLabel 给中文档位名', () => {
     assert.equal(heatLabel('hot'), '热');
     assert.equal(heatLabel('emerging'), '新兴热');
     assert.equal(heatLabel('unused'), '无调用');
   });
 
-  it('顶部筛选模型不含 heat（冷热只作用目录，不是搜索条件）', () => {
-    assert.equal('heat' in toDocListParams({ tags: [] }), false);
-    assert.equal(isFilterEmpty({ tags: [] }), true);
-    assert.equal(filterCount({ tags: [] }), 0);
+  it('顶部筛选条件支持 heat：进入 /api/doc/list?heat= 参数、计数、缓存键与空判定', () => {
+    const p = toDocListParams({ tags: [], heat: 'cold' });
+    assert.equal(p.heat, 'cold');
+    assert.equal(p.sort, 'recent');
+    assert.equal(isFilterEmpty({ tags: [], heat: 'cold' }), false);
+    assert.equal(filterCount({ tags: [], heat: 'cold' }), 1);
+    assert.notEqual(filterKey({ tags: [], heat: 'cold' }), filterKey({ tags: [] }));
+
+    const both = toDocListParams({ tags: ['ui'], since: '24h', event: 'evt_1', heat: 'hot' }, { q: 'auth' });
+    assert.deepEqual(
+      { heat: both.heat, since: both.since, event: both.event, tags: both.tags, q: both.q, sort: both.sort },
+      { heat: 'hot', since: '24h', event: 'evt_1', tags: ['ui'], q: 'auth', sort: 'recent' },
+    );
+    assert.equal(typeof toDocListParams({ tags: [] }).heat, 'undefined', '未选冷热时不带 heat 参数');
+  });
+
+  it('matchesHeatFilter 与后端 matchHeat 同口径：精确档位匹配、缺字段按无调用', () => {
+    assert.equal(matchesHeatFilter('emerging', 'hot'), false, '热不含新兴热');
+    assert.equal(matchesHeatFilter('hot', 'hot'), true);
+    assert.equal(matchesHeatFilter('warm', 'hot'), false);
+    assert.equal(matchesHeatFilter('emerging', 'emerging'), true);
+    assert.equal(matchesHeatFilter('hot', 'emerging'), false);
+    assert.equal(matchesHeatFilter(undefined, 'unused'), true);
+    assert.equal(matchesHeatFilter(undefined, 'hot'), false);
+    assert.equal(matchesHeatFilter('cold', undefined), true);
   });
 });

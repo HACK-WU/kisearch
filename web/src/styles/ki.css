@@ -9942,6 +9942,26 @@ select.ki-chat-cfg__ta--select {
 .ki-cond-panel .cf-opt input { accent-color: var(--ki-color-primary); width: 14px; height: 14px; flex: none; }
 .cf-opt__label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cf-opt__note { margin-left: auto; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); flex: none; }
+/* 冷热取值：色点 + 档位名着色（enum 值靠颜色区分更直观，颜色之外仍有文字与 note，不只靠颜色） */
+.cf-opt__heat-dot { width: 8px; height: 8px; flex: none; border-radius: 2px; background: var(--ki-color-bg-muted); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06); }
+.cf-opt__heat-dot.ki-heat-emerging { background: var(--ki-heat-emerging); border-radius: 50%; }
+.cf-opt__heat-dot.ki-heat-hot { background: var(--ki-heat-hot); }
+.cf-opt__heat-dot.ki-heat-warm { background: var(--ki-heat-warm); }
+.cf-opt__heat-dot.ki-heat-cold { background: var(--ki-heat-cold); }
+.cf-opt__heat-dot.ki-heat-unused { background: var(--ki-color-bg-muted); }
+.cf-opt__label--heat.ki-heat-emerging { color: var(--ki-heat-emerging); font-weight: 600; }
+.cf-opt__label--heat.ki-heat-hot { color: var(--ki-heat-hot); font-weight: 600; }
+.cf-opt__label--heat.ki-heat-warm { color: var(--ki-heat-warm); font-weight: 600; }
+.cf-opt__label--heat.ki-heat-cold { color: var(--ki-heat-cold); font-weight: 600; }
+.cf-opt__label--heat.ki-heat-unused { color: var(--ki-color-text-subtle); }
+.cf-opt input:checked + .cf-opt__heat-dot { box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent), inset 0 0 0 1px rgba(0, 0, 0, .08); }
+/* 已生效冷热 chip 的档位色点 */
+.cond-chip__heat-dot { width: 8px; height: 8px; flex: none; border-radius: 2px; background: var(--ki-color-bg-muted); margin-right: -2px; }
+.cond-chip__heat-dot.ki-heat-emerging { background: var(--ki-heat-emerging); border-radius: 50%; }
+.cond-chip__heat-dot.ki-heat-hot { background: var(--ki-heat-hot); }
+.cond-chip__heat-dot.ki-heat-warm { background: var(--ki-heat-warm); }
+.cond-chip__heat-dot.ki-heat-cold { background: var(--ki-heat-cold); }
+.cond-chip__heat-dot.ki-heat-unused { background: var(--ki-color-bg-muted); }
 .cf-none { padding: 18px 10px; text-align: center; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
 
 /* 已确认条件条（Enter 累积，未应用） */

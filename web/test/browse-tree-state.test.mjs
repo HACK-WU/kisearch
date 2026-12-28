@@ -240,10 +240,19 @@ describe('目录冷热过滤（只影响目录展示）', () => {
     assert.deepEqual(filterDocsByHeat(docs, 'unused').map((d) => d.name), ['d4']);
   });
 
-  it('BrowsePage 图例过滤使用独立 dirHeat 状态，点击不写入 filters', () => {
+  it('BrowsePage 图例过滤使用独立 dirHeat 状态，与顶部筛选条件 filters.heat 互不写入', () => {
     const pageSrc = fs.readFileSync(path.join(webRoot, 'src/pages/BrowsePage.tsx'), 'utf8');
     assert.match(pageSrc, /const \[dirHeat, setDirHeat\] = useState<HeatFilter \| undefined>\(undefined\)/);
     assert.match(pageSrc, /<HeatLegend[\s\S]{0,120}activeHeat=\{dirHeat\}[\s\S]{0,120}onScopeChange=\{setHeatScope\}/);
-    assert.doesNotMatch(pageSrc, /filters\.heat/, '目录图例不得联动顶部过滤条件 filters.heat');
+    assert.doesNotMatch(
+      pageSrc,
+      /<HeatLegend[\s\S]{0,200}(filters\.heat|setFilters)/,
+      '目录图例只看 dirHeat，不得读取 / 写入顶部筛选条件 filters',
+    );
+    assert.doesNotMatch(
+      pageSrc,
+      /setDirHeat\((?![^)]*(dirHeat|undefined))[^)]*\)/,
+      '点击目录图例只改 dirHeat，不得顺带改 filters',
+    );
   });
 });

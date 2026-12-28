@@ -450,7 +450,7 @@ export interface DocListFilterParams {
   since?: '1h' | '6h' | '24h' | '7d';
   /** `evt_xxx` = 事件成员；`none` = 未关联任何事件 */
   event?: string;
-  /** 冷热档位过滤（服务端只校验枚举）；`hot` 同时匹配热与新兴热 */
+  /** 冷热档位过滤（服务端只校验枚举）；按精确档位匹配（热不含新兴热） */
   heat?: HeatLevel;
   /** 仅在筛选态请求：按「最近变更」倒序 */
   sort?: 'recent';

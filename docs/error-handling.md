@@ -168,7 +168,7 @@ scopes:
 
 ### `/api/doc/list` 的 `heat` 无效
 
-`heat` 有效值：`emerging` / `hot` / `warm` / `cold` / `unused`。非法值返回 `400 INVALID_HEAT`（`hot` 同时匹配 `hot` 与 `emerging`）。
+`heat` 有效值：`emerging` / `hot` / `warm` / `cold` / `unused`。非法值返回 `400 INVALID_HEAT`（按精确档位匹配，`hot` 不含 `emerging`）。
 
 ---
 

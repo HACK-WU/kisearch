@@ -51,6 +51,7 @@ import {
   relTime,
   sinceLabel,
   heatLabel,
+  matchesHeatFilter,
   type HeatFilter,
   sumUndated,
   toDocListParams,
@@ -70,6 +71,7 @@ import {
   hasNameOrPathHit,
   hasSearchTerm,
   searchResultSummary,
+  splitSearchDocs,
 } from '@/lib/browseSearchGroups';
 import { useDocSearchResult } from '@/lib/docSearch';
 import { DocSearchList } from '@/components/DocSearchList';
@@ -247,8 +249,9 @@ export function BrowsePage(): JSX.Element {
   /** 全屏工作区的知识目录：默认展开（用户 2026-10-02 要求）；收起后只留一个展开按钮 */
   const [readerGroupCollapsed, setReaderGroupCollapsed] = useState(false);
   /**
-   * 筛选条件（时间 / 标签 / 事件，REQ-20261120-001）：由合并入口 `ConditionBar` 产出，
+   * 筛选条件（时间 / 标签 / 事件 / 冷热，REQ-20261120-001）：由合并入口 `ConditionBar` 产出，
    * 同时参与**目录树**与**结果列表**两条取数链路（树与结果都按它过滤，避免两套口径）。
+   * 冷热条件走 `/api/doc/list?heat=`（按精确档位匹配），与底部目录图例的 `dirHeat` 独立叠加。
    */
   const [filters, setFilters] = useState<BrowseFilters>(EMPTY_FILTERS);
   /** 兼容既有消费方（FTS 检索只支持单 tag）：标签过滤取第一个 */
@@ -505,7 +508,7 @@ export function BrowsePage(): JSX.Element {
    */
   useEffect(() => {
     dispatchBrowseView({ type: 'show-results' });
-  }, [q, selectedTag]);
+  }, [q, filters]);
 
   // 浏览页：禁止外层 .ki-content 滚动，让双栏内部各自滚动
   useEffect(() => {
@@ -600,9 +603,17 @@ export function BrowsePage(): JSX.Element {
     enabled: hasSearchTerm(searchQ) || filtersActive,
     debounceMs: 0,
   });
-  const searchDocs = search.docs;
+  /**
+   * 顶部「冷热」条件由前端按文档自身 heat 再过滤一层：
+   * 旧 daemon 的 `heat=hot` 曾把 `emerging` 一并返回（口径差），前端兜底后两种后端表现一致；
+   * 后端已改为精确档位，这层过滤在正常后端下是幂等的。
+   */
+  const searchDocs = useMemo(
+    () => (filters.heat ? search.docs.filter((doc) => matchesHeatFilter(doc.heat, filters.heat)) : search.docs),
+    [search.docs, filters.heat],
+  );
   /** 名称命中 / 路径命中分区（后端 matchedBy 决定；旧 daemon 无该字段时全部归名称，不丢结果） */
-  const searchSections = search.sections;
+  const searchSections = useMemo(() => splitSearchDocs(searchDocs), [searchDocs]);
   /** 被「未知时间」排除的老文档条数（带 since 时后端下发；视图累加各桶） */
   const undatedExcluded = useMemo(() => sumUndated(search.raw), [search.raw]);
   /** 结果态触发条件 = 有检索词 **或** 有生效筛选（后者展示「最近变更」列表） */
@@ -965,10 +976,11 @@ export function BrowsePage(): JSX.Element {
     [showingResults, searchDocs],
   );
 
-  /** 树内文档叶子的统一过滤（tag 筛选 + 搜索命中集） */
+  /** 树内文档叶子的统一过滤（tag / 冷热筛选 + 搜索命中集） */
   const filterDoc = useCallback((d: DocItem): boolean =>
     (!selectedTag || (d.tags ?? []).includes(selectedTag)) &&
-    (!matchedDocKeys || matchedDocKeys.has(`${d.group}\u0000${d.name}`)), [selectedTag, matchedDocKeys]);
+    matchesHeatFilter(d.heat, filters.heat) &&
+    (!matchedDocKeys || matchedDocKeys.has(`${d.group}\u0000${d.name}`)), [selectedTag, filters.heat, matchedDocKeys]);
 
   /**
    * 根散文件：后端把「源目录根下的散文件」存在 `__root__` 组里，界面上它们**不是目录**，
@@ -1209,7 +1221,7 @@ export function BrowsePage(): JSX.Element {
           onClick={() => openDocument(target, 'drawer')}
         >
           <span className="ki-browse-fulltext__title">
-            {showDocHeat(heatScope) && doc.heat && doc.heat !== 'unused' && (
+            {(showDocHeat(heatScope) || Boolean(filters.heat)) && doc.heat && doc.heat !== 'unused' && (
               <span
                 className={`ki-doc-heat-badge ki-heat-${doc.heat}`}
                 title={heatTitle(doc.heat)}
@@ -1273,7 +1285,7 @@ export function BrowsePage(): JSX.Element {
         <div className="ki-results__head">
           <span className="ki-panel-heading">
             <span className="ki-panel-kicker">RESULTS</span>
-            <span className="ki-results__title">{filtersActive && !hasSearchTerm(q) ? '最近变更' : '检索结果'}</span>
+            <span className="ki-results__title">{filtersActive && !hasSearchTerm(q) ? (filters.since ? '最近变更' : '筛选结果') : '检索结果'}</span>
           </span>
           <span className="ki-results__meta">
             {filtersActive && !hasSearchTerm(q)

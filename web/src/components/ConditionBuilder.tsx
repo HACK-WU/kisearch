@@ -1,7 +1,7 @@
 /**
- * ConditionBuilder —— 浏览页的「+ 添加条件」筛选入口（时间 / 标签 / 事件）。
+ * ConditionBuilder —— 浏览页的「+ 添加条件」筛选入口（时间 / 标签 / 事件 / 冷热）。
  *
- * 为什么把三个筛选维度并成一个入口：原来「全部标签」与（计划的）时间各占一个下拉，
+ * 为什么把筛选维度并成一个入口：原来「全部标签」与（计划的）时间各占一个下拉，
  * 工具栏同一行还要塞搜索框 / 清空 / 宽度切换，维度一多就挤爆；合并后**入口固定一个**，
  * 已生效条件以 chips 常显（残留筛选可见，这是原来最容易翻车的点）。
  *
@@ -18,20 +18,24 @@ import { useDocList } from '@/lib/hooks';
 import { useEventOptions, type EventOption } from '@/lib/useEventOptions';
 import {
   EMPTY_FILTERS,
+  HEAT_OPTIONS,
   SINCE_OPTIONS,
   filterCount,
+  heatLabel,
   isFilterEmpty,
   sinceLabel,
   type BrowseFilters,
+  type HeatFilter,
   type SinceKey,
 } from '@/lib/browseFilters';
 
-type FieldKey = 'since' | 'tags' | 'event';
+type FieldKey = 'since' | 'tags' | 'event' | 'heat';
 
 const FIELDS: Array<{ key: FieldKey; label: string; type: string }> = [
   { key: 'since', label: '时间', type: '单选' },
   { key: 'tags', label: '标签', type: '多选' },
   { key: 'event', label: '事件', type: '单选' },
+  { key: 'heat', label: '冷热', type: '单选' },
 ];
 
 export interface Draft {
@@ -39,6 +43,7 @@ export interface Draft {
   since?: SinceKey;
   tags: string[];
   event?: string;
+  heat?: HeatFilter;
 }
 
 export interface ConditionBarProps {
@@ -74,7 +79,7 @@ export function ConditionBar({ scope, memberScopes = [], filters, onChange }: Co
         type="button"
         className="ki-btn ki-btn--secondary ki-btn--small ki-cond-bar__add"
         onClick={() => setOpen(true)}
-        title="按时间 / 标签 / 事件筛选文档"
+        title="按时间 / 标签 / 事件 / 冷热筛选文档"
       >
         <span aria-hidden="true">+</span> 添加条件
       </button>
@@ -92,6 +97,9 @@ export function ConditionBar({ scope, memberScopes = [], filters, onChange }: Co
               value={eventLabel(filters.event)}
               onRemove={() => onChange({ ...filters, event: undefined })}
             />
+          )}
+          {filters.heat && (
+            <Chip label="冷热" value={heatLabel(filters.heat)} heat={filters.heat} onRemove={() => onChange({ ...filters, heat: undefined })} />
           )}
         </div>
       )}
@@ -139,6 +147,13 @@ function fieldIcon(key: FieldKey): JSX.Element {
       </svg>
     );
   }
+  if (key === 'heat') {
+    return (
+      <svg {...common}>
+        <path d="M8 1.9c1.6 2.2 3.4 3.3 3.4 6A3.4 3.4 0 0 1 8 11.3 3.4 3.4 0 0 1 4.6 7.9c0-1.4.7-2.4 1.4-3.2.3 1 .8 1.6 1.4 2 0-1.5-.1-3.2.6-4.8Z" />
+      </svg>
+    );
+  }
   return (
     <svg {...common}>
       <path d="M2.5 4.5h11M4.5 8h9M6.5 11.5h7" />
@@ -146,9 +161,10 @@ function fieldIcon(key: FieldKey): JSX.Element {
   );
 }
 
-function Chip({ label, value, onRemove }: { label: string; value: string; onRemove: () => void }): JSX.Element {
+function Chip({ label, value, onRemove, heat }: { label: string; value: string; onRemove: () => void; heat?: HeatFilter }): JSX.Element {
   return (
     <span className="cond-chip">
+      {heat && <span className={`cond-chip__heat-dot ki-heat-${heat}`} aria-hidden="true" />}
       <span className="cond-chip__field">{label}:</span>
       <span className="cond-chip__value" title={value}>{value}</span>
       <button type="button" className="cond-chip__x" aria-label={`移除 ${label} 条件`} onClick={onRemove}>✕</button>
@@ -166,7 +182,13 @@ interface ConditionPanelProps {
 
 function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: ConditionPanelProps): JSX.Element {
   const [pending, setPending] = useState<BrowseFilters>(applied);
-  const [draft, setDraft] = useState<Draft>({ field: 'since', since: applied.since, tags: [...applied.tags], event: applied.event });
+  const [draft, setDraft] = useState<Draft>({
+    field: 'since',
+    since: applied.since,
+    tags: [...applied.tags],
+    event: applied.event,
+    heat: applied.heat,
+  });
   const [keyword, setKeyword] = useState('');
   /**
    * 打开面板时高亮落在**当前已生效的值**上（与 demo 一致）：
@@ -188,7 +210,7 @@ function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: Cond
   const eventGroups = eventQuery.data ?? [];
 
   /** 当前字段的取值条目（键盘导航与渲染共用一份） */
-  const valueItems = useMemo<Array<{ key: string; label: string; note?: string; group?: string }>>(() => {
+  const valueItems = useMemo<Array<{ key: string; label: string; note?: string; group?: string; tone?: HeatFilter }>>(() => {
     if (draft.field === 'since') {
       return [
         { key: '__none__', label: '不限（移除该条件）' },
@@ -205,6 +227,22 @@ function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: Cond
         .filter((t) => !kw || t.toLowerCase().includes(kw))
         .map((t) => ({ key: t, label: t }));
     }
+    if (draft.field === 'heat') {
+      const kw = keyword.trim().toLowerCase();
+      const items: Array<{ key: string; label: string; note?: string; tone?: HeatFilter }> = [{ key: '__none__', label: '不限（移除该条件）' }];
+      for (const o of HEAT_OPTIONS) {
+        if (kw && !o.label.toLowerCase().includes(kw) && !(o.note ?? '').toLowerCase().includes(kw)) continue;
+        items.push({
+          key: o.key,
+          label: o.label,
+          tone: o.key,
+          ...(applied.heat === o.key
+            ? { note: `${o.note ? `${o.note} · ` : ''}已生效` }
+            : o.note ? { note: o.note } : {}),
+        });
+      }
+      return items;
+    }
     const kw = keyword.trim().toLowerCase();
     const items: Array<{ key: string; label: string; note?: string; group?: string }> = [];
     for (const g of eventGroups) {
@@ -220,7 +258,7 @@ function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: Cond
     }
     items.push({ key: '__none__', label: '未关联任何事件', note: '排除事件成员' });
     return items;
-  }, [draft.field, tagOptions, keyword, eventGroups, applied.since, memberScopes.length]);
+  }, [draft.field, tagOptions, keyword, eventGroups, applied.since, applied.heat, memberScopes.length]);
 
   const dirty = !sameFilters(pending, applied) || !sameDraft(draft, pending);
 
@@ -282,9 +320,10 @@ function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: Cond
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [close, onApply, focus, valueItems, pending, draft]);
 
-  // 用函数声明（而非 const 箭头）以便上面的 keydown effect 引用时无 TDZ 疑虑
-  function toggleCurrent(confirm: boolean): void {
-    const item = valueItems[focus.vi];
+  // 用函数声明（而非 const 箭头）以便上面的 keydown effect 引用时无 TDZ 疑虑。
+  // index 显式传入：鼠标点选时 setFocus 尚未生效，直接读 focus.vi 会命中上一行的旧索引。
+  function toggleCurrent(confirm: boolean, index: number = focus.vi): void {
+    const item = valueItems[index];
     if (!item) return;
     if (item.key.startsWith('err:')) return;
     let nextDraft: Draft;
@@ -293,6 +332,8 @@ function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: Cond
     } else if (draft.field === 'tags') {
       const has = draft.tags.includes(item.key);
       nextDraft = { ...draft, tags: has ? draft.tags.filter((t) => t !== item.key) : [...draft.tags, item.key] };
+    } else if (draft.field === 'heat') {
+      nextDraft = { ...draft, heat: item.key === '__none__' ? undefined : (item.key as HeatFilter) };
     } else {
       nextDraft = { ...draft, event: item.key === '__none__' ? undefined : item.key };
     }
@@ -364,10 +405,11 @@ function ConditionPanel({ scope, memberScopes, applied, onApply, onClose }: Cond
                     setFocus((p) => ({ ...p, col: 'value', vi: i }));
                     // 鼠标点选 = 直接确认本条（写进下面「已确认」条）：
                     // 鼠标用户的心智是"点了就算数"，不能要求他再按一次 Enter。
-                    toggleCurrent(true);
+                    toggleCurrent(true, i);
                   }}
                 />
-                <span className="cf-opt__label">{item.label}</span>
+                {item.tone && <span className={`cf-opt__heat-dot ki-heat-${item.tone}`} aria-hidden="true" />}
+                <span className={`cf-opt__label${item.tone ? ` cf-opt__label--heat ki-heat-${item.tone}` : ''}`}>{item.label}</span>
                 {item.note && <span className="cf-opt__note">{item.note}</span>}
                 {item.group && <span className="cf-opt__note">{item.group}</span>}
               </label>
@@ -401,6 +443,7 @@ function ConfirmedBar({ pending, onRemove }: { pending: BrowseFilters; onRemove:
       {pending.event && (
         <Chip label="事件" value={pending.event === 'none' ? '未关联任何事件' : pending.event} onRemove={() => onRemove('event')} />
       )}
+      {pending.heat && <Chip label="冷热" value={heatLabel(pending.heat)} heat={pending.heat} onRemove={() => onRemove('heat')} />}
     </div>
   );
 }
@@ -413,6 +456,8 @@ export function commitDraft(pending: BrowseFilters, draft: Draft): BrowseFilters
     if (draft.since) next.since = draft.since; else delete next.since;
   } else if (draft.field === 'tags') {
     next.tags = [...draft.tags];
+  } else if (draft.field === 'heat') {
+    if (draft.heat) next.heat = draft.heat; else delete next.heat;
   } else {
     if (draft.event) next.event = draft.event; else delete next.event;
   }
@@ -424,18 +469,21 @@ export function clearField(filters: BrowseFilters, key: FieldKey): BrowseFilters
   if (key === 'since') delete next.since;
   if (key === 'tags') next.tags = [];
   if (key === 'event') delete next.event;
+  if (key === 'heat') delete next.heat;
   return next;
 }
 
 export function isFieldSet(filters: BrowseFilters, key: FieldKey): boolean {
   if (key === 'since') return Boolean(filters.since);
   if (key === 'tags') return filters.tags.length > 0;
+  if (key === 'heat') return Boolean(filters.heat);
   return Boolean(filters.event);
 }
 
 function isItemChecked(draft: Draft, key: string): boolean {
   if (draft.field === 'since') return draft.since === key || (!draft.since && key === '__none__');
   if (draft.field === 'tags') return draft.tags.includes(key);
+  if (draft.field === 'heat') return draft.heat === key || (!draft.heat && key === '__none__');
   if (draft.event === undefined) return key === '__none__';
   return draft.event === key;
 }
@@ -443,6 +491,7 @@ function isItemChecked(draft: Draft, key: string): boolean {
 function sameFilters(a: BrowseFilters, b: BrowseFilters): boolean {
   return a.since === b.since
     && a.event === b.event
+    && a.heat === b.heat
     && a.tags.length === b.tags.length
     && a.tags.every((t) => b.tags.includes(t));
 }
@@ -452,6 +501,7 @@ function sameDraft(draft: Draft, filters: BrowseFilters): boolean {
   if (draft.field === 'tags') {
     return draft.tags.length === filters.tags.length && draft.tags.every((t) => filters.tags.includes(t));
   }
+  if (draft.field === 'heat') return draft.heat === filters.heat;
   return draft.event === filters.event;
 }
 

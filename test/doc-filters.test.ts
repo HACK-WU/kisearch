@@ -145,12 +145,12 @@ describe('heat 过滤（冷热档位）', () => {
     });
   });
 
-  it('matchHeat：hot 同时匹配 hot 与 emerging；无 heat 字段按 unused 处理', () => {
-    assert.equal(matchHeat({ heat: 'emerging' }, 'hot'), true, '选「热」应包含新兴热');
+  it('matchHeat：按精确档位匹配（hot 不含 emerging）；无 heat 字段按 unused 处理', () => {
+    assert.equal(matchHeat({ heat: 'emerging' }, 'hot'), false, '选「热」只留热，不得混出新兴热');
     assert.equal(matchHeat({ heat: 'hot' }, 'hot'), true);
     assert.equal(matchHeat({ heat: 'warm' }, 'hot'), false);
     assert.equal(matchHeat({ heat: 'emerging' }, 'emerging'), true);
-    assert.equal(matchHeat({ heat: 'hot' }, 'emerging'), false, '新兴热是更细的子筛');
+    assert.equal(matchHeat({ heat: 'hot' }, 'emerging'), false);
     assert.equal(matchHeat({}, 'unused'), true, '缺 heat 字段不得冒充热');
     assert.equal(matchHeat({}, 'hot'), false);
     assert.equal(matchHeat({ heat: 'cold' }, undefined), true, '未选档位不过滤');

@@ -1,5 +1,5 @@
 /**
- * 浏览页筛选条件（时间 / 标签 / 事件）。
+ * 浏览页筛选条件（时间 / 标签 / 事件 / 冷热）。
  *
  * 与后端 `src/lib/doc-filters.ts` 的 `DocFilters` 是同一份契约的两个投影：
  * 前端只负责**档位枚举**，时间换算与非法值校验都在服务端（客户端时钟不参与判定）。
@@ -14,12 +14,12 @@ export const SINCE_OPTIONS: Array<{ key: SinceKey; label: string }> = [
   { key: '7d', label: '最近 7 天' },
 ];
 
-/** 冷热档位（目录过滤用；目录按精确档位匹配：热不含新兴热——新兴热是独立项） */
+/** 冷热档位：目录图例与顶部筛选条件一律按精确档位匹配（热 ≠ 新兴热） */
 export type HeatFilter = 'emerging' | 'hot' | 'warm' | 'cold' | 'unused';
 
 export const HEAT_OPTIONS: Array<{ key: HeatFilter; label: string; note?: string }> = [
+  { key: 'emerging', label: '新兴热' },
   { key: 'hot', label: '热' },
-  { key: 'emerging', label: '新兴热', note: '近期活跃' },
   { key: 'warm', label: '常温' },
   { key: 'cold', label: '冷' },
   { key: 'unused', label: '无调用', note: '0 次使用' },
@@ -36,17 +36,25 @@ export interface BrowseFilters {
   tags: string[];
   /** `evt_xxx` = 该事件成员；`none` = 未关联任何事件 */
   event?: string;
+  /** 冷热档位；undefined = 不限。走 `/api/doc/list?heat=`，按精确档位匹配（热不含新兴热） */
+  heat?: HeatFilter;
 }
 
 export const EMPTY_FILTERS: BrowseFilters = { tags: [] };
 
 export function isFilterEmpty(f: BrowseFilters): boolean {
-  return !f.since && !f.event && f.tags.length === 0;
+  return !f.since && !f.heat && !f.event && f.tags.length === 0;
 }
 
 /** 生效条件条数（用于「筛选 · N」徽标与「清空」按钮可用态） */
 export function filterCount(f: BrowseFilters): number {
-  return (f.since ? 1 : 0) + (f.tags.length > 0 ? 1 : 0) + (f.event ? 1 : 0);
+  return (f.since ? 1 : 0) + (f.tags.length > 0 ? 1 : 0) + (f.event ? 1 : 0) + (f.heat ? 1 : 0);
+}
+
+/** 文档冷热匹配（与后端 `doc-filters.ts::matchHeat` 同口径：按精确档位匹配） */
+export function matchesHeatFilter(docHeat: HeatFilter | undefined, filter?: HeatFilter): boolean {
+  if (!filter) return true;
+  return (docHeat ?? 'unused') === filter;
 }
 
 export function sinceLabel(key?: SinceKey): string {
@@ -62,6 +70,7 @@ export function toDocListParams(f: BrowseFilters, extra: { q?: string } = {}): {
   tags?: string[];
   since?: SinceKey;
   event?: string;
+  heat?: HeatFilter;
   sort?: 'recent';
   q?: string;
 } {
@@ -70,13 +79,14 @@ export function toDocListParams(f: BrowseFilters, extra: { q?: string } = {}): {
     ...(f.tags.length > 0 ? { tags: f.tags } : {}),
     ...(f.since ? { since: f.since } : {}),
     ...(f.event ? { event: f.event } : {}),
+    ...(f.heat ? { heat: f.heat } : {}),
     ...(isFilterEmpty(f) ? {} : { sort: 'recent' as const }),
   };
 }
 
 /** 稳定的缓存键片段（tags 排序后拼接，避免顺序不同产生两套缓存） */
 export function filterKey(f: BrowseFilters): string {
-  return [f.since ?? '', [...f.tags].sort().join(','), f.event ?? ''].join('|');
+  return [f.since ?? '', [...f.tags].sort().join(','), f.event ?? '', f.heat ?? ''].join('|');
 }
 
 /**

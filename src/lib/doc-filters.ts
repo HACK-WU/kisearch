@@ -41,7 +41,7 @@ export interface DocFilters {
   since?: { key: SinceKey; fromMs: number };
   /** `evt_xxx` = 该事件成员；`none` = 未关联任何事件 */
   event?: string;
-  /** 冷热档位；undefined = 不过滤。`hot` 同时匹配 `hot` 与 `emerging`（与「热区 = 新兴 + 历史热」一致） */
+  /** 冷热档位；undefined = 不过滤。按精确档位匹配（`hot` 不含 `emerging`，新兴热是独立档） */
   heat?: HeatFilterKey;
   sort: DocSort;
 }
@@ -176,15 +176,14 @@ export function matchEvent(doc: FilterableDoc, event?: string): boolean {
 }
 
 /**
- * 冷热匹配。
- * - `hot` 匹配 `hot` 与 `emerging`（与 `ki query-group` 的「热区 = 新兴 + 历史热」一致）；
+ * 冷热匹配：**按精确档位匹配**（与目录图例 / 记忆页 / 顶部条件面板的档位一一对应）。
+ * - `hot` 只匹配 `hot`，包含 `emerging` 会让「热」筛选里混出新兴热文档（用户 2026-12-28 反馈）；
  * - `emerging` 只匹配实际占新兴席位的文档；
  * - 文档无 `heat` 字段（旧数据 / 未计算）时按 `unused` 处理，不得冒充命中热。
  */
 export function matchHeat(doc: FilterableDoc, heat?: HeatFilterKey): boolean {
   if (!heat) return true;
   const own = doc.heat ?? 'unused';
-  if (heat === 'hot') return own === 'hot' || own === 'emerging';
   return own === heat;
 }
 
