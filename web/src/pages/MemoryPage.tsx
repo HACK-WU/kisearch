@@ -20,6 +20,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useScope, useScopeValue } from '@/lib/scopeContext';
 import { scopeError } from '@/lib/validators';
 import { HeatLegend } from '@/components/HeatLegend';
+import { SearchableSelect } from '@/components/SearchableSelect';
 import { heatTitle } from '@/lib/heatDisplay';
 import { heatLabel, type HeatFilter } from '@/lib/browseFilters';
 import { useAuth } from '@/lib/authContext';
@@ -466,16 +467,21 @@ export function MemoryPage(): JSX.Element {
           onScopeChange={() => { /* 记忆页不使用范围切换（showScopeSelect=false） */ }}
         />
       </div>
-      <select
+      <SearchableSelect
         id="mem-anchor-select"
-        className="gov-select"
-        aria-label="按记忆锚点过滤"
+        className="mem-anchor-select"
+        ariaLabel="按记忆锚点过滤"
         value={anchor}
-        onChange={(e) => applyFilter({ anchor: e.target.value })}
-      >
-        <option value="">全部锚点</option>
-        {anchors.map((a) => <option key={a.name} value={a.name}>{a.name} ({a.count})</option>)}
-      </select>
+        options={anchors.map((a) => ({ value: a.name, label: a.name, meta: `(${a.count})` }))}
+        onChange={(next) => applyFilter({ anchor: next })}
+        allLabel="全部锚点"
+        searchPlaceholder="搜索锚点…"
+        emptyText="没有匹配的锚点"
+        disabledPlaceholder="暂无锚点"
+        keepAllOption
+        selectedTitle={(label) => `${label}（点击更换锚点）`}
+        idleTitle="按记忆锚点过滤（可输入关键字搜索）"
+      />
       <div className="mem-search-group">
         <input
           className="gov-input"

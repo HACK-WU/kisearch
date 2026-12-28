@@ -3910,6 +3910,11 @@ input[type="range"].ki-range { width: 180px; accent-color: var(--ki-color-primar
   color: var(--ki-color-primary);
 }
 .ki-combobox__option-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ki-combobox__option-meta { flex-shrink: 0; color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); font-variant-numeric: tabular-nums; }
+/* 键盘 ↑↓ 高亮：与 hover 同色但不是选中态，选中仍由 ✓ 与常态浅底表达 */
+.ki-combobox__option--cursor { background: var(--ki-color-hover); }
+.ki-combobox__option--cursor.ki-combobox__option--active,
+.ki-combobox__option--cursor:hover { background: color-mix(in srgb, var(--ki-color-primary) 10%, transparent); }
 .ki-combobox__option-check { flex-shrink: 0; color: var(--ki-color-success); font-weight: 700; }
 .ki-combobox__empty { padding: 8px 9px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
 /* ── tag 筛选下拉（TagSelect）：长 tag 名可读 ──

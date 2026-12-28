@@ -182,7 +182,11 @@ textarea.mem-input-full { height: auto; min-height: 132px; padding: 8px 10px; li
 .mem-radio-card small { display: block; margin-top: 2px; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-muted); line-height: 1.5; }
 .mem-radio-card:has(input:checked) { border-color: var(--ki-color-primary); background: var(--ki-color-primary-soft); }
 .mem-page .gov-timebar { flex-wrap: wrap; }
-#anchorSelect { flex: none; width: 158px; }
+/* 记忆锚点可搜索下拉（SearchableSelect，2026-12-28）：与工具条 36px 控件同高 */
+.mem-anchor-select { flex: none; width: 158px; }
+.mem-anchor-select .ki-form-input { height: 36px; min-height: 36px; padding: 0 30px 0 10px; font-size: var(--ki-font-size-md); border-color: var(--ki-color-border); background: var(--ki-color-surface); }
+.mem-anchor-select .ki-combobox__panel { right: auto; width: max-content; min-width: 100%; max-width: min(320px, 60vw); }
+.mem-anchor-select .ki-combobox__input-wrap .ki-form-input { text-overflow: ellipsis; }
 #memToolbar .gov-seg button { height: 32px; padding: 0 14px; font-size: var(--ki-font-size-md); }
 #memToolbar .gov-input, #memToolbar .gov-select { height: 36px; font-size: var(--ki-font-size-md); }
 #memToolbar .gov-select { padding-right: 30px; }
@@ -224,7 +228,7 @@ textarea.mem-input-full { height: auto; min-height: 132px; padding: 8px 10px; li
 .mem-stat { padding: 10px; }
 .mem-stat__top { flex-direction: column; align-items: flex-start; gap: 2px; }
 .mem-search-group { flex: 1 1 100%; max-width: none; }
-#anchorSelect { flex: 1 1 140px; width: auto; min-width: 140px; }
+.mem-anchor-select { flex: 1 1 140px; width: auto; min-width: 140px; }
 .gov-timebar .gov-seg { max-width: 100%; flex-wrap: wrap; }
 .mem-rel-item { flex-wrap: wrap; }
 .mem-rel-item__path { flex: 1 1 160px; }
