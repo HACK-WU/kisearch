@@ -145,6 +145,7 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   'event-mark',
   // 知识治理 · 记忆（REQ-20261224-004）：只读库同禁止逐条写记忆
   'memory-save',
+  'session-memory',
   'memory-delete',
   'memory-import',
 ]);

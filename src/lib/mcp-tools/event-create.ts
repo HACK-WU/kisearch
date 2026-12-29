@@ -95,7 +95,7 @@ export function readCodexOrigin(meta: unknown): CodexEventOrigin | undefined {
 
 export interface EventCreateToolDeps {
   /** 只在 KI 服务有经过授权的线程登记表时接入，回调仅作短操作。 */
-  linkOrigin?: (input: { scope: string; eventId: string; origin: CodexEventOrigin }) => Promise<'linked' | 'unmatched'>;
+  linkOrigin?: (input: { scope: string; eventId: string; origin: CodexEventOrigin; threadIds?: string[] }) => Promise<'linked' | 'unmatched'>;
   loadKiConfig?: () => KiConfig;
   findConfig?: FindConfig;
   cap?: Pick<RecallRuntimeConfig, 'hardTimeoutMs'>;
@@ -137,6 +137,8 @@ export function registerEventCreateTool(
       stage: z.string().optional().describe('起始阶段：key（st_1）或名称（如「排查中」）；缺省首阶段'),
       docs: z.array(DocRef).max(50).optional().describe('初始关联文档（≤50 篇）'),
       refs: z.array(DocRef).max(50).optional().describe('初始参考文档（≤50 条）'),
+      threadIds: z.array(z.string().regex(/^[\w.:-]{1,160}$/)).min(1).max(50).optional()
+        .describe('当前身份在本库已登记的 Codex 主会话 ID，只追加旁支关联，不切换主任务'),
       waitFind: z.boolean().optional().describe(
         '是否等待本轮自动查找结果再返回（默认 true）。false = 立即返回 find.status=pending，查找仍在后台继续；'
         + '事件需要后续处理、当前任务不关心查找结果时可传 false；只能关掉等待，全局开关关闭时传 true 也不生效',
@@ -195,11 +197,12 @@ export function registerEventCreateTool(
 
         // extra.sessionId 是传输连接。仅使用当前 tools/call 的元数据。
         // 事件已落盘，关联异常必须独立报告，不能导致调用方重建事件。
-        const origin = readCodexOrigin(extra?._meta);
+        const origin = readCodexOrigin(extra?._meta) ?? (args.threadIds?.[0] ? { threadId: args.threadIds[0] } : undefined);
         let sessionLink: 'linked' | 'unmatched' | 'failed' | undefined;
         if (origin && deps?.linkOrigin) {
           try {
-            sessionLink = await deps.linkOrigin({ scope: args.scope, eventId: outcome.event.id, origin });
+            sessionLink = await deps.linkOrigin({ scope: args.scope, eventId: outcome.event.id, origin,
+              ...(args.threadIds ? { threadIds: args.threadIds } : {}) });
           } catch {
             sessionLink = 'failed';
           }

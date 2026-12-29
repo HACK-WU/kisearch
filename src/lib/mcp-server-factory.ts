@@ -97,7 +97,14 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
   //    tools/call 侧另有一道白名单拦截（mcp-http.ts::findReadOnlyViolation）兜住缓存/构造调用。
   if (!readOnly) {
     // 事件 CRUD（REQ-20261116-004）
-    registerEventCreateTool(server, authScopes);
+    registerEventCreateTool(server, authScopes, {
+      linkOrigin: async ({ scope, eventId, origin, threadIds }) => {
+        if (!auth?.id || !(auth.scopes.includes('all') || auth.scopes.includes(scope))) return 'unmatched';
+        const { linkThreads } = await import('./session-memory/domain.js');
+        return await linkThreads(scope, auth.id, eventId, threadIds ?? [origin.threadId], 'side', true)
+          ? 'linked' : 'unmatched';
+      },
+    });
     registerEventDeleteTool(server);
     /*
      * 事件编辑（2026-11-23 · REQ-20261123-009）：原 `ki_event_docs` / `ki_event_refs` /

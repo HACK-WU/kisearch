@@ -33,7 +33,7 @@ import { handleOpenApiImportPrune } from './routes/prune.js';
 import { handleOpenApiEvents } from './routes/events.js';
 import { handleOpenApiEventCommit } from './routes/event-commit.js';
 import { handleOpenApiAtlasMd, handleOpenApiAtlasPackage, handleOpenApiAtlasStatus } from './routes/atlas.js';
-import { handleOpenApiContext, handleOpenApiContextMapping, handleOpenApiContextScope } from './routes/context.js';
+import { handleSession, handleOpenApiContext, handleOpenApiContextMapping, handleOpenApiContextScope } from './routes/context.js';
 /**
  * 只读取件两端点（REQ-20261124-002 · S-02 / S-03）。
  *
@@ -81,7 +81,12 @@ interface OpenApiRoute {
  * `POST /open/v1/import/upload` 与 `GET /open/v1/import/status` 由 S-02（W7/W8）注册；
  * 在那之前它们落到「未匹配路由 → 404」，与「路径写错」同语义（正是设计要的不泄露）。
  */
+const SESSION_TURN = `${OPEN_API_PREFIX}/session/turn`;
+const SESSION_OBSERVE = `${OPEN_API_PREFIX}/session/observe`;
+const isSessionPath = (name: string) => name === SESSION_TURN || name === SESSION_OBSERVE;
 const ROUTES: OpenApiRoute[] = [
+  { method: 'POST', path: SESSION_TURN, handler: handleSession },
+  { method: 'POST', path: SESSION_OBSERVE, handler: handleSession },
   { method: 'GET', path: `${OPEN_API_PREFIX}/ping`, handler: handleOpenApiPing },
   { method: 'POST', path: `${OPEN_API_UPLOAD_PATH}/upload`, handler: handleOpenApiImportUpload },
   { method: 'GET', path: `${OPEN_API_UPLOAD_PATH}/status`, handler: handleOpenApiImportStatus },
@@ -160,7 +165,7 @@ export function isEventCommitPath(pathname: string): boolean {
  * 所以 `handleOpenApiRequest` 的两处判据必须同时加上本函数。
  */
 export function isContextWritePath(pathname: string): boolean {
-  return pathname === OPEN_API_CONTEXT_MAPPING_PATH || pathname === OPEN_API_CONTEXT_SCOPE_PATH;
+  return isSessionPath(pathname) || pathname === OPEN_API_CONTEXT_MAPPING_PATH || pathname === OPEN_API_CONTEXT_SCOPE_PATH;
 }
 
 /** 是否属于「上传通道」路径（上传开关只拦这里） */
@@ -174,7 +179,7 @@ export function isUploadPath(pathname: string): boolean {
  * 精确匹配而非前缀：`/open/v1/asset-x` 这类未来路径不应被静默纳入。
  */
 export function isDownloadPath(pathname: string): boolean {
-  return OPEN_API_READ_PATHS.includes(pathname);
+  return isSessionPath(pathname) || OPEN_API_READ_PATHS.includes(pathname);
 }
 
 /** 请求是否属于 `/open/v1` 命名空间（供 mcp-http.ts 做前缀分发） */

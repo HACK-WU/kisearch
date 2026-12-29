@@ -20,6 +20,12 @@
  * 鉴权、scope 存在性与响应封装。
  */
 
+import { loadConfig, isScopeReadonly } from '../../config.js';
+import { isViewName } from '../../scope-view.js';
+import { assertDaemonIdentityCurrent } from '../../scope-collection.js';
+import { resolveOpenApiPrincipal } from '../auth.js';
+import { request, snapshot, permission, type Actor } from '../../session-memory/store.js';
+import { receive } from '../../session-memory/service.js';
 import path from 'node:path';
 import type http from 'node:http';
 
@@ -226,6 +232,7 @@ async function handleContextRead(input: RouteInput): Promise<void> {
       ok: true,
       scope,
       source,
+      ...(source === 'cwd' && sessionActor(input, scope, rawCwd) ? { sessionProtocol: 1 } : {}),
       block: pkg.block,
       views: pkg.views,
       sections: pkg.sections,
@@ -416,4 +423,46 @@ export async function handleOpenApiContextScope(input: RouteInput): Promise<void
   }
 
   sendJson(res, 200, { ok: true, scope, created: true });
+}
+
+// Do not negotiate on ambiguous mappings, even if the second scope is invisible.
+function sessionActor(input: RouteInput, scope: string, cwd: string): Actor | undefined {
+  const { principal: p, ctx } = input;
+  try {
+    validateScope(scope);
+    if (!ctx.uploadApi || !ctx.downloadApi || !p.tokenId || p.readOnly ||
+        !byScopeAuth(scope, p.scopes) || !path.isAbsolute(cwd) ||
+        isScopeReadonly(loadConfig(), scope) || isViewName(ctx.config, scope)) return;
+    assertDaemonIdentityCurrent(ctx.config);
+    const byScope = resolveSharedTargetDirs(readPromptConfig(ctx.config).config)?.byScope ?? {};
+    if (matchCwdToScope({ cwd, byScope, authScopes: null }).scope !== scope) return;
+    const a = { scope, cwd, tokenId: p.tokenId };
+    if (permission(snapshot(scope), a)) return a;
+  } catch { /* Keep the original startup bundle on unavailable session storage. */ }
+}
+
+export async function handleSession(input: RouteInput): Promise<void> {
+  const { req, res, url, ctx } = input;
+  const raw = await readJsonBodyOrFail(req, res);
+  if (!raw) return;
+  const parsed = request.safeParse(raw);
+  if (!parsed.success || (parsed.data.event === 'UserPromptSubmit') !== url.pathname.endsWith('/turn')) {
+    return sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', '会话事件格式或端点不符');
+  }
+  const { scope, cwd } = parsed.data;
+  const a = sessionActor(input, scope, cwd);
+  if (!a) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '请核对会话授权和工作目录映射');
+  const check = () => {
+    const auth = resolveOpenApiPrincipal(req, ctx);
+    return auth.ok && auth.principal.tokenId === a.tokenId &&
+      !!sessionActor({ ...input, principal: auth.principal }, scope, cwd);
+  };
+  try {
+    const { response, background } = await receive(a, parsed.data, { check });
+    if (!check()) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
+    sendJson(res, 200, response);
+    if (background) setImmediate(() => { void background().catch(() => {}); });
+  } catch {
+    sendOpenApiError(res, 500, 'OPEN_API_INTERNAL', '会话处理未完成，请检查授权或稍后重试');
+  }
 }
