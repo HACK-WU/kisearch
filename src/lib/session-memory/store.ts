@@ -1,3 +1,4 @@
+import { clearDebug } from './input-debug.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -109,11 +110,26 @@ export interface Trace {
   /** 键 → 记忆 id / 标题 的映射（键是 hash，前端时间线据此关联到记忆行） */
   refs?: { key: string; id?: string; title?: string }[];
   reason?: string;
+  /** 脱敏失败详情（超时阶段 / 错误类别 + 耗时），不含原始提示词与上游响应体 */
+  detail?: string;
+  batch?: { turns: number[]; trigger: 'manual'|'end'|'compact' };
+  summary?: string;
+  bytes?: number;
+  remaining?: number;
+  retry?: { failures: number; nextAt: number; turns: number[] };
   items?: Item[];
   request?: string;
   epoch?: string;
 }
+/** 按事件分组（event 为空串代表未绑事件）记录的整理退避游标，避免失败批次阻塞其它事件 */
+export interface OrganizeBackoff {
+  manualOnly?: boolean;
+  failures: number;
+  nextAt: number;
+}
 export interface Thread {
+  debugKey?: string;
+  sourceHash?: string;
   owner: string;
   threadId: string;
   grant: string;
@@ -136,6 +152,7 @@ export interface Thread {
   updatedAt?: number;
   until: number;
   pendingScene?: number;
+  organizeBackoff?: Record<string, OrganizeBackoff>;
 }
 export interface AutoMemory {
   id: string;
@@ -219,6 +236,13 @@ export function transaction<T>(scope: string, run: (db: State) => T | Promise<T>
         t.turns = t.turns.filter((r) => r.time > now - DAY);
         t.history = t.history.filter((r) => r.time > now - 7 * DAY).slice(-500);
         t.requests = t.requests.slice(-512);
+        if (t.organizeBackoff) {
+          const keys = Object.keys(t.organizeBackoff);
+          if (keys.length > 32) keys.slice(0, keys.length - 32).forEach((k) => delete t.organizeBackoff![k]);
+          for (const k of Object.keys(t.organizeBackoff)) {
+            if (t.organizeBackoff[k].nextAt <= now - DAY) delete t.organizeBackoff[k];
+          }
+        }
         t.seen = t.seen.slice(-SEEN_CAP);
         t.processed = t.processed.slice(-SEEN_CAP);
       }
@@ -226,7 +250,10 @@ export function transaction<T>(scope: string, run: (db: State) => T | Promise<T>
       db.memories = db.memories.filter(
         (m) => m.state === 'adopted' || m.expiresAt > now - 7 * DAY,
       );
+      const debugKeys = new Set(db.threads.map(t => t.debugKey));
       const result = await run(db);
+      for (const t of db.threads) debugKeys.delete(t.debugKey);
+      for (const key of debugKeys) if (key) clearDebug(key);
       persist(file(scope), db);
       return result;
     },
@@ -319,6 +346,7 @@ export async function consentScope(
 export async function clearScopeConsent(scope: string) {
   return withScopeWriteLockRetry(scope, 'session-memory-revoke', async () => {
     const db = snapshot(scope);
+    for (const t of db.threads) if (t.debugKey) clearDebug(t.debugKey);
     db.threads = [];
     db.grants = [];
     delete db.scopeConsent;
@@ -376,11 +404,15 @@ export function markSeen(t: Thread, keys: string[]) {
   t.seen = [...new Set([...t.seen, ...keys])].slice(-SEEN_CAP);
 }
 export function wipe(t: Thread) {
+  if (t.debugKey) clearDebug(t.debugKey);
+  delete t.debugKey;
+  delete t.sourceHash;
   t.turns = [];
   t.history = [];
   t.ready = [];
   delete t.scene;
   delete t.pendingScene;
+  t.organizeBackoff = {};
   t.until = 0;
   t.revision++;
 }

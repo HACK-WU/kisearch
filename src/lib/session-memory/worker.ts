@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { assemble, infer, proposals, sceneSchema, selection, type Model, type Step } from './prompts.js';
 import {
-  type Actor,
+  type Actor, SCOPE_OWNER,
   DAY,
   hash,
   snapshot,
@@ -20,13 +20,20 @@ export interface Dependencies {
   project?: string;
 }
 export interface Job {
-  a: Actor;
+  a: Actor | { scope: string; web: true };
   threadId: string;
   grant: string;
 }
+function jobConsent(db: State, j: Job) {
+  if (!('web' in j.a)) return authorized(db, j.a);
+  if (!db.scopeConsent) throw Error('SESSION_NOT_AUTHORIZED');
+  return db.scopeConsent;
+}
 function valid(db: State, j: Job, deps: Dependencies) {
-  const g = authorized(db, j.a),
-    t = current(db, j.a, j.threadId);
+  const g = jobConsent(db,j);
+  const t = 'web' in j.a ? db.threads.find(x => x.owner === SCOPE_OWNER && x.threadId === j.threadId && x.grant === j.grant)
+    : current(db, j.a, j.threadId);
+  if (!t) throw Error('UNKNOWN_THREAD');
   if (!deps.check() || g.revision !== j.grant || !g.model || t.paused) throw Error('SESSION_STALE');
   return t;
 }
@@ -39,7 +46,7 @@ async function invoke(j: Job, deps: Dependencies, step: Step, values: unknown[])
   const output = await (deps.model ?? infer)(step, input);
   return { output, version: String(input.revision) };
 }
-async function predict(j: Job, deps: Dependencies, t: Thread) {
+async function predict(j: Job, deps: Dependencies, t: Thread, phase: { step: 'scene' | 'select'; start: number }) {
   const scope = j.a.scope,
     version = t.revision,
     seq = t.pendingScene;
@@ -59,7 +66,7 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
   }
   const open = events(scope).filter((e) => !t.blocked.includes(e.id));
   const options = open.sort((a, b) => Number(b.id === t.task) - Number(a.id === t.task)).slice(0, 12);
-  const project = deps.project || authorized(snapshot(scope), j.a).project || scope;
+  const project = deps.project || jobConsent(snapshot(scope), j).project || scope;
   const result = await invoke(j, deps, 'scene', [
     clean(project).slice(0, 700),
     recent.map(excerpt),
@@ -78,7 +85,7 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
       const live = valid(db, j, deps);
       if (live.pendingScene === seq) {
         delete live.pendingScene;
-        trace(live, 'failed', { reason, seq });
+        trace(live, 'failed', { reason, seq, detail: `${reason === 'INVALID_SCENE' ? '场景输出格式校验失败' : '输出包含敏感信息'} · ${Date.now() - phase.start}ms` });
       }
     }).catch(() => { /* 撤权/线程消失时不再写历史 */ });
     return;
@@ -111,6 +118,13 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
     return { revision: live.revision, task: live.task };
   });
   if (!next) return;
+  phase.step = 'select';
+  phase.start = Date.now();
+  return selectForScene(j,deps,scene,next,seq!,options);
+}
+async function selectForScene(j:Job,deps:Dependencies,scene:NonNullable<Thread['scene']>,
+  next:{revision:number;task?:string},seq:number, options:ReturnType<typeof events>) {
+  const scope = j.a.scope;
   const q = scene.anchors.join(' ') || scene.goal;
   const ranked = await (deps.lookup ?? search)(scope, q);
   const db = snapshot(scope),
@@ -151,16 +165,69 @@ function pending(t: Thread) {
     (r) => !r.done && !r.interrupted && r.seq <= t.until && r.time > Date.now() - DAY && r.prompt && r.reply,
   );
 }
-async function organize(j: Job, deps: Dependencies, t: Thread) {
+type OrganizeOutcome =
+  | { status: 'done' }
+  | { status: 'none' }
+  | { status: 'stale' }
+  | { status: 'busy' }
+  | { status: 'failed'; group: string };
+
+/** 按「事件归属（未绑事件为 ''）」分组退避：首次失败 1 分钟，其后 2/4/8/16 分钟递增，封顶 30 分钟 */
+function backoffMinutes(failures: number): number {
+  return Math.min(30, 2 ** Math.min(Math.max(0, failures - 1), 5));
+}
+
+/** 脱敏失败摘要：只含错误类别、超时阶段、耗时与 Schema 字段路径，绝不写原始对话或上游响应体 */
+export function describeOrganizeError(err: unknown, elapsedMs?: number, label = '整理'): string {
+  const e = err as { code?: string; phase?: string; name?: string; message?: string; issues?: Array<{ path?: unknown[]; code?: string }> } | undefined;
+  const suffix = elapsedMs === undefined ? '' : ` · ${Math.max(0, Math.round(elapsedMs))}ms`;
+  const code = e?.code || '';
+  if (e?.name === 'LlmTimeoutError' || code === 'LLM_TIMEOUT') {
+    const phase = e?.phase || 'overall';
+    const label = phase === 'first-byte' ? '首字节超时' : phase === 'idle' ? '流内静默超时' : '整体超时';
+    return `${label}(${phase})${suffix}`;
+  }
+  if (e?.name === 'ZodError' || Array.isArray(e?.issues)) {
+    const first = e?.issues?.[0];
+    const path = Array.isArray(first?.path) ? first.path.map((p) => String(p)).join('.') : '';
+    return `输出格式校验失败${path ? `(${path}${first?.code ? ' ' + first.code : ''})` : ''}${suffix}`;
+  }
+  if (code === 'LLM_INVALID_JSON') return `模型未返回合法 JSON${suffix}`;
+  if (code === 'LLM_UPSTREAM' || e?.name === 'LlmUpstreamError') return `模型上游请求失败${suffix}`;
+  if (code === 'RESPONSE_TOO_LONG' || e?.message === 'RESPONSE_TOO_LONG') return `模型输出超长${suffix}`;
+  if (e?.message === 'INVALID_EVIDENCE') return `证据轮次校验未通过${suffix}`;
+  if (code === 'SETTINGS_CONFIG_CORRUPT' || e?.message === 'SETTINGS_CONFIG_CORRUPT') return '运行参数文件损坏(SETTINGS_CONFIG_CORRUPT)';
+  if (code === 'PROMPT_CONFIG_CORRUPT' || e?.message === 'PROMPT_CONFIG_CORRUPT') return '提示词配置损坏(PROMPT_CONFIG_CORRUPT)';
+  if (e?.message === 'TOOLS_DISABLED') return '模型尝试调用工具已拒绝(TOOLS_DISABLED)';
+  if (e?.message === 'MODEL_UNAVAILABLE') return `模型未配置(MODEL_UNAVAILABLE)`;
+  return `${label}异常(${e?.name && e.name !== 'Error' ? e.name : 'Error'})${suffix}`;
+}
+
+async function organize(
+  j: Job,
+  deps: Dependencies,
+  t: Thread,
+  excluded: ReadonlySet<string>,
+  manual?: number[],
+): Promise<OrganizeOutcome> {
   const scope = j.a.scope,
     version = t.revision;
-  const rows = pending(t);
-  if (!rows.length) return;
-  const event = rows[0].event;
-  const batch = rows.filter((r) => r.event === event).slice(0, 6);
+  const nowMs = Date.now();
+  const rows = pending(t).filter((r) => !excluded.has(r.event ?? '') && (!manual || manual.includes(r.seq)));
+  if (!rows.length) return { status: 'none' };
+  // 从未被本轮排除、且不在退避期的事件分组里挑最早的轮次作为批次起点：
+  // 同一事件内部始终按 seq 顺序取最多 6 轮，失败组在退避期让位给其它事件，不再堵死队头。
+  const anchor = rows.find((r) => {
+    const cursor = t.organizeBackoff?.[r.event ?? ''];
+    return manual || !cursor || (!cursor.manualOnly && cursor.nextAt <= nowMs);
+  });
+  if (!anchor) return { status: 'none' };
+  const event = anchor.event;
+  const group = event ?? '';
+  const batch = rows.filter((r) => (r.event ?? '') === group).slice(0, 6);
   const summary = events(scope).find((e) => e.id === event);
   if (event && !summary) {
-    return transaction(scope, (d) => {
+    const ok = await transaction(scope, (d) => {
       const live = valid(d, j, deps);
       if (live.revision !== version) return false;
       for (const r of live.turns)
@@ -169,108 +236,150 @@ async function organize(j: Job, deps: Dependencies, t: Thread) {
           delete r.prompt;
           delete r.reply;
         }
+      if (live.organizeBackoff) delete live.organizeBackoff[group];
       trace(live, 'skipped', { reason: 'closed-event', event });
       return true;
     });
+    return ok ? { status: 'done' } : { status: 'stale' };
   }
-  const previous = snapshot(scope)
-    .memories.filter((m) => m.event === event && usable(m, event))
-    .slice(-20);
-  const result = await invoke(j, deps, 'organize', [
-    batch.map(excerpt),
-    t.task === event ? (t.scene ?? null) : null,
-    previous.map((m) => ({ id: m.id, body: m.body, condition: m.condition })),
-    clean(summary?.title),
-  ]);
-  const output = proposals.parse(result.output);
-  return transaction(scope, (db) => {
-    const live = valid(db, j, deps);
-    if (
-      live.revision !== version ||
-      !authorized(db, j.a).organize ||
-      (event && !events(scope).some((e) => e.id === event))
-    )
-      return false;
-    const due = pending(live);
-    if (
-      batch.some(
-        (b) =>
-          !due.some(
-            (r) => r.seq === b.seq && r.event === event && r.reply === b.reply && r.prompt === b.prompt,
-          ),
-      )
-    )
-      return false;
-    const now = Date.now();
-    for (const item of output.items) {
-      const evidence = batch.filter((r) => item.turns.includes(r.seq));
-      if (!evidence.length || item.turns.some((n) => !evidence.some((r) => r.seq === n)))
-        throw Error('INVALID_EVIDENCE');
-      const body = clean(item.body),
-        condition = clean(item.condition);
+  const startedAt = Date.now();
+  try {
+    const previous = snapshot(scope)
+      .memories.filter((m) => m.event === event && usable(m, event))
+      .slice(-20);
+    const result = await invoke(j, deps, 'organize', [
+      batch.map(excerpt),
+      t.task === event ? (t.scene ?? null) : null,
+      previous.map((m) => ({ id: m.id, body: m.body, condition: m.condition })),
+      clean(summary?.title),
+    ]);
+    const output = proposals.parse(result.output);
+    const ok = await transaction(scope, (db) => {
+      const live = valid(db, j, deps);
       if (
-        !body ||
-        !condition ||
-        [item.title, item.anchor, item.body, item.condition].some(
-          (v) => v.includes('[redacted]') || clean(v) !== v,
+        live.revision !== version ||
+        !jobConsent(db,j).organize ||
+        (event && !events(scope).some((e) => e.id === event))
+      )
+        return false;
+      const due = pending(live);
+      if (
+        batch.some(
+          (b) =>
+            !due.some(
+              (r) => r.seq === b.seq && r.event === event && r.reply === b.reply && r.prompt === b.prompt,
+            ),
         )
       )
-        continue;
-      if (
-        db.memories.some(
-          (m) => m.event === event && m.body === body && m.condition === condition && m.state !== 'disabled',
+        return false;
+      const now = Date.now();
+      const created: string[] = [];
+      for (const item of output.items) {
+        const evidence = batch.filter((r) => item.turns.includes(r.seq));
+        if (!evidence.length || item.turns.some((n) => !evidence.some((r) => r.seq === n)))
+          throw Error('INVALID_EVIDENCE');
+        const body = clean(item.body),
+          condition = clean(item.condition);
+        if (
+          !body ||
+          !condition ||
+          [item.title, item.anchor, item.body, item.condition].some(
+            (v) => v.includes('[redacted]') || clean(v) !== v,
+          )
         )
-      )
-        continue;
-      const prior = previous.find((m) => m.id === item.targetId);
-      const target =
-        prior &&
-        db.memories.find((m) => m.id === prior.id && m.version === prior.version && usable(m, event));
-      const words = evidence.map((r) => r.prompt).join('\n');
-      // A plan invented by the assistant cannot turn a navigation command into a decision.
-      if (evidence.every(r => navigationOnly(r.prompt ?? ''))) continue;
-      const uncertain =
-        /可能|建议|考虑|能否|是否|[?？]/.test(words) && !/确定|确认|决定|就用|明确/.test(words);
-      const replace =
-        item.action === 'replace' &&
-        target &&
-        target.owner === live.owner &&
-        /纠正|改为|取消|推翻|暂缓|不再|更正/.test(words) &&
-        !uncertain;
-      const ambiguous = /^(?:继续|好|确认|可以|按方案.{1,3})[。！!\s]*$/.test(words.trim());
-      const review =
-        item.action === 'review' || uncertain || ambiguous || (item.action === 'replace' && !replace);
-      if (replace && target && !review) {
-        target.state = 'superseded';
-        target.version++;
+          continue;
+        if (
+          db.memories.some(
+            (m) => m.event === event && m.body === body && m.condition === condition && m.state !== 'disabled',
+          )
+        )
+          continue;
+        const prior = previous.find((m) => m.id === item.targetId);
+        const target =
+          prior &&
+          db.memories.find((m) => m.id === prior.id && m.version === prior.version && usable(m, event));
+        const words = evidence.map((r) => r.prompt).join('\n');
+        // A plan invented by the assistant cannot turn a navigation command into a decision.
+        if (evidence.every(r => navigationOnly(r.prompt ?? ''))) continue;
+        const uncertain =
+          /可能|建议|考虑|能否|是否|[?？]/.test(words) && !/确定|确认|决定|就用|明确/.test(words);
+        const replace =
+          item.action === 'replace' &&
+          target &&
+          target.owner === live.owner &&
+          /纠正|改为|取消|推翻|暂缓|不再|更正/.test(words) &&
+          !uncertain;
+        const ambiguous = /^(?:继续|好|确认|可以|按方案.{1,3})[。！!\s]*$/.test(words.trim());
+        const review =
+          item.action === 'review' || uncertain || ambiguous || (item.action === 'replace' && !replace);
+        if (replace && target && !review) {
+          target.state = 'superseded';
+          target.version++;
+        }
+        const id = randomUUID();
+        db.memories.push({
+          id,
+          owner: live.owner,
+          thread: live.threadId,
+          turns: item.turns,
+          event,
+          title: item.title,
+          anchor: item.anchor,
+          body,
+          condition,
+          version: 1,
+          created: now,
+          expiresAt: now + 7 * DAY,
+          state: review ? 'review' : 'active',
+          replaces: replace ? target?.id : undefined,
+        });
+        created.push(id);
       }
-      const id = randomUUID();
-      db.memories.push({
-        id,
-        owner: live.owner,
-        thread: live.threadId,
-        turns: item.turns,
-        event,
-        title: item.title,
-        anchor: item.anchor,
-        body,
-        condition,
-        version: 1,
-        created: now,
-        expiresAt: now + 7 * DAY,
-        state: review ? 'review' : 'active',
-        replaces: replace ? target?.id : undefined,
-      });
-      trace(live, 'organized', { seq: evidence[0].seq, event, keys: [id], reason: result.version });
+      const autoTrigger = t.ended ? 'end' : 'compact';
+      trace(live, 'organized', { seq: anchor.seq, event, keys: created, reason: result.version,
+        batch: { turns: batch.map(r => r.seq), trigger: manual ? 'manual' : autoTrigger } });
+      for (const r of due)
+        if (batch.some((b) => b.seq === r.seq)) {
+          r.done = true;
+          delete r.prompt;
+          delete r.reply;
+        }
+      if (live.organizeBackoff) delete live.organizeBackoff[group];
+      return true;
+    });
+    return ok ? { status: 'done' } : { status: 'stale' };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const message = (err as Error)?.message || '';
+    if (code === 'SCOPE_OPERATION_BUSY') {
+      return { status: 'busy' };
     }
-    for (const r of due)
-      if (batch.some((b) => b.seq === r.seq)) {
-        r.done = true;
-        delete r.prompt;
-        delete r.reply;
-      }
-    return true;
-  });
+    if (message === 'SESSION_STALE' || message === 'SESSION_NOT_AUTHORIZED' || message === 'UNKNOWN_THREAD') {
+      return { status: 'stale' };
+    }
+    const detail = describeOrganizeError(err, Date.now() - startedAt);
+    let backoffSaved = false;
+    try {
+      backoffSaved = await transaction(scope, (db) => {
+        const live = valid(db, j, deps);
+        if (live.revision !== version) return false;
+        live.organizeBackoff = live.organizeBackoff || {};
+        const failures = (live.organizeBackoff[group]?.failures ?? 0) + 1;
+        const manualOnly = (err as { retryable?: boolean } | null)?.retryable === false;
+        const nextAt = Date.now() + (manualOnly ? 0 : backoffMinutes(failures) * 60_000);
+        live.organizeBackoff[group] = { failures, nextAt, manualOnly };
+        trace(live, 'failed', {
+          reason: 'organize', detail, event: event || undefined, seq: batch[0]?.seq ?? anchor.seq,
+          retry: { failures, nextAt, turns: batch.map(r => r.seq) },
+        });
+        return true;
+      });
+    } catch (txErr) {
+      if ((txErr as { code?: string })?.code === 'SCOPE_OPERATION_BUSY') return { status: 'busy' };
+      /* 撤权/线程消失时不再写历史 */
+    }
+    return backoffSaved ? { status: 'failed', group } : { status: 'stale' };
+  }
 }
 // Single consumer per thread. Persistent cursors let a later callback retry failed work.
 const running = new Map<string, Promise<void>>();
@@ -279,21 +388,49 @@ export function schedule(j: Job, deps: Dependencies) {
   const prior = running.get(key) ?? Promise.resolve();
   const run = prior
     .then(async () => {
+      const phase: { step: 'scene' | 'select'; start: number } = { step: 'scene', start: Date.now() };
       try {
         const db = snapshot(j.a.scope),
           t = valid(db, j, deps);
-        if (t.pendingScene) await predict(j, deps, t);
-      } catch {
-        await failed(j, deps, 'scene');
+        if (t.pendingScene) await predict(j, deps, t, phase);
+      } catch (err) {
+        await failed(j, deps, phase.step, err, Date.now() - phase.start);
       }
       try {
-        for (;;) {
+        // 本次调度内失败的事件组立即加入 excluded：既不阻塞后续其它事件，也不会在同一轮里死循环重试
+        const excluded = new Set<string>();
+        let staleCount = 0;
+        // 给排队的后续 Hook 留出执行机会。已发出的请求仍按各自超时完成。
+        const deadline = Date.now() + 10 * 60_000;
+        for (let i = 0; i < 60 && Date.now() < deadline; i++) {
           const db = snapshot(j.a.scope),
             t = valid(db, j, deps);
-          if (!authorized(db, j.a).organize || !pending(t).length || !(await organize(j, deps, t))) break;
+          if (!jobConsent(db,j).organize || !pending(t).length) break;
+          const outcome = await organize(j, deps, t, excluded);
+          if (outcome.status === 'done') {
+            staleCount = 0;
+            continue;
+          }
+          if (outcome.status === 'busy') break;
+          if (outcome.status === 'failed') {
+            excluded.add(outcome.group);
+            continue;
+          }
+          if (outcome.status === 'stale' && staleCount++ < 5) {
+            // 模型调用期间来了新输入导致 revision 前进：重读最新快照继续，而不是放弃本次调度剩余批次
+            continue;
+          }
+          break;
         }
-      } catch {
-        await failed(j, deps, 'organize');
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        const message = (err as Error)?.message || '';
+        if (
+          code !== 'SCOPE_OPERATION_BUSY'
+          && message !== 'SESSION_STALE' && message !== 'SESSION_NOT_AUTHORIZED' && message !== 'UNKNOWN_THREAD'
+        ) {
+          await failed(j, deps, 'organize', err);
+        }
       }
     })
     .finally(() => {
@@ -302,13 +439,132 @@ export function schedule(j: Job, deps: Dependencies) {
   running.set(key, run);
   return run;
 }
-async function failed(j: Job, deps: Dependencies, step: Step) {
+async function failed(j: Job, deps: Dependencies, step: Step, err?: unknown, elapsed?: number) {
   try {
+    const detail = err !== undefined ? describeOrganizeError(err, elapsed, '处理') : undefined;
     await transaction(j.a.scope, (db) => {
       const t = valid(db, j, deps);
-      trace(t, 'failed', { reason: step });
+      trace(t, 'failed', { reason: step, ...(detail ? { detail } : {}) });
     });
   } catch {
     /* Revocation also prohibits further history writes. */
   }
+}
+
+// Explicit Web action. Use the same per-thread queue, but never drain unrelated pending work.
+export async function retryFailure(
+  scope: string,
+  grant: string,
+  threadId: string,
+  time: number,
+  seq: number,
+  reason: string,
+  deps: Dependencies,
+) {
+  const j: Job = { a: { scope, web: true }, grant, threadId };
+  const key = hash(scope, grant, threadId);
+  if (running.has(key)) return 'busy';
+  const execute = async () => {
+    const db = snapshot(scope),
+      t = valid(db, j, deps);
+    const h = t.history.find(
+      (x) => x.kind === 'failed' && x.time === time && x.seq === seq && x.reason === reason,
+    );
+    if (!h || time < Date.now() - 7 * DAY) return 'stale';
+    if (reason === 'organize') {
+      const retry = h.retry;
+      if (
+        !retry ||
+        !jobConsent(db, j).organize ||
+        t.organizeBackoff?.[h.event ?? '']?.nextAt !== retry.nextAt ||
+        t.organizeBackoff[h.event ?? '']?.failures !== retry.failures ||
+        !retry.turns.every((n) => pending(t).some((r) => r.seq === n && r.event === h.event))
+      )
+        return 'stale';
+      return (await organize(j, deps, t, new Set(), retry.turns)).status;
+    }
+    const turn = t.turns.find((r) => r.seq === seq && !r.interrupted && r.time > Date.now() - DAY);
+    if (
+      !turn?.prompt ||
+      (reason !== 'lookup' && (seq !== t.seq || t.ended)) ||
+      !['lookup', 'scene', 'select', 'INVALID_SCENE', 'SENSITIVE_OUTPUT'].includes(reason)
+    )
+      return 'stale';
+    const phase: { step: 'scene' | 'select'; start: number } = {
+      step: reason === 'select' ? 'select' : 'scene',
+      start: Date.now(),
+    };
+    if (reason === 'lookup') {
+      // A past Hook cannot receive another response. Show the new candidate count only.
+      try {
+        const ranked = await (deps.lookup ?? search)(scope, turn.prompt);
+        return transaction(scope, (d) => {
+          const live = valid(d, j, deps);
+          if (
+            live.revision !== t.revision ||
+            !live.turns.some((r) => r.seq === seq && r.prompt === turn.prompt)
+          )
+            return 'stale';
+          // 失败记录的归属在写入时冻结，turn.event 可能已被模型重新关联。
+          const hits = candidates(catalog(scope, d, h.event), turn.prompt!, ranked, /#\d+/.test(turn.prompt!));
+          trace(live, 'lookup-retry', { keys: hits.map((v) => v.key), seq, event: h.event });
+          return 'done';
+        });
+      } catch {
+        await transaction(scope, (d) =>
+          trace(valid(d, j, deps), 'failed', { seq, reason, event: h.event, detail: '重新检索失败' }),
+        );
+        return 'failed';
+      }
+    }
+    if (reason === 'select' && !t.scene) return 'stale';
+    const claimed = await transaction(scope, (d) => {
+      const live = valid(d, j, deps);
+      if (
+        live.seq !== seq ||
+        live.revision !== t.revision ||
+        live.history
+          .slice(
+            live.history.findIndex(
+              (x) => x.time === time && x.kind === 'failed' && x.seq === seq && x.reason === reason,
+            ) + 1,
+          )
+          .some((x) => ['correct', 'prepared', 'linked', 'unlink', 'scene', 'failed'].includes(x.kind))
+      )
+        return false;
+      live.pendingScene = seq;
+      return true;
+    });
+    if (!claimed) return 'stale';
+    try {
+      if (reason === 'select') await selectForScene(j, deps, t.scene!, t, seq, events(scope));
+      else await predict(j, deps, { ...t, pendingScene: seq }, phase);
+      const last = valid(snapshot(scope), j, deps)
+        .history.filter((x) => x.seq === seq && ['failed', 'scene', 'prepared'].includes(x.kind))
+        .at(-1);
+      if (last?.kind === 'failed') return 'failed';
+      if (last?.kind === 'prepared' || last?.kind === 'scene') return 'done';
+      return 'stale';
+    } catch (err) {
+      await failed(j, deps, phase.step, err, Date.now() - phase.start);
+      return 'failed';
+    }
+  };
+  const result = Promise.resolve()
+    .then(execute)
+    .catch((err) => {
+      if (['SESSION_STALE', 'UNKNOWN_THREAD', 'SESSION_NOT_AUTHORIZED'].includes((err as Error).message))
+        return 'stale';
+      throw err;
+    });
+  const gate = result
+    .then(
+      () => {},
+      () => {},
+    )
+    .finally(() => {
+      if (running.get(key) === gate) running.delete(key);
+    });
+  running.set(key, gate);
+  return result;
 }

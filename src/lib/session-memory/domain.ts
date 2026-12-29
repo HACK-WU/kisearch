@@ -327,6 +327,22 @@ function threadView(
   titles: Map<string, string>,
   event?: string,
 ) {
+  const now = Date.now();
+  const turns = new Map(t.turns.map(r => [r.seq, r]));
+  const completed = new Set(t.history.flatMap(h => h.kind === 'organized' ? h.batch?.turns ?? [] : []));
+  function retryStatus(h: Thread['history'][number]) {
+    const batch = h.retry!.turns;
+    if (batch.every(seq => turns.get(seq)?.done || completed.has(seq))) return 'processed' as const;
+    const cursor = t.organizeBackoff?.[h.event ?? ''];
+    if (!cursor || cursor.nextAt !== h.retry!.nextAt || cursor.failures !== h.retry!.failures ||
+      !batch.every(seq => {
+        const r = turns.get(seq);
+        return r && !r.interrupted && !r.done && r.event === h.event && r.time > now - DAY &&
+          seq <= t.until && r.prompt && r.reply;
+      })) return 'historical' as const;
+    if (cursor.manualOnly) return 'manual' as const;
+    return cursor.nextAt > now ? 'pending' as const : 'due' as const;
+  }
   const link = event ? t.links.find((l) => l.event === event) : undefined;
   // 该事件关联的一段时间：[link.seq, 下一个其他关联的 seq)（防止把之后其他事件的 trace 也纳入）
   const nextLinkSeq = link
@@ -362,9 +378,25 @@ function threadView(
           // 侧挂事件的注入记录 event 仍是主任务 id；按 link 起点纳入该事件的轮次区间
           && (!event || h.event === event || (link !== undefined && h.seq >= link.seq && h.seq < nextLinkSeq)),
       )
-      .map((h) => (event
-        ? { kind: h.kind, seq: h.seq, time: h.time, ...(h.refs ? { refs: h.refs } : {}) }
-        : h)),
+      .map((h) => {
+        const retry = h.retry
+          ? {
+              ...h.retry,
+              status: retryStatus(h),
+            }
+          : undefined;
+        if (!event) {
+          return retry ? { ...h, retry } : h;
+        }
+        return {
+          kind: h.kind, seq: h.seq, time: h.time,
+          ...(h.refs ? { refs: h.refs } : {}),
+          ...(h.reason ? { reason: h.reason } : {}),
+          ...(h.detail ? { detail: h.detail } : {}),
+          ...(h.request ? { request: h.request } : {}),
+          ...(retry ? { retry } : {}),
+        };
+      })
   };
 }
 function eventTitles(scope: string) {

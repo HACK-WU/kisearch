@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { captureDebug, clearDebug } from './input-debug.js';
 import { authorized, bind, candidates, catalog, clean, current, events, search } from './domain.js';
 import {
   hash,
@@ -27,6 +29,15 @@ function receipt(t: Thread, input: Input, retain: boolean) {
   const keys = r.keys.filter((k) => h.keys?.includes(k));
   if (h.epoch === t.epoch) markSeen(t, keys);
   trace(t, 'receipt', { request: r.requestId, epoch: h.epoch, event: h.event, seq: h.seq, keys });
+}
+// Only a controlled intent label and length are shared. No prefix of the original input.
+function inputSummary(text: string) {
+  const labels: [RegExp, string][] = [
+    [/验收|测试|验证/, '测试与验收'], [/提交|commit/i, '提交变更'], [/修复|排查|错误/, '问题排查与修复'],
+    [/设计|方案/, '方案设计'], [/实现|实施|开发/, '功能实施'], [/确认|同意|可以/, '确认与反馈'],
+  ];
+  const intent = navigationOnly(text) ? '继续当前任务' : labels.find(([re]) => re.test(text))?.[1] ?? '用户输入';
+  return intent + ' · ' + Array.from(text).length + ' 字';
 }
 function accept(db: State, a: Actor, input: Input, text: string, deps: Dependencies) {
   const g = authorized(db, a);
@@ -90,6 +101,15 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
   const meaningful = prompt && !!text && input.search && !trivial.test(text) && !navigationOnly(text);
   if (prompt) {
     t.seq++;
+    if (g.retain && g.model && text) {
+      const sourceHash = hash(a.scope, a.tokenId);
+      if (t.sourceHash !== sourceHash || !t.debugKey) {
+        if (t.debugKey) clearDebug(t.debugKey);
+        t.debugKey = randomUUID();
+        t.sourceHash = sourceHash;
+      }
+      captureDebug(t.debugKey, sourceHash, t.seq, text);
+    }
     if (meaningful) {
       t.revision++;
       t.ready = [];
@@ -137,7 +157,7 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
     delete t.pendingScene;
     t.ready = [];
   }
-  if (g.retain) trace(t, event, { reason: prompt && !meaningful ? 'filtered' : source });
+  if (g.retain) trace(t, event, { ...(prompt ? { summary: inputSummary(text) } : {}), reason: prompt && !meaningful ? 'filtered' : source });
   return {
     revision: t.revision,
     seq: t.seq,
@@ -148,16 +168,18 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
   };
 }
 async function lookup(q: string, scope: string, deps: Dependencies) {
+  const start = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       (deps.lookup ?? search)(scope, q),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), 200);
       }),
     ]);
+    return { ranked: result, detail: result ? undefined : `检索超时 · ${Date.now() - start}ms` };
   } catch {
-    return null;
+    return { ranked: null, detail: `检索服务异常 · ${Date.now() - start}ms` };
   } finally {
     clearTimeout(timer);
   }
@@ -175,7 +197,7 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
   const background = work.work ? () => schedule(job, deps) : undefined;
   let searchOnlyDelivered: string[] = [];
   if (work.deliver) {
-    const ranked = work.meaningful ? await lookup(text, scope, deps) : [];
+    const { ranked, detail } = work.meaningful ? await lookup(text, scope, deps) : { ranked: [], detail: undefined };
     await transaction(
       scope,
       (db) => {
@@ -202,8 +224,8 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
           return v?.ref ? { key, id: v.ref.id, title: v.ref.title } : { key };
         };
         if (g.retain && hits.length)
-          trace(t, 'candidates', { keys: hits.map((h) => h.key), refs: hits.map((h) => refOf(h.key)) });
-        if (!ranked && g.retain) trace(t, 'failed', { reason: 'lookup' });
+          trace(t, 'candidates', { request: requestId, keys: hits.map((h) => h.key), refs: hits.map((h) => refOf(h.key)) });
+        if (!ranked && g.retain) trace(t, 'failed', { reason: 'lookup', request: requestId, detail });
         // A fresh task must not consume a queued result from the previous topic.
         const queued = work.meaningful ? [] : t.ready;
         const keys = [...new Set([...queued, ...hits.map((v) => v.key)])];
@@ -219,7 +241,7 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
                 ? 'budget'
                 : '';
           if (!v || reason) {
-            if (g.retain) trace(t, 'skipped', { reason, keys: [key], refs: [refOf(key)] });
+            if (g.retain) trace(t, 'skipped', { request: requestId, reason, bytes: cost, remaining: budget, keys: [key], refs: [refOf(key)] });
             continue;
           }
           items.push({ key, text: v.text, expiresAt: v.expiresAt });

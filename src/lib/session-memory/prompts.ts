@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { load, persist, privateFile } from './store.js';
 import { withScopeWriteLockRetry } from '../scope-write-lock.js';
 import { loadConfig } from '../config.js';
-import { streamChat } from '../chat/llm-client.js';
+import { resolveEffectiveLlm } from '../chat/prompt-config.js';
+import { streamChat, LlmTimeoutError, LlmUpstreamError } from '../chat/llm-client.js';
+import { timeoutForStep } from './settings.js';
 export const templates = {
   scene: {
     vars: ['项目简介', '近期对话', '上次场景', '候选事件'],
@@ -183,22 +185,44 @@ export function assemble(step: Step, values: unknown[], draft?: string) {
   };
 }
 export type Model = (step: Step, input: ReturnType<typeof assemble>) => Promise<unknown>;
-export async function infer(_step: Step, input: ReturnType<typeof assemble>,
+function modelError(code: string, extra: { phase?: string; retryable?: boolean } = {}) {
+  return Object.assign(new Error(extra.phase ? code + ':' + extra.phase : code), { code, ...extra });
+}
+
+export async function infer(step: Step, input: ReturnType<typeof assemble>,
   usage?: (tokens: number) => void): Promise<unknown> {
-  const llm = loadConfig().llm;
-  if (!llm?.baseURL || !llm.apiKey || !llm.model) throw Error('MODEL_UNAVAILABLE');
+  const effective = resolveEffectiveLlm(loadConfig());
+  if (!effective?.baseURL || !effective.apiKey || !effective.model) throw Error('MODEL_UNAVAILABLE');
+  // 与界面选中的模型保持一致（resolveEffectiveLlm），不继承 config.yaml 的全局 reasoningEffort（如 high）：
+  // 会话记忆输出受严格 Schema 约束且后台批量执行，高推理档会显著拉长首字与整体耗时。
+  const llm = { ...effective, reasoningEffort: undefined };
+  const { requestTimeoutMs, firstByteTimeoutMs } = timeoutForStep(step);
   let answer = '';
-  for await (const p of streamChat(
-    [
-      { role: 'system', content: input.system },
-      { role: 'user', content: input.user },
-    ],
-    { llm, requestTimeoutMs: 30000, firstByteTimeoutMs: 10000 },
-  )) {
-    if (p.type === 'usage') usage?.(p.promptTokens + p.completionTokens);
-    if (p.type === 'tool_calls') throw Error('TOOLS_DISABLED');
-    if (p.type === 'content') answer += p.text;
-    if (answer.length > 32768) throw Error('RESPONSE_TOO_LONG');
+  try {
+    for await (const p of streamChat(
+      [
+        { role: 'system', content: input.system },
+        { role: 'user', content: input.user },
+      ],
+      { llm, requestTimeoutMs, firstByteTimeoutMs },
+    )) {
+      if (p.type === 'usage') usage?.(p.promptTokens + p.completionTokens);
+      if (p.type === 'tool_calls') throw modelError('TOOLS_DISABLED');
+      if (p.type === 'content') answer += p.text;
+      if (answer.length > 32768) throw modelError('RESPONSE_TOO_LONG');
+    }
+  } catch (err) {
+    if (err instanceof LlmTimeoutError) {
+      throw modelError('LLM_TIMEOUT', { phase: err.phase });
+    }
+    if (err instanceof LlmUpstreamError) {
+      throw modelError('LLM_UPSTREAM', { retryable: err.retryable });
+    }
+    throw err;
   }
-  return JSON.parse(answer);
-};
+  try {
+    return JSON.parse(answer);
+  } catch {
+    throw modelError('LLM_INVALID_JSON');
+  }
+}

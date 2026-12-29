@@ -752,3 +752,185 @@ describe('F. 只检索模式（retain=false）去重', () => {
     assert.equal(db.threads.some((t) => t.threadId === 'legacy-31d'), false);
   });
 });
+
+describe('会话时间线 · 调试输入与定向重试', () => {
+  const threadId = 'phase23';
+  const policy = { retain: true, model: true, organize: true };
+  const input = (id: string, text: string) => ({
+    host: 'codex',
+    scope: SCOPE,
+    cwd,
+    threadId,
+    turnId: id,
+    epoch: 'new',
+    requestId: 'phase-' + id,
+    event: 'UserPromptSubmit',
+    text,
+    search: true,
+  });
+  const deps = { check: () => true, lookup: async () => [] };
+  const debug = (p: Parameters<typeof call>[2], b: object) =>
+    call('POST', '/session-memory/input-debug', p, { scope: SCOPE, threadId, ...b });
+  it('本人主动启用、仅采集后续脱敏输入、其他账号和通用列表无权查看、支持清除', async () => {
+    mapping();
+    await store.consentScope(SCOPE, cwd, policy);
+    await sm.receive(actorA, input('one', 'before'), deps);
+    for (const p of [sessionB, sessionAdmin, localAdmin, principalTokenA, sessionViewer, principalTokenRO])
+      assert.equal((await debug(p, { hours: 1 })).status, 403);
+    assert.equal((await debug(sessionA, { hours: 3 })).status, 400);
+    const enabled = await debug(sessionA, { hours: 1 });
+    assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+    assert.deepEqual(enabled.body.seqs, []);
+    await sm.receive(actorA, input('two', '验收 sample_only sk-test-redacted'), deps);
+    assert.equal((await debug(sessionA, { seq: 1 })).body.text, undefined);
+    assert.equal((await debug(sessionA, { seq: 2 })).body.text, '验收 sample_only [redacted]');
+    assert.equal((await debug(sessionB, { seq: 2 })).status, 403);
+    const threads = await call('GET', '/session-memory/threads?scope=' + SCOPE, sessionB);
+    assert(!JSON.stringify(threads.body).includes('sample_only'));
+    assert(!JSON.stringify(threads.body).includes('sourceHash'));
+    assert.match(JSON.stringify(threads.body), /测试与验收/);
+    await debug(sessionA, { hours: 0 });
+    assert.equal((await debug(sessionA, { seq: 2 })).body.text, undefined);
+  });
+  it('重试只整理指定失败批次，拒绝重复执行，暂停清除调试副本', async () => {
+    const { retryFailure } = await import('../src/lib/session-memory/worker.js');
+    await debug(sessionA, { hours: 6 });
+    await sm.receive(actorA, input('three', '新输入'), deps);
+    const time = Date.now();
+    const grant = await store.transaction(SCOPE, (db) => {
+      const t = db.threads.find((x) => x.threadId === threadId)!;
+      t.until = 3;
+      for (const r of t.turns) r.reply = '已确认';
+      t.organizeBackoff = { '': { failures: 1, nextAt: time + 60000 } };
+      t.history.push({
+        kind: 'failed',
+        reason: 'organize',
+        seq: 1,
+        time,
+        retry: { failures: 1, nextAt: time + 60000, turns: [1, 2] },
+      });
+      return t.grant;
+    });
+    let calls = 0;
+    const run = () =>
+      retryFailure(SCOPE, grant, threadId, time, 1, 'organize', {
+        ...deps,
+        model: async (step, x) => {
+          calls++;
+          assert.equal(step, 'organize');
+          assert.deepEqual(
+            JSON.parse(x.user)['新增轮次'].map((r: any) => r.seq),
+            [1, 2],
+          );
+          return { items: [], skipped: [] };
+        },
+      });
+    assert.equal(await run(), 'done');
+    assert.equal(await run(), 'stale');
+    assert.equal(calls, 1);
+    assert(!store.snapshot(SCOPE).threads.find((t) => t.threadId === threadId)!.turns[2].done);
+    assert.equal((await debug(sessionA, { seq: 3 })).body.text, '新输入');
+    await domain.controlScope(SCOPE, threadId, { kind: 'pause' });
+    assert.equal((await debug(sessionA, { seq: 3 })).status, 409);
+    await domain.controlScope(SCOPE, threadId, { kind: 'resume' });
+    assert.equal((await debug(sessionA, { seq: 3 })).status, 403);
+  });
+});
+
+it('临时副本到期不可读、来源切换清空且不会继续采集', async () => {
+  const { inputDebug, captureDebug, clearDebug } = await import('../src/lib/session-memory/input-debug.js');
+  const original = Date.now;
+  try {
+    for (const hours of [1, 6, 24]) {
+      const start = Date.now();
+      inputDebug('k', 'who', 'source', hours);
+      captureDebug('k', 'source', 1, 'example');
+      assert.equal(inputDebug('k', 'who', 'source', undefined, 1).text, 'example');
+      assert.equal(inputDebug('k', 'other', 'source', undefined, 1).text, undefined);
+      Date.now = () => start + hours * 3600000 + 10;
+      assert.equal(inputDebug('k', 'who', 'source', undefined, 1).text, undefined);
+      Date.now = original;
+    }
+    inputDebug('k', 'who', 'source', 1);
+    captureDebug('k', 'another', 2, 'example');
+    assert.equal(inputDebug('k', 'who', 'source').expires, 0);
+  } finally {
+    Date.now = original;
+    clearDebug('k');
+  }
+});
+
+it('检索复查不重投，最新轮次允许场景与筛选重试', async () => {
+  const { retryFailure } = await import('../src/lib/session-memory/worker.js');
+  const threadId = 'retry-phase';
+  await sm.receive(
+    actorA,
+    {
+      host: 'codex',
+      scope: SCOPE,
+      cwd,
+      threadId,
+      turnId: 't1',
+      epoch: 'e',
+      requestId: 'rr1',
+      event: 'UserPromptSubmit',
+      text: '给导出增加筛选',
+      search: true,
+    },
+    {
+      check: () => true,
+      lookup: async () => {
+        throw Error('test');
+      },
+    },
+  );
+  const t = store.snapshot(SCOPE).threads.find((x) => x.threadId === threadId)!;
+  const h = t.history.find((x) => x.reason === 'lookup')!;
+  const run = async (reason: string, time: number, model: any) =>
+    retryFailure(SCOPE, t.grant, threadId, time, 1, reason, {
+      check: () => true,
+      lookup: async () => [],
+      model,
+    });
+  await store.transaction(SCOPE, db => {
+    const turn = db.threads.find(x => x.threadId === threadId)!.turns[0]!;
+    turn.event = 'evt_after_failure';
+  });
+  assert.equal(await run('lookup', h.time, null), 'done');
+  const retried = store.snapshot(SCOPE).threads.find(x => x.threadId === threadId)!.history.at(-1)!;
+  assert.equal(retried.kind, 'lookup-retry');
+  assert.equal(retried.event, h.event);
+  const failure = async (reason: string) =>
+    store.transaction(SCOPE, (db) => {
+      const live = db.threads.find((x) => x.threadId === threadId)!;
+      store.trace(live, 'failed', { reason });
+      return live.history.at(-1)!.time;
+    });
+  assert.equal(
+    await run('scene', await failure('scene'), async (step: string) =>
+      step === 'scene'
+        ? {
+            change: 'new',
+            goal: '导出筛选',
+            stage: '开发',
+            anchors: ['导出'],
+            review: false,
+            evidence: '明确开发',
+            eventIds: [],
+          }
+        : { selected: [], review: [], reason: '无匹配' },
+    ),
+    'done',
+  );
+  assert.equal(
+    await run('select', await failure('select'), async () => ({
+      selected: [],
+      review: [],
+      reason: '无匹配',
+    })),
+    'done',
+  );
+  const history = store.snapshot(SCOPE).threads.find((x) => x.threadId === threadId)!.history;
+  assert.equal(history.filter((x) => x.kind === 'offered').length, 1);
+  assert.equal(history.filter((x) => x.kind === 'prepared').length, 2);
+});

@@ -22,6 +22,7 @@ export function sessionMemoryHttpStatus(code: string): number {
     case 'MEMORY_VALIDATION':
     case 'SESSION_CONSENT_INVALID':
     case 'SESSION_TOKEN_REQUIRED':
+    case 'INVALID_TIMEOUT':
       return 400;
     case 'FORBIDDEN_SCOPE':
     case 'TOKEN_FORBIDDEN':
@@ -38,6 +39,7 @@ export function sessionMemoryHttpStatus(code: string): number {
     case 'MEMORY_NOT_FOUND':
       return 404;
     case 'PROMPT_CONFLICT':
+    case 'SETTINGS_CONFLICT':
     case 'MEMORY_CONFLICT':
     case 'THREAD_CONFLICT':
     case 'INACTIVE_MEMORY':

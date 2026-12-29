@@ -10,6 +10,8 @@
  *   POST   /session-memory/control          暂停 / 恢复 / 删除 / 解绑 / 更正场景（可带 revision）
  *   GET    /session-memory/memories         自动记忆列表（可按事件 / 状态过滤，分页；all=1 全量）
  *   POST   /session-memory/memories/:id     采纳 / 编辑 / 延期 / 停用 / 通过 / 删除（可带 version）
+ *   GET    /session-memory/settings         全局运行参数（自动整理超时 + limits）
+ *   PUT    /session-memory/settings         保存自动整理超时（CAS revision；需 ops.write）
  *   GET    /session-memory/prompts          三组提示词模板（含版本历史）
  *   PUT    /session-memory/prompts/:step    保存 / 恢复默认 / 回退版本（CAS；需 ops.write）
  *   POST   /session-memory/prompts/:step/preview  组装预览（不发送模型请求）
@@ -20,20 +22,22 @@
  * 视图名与只读库拒绝写；不信任 body 里的身份/管理员标记。
  */
 
+import { retryFailure } from './worker.js';
+import { DEBUG_HOURS, inputDebug } from './input-debug.js';
+import { isScopeAuthorized, listTokensByOwner, LOCAL_ADMIN_OWNER_ID } from '../mcp-token.js';
 import { trial } from './trial.js';
+import { saveSessionSettings, settingsView } from './settings.js';
 import type http from 'node:http';
 import path from 'node:path';
-import type { KiConfig } from '../config.js';
-import { resolveScope } from '../config.js';
+import { type KiConfig, isScopeReadonly, resolveScope } from '../config.js';
 import { validateScope } from '../scope.js';
 import { isViewName } from '../scope-view.js';
-import { isScopeAuthorized } from '../mcp-token.js';
 import { readPromptConfig, resolveSharedTargetDirs } from '../chat/prompt-config.js';
 import { hasCapability } from '../auth/capabilities.js';
 import { readJsonBody } from '../http-body.js';
-import type { WebPrincipal } from '../web-auth.js';
+import { isAdminPrincipal, type WebPrincipal } from '../web-auth.js';
 import { sessionMemoryErrorCode, sessionMemoryHttpStatus } from './error-status.js';
-import { clearScopeConsent, consentScope, DAY, hash, snapshot } from './store.js';
+import { SCOPE_OWNER, clearScopeConsent, consentScope, DAY, hash, snapshot } from './store.js';
 import {
   controlScope,
   historyScope,
@@ -329,6 +333,57 @@ export async function handleSessionMemoryApi(
       });
     }
 
+    if (method === 'POST' && segs.length === 1 && ['input-debug', 'retry'].includes(segs[0]!)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      assertWritable(principal);
+      const b = await readBody(req);
+      const { scope } = resolveScopeFor(config, b.scope, ctx);
+      const id = str(b.threadId);
+      if (!id || !ID_RE.test(id)) throw new ApiError(400, 'INVALID_ARGUMENT', '请选择有效会话');
+      const { snap, consent, cwd } = readScopeAndCwd(config, scope);
+      const t = snap.threads.find(
+        (x) => x.threadId === id && x.grant === consent?.revision && x.owner === SCOPE_OWNER,
+      );
+      if (!consent?.retain || !consent.model || !t || t.paused || isScopeReadonly(config, scope))
+        throw new ApiError(409, 'SESSION_UNAVAILABLE', '会话已暂停、授权失效或未开启场景判断');
+      if (segs[0] === 'input-debug') {
+        let owner: string | undefined;
+        if (principal.kind === 'session') owner = principal.userId;
+        if (principal.kind === 'local-admin') owner = LOCAL_ADMIN_OWNER_ID;
+        if (
+          !owner ||
+          !t.debugKey ||
+          !t.sourceHash ||
+          !listTokensByOwner(owner).some(
+            (r) => hash(scope, r.id) === t.sourceHash && !r.readOnly && isScopeAuthorized(r.scopes, scope),
+          )
+        )
+          throw new ApiError(
+            403,
+            'DEBUG_OWNER_REQUIRED',
+            '无法核验本人身份。请使用上报凭据所属账号登录，并在升级后发起一轮新输入。',
+          );
+        const hours = b.hours === undefined ? undefined : intArg(b.hours, 'hours', 0, 24);
+        if (hours !== undefined && !DEBUG_HOURS.includes(hours))
+          throw new ApiError(400, 'INVALID_ARGUMENT', '请选择 1、6 或 24 小时');
+        const seq = b.seq === undefined ? undefined : intArg(b.seq, 'seq', 1);
+        return sendJson(res, 200, { ok: true, ...inputDebug(t.debugKey, owner, t.sourceHash, hours, seq) });
+      }
+      const time = intArg(b.time, 'time'),
+        seq = intArg(b.seq, 'seq');
+      const check = () => {
+        try { return cwdForScope(config, scope) === cwd && !isScopeReadonly(config, scope); }
+        catch (err) {
+          if (err instanceof ApiError && err.status === 409) return false;
+          throw err;
+        }
+      };
+      const status = await retryFailure(scope, consent.revision, id, time, seq, str(b.reason) ?? '', {
+        check,
+      });
+      return sendJson(res, 200, { ok: true, status });
+    }
+
     // ── 会话控制 ──────────────────────────────────────────
     if (segs[0] === 'control' && segs.length === 1 && method === 'POST') {
       assertWritable(principal);
@@ -460,6 +515,21 @@ export async function handleSessionMemoryApi(
         ...(permanentId ? { permanentId } : {}),
         ...(item ? { item } : {}),
       });
+    }
+
+    // ── 全局运行参数（不依赖 scope / cwd 映射，与库级 consent 隔离） ──
+    if (segs[0] === 'settings' && segs.length === 1) {
+      if (method === 'GET') {
+        return sendJson(res, 200, { ok: true, settings: { ...settingsView(), canWrite: isAdminPrincipal(principal) } });
+      }
+      if (method === 'PUT') {
+        assertWritable(principal);
+        if (!isAdminPrincipal(principal)) throw new ApiError(403, 'ADMIN_ONLY', '仅管理员可修改全局运行参数');
+        const b = await readBody(req);
+        const revision = intArg(b.revision, 'revision');
+        const settings = await saveSessionSettings(revision, b.organizeTimeoutMs, isAdminPrincipal(principal), b.repair === true);
+        return sendJson(res, 200, { ok: true, settings: { ...settings, canWrite: true } });
+      }
     }
 
     // ── 提示词模板 ────────────────────────────────────────
