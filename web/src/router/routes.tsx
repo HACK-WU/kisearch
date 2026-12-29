@@ -13,7 +13,7 @@ import { AiSettingsPage } from '@/pages/AiSettingsPage';
 import { LifecyclePage } from '@/pages/LifecyclePage';
 import { EventsPage } from '@/pages/EventsPage';
 import { TrashPage } from '@/pages/TrashPage';
-import { MemoryPage } from '@/pages/MemoryPage';
+import { MemoryPageV2 } from '@/pages/MemoryPageV2';
 import { ViewsPage } from '@/pages/ViewsPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { UsersPage } from '@/pages/UsersPage';
@@ -151,9 +151,18 @@ export function AppRoutes(): JSX.Element {
           path="governance/trash"
           element={<RequireCapability cap="knowledge.read"><TrashPage /></RequireCapability>}
         />
+        {/*
+          记忆页：侧栏「记忆管理」直接进 MemoryPageV2（已接真实接口：memoryApi /
+          sessionMemoryAdminApi / governanceApi）。旧版记忆页与 `memories-legacy` 路由已删除（2026-12-29）。
+        */}
         <Route
           path="governance/memories"
-          element={<RequireCapability cap="knowledge.read"><MemoryPage /></RequireCapability>}
+          element={<RequireCapability cap="knowledge.read"><MemoryPageV2 /></RequireCapability>}
+        />
+        {/* 影子页时期的地址，保留兼容已分享的链接 */}
+        <Route
+          path="governance/memories-v2"
+          element={<RequireCapability cap="knowledge.read"><MemoryPageV2 /></RequireCapability>}
         />
         {/* 个人中心（REQ-20261104-001）：所有登录账号 */}
         <Route path="profile" element={<ProfilePage />} />

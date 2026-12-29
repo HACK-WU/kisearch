@@ -159,7 +159,8 @@ const GOVERNANCE_LABELS: ReadonlyArray<readonly [string, string]> = [
   ['/governance/lifecycle', '分类'],
   ['/governance/events', '事件'],
   ['/governance/trash', '回收站'],
-  ['/governance/memories', '记忆'],
+  ['/governance/memories', '记忆管理'],
+  ['/governance/memories-v2', '记忆管理'],
 ];
 
 function useTheme(): { theme: string; toggle: () => void } {
@@ -992,7 +993,7 @@ export function AppShell(): JSX.Element {
             { to: '/governance/trash', label: '回收站', icon: 'trash', count: govCounts?.trash },
             /* 记忆（REQ-20261224-004）：第 4 项，图标 spark（侧栏唯一，不与前几组撞形）；
                计数来自 /api/governance/memories?count=1，不进入分类页统计。 */
-            { to: '/governance/memories', label: '记忆', icon: 'spark', count: memoryCount },
+            { to: '/governance/memories', label: '记忆管理', icon: 'spark', count: memoryCount },
           ].map((item) => (
             <NavLink
               key={item.to}

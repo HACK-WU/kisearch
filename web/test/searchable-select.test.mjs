@@ -4,7 +4,7 @@
  * 锁：
  *  ① SearchableSelect 是纯前端过滤的单值 combobox（不收请求、不发请求），选项由调用方传入；
  *  ② 支持完整键盘导航：↑↓ 移动、Enter 选中、Esc 收起（stopPropagation）、Tab 收起，且候选项不进 Tab 序；
- *  ③ 记忆页锚点筛选改用 SearchableSelect（「全部锚点」可搜索，保留「全部」入口常驻）；
+ *  ③ 下拉样式钩子（旧版记忆页已删除；记忆管理页的锚点筛选用原生 select，SearchableSelect 仍是其它宿主的共用 combobox）；
  *  ④ TagSelect 退化为 SearchableSelect 的薄包装（下拉交互只有一份实现）。
  *
  * 运行：cd web && node --test test/searchable-select.test.mjs
@@ -20,7 +20,6 @@ const read = (rel) => fs.readFileSync(path.join(webRoot, rel), 'utf-8');
 
 const select = read('src/components/SearchableSelect.tsx');
 const tagSelect = read('src/components/TagSelect.tsx');
-const memoryPage = read('src/pages/MemoryPage.tsx');
 const kiCss = read('src/styles/ki.css');
 
 describe('① SearchableSelect：纯前端过滤、数据由调用方传入', () => {
@@ -67,20 +66,8 @@ describe('② 键盘导航与关闭语义', () => {
   });
 });
 
-describe('③ 记忆页锚点筛选：可搜索、保留全部入口', () => {
-  it('锚点筛选改用 SearchableSelect 且保留顶部「全部锚点」', () => {
-    assert.match(memoryPage, /<SearchableSelect[\s\S]{0,600}className="mem-anchor-select"/);
-    assert.match(memoryPage, /allLabel="全部锚点"/);
-    assert.match(memoryPage, /keepAllOption/);
-    assert.match(memoryPage, /onChange=\{\(next\) => applyFilter\(\{ anchor: next \}\)\}/);
-    assert.doesNotMatch(memoryPage, /<select[\s\S]{0,120}mem-anchor-select/);
-  });
-
-  it('锚点选项带数量且按调用方数据渲染', () => {
-    assert.match(memoryPage, /options=\{anchors\.map\(\(a\) => \(\{ value: a\.name, label: a\.name, meta: `\(\$\{a\.count\}\)` \}\)\)\}/);
-  });
-
-  it('锚点下拉样式钩子与图例字段样式在 ki.css 中存在', () => {
+describe('③ 下拉样式钩子（旧版记忆页已删除，记忆管理页用原生 select）', () => {
+  it('combobox 选项样式钩子在 ki.css 中存在', () => {
     assert.match(kiCss, /\.ki-combobox__option-meta\s*\{/);
     assert.match(kiCss, /\.ki-combobox__option--cursor\s*\{/);
   });

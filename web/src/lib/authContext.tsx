@@ -128,6 +128,11 @@ export function useAuth(): AuthContextValue {
   return ctx;
 }
 
+/** SSR / 单测无 Provider 时返回 null（页面自行决定降级）；真实 App 内与 useAuth 等价 */
+export function useOptionalAuth(): AuthContextValue | null {
+  return useContext(AuthContext);
+}
+
 export function formatRole(role: AuthUser['role'] | undefined): string {
   if (role === 'admin') return '管理员';
   if (role === 'editor') return '读写账号';

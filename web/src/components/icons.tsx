@@ -188,6 +188,114 @@ const PATHS: Record<string, JSX.Element> = {
       <path d="M10.4 10.5v6.6M13.6 10.5v6.6" />
     </>
   ),
+  /*
+   * ── 记忆管理 V2 影子页（2026-12-29）追加 ──
+   * 只增不改：既有图标名与路径一律不动。追加项与 demo 的 symbol 表同语义，
+   * 统一 24 视框 + currentColor 描边，尺寸仍由 `.ki-icon` / `.ki-icon--sm` 控制。
+   */
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7" />
+      <path d="M3 4v5h5" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  link: (
+    <>
+      <path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
+      <path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
+    </>
+  ),
+  pause: <path d="M8 5v14M16 5v14" />,
+  play: <path d="M7 4.5v15l12-7.5z" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  download: <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />,
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V5a2 2 0 0 1 2-2h8" />
+    </>
+  ),
+  hash: <path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" />,
+  fingerprint: (
+    <>
+      <path d="M4 13v-1a8 8 0 0 1 16 0v2" />
+      <path d="M6.5 12a5.5 5.5 0 0 1 11 0v4" />
+      <path d="M9 12a3 3 0 0 1 6 0v5" />
+      <path d="M12 12v6" />
+    </>
+  ),
+  ellipsis: <path d="M6 12h.01M12 12h.01M18 12h.01" strokeWidth="3" />,
+  'circle-help': (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.2 1-1.2 1.9" />
+      <path d="M12 17h.01" />
+    </>
+  ),
+  brain: (
+    <>
+      <path d="M9.5 4.5A3 3 0 0 0 6.5 7.5v1a3 3 0 0 0 0 6v1a3 3 0 0 0 3 3h1.5v-14z" />
+      <path d="M14.5 4.5a3 3 0 0 1 3 3v1a3 3 0 0 1 0 6v1a3 3 0 0 1-3 3H12v-14z" />
+    </>
+  ),
+  'chevron-down': <path d="m6 9 6 6 6-6" />,
+  'chevron-right': <path d="m9 6 6 6-6 6" />,
+  'list-filter': <path d="M3 5h18M6 12h12M9 19h6" />,
+  'notebook-pen': (
+    <>
+      <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+      <path d="M3 7h3M3 11h3M3 15h3" />
+      <path d="m20.4 4.6-6 6-.9 2.9 2.9-.9 6-6z" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3a14 14 0 0 0 0 18 14 14 0 0 0 0-18" />
+      <path d="M3 12h18" />
+    </>
+  ),
+  workflow: (
+    <>
+      <rect x="3" y="3" width="8" height="8" rx="2" />
+      <path d="M7 11v4a2 2 0 0 0 2 2h4" />
+      <rect x="13" y="13" width="8" height="8" rx="2" />
+    </>
+  ),
+  'git-compare': (
+    <>
+      <circle cx="18" cy="18" r="3" />
+      <circle cx="6" cy="6" r="3" />
+      <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+      <path d="M11 18H8a2 2 0 0 1-2-2V9" />
+    </>
+  ),
+  flask: (
+    <>
+      <path d="M14 3v6a2 2 0 0 0 .4 1.2l4.8 8.4A2 2 0 0 1 17.4 21H6.6A2 2 0 0 1 4.8 18.6l4.8-8.4A2 2 0 0 0 10 9V3" />
+      <path d="M8.5 3h7" />
+      <path d="M7 15h10" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="4" y="10" width="16" height="11" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  'shield-check': (
+    <>
+      <path d="M12 3l7 3v5c0 5-3.4 8.3-7 9.5C8.4 19.3 5 16 5 11V6z" />
+      <path d="m9 12 2 2 4-4" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS;

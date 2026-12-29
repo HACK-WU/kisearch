@@ -21,13 +21,23 @@ import { PromptConfigLayer, type CapabilitySection } from '@/chat/PromptConfigLa
 import { RulesPanel } from '@/chat/RulesPanel';
 import { LlmGateNotice } from '@/components/LlmGateNotice';
 import { Icon } from '@/components/icons';
+import { SessionMemoryPromptsPanel } from '@/components/session-memory/SessionMemoryPromptsPanel';
 import { resolveAiSettingsBack } from '@/lib/aiSettingsUrl';
 import { useAuth } from '@/lib/authContext';
 import { emitChatConfigSaved } from '@/lib/chatConfigEvents';
 import '@/styles/ai-settings.css';
 
-/** 能力分组（顺序 = 用户从"最常用"到"尚未接入"） */
-const CAPABILITIES: ReadonlyArray<{ key: CapabilitySection; label: string; state: string; icon: string }> = [
+/**
+ * 能力分组（顺序 = 用户从"最常用"到"尚未接入"）
+ *
+ * ★ `sessionMemory` 不是 `PromptConfigLayer` 的分组：会话记忆的三组提示词走独立的
+ *   `/api/session-memory/prompts*`（全局一份 + CAS + 版本历史），与对话/分析那套
+ *   「整份配置 + 落盘队列」不是同一份数据。因此本地把 key 类型放宽成
+ *   `CapabilitySection | 'sessionMemory'`，**不改 `PromptConfigLayer` 的行为**。
+ */
+type SectionKey = CapabilitySection | 'sessionMemory';
+
+const CAPABILITIES: ReadonlyArray<{ key: SectionKey; label: string; state: string; icon: string }> = [
   { key: 'chat', label: 'AI 对话', state: '提示词 · Skill · 工具', icon: 'chat' },
   { key: 'analysis', label: 'AI 分析', state: '目录 · 提示词 · Skill · 工具', icon: 'spark' },
   // 2026-11-16（REQ-20261116-005）：检索范围已真实生效，"未接入"不再成立；
@@ -36,6 +46,9 @@ const CAPABILITIES: ReadonlyArray<{ key: CapabilitySection; label: string; state
   // 标注放在标题括号里而非副标题：副标题会被省略号截断（216px 卡宽），标题不会。
   { key: 'find', label: 'AI 查找（ki_recall）', state: '范围 · 提示词 · Skill · 工具', icon: 'search' },
   { key: 'sink', label: 'AI 沉淀', state: '提示词 · 工具分组 · 自动 / 确认', icon: 'spark' },
+  // 2026-12-29（REQ-20261228-001 · R10）：会话记忆三组提示词，位置对齐已评审 demo
+  //（AI 沉淀之后、AI 规则之前）。图标用 `brain`：它是"记忆"域的入口，与 chat/spark/search 不撞形。
+  { key: 'sessionMemory', label: '会话记忆', state: '场景判断 · 筛选 · 整理', icon: 'brain' },
   { key: 'rules', label: 'AI 规则', state: '全局 · 按库 · 人工 / AI', icon: 'edit' },
   // 2026-12-14：代码目录与关联知识库对**所有** AI 能力生效，不再寄居在「AI 分析」页。
   // 放在最后：它不是某条能力的配置，而是跨能力的"库 ↔ 目录 ↔ 关联库"对应关系。
@@ -55,8 +68,8 @@ export function AiSettingsPage(): JSX.Element {
   const { can, status } = useAuth();
 
   const rawCap = params.get('cap');
-  const section: CapabilitySection = CAPABILITIES.some((c) => c.key === rawCap)
-    ? (rawCap as CapabilitySection)
+  const section: SectionKey = CAPABILITIES.some((c) => c.key === rawCap)
+    ? (rawCap as SectionKey)
     : 'chat';
 
   const backTo = resolveAiSettingsBack(params.get('from'));
@@ -72,8 +85,16 @@ export function AiSettingsPage(): JSX.Element {
   const isViewer = status !== 'loading' && !canWrite;
   const controlsLocked = isViewer || status === 'loading';
 
+  /**
+   * 会话记忆提示词（三组全局模板）的写门禁与其它全局 AI 配置一致：管理员写权限 `ops.write`
+   * （后端 `canWritePrompts` + PUT 路由同为 ops.write）；库级会话记忆开关卡自身仍按 `knowledge.write`
+   * 判定（见 SessionMemoryConsentPanel）。鉴权未就绪时同样先锁住控件。
+   */
+  const sessionMemoryReadOnly = controlsLocked;
+  const sessionMemoryViewer = isViewer;
+
   /** 切分组：只改 URL（可深链、可刷新恢复），不重挂载整页 */
-  const selectSection = useCallback((next: CapabilitySection): void => {
+  const selectSection = useCallback((next: SectionKey): void => {
     setParams((prev) => {
       const p = new URLSearchParams(prev);
       p.set('cap', next);
@@ -86,7 +107,14 @@ export function AiSettingsPage(): JSX.Element {
   return (
     <div className="ai-set">
       <p className="ai-set__note">
-        {section === 'rules' ? (
+        {section === 'sessionMemory' ? (
+          <>
+            <b>三组提示词全局一份</b>，对所有知识库生效：场景判断、记忆筛选、自动整理各自独立保存，
+            保存后<b>下一次对应调用</b>即采用新版本（无需重启），其他两组与已有记忆不变。
+            每次只读取当前库已授权的内容；权限、短句过滤、即时检索、事件绑定、去重、预算、到期失效、
+            输出校验与最终写入由程序执行，<b>修改提示词不能绕过</b>。
+          </>
+        ) : section === 'rules' ? (
           <>
             <b>全局规则</b>对所有知识库生效，只由人维护，Agent 不能写；<b>按库规则</b>只对该库生效，
             同文本时以全局为准；视图调用取成员并集（只读）。
@@ -105,14 +133,21 @@ export function AiSettingsPage(): JSX.Element {
         )}
       </p>
 
-      {isViewer && (
-        <p className="ai-set__ro" role="status">
-          当前账号为只读：可以查看全部 AI 配置，修改全局 AI 配置需要管理员写权限（<code>ops.write</code>）。
-        </p>
-      )}
+      {section === 'sessionMemory'
+        ? sessionMemoryViewer && (
+            <p className="ai-set__ro" role="status">
+              当前账号为只读：可以查看三组会话记忆提示词，保存与回退需要管理员写权限（<code>ops.write</code>）。
+            </p>
+          )
+        : isViewer && (
+            <p className="ai-set__ro" role="status">
+              当前账号为只读：可以查看全部 AI 配置，修改全局 AI 配置需要管理员写权限（<code>ops.write</code>）。
+            </p>
+          )}
 
-      {/* AI 规则不依赖本地 LLM、AI 资源是模型配置入口本身，这两个分区不显示门禁横幅（防死锁/不误报） */}
-      {section !== 'rules' && section !== 'shared' && <LlmGateNotice />}
+      {/* AI 规则不依赖本地 LLM、AI 资源是模型配置入口本身，这两个分区不显示门禁横幅（防死锁/不误报）；
+          会话记忆同理 —— 编辑模板不需要模型（预览由服务端组装，不发送模型请求），显示门禁只会误报。 */}
+      {section !== 'rules' && section !== 'shared' && section !== 'sessionMemory' && <LlmGateNotice />}
 
       <div className="ai-set__body">
         <nav className="ai-set__nav" aria-label="AI 能力">
@@ -146,7 +181,9 @@ export function AiSettingsPage(): JSX.Element {
             不需要重建实例。加 key 会在每次切分组时重新 GET 配置、闪一下「读取配置…」，
             并且把"保存中"状态一并清空（用户会以为刚才那次没保存）。
           */}
-          {section === 'rules' ? (
+          {section === 'sessionMemory' ? (
+            <SessionMemoryPromptsPanel readOnly={sessionMemoryReadOnly} />
+          ) : section === 'rules' ? (
             <RulesPanel readOnly={isViewer} locked={controlsLocked} />
           ) : (
             <PromptConfigLayer

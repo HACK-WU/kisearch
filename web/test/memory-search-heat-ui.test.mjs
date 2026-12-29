@@ -29,7 +29,7 @@ const mod = await vite.ssrLoadModule('/src/lib/memoryModel.ts');
 after(async () => { await vite.close(); });
 
 const read = (p) => fs.readFileSync(path.join(webRoot, p), 'utf-8');
-const memoryPage = read('src/pages/MemoryPage.tsx');
+const memoryPage = read('src/pages/MemoryPageV2.tsx');
 const searchPage = read('src/pages/SearchPage.tsx');
 const legend = read('src/components/HeatLegend.tsx');
 const mcpClient = read('src/api/mcpClient.ts');
@@ -71,37 +71,20 @@ describe('② HeatLegend：范围切换可隐藏（默认保持浏览页行为�
   });
 });
 
-describe('③ 记忆页：冷热过滤行 + 徽标 + 筛选联动', () => {
-  it('冷热过滤与搜索栏同一行渲染 HeatLegend（隐藏范围切换），位于右操作组之前', () => {
-    assert.match(memoryPage, /<HeatLegend[\s\S]{0,200}showScopeSelect=\{false\}/);
-    assert.match(memoryPage, /className="mem-heat-row"/);
-    const iHeat = memoryPage.indexOf('className="mem-heat-row"');
-    const iRight = memoryPage.indexOf('className="mem-toolbar-right"');
-    assert.ok(iHeat > 0 && iRight > iHeat, '冷热行应位于搜索栏内、右操作组之前（同一行）');
+describe('③ 记忆管理页（V2）：冷热徽标 + 筛选联动 + 深链', () => {
+  it('标题前按 heat 渲染徽标（unused 不渲染），颜色只走 ki-heat-*', () => {
+    assert.match(memoryPage, /function Mem2HeatBadge/);
+    assert.match(memoryPage, /if \(heat === 'unused'\) return null;/);
+    assert.match(memoryPage, /ki-doc-heat-badge ki-heat-\$\{heat\}/);
   });
 
-  it('混合正常态不再常驻「混合检索 · 内置标签限定」提示（降级提示保留）', () => {
-    assert.doesNotMatch(memoryPage, /混合检索 · 内置标签限定/);
-    assert.match(memoryPage, /全文检索（已降级）· 标签限定/);
+  it('冷热参与筛选判定与重置', () => {
+    assert.match(memoryPage, /Boolean\(heat\)/);
+    assert.match(memoryPage, /const resetFilters = \(\): void => \{[\s\S]{0,200}setHeat\(''\)/);
   });
 
-  it('标题前按 heat 渲染徽标（unused 不渲染）', () => {
-    assert.match(memoryPage, /const heatBadge = \(m: MemoryListView\)/);
-    assert.match(memoryPage, /if \(h === 'unused'\) return null;/);
-    assert.match(memoryPage, /ki-doc-heat-badge ki-heat-\$\{h\}/);
-    assert.match(memoryPage, /<div className="mem-title-row">\s*\{heatBadge\(m\)\}/);
-  });
-
-  it('筛选 chips 含「冷热 = X」且可移除；空态判定 / resetFilters 含 heatFilter', () => {
-    assert.match(memoryPage, /if \(heatFilter\) filterChips\.push\(\{ key: 'heat'/);
-    assert.match(memoryPage, /else if \(c\.key === 'heat'\) \{ setHeatFilter\(undefined\); setPage\(1\); \}/);
-    assert.match(memoryPage, /unresolvedOnly \|\| heatFilter !== undefined/);
-    assert.match(memoryPage, /const resetFilters = \(\): void => \{\s*setHeatFilter\(undefined\);/);
-  });
-
-  it('深链 ?scope&id：切换 scope 并在 items 加载后打开详情（找不到则提示）', () => {
-    assert.match(memoryPage, /searchParams\.get\('id'\)/);
-    assert.match(memoryPage, /pendingDeepIdRef/);
+  it('深链 ?scope&id：加载真实数据后打开详情（找不到则提示）', () => {
+    assert.match(memoryPage, /rawQuery/);
     assert.match(memoryPage, /该记忆不存在或已删除/);
   });
 });

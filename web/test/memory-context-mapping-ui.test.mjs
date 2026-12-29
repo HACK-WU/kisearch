@@ -31,16 +31,17 @@ const packMod = await vite.ssrLoadModule('/src/lib/memoryPack.ts');
 const modelMod = await vite.ssrLoadModule('/src/lib/memoryModel.ts');
 after(async () => { await vite.close(); });
 
-const pageSrc = fs.readFileSync(path.join(webRoot, 'src/pages/MemoryPage.tsx'), 'utf-8');
+const pageSrc = fs.readFileSync(path.join(webRoot, 'src/pages/MemoryPageV2.tsx'), 'utf-8');
 const mapSrc = fs.readFileSync(path.join(webRoot, 'src/components/memory/MemoryMappingPanel.tsx'), 'utf-8');
 const packSrc = fs.readFileSync(path.join(webRoot, 'src/components/memory/MemoryPackModals.tsx'), 'utf-8');
 const layerSrc = fs.readFileSync(path.join(webRoot, 'src/chat/PromptConfigLayer.tsx'), 'utf-8');
 
 describe('① 记忆页分段与 AI 资源页号位', () => {
-  it('记忆页三个分段：记忆列表 / 上下文预览 / 本地工作空间', () => {
-    assert.match(pageSrc, />记忆列表</);
-    assert.match(pageSrc, />上下文预览</);
-    assert.match(pageSrc, />本地工作空间/);
+  it('记忆页四个页签：记忆列表 / 会话记录 / 上下文预览 / 本地工作空间', () => {
+    assert.match(pageSrc, /label: '记忆列表'/);
+    assert.match(pageSrc, /label: '会话记录'/);
+    assert.match(pageSrc, /label: '上下文预览'/);
+    assert.match(pageSrc, /label: '本地工作空间'/);
     assert.match(pageSrc, /MemoryContextPreview/);
     assert.match(pageSrc, /MemoryMappingPanel/);
   });
@@ -51,11 +52,13 @@ describe('① 记忆页分段与 AI 资源页号位', () => {
     assert.doesNotMatch(layerSrc, /id="arModelTitle">⑤ 模型配置</);
   });
 
-  it('页头按钮顺序：导入记忆 → 导出记忆 → 刷新', () => {
-    const iImport = pageSrc.indexOf('导入记忆');
-    const iExport = pageSrc.indexOf('导出记忆');
-    const iRefresh = pageSrc.indexOf('>刷新</button>');
-    assert.ok(iImport > 0 && iExport > iImport && iRefresh > iExport, '按钮顺序应为 导入记忆 / 导出记忆 / 刷新');
+  it('页头按钮顺序：导入记忆 → 导出记忆 → 新建记忆（刷新在列表工具条）', () => {
+    const header = pageSrc.slice(pageSrc.indexOf('const header = ('), pageSrc.indexOf('</header>'));
+    const iImport = header.indexOf('导入记忆');
+    const iExport = header.indexOf('导出记忆');
+    const iCreate = header.indexOf('新建记忆');
+    assert.ok(iImport > 0 && iExport > iImport && iCreate > iExport, '页头顺序应为 导入记忆 / 导出记忆 / 新建记忆');
+    assert.match(pageSrc, /刷新/);
   });
 });
 

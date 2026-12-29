@@ -569,6 +569,14 @@ interface ModuleDrawerProps {
    * （视图树的 group 是 `${库}/${组}`，由 lib/docLocation.ts 统一补前缀）。
    */
   navigationScope?: string;
+  /**
+   * 抽屉宽度（CSS 长度，2026-12-29）。缺省 = `ki.css` 的 `clamp(520px, 70vw, 100vw)`。
+   *
+   * 用于「抽屉叠抽屉」的场景：记忆详情抽屉已是 70vw，从它里面再开阅读器若仍 70vw
+   * 会把下层整个盖掉。传 `clamp(420px, 46vw, 100vw)` 之类即可让两层都留一截。
+   * 内部再夹一层 `max-width: 100vw`，窄屏不会溢出；`fullscreen` / `inline` 态不生效。
+   */
+  width?: string;
 }
 
 /**
@@ -636,6 +644,7 @@ export function ModuleDrawer({
   assetTrashDir,
   showDirectoryLink = true,
   navigationScope,
+  width,
 }: ModuleDrawerProps): JSX.Element {
   const [content, setContent] = useState<string | null>(initialContent ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -2040,6 +2049,8 @@ export function ModuleDrawer({
       <aside
         ref={drawerRef}
         className={`ki-drawer${fullscreen ? ' ki-drawer--fullscreen' : ''}${inline ? ' ki-drawer--inline' : ''}`}
+        /* 调用方指定宽度时覆盖 70vw 默认值；夹 max-width 防止窄屏溢出（全屏 / 内联态不覆盖） */
+        style={width && !fullscreen && !inline ? { width, maxWidth: '100vw' } : undefined}
         role={inline ? undefined : 'dialog'}
         aria-modal={inline ? undefined : true}
         aria-label="原文查看"
