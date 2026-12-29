@@ -96,6 +96,7 @@ import { matchRoute } from './auth/route-permissions.js';
 import { TOKEN_MODEL_FORBIDDEN, TOKEN_READONLY } from './mcp-tools/tool-access.js';
 import { handleGovernanceRoutes } from './governance-http.js';
 import { handleViewsApi } from './views-api.js';
+import { handleSessionMemoryApi } from './session-memory/http.js';
 import { readJsonBody as readApiJsonBody } from './http-body.js';
 import { runHealthCheck, healthCheckWorstCaseMs } from './health-check.js';
 import { getRelationsCachePath, getAssetsDir, getKbDir } from './scope.js';
@@ -1307,6 +1308,15 @@ export async function handleApiRequest(
     // ── 知识视图（REQ-20261104-004）：canEdit 在服务端算，见 views-api.ts ──
     if (p === '/views' || p.startsWith('/views/')) {
       await handleViewsApi(req, res, url, p, principal, requestConfig, {
+        ...(ctx.usersPath ? { usersPath: ctx.usersPath } : {}),
+      });
+      return;
+    }
+
+    // ── 会话记忆（REQ-20261228-001 · R1/R3/R7/R8/R10）：身份与权限在 session-memory/http.ts 内解析 ──
+    if (p === '/session-memory' || p.startsWith('/session-memory/')) {
+      await handleSessionMemoryApi(req, res, url, p, principal, requestConfig, {
+        authScopes,
         ...(ctx.usersPath ? { usersPath: ctx.usersPath } : {}),
       });
       return;
@@ -2775,7 +2785,7 @@ function handleTaskList(res: http.ServerResponse, url: URL, config: KiConfig, au
    *   保留期只有 1 小时时任务很少过百，这个失真基本看不见；改成 7 天后列表常超 100：
    *   页头「共 100 个任务」直接说谎，`TasksPage` 的截断判据（`total > tasks.length`）也恒为 false、
    *   截断提示永不出现。与 `/api/doc/list` 的 S0-2 修复同口径：total=真实匹配数，列表=当前页。
-   *   注意 `listTaskRecords` 自身返回上限 `MAX_TASK_FILES`（2000），故 total 上限即 2000。
+   *   `listTaskRecords` 不再有内部 2000 条显示上限（2026-12-28）：`total` 即真实有效条数。
    *   传 limit 与否不改变 IO——该函数本来就要遍历并解析全部任务文件。
    */
   let visible = listTaskRecords(config);

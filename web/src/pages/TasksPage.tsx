@@ -17,7 +17,7 @@ import { buildTaskListRow } from '@/lib/taskListModel';
 import { formatRetention } from '@/lib/taskRetention';
 import {
   buildTaskScopeOptions, DEFAULT_TASK_SORT, TASK_FILTERS, countTasks, nextTaskSort, queryTasks,
-  shouldShowTaskPager, taskFilterLabel,
+  shouldShowTaskPager, taskFilterLabel, taskToolbarCount,
   type TaskFilter, type TaskScopeFilterValue, type TaskSortKey, type TaskSortState,
 } from '@/lib/taskQueryModel';
 import { ItemTree } from '@/components/TaskDetailParts';
@@ -884,13 +884,9 @@ export function TasksPage(): JSX.Element {
   const currentPage = Math.min(page, pageCount);
   const pageTasks = visibleTasks.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   /**
-   * 「后端 total = 全部可见任务数，列表只取最近 200 条」，两者不一致时说明差异。
-   * ★ 2026-11-02 起**判据已生效**：`handleTaskList` 的 total 改为「授权过滤后、分页前」的真实条数
-   *   （此前取 `summarized.length`，即截断后长度，与 `tasks.length` 恒等 ⇒ 判据恒为 false）。
-   *   保留期 1 小时时任务很少过百、看不出问题；改成 7 天后列表常超 200，失效的判据会让
-   *   页头「共 200 个」与实际数量对不上，且截断提示永不出现。
+   * 截断判据（后端 total > 已加载窗口）收敛到 `taskToolbarCount`，工具条与分页栏共用，
+   * 避免「卡片取 total、工具条取窗口长度」两套口径。
    */
-  const truncated = (query.data?.total ?? 0) > tasks.length;
   /** 分页栏是否渲染（0 条收起 / 单页保留，口径见 `shouldShowTaskPager`） */
   const showPager = shouldShowTaskPager({
     loading: query.isPending,
@@ -932,6 +928,18 @@ export function TasksPage(): JSX.Element {
     running: countTasks(tasks, 'running', scopeFilter),
     updated: countTasks(tasks, 'updated', scopeFilter),
   }), [tasks, query.data?.total, scopeFilter]);
+  /**
+   * 工具条计数与「全部任务」卡片同源（2026-12-28）：未收窄时取服务端 total，
+   * 否则只统计已加载窗口 —— 否则卡片写 2000、工具条写 200 的错位会再次出现。
+   */
+  const toolbarCount = useMemo(() => taskToolbarCount({
+    filter,
+    scopeFilter,
+    search,
+    visibleCount: visibleTasks.length,
+    loadedCount: tasks.length,
+    total: query.data?.total ?? tasks.length,
+  }), [filter, scopeFilter, search, visibleTasks.length, tasks.length, query.data?.total]);
   /**
    * 台账保留期文案：由 `/api/tasks` 的 `retainedForMs` 派生，前端**不硬编码**数字
    * （2026-11-02 保留期 1 小时 → 7 天，此前三处文案各自写死，全部变成谎话）。
@@ -1050,12 +1058,16 @@ export function TasksPage(): JSX.Element {
                 search.trim() ? `搜索「${search.trim()}」` : '',
                 taskFilterLabel(filter),
                 scopeFilter ? `知识库 ${scopeFilter}` : '',
-                `${visibleTasks.length} 个`,
+                `${toolbarCount.count} 个`,
+                toolbarCount.truncated ? `列表仅加载最近 ${toolbarCount.loadedCount} 条` : '',
               ].filter(Boolean).join(' · ')}
             >
               {search.trim() ? `搜索「${search.trim()}」· ` : ''}
-              {taskFilterLabel(filter)} · <b>{visibleTasks.length}</b> 个
+              {taskFilterLabel(filter)} · <b>{toolbarCount.count}</b> 个
               {scopeFilter ? <span className="ki-task-toolbar__scope"> · 知识库 {scopeFilter}</span> : null}
+              {toolbarCount.truncated ? (
+                <span className="ki-task-toolbar__truncated"> · 列表仅加载最近 {toolbarCount.loadedCount} 条</span>
+              ) : null}
             </span>
             <span className="ki-task-toolbar__spacer" />
             {/* 窄屏（≤1199px）「知识库」整列被既有断点隐藏 ⇒ 列头入口随之消失。
@@ -1232,12 +1244,10 @@ export function TasksPage(): JSX.Element {
           {showPager ? (
             <div className="ki-ds-pager" role="navigation" aria-label="任务分页">
               <span className="ki-ds-pager__info" aria-live="polite">
-                第 {currentPage} / {pageCount} 页 · 共 {visibleTasks.length} 个任务
-                {/* 后端 total 是全部可见任务数，而列表只取最近 200 条：两者不一致时说明差异，
-                    否则页头计数与可翻页条数对不上（用户只会觉得少了任务）。
-                    文案必须给每个数字贴标签：筛选后「共 5 个」与「200 条 / 350 个」并排时，
-                    不写清楚会被读成同一个口径。 */}
-                {truncated ? ` · 全部任务共 ${query.data?.total} 个，列表仅加载最近 ${tasks.length} 条` : ''}
+                第 {currentPage} / {pageCount} 页 · 共 {toolbarCount.count} 个任务
+                {/* 工具条与分页栏同用 toolbarCount：未筛选时是服务端真实 total，
+                    有筛选时是已加载窗口内的匹配数；截断时补一句只加载了最近多少条。 */}
+                {toolbarCount.truncated ? ` · 列表仅加载最近 ${toolbarCount.loadedCount} 条` : ''}
               </span>
               <label className="ki-ds-pager__size">
                 每页

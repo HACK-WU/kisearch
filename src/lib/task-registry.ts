@@ -292,7 +292,6 @@ export const TASK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TASK_HEARTBEAT_TTL_MS = 60 * 60 * 1000;
 const STALE_AFTER_MS = 30 * 1000;
 const HEARTBEAT_INTERVAL_MS = 5 * 1000;
-const MAX_TASK_FILES = 2_000;
 const MAX_SCAN_FILES = 10_000;
 const MAX_TASK_FILE_BYTES = 32 * 1024;
 const TASK_ID_RE = /^[A-Za-z0-9-]{1,128}$/;
@@ -960,7 +959,14 @@ export function pruneOverflowingTaskDir(
   return removed;
 }
 
-export function listTaskRecords(config: Pick<KiConfig, 'dataDir'>, limit = MAX_TASK_FILES): TaskRecord[] {
+/**
+ * 读取有效任务记录（每个任务一个 `{dataDir}/.ki-tasks/<taskId>.json` 文件）。
+ *
+ * `limit` 只是**调用方**要的条数上限（缺省不截断）；不再有内部 2000 条显示上限——
+ * 此前默认 `MAX_TASK_FILES = 2000` 会让 `/api/tasks` 的 `total` 永远封顶 2000，
+ * 新任务照常写入却看不到总数增长。目录级安全阈值 `MAX_SCAN_FILES` 仍保留。
+ */
+export function listTaskRecords(config: Pick<KiConfig, 'dataDir'>, limit = Number.POSITIVE_INFINITY): TaskRecord[] {
   let dir: string;
   try {
     dir = ensureTaskDir(config);
@@ -1004,7 +1010,8 @@ export function listTaskRecords(config: Pick<KiConfig, 'dataDir'>, limit = MAX_T
       records.push(record);
     }
   }
-  return records.sort((a, b) => b.createdAt - a.createdAt).slice(0, Math.max(1, Math.min(MAX_TASK_FILES, limit)));
+  const sorted = records.sort((a, b) => b.createdAt - a.createdAt);
+  return Number.isFinite(limit) ? sorted.slice(0, Math.max(1, Math.floor(limit))) : sorted;
 }
 
 /** 服务重启打断任务时的台账文案（写死，不经 `safeErrorSummary` 压缩，保证用户看到原话） */

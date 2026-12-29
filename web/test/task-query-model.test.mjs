@@ -24,7 +24,7 @@ const vite = await createServer({
 const {
   TASK_FILTERS, DEFAULT_TASK_SORT, buildTaskScopeOptions, countTasks, filterTaskScopeRows,
   matchesTaskFilter, matchesTaskScope, matchesTaskSearch, nextTaskSort, queryTasks,
-  shouldShowTaskPager, sortTasks, taskDurationSeconds, taskFilterLabel,
+  shouldShowTaskPager, sortTasks, taskDurationSeconds, taskFilterLabel, taskToolbarCount,
 } = await vite.ssrLoadModule('/src/lib/taskQueryModel.ts');
 const { taskHasUpdates } = await vite.ssrLoadModule('/src/lib/taskDetailModel.ts');
 
@@ -322,6 +322,37 @@ describe('shouldShowTaskPager', () => {
     assert.equal(
       shouldShowTaskPager({ loading: false, hasError: false, visibleCount: visibleTasks.length }),
       false,
+    );
+  });
+});
+
+
+describe('工具条计数（taskToolbarCount，2026-12-28）', () => {
+  it('未收窄时取服务端 total：卡片 2000 与工具条 200 不再错位', () => {
+    const c = taskToolbarCount({ filter: 'all', scopeFilter: '', search: '', visibleCount: 200, loadedCount: 200, total: 2000 });
+    assert.equal(c.count, 2000, '全部任务未筛选时必须显示真实 total');
+    assert.equal(c.truncated, true);
+    assert.equal(c.loadedCount, 200);
+  });
+
+  it('未截断时数字与窗口一致', () => {
+    const c = taskToolbarCount({ filter: 'all', scopeFilter: '', search: '', visibleCount: 16, loadedCount: 16, total: 16 });
+    assert.equal(c.count, 16);
+    assert.equal(c.truncated, false);
+  });
+
+  it('有筛选 / 搜索 / 知识库时回落为当前窗口的匹配数', () => {
+    assert.equal(
+      taskToolbarCount({ filter: 'failed', scopeFilter: '', search: '', visibleCount: 5, loadedCount: 200, total: 2000 }).count,
+      5,
+    );
+    assert.equal(
+      taskToolbarCount({ filter: 'all', scopeFilter: 'blog-es', search: '', visibleCount: 3, loadedCount: 200, total: 2000 }).count,
+      3,
+    );
+    assert.equal(
+      taskToolbarCount({ filter: 'all', scopeFilter: '', search: ' 失败 ', visibleCount: 2, loadedCount: 200, total: 2000 }).count,
+      2,
     );
   });
 });

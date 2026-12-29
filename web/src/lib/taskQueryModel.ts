@@ -309,6 +309,47 @@ export function queryTasks(input: TaskQueryInput): TaskRecord[] {
   return sortTasks(searched, input.sort);
 }
 
+/* ══════════ 工具条计数 ══════════ */
+
+export interface TaskToolbarCountInput {
+  filter: TaskFilter;
+  scopeFilter: TaskScopeFilterValue;
+  search: string;
+  /** 当前筛选下的行数（只用已加载窗口算出来的） */
+  visibleCount: number;
+  /** 列表窗口大小（已取回条数） */
+  loadedCount: number;
+  /** 服务端全量有效条数 */
+  total: number;
+}
+
+export interface TaskToolbarCount {
+  /** 工具条展示的数字 */
+  count: number;
+  /** 服务端全量条数大于已加载窗口：列表被截断 */
+  truncated: boolean;
+  loadedCount: number;
+  total: number;
+}
+
+/**
+ * 工具条「{筛选} · N 个」的计数口径（2026-12-28）。
+ *
+ * ★ 与「全部任务」卡片同源：无任何收窄（状态=all、无知识库、无搜索）时直接取服务端 `total`，
+ *   否则列表只加载最近 N 条，卡片写 2000、工具条写 200 的错位会再次出现。
+ *   一旦有筛选/搜索/选库，全量 total 不再适用，回落到当前窗口的 `visibleCount`。
+ */
+export function taskToolbarCount(input: TaskToolbarCountInput): TaskToolbarCount {
+  const narrowed = input.filter !== 'all' || input.scopeFilter !== '' || input.search.trim().length > 0;
+  const truncated = input.total > input.loadedCount;
+  return {
+    count: narrowed ? input.visibleCount : input.total,
+    truncated,
+    loadedCount: input.loadedCount,
+    total: input.total,
+  };
+}
+
 /* ══════════ 分页栏可见性 ══════════ */
 
 export interface TaskPagerVisibilityInput {

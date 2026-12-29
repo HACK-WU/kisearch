@@ -4158,6 +4158,8 @@ input[type="range"].ki-range { width: 180px; accent-color: var(--ki-color-primar
 .ki-task-toolbar__hint { color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-xs); white-space: nowrap; }
 /* 工具条计数里的知识库筛选回显（2026-12-03）：与关键词同样随计数整体截断 */
 .ki-task-toolbar__scope { color: var(--ki-color-primary); }
+/* 截断说明紧跟计数（2026-12-28）：让「只加载了最近 N 条」在首屏可见，不再只藏在页脚 */
+.ki-task-toolbar__truncated { color: var(--ki-color-text-subtle); }
 
 /* ── 知识库列头筛选（2026-12-03）──
    触发器是表头里的文字按钮：默认与其它列名同样式，生效后转主色 + 加粗（与排序箭头同语义：

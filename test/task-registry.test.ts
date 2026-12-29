@@ -464,3 +464,27 @@ test('dirName 白名单：合法单段名落台账，路径形态/隐藏名/超�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('listTaskRecords 不再有 2000 条显示上限：2500 条有效记录全部返回（2026-12-28）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-task-no-cap-'));
+  const now = Date.now();
+  try {
+    const dir = path.join(root, '.ki-tasks');
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 2500; i += 1) {
+      seedRecord(root, recordOf(`t-${i}`, {
+        createdAt: now - i * 1000, updatedAt: now - i * 1000, heartbeatAt: now - i * 1000,
+        startedAt: now - i * 1000, finishedAt: now - i * 1000 + 100,
+      }));
+    }
+    const all = listTaskRecords({ dataDir: root });
+    assert.equal(all.length, 2500, '默认不再截断到 2000，否则接口 total 永远封顶 2000');
+    assert.equal(all[0]?.id, 't-0', '仍按 createdAt 倒序');
+    assert.equal(all[2499]?.id, 't-2499', '最旧记录也可见');
+    // 显式 limit 仍生效（调用方要 N 条时按 createdAt 倒序截取）
+    assert.equal(listTaskRecords({ dataDir: root }, 10).length, 10);
+    assert.equal(listTaskRecords({ dataDir: root }, 10)[0]?.id, 't-0');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
