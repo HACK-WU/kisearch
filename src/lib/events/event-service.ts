@@ -1468,6 +1468,13 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     // 提交记录 / Issue 列表 sidecar（REQ-20261215-003）：随事件删除一并清理
     removeCommitsFile(scope, event.id);
     removeIssuesFile(scope, event.id);
+    // 会话记忆关联（REQ-20261228-001 · §3.0/§5.4）：只摘链接与该事件线索，已采纳正式记忆保留
+    try {
+      const { purgeEventLinks } = await import('../session-memory/domain.js');
+      await purgeEventLinks(scope, event.id);
+    } catch (err) {
+      console.warn(`[events] 清理会话记忆关联失败 (${scope}/${event.id})：${(err as Error).message}`);
+    }
     plan.summary.failed = failed;
     return {
       event,

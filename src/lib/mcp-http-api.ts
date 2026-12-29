@@ -1315,10 +1315,7 @@ export async function handleApiRequest(
 
     // ── 会话记忆（REQ-20261228-001 · R1/R3/R7/R8/R10）：身份与权限在 session-memory/http.ts 内解析 ──
     if (p === '/session-memory' || p.startsWith('/session-memory/')) {
-      await handleSessionMemoryApi(req, res, url, p, principal, requestConfig, {
-        authScopes,
-        ...(ctx.usersPath ? { usersPath: ctx.usersPath } : {}),
-      });
+      await handleSessionMemoryApi(req, res, url, p, principal, requestConfig, { authScopes });
       return;
     }
 

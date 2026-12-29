@@ -46,7 +46,17 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
   const recent = t.turns
     .filter((r) => !r.interrupted && r.time > Date.now() - DAY && r.seq <= seq!)
     .slice(-4);
-  if (!recent.length) return;
+  if (!recent.length) {
+    // 空轮次没有可判断的内容：清掉待判标记，避免每次后续事件都空跑重试
+    await transaction(scope, (db) => {
+      const live = valid(db, j, deps);
+      if (live.pendingScene === seq) {
+        delete live.pendingScene;
+        trace(live, 'skipped', { reason: 'no-turns', seq });
+      }
+    });
+    return;
+  }
   const open = events(scope).filter((e) => !t.blocked.includes(e.id));
   const options = open.sort((a, b) => Number(b.id === t.task) - Number(a.id === t.task)).slice(0, 12);
   const project = deps.project || authorized(snapshot(scope), j.a).project || scope;
@@ -56,9 +66,23 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
     t.scene ?? null,
     options.map((e) => ({ number: e.shortId, title: clean(e.title) })),
   ]);
-  const scene = sceneSchema.parse(result.output);
-  if ([scene.goal, scene.stage, scene.evidence, ...scene.anchors].some((v) => clean(v) !== v))
-    throw Error('SENSITIVE_OUTPUT');
+  let scene: ReturnType<typeof sceneSchema.parse>;
+  try {
+    scene = sceneSchema.parse(result.output);
+    if ([scene.goal, scene.stage, scene.evidence, ...scene.anchors, ...scene.constraints].some((v) => clean(v) !== v))
+      throw Error('SENSITIVE_OUTPUT');
+  } catch (err) {
+    // 场景输出校验失败属终态：清掉待判标记，避免后续每个事件都重复调用同一轮模型
+    const reason = (err as Error).message === 'SENSITIVE_OUTPUT' ? 'SENSITIVE_OUTPUT' : 'INVALID_SCENE';
+    await transaction(scope, (db) => {
+      const live = valid(db, j, deps);
+      if (live.pendingScene === seq) {
+        delete live.pendingScene;
+        trace(live, 'failed', { reason, seq });
+      }
+    }).catch(() => { /* 撤权/线程消失时不再写历史 */ });
+    return;
+  }
   const match = options.find((e) => e.shortId === scene.eventIds[0]);
   if (scene.eventIds.length > 1 || (scene.eventIds.length && !match)) scene.review = true;
   const next = await transaction(scope, (db) => {

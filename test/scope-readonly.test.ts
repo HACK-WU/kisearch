@@ -104,6 +104,14 @@ describe('只读判定与会话门禁', () => {
       () => policy.assertOperationWritable('demo', 'analysis-ask'),
       (err: unknown) => (err as { code?: string }).code === 'SCOPE_READONLY',
     );
+    // 会话记忆：开启/写入在只读库拦截；撤销（只清会话状态，不改知识库内容）按产品口径放行
+    assert.equal(policy.describeOperationPolicy('session-memory'), 'block');
+    assert.equal(policy.describeOperationPolicy('session-memory-revoke'), 'exempt');
+    assert.throws(
+      () => policy.assertOperationWritable('demo', 'session-memory'),
+      (err: unknown) => (err as { code?: string }).code === 'SCOPE_READONLY',
+    );
+    policy.assertOperationWritable('demo', 'session-memory-revoke');
     // 批量更新通道与运维：必须放行（否则无法更新数据）
     policy.assertOperationWritable('demo', 'import');
     policy.assertOperationWritable('demo', 'datasource-sync');

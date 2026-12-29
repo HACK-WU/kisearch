@@ -33,6 +33,9 @@ export type OperationPolicy = 'exempt' | 'block' | 'unknown';
  * Web 的 `/api/import/*` 由第一段（HTTP 通道判定）单独挡。
  */
 export const EXEMPT_OPS: ReadonlySet<string> = new Set([
+  // 只读库允许撤销会话记忆授权（只清理 consent/线程，不改知识库内容）。
+  // 产品口径（2026-12-29 用户确认）：任何具备该库 knowledge.write 的用户均可撤销；覆盖见 test/scope-readonly.test.ts。
+  'session-memory-revoke',
   // 批量更新通道
   'import',
   // 数据源（同步/登记/计划/待删候选清理）

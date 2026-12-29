@@ -210,14 +210,14 @@ describe('③ MCP 工具四处登记', () => {
   it('工厂里 5 个工具都注册了，且写工具在 readOnly 分支内', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/lib/mcp-server-factory.ts'), 'utf8');
     for (const fn of ['registerLifecycleListTool', 'registerEventListTool', 'registerEventTypeListTool', 'registerEventEditTool', 'registerEventRecordTool']) {
-      assert.ok(src.includes(`${fn}(server)`), `${fn} 未被调用`);
+      assert.ok(src.includes(`${fn}(server`), `${fn} 未被调用`);
     }
     // 判"调用"而不是"标识符"：import 行在文件顶部，天然出现在 readOnly 分支之前
     const readBlock = src.slice(0, src.indexOf('if (!readOnly)'));
     const writeBlock = src.slice(src.indexOf('if (!readOnly)'));
     for (const fn of ['registerEventEditTool', 'registerEventRecordTool']) {
-      assert.equal(readBlock.includes(`${fn}(server)`), false, `${fn} 写工具注册必须在 readOnly 分支内`);
-      assert.ok(writeBlock.includes(`${fn}(server)`), `${fn} 写工具注册必须在 readOnly 分支内`);
+      assert.equal(readBlock.includes(`${fn}(server`), false, `${fn} 写工具注册必须在 readOnly 分支内`);
+      assert.ok(writeBlock.includes(`${fn}(server`), `${fn} 写工具注册必须在 readOnly 分支内`);
     }
   });
 

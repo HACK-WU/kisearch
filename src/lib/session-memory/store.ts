@@ -8,10 +8,14 @@ import { withScopeWriteLockRetry } from '../scope-write-lock.js';
 import { isViewName } from '../scope-view.js';
 import { scopeDirExists } from '../store.js';
 
+import type { MemoryAssociation } from '../memory/model.js';
+import { ID_RE } from './id.js';
+
 export const DAY = 86400000;
+export const SEEN_CAP = 2048;
 export const hash = (...values: unknown[]) =>
   createHash('sha256').update(JSON.stringify(values)).digest('hex');
-export const id = z.string().regex(/^[\w.:-]{1,160}$/);
+export const id = z.string().regex(ID_RE);
 export const request = z
   .object({
     host: z.literal('codex'),
@@ -36,6 +40,8 @@ export type Input = z.infer<typeof request>;
 export interface Grant {
   owner: string;
   directory: string;
+  /** 授权时的工作目录（展示用；旧授权缺省） */
+  cwd?: string;
   retain: boolean;
   model: boolean;
   organize: boolean;
@@ -47,15 +53,30 @@ export interface Actor {
   tokenId: string;
   cwd: string;
 }
+
+/** 库级会话记忆授权：Web 面按 scope 开关，不再绑定到具体 token（token 只是 ki-client 上报凭据） */
+export interface ScopeConsent {
+  directory: string;
+  cwd: string;
+  retain: boolean;
+  model: boolean;
+  organize: boolean;
+  project?: string;
+  revision: string;
+}
 export interface Item {
   key: string;
   text: string;
   expiresAt?: number;
+  /** 内部引用（不随 Hook 响应外发）：key 对应的记忆 id 与标题，供时间线映射 */
+  ref?: { id: string; title: string };
 }
 export interface Scene {
   goal: string;
   stage: string;
   anchors: string[];
+  /** 已确认约束（R4：目标、阶段、约束和锚点） */
+  constraints?: string[];
   evidence: string;
   eventIds: number[];
   review: boolean;
@@ -84,6 +105,8 @@ export interface Trace {
   event?: string;
   scene?: Scene;
   keys?: string[];
+  /** 键 → 记忆 id / 标题 的映射（键是 hash，前端时间线据此关联到记忆行） */
+  refs?: { key: string; id?: string; title?: string }[];
   reason?: string;
   items?: Item[];
   request?: string;
@@ -109,6 +132,7 @@ export interface Thread {
   processed: string[];
   requests: string[];
   ended?: boolean;
+  updatedAt?: number;
   until: number;
   pendingScene?: number;
 }
@@ -122,8 +146,11 @@ export interface AutoMemory {
   anchor: string;
   body: string;
   condition: string;
+  keywords?: string[];
+  associations?: MemoryAssociation[];
   version: number;
   created: number;
+  updatedAt?: number;
   expiresAt: number;
   state: 'active' | 'review' | 'disabled' | 'superseded' | 'adopted';
   replaces?: string;
@@ -132,6 +159,7 @@ export interface AutoMemory {
 export interface State {
   format: 1;
   grants: Grant[];
+  scopeConsent?: ScopeConsent;
   threads: Thread[];
   memories: AutoMemory[];
 }
@@ -177,10 +205,26 @@ export function transaction<T>(scope: string, run: (db: State) => T | Promise<T>
     async () => {
       const db = snapshot(scope),
         now = Date.now();
+      // 30 天无活动的会话线程按写入机会清理（避免状态文件与热路径读取无限增长）。
+      // 必须先按未截断的 turns/history 计算最后活动时间；旧数据缺 updatedAt 时回写最后活动时间，
+      // 否则截断后只剩 ≤7 天前的记录，30 天窗口会退化成 7 天。
+      db.threads = db.threads.filter((t) => {
+        const last = Math.max(t.updatedAt ?? 0, ...t.turns.map((r) => r.time), ...t.history.map((h) => h.time));
+        if (last <= now - 30 * DAY) return false;
+        if (t.updatedAt === undefined) t.updatedAt = last;
+        return true;
+      });
       for (const t of db.threads) {
         t.turns = t.turns.filter((r) => r.time > now - DAY);
         t.history = t.history.filter((r) => r.time > now - 7 * DAY).slice(-500);
+        t.requests = t.requests.slice(-512);
+        t.seen = t.seen.slice(-SEEN_CAP);
+        t.processed = t.processed.slice(-SEEN_CAP);
       }
+      // 到期 7 天后的自动记忆按写入机会物理清理（已采纳转正式记忆的条目保留）
+      db.memories = db.memories.filter(
+        (m) => m.state === 'adopted' || m.expiresAt > now - 7 * DAY,
+      );
       const result = await run(db);
       persist(file(scope), db);
       return result;
@@ -189,9 +233,133 @@ export function transaction<T>(scope: string, run: (db: State) => T | Promise<T>
   );
 }
 export const owner = (a: Actor) => hash('codex', a.scope, a.tokenId);
-export function permission(db: State, a: Actor) {
-  return db.grants.find((g) => g.owner === owner(a) && g.directory === hash(path.resolve(a.cwd)));
+/** 库级授权使用的虚拟 owner（与任何 token 的 owner hash 不冲突） */
+export const SCOPE_OWNER = 'scope';
+export function permission(db: State, a: Actor): Grant | undefined {
+  const directory = hash(path.resolve(a.cwd));
+  // 库级授权存在时以它为唯一口径（避免历史 per-token 授权与 Web 开关双轨）
+  const scoped = db.scopeConsent;
+  if (scoped && scoped.directory === directory) {
+    return {
+      owner: SCOPE_OWNER,
+      directory: scoped.directory,
+      cwd: scoped.cwd,
+      retain: scoped.retain,
+      model: scoped.model,
+      organize: scoped.organize,
+      ...(scoped.project !== undefined ? { project: scoped.project } : {}),
+      revision: scoped.revision,
+    };
+  }
+  return db.grants.find((g) => g.owner === owner(a) && g.directory === directory);
 }
+
+/**
+ * 库级授权（Web 面调用，不需要 token）：所有走该库映射目录的 Hook token 都按此授权。
+ * 组合变更时重置库级会话线程；已生成的自动记忆单独管理（与 consent 同口径）。
+ */
+export async function consentScope(
+  scope: string,
+  cwd: string,
+  policy: { retain: boolean; model: boolean; organize: boolean; project?: string } | null,
+) {
+  return transaction(scope, (db) => {
+    const directory = hash(path.resolve(cwd));
+    if (!policy) {
+      db.threads = [];
+      db.grants = [];
+      delete db.scopeConsent;
+      return;
+    }
+    if (
+      typeof policy.retain !== 'boolean'
+      || typeof policy.model !== 'boolean'
+      || typeof policy.organize !== 'boolean'
+      || (policy.project !== undefined && typeof policy.project !== 'string')
+      || policy.project && policy.project.length > 700
+    ) {
+      throw Error('SESSION_CONSENT_INVALID');
+    }
+    if ((policy.model && !policy.retain) || (policy.organize && !policy.model)) {
+      throw Error('SESSION_CONSENT_INVALID');
+    }
+    const prior = db.scopeConsent;
+    if (
+      prior
+      && prior.directory === directory
+      && prior.retain === policy.retain
+      && prior.model === policy.model
+      && prior.organize === policy.organize
+    ) {
+      prior.project = policy.project;
+      prior.cwd = path.resolve(cwd);
+      // 库级授权已成为唯一口径：清掉历史 per-token 授权与线程，防止双轨/越权残留
+      db.grants = [];
+      db.threads = db.threads.filter((t) => t.owner === SCOPE_OWNER);
+      return;
+    }
+    db.threads = [];
+    db.grants = [];
+    db.scopeConsent = {
+      directory,
+      cwd: path.resolve(cwd),
+      retain: policy.retain,
+      model: policy.model,
+      organize: policy.organize,
+      ...(policy.project !== undefined ? { project: policy.project } : {}),
+      revision: randomUUID(),
+    };
+  });
+}
+/**
+ * 只读库撤销库级授权（清理性质，放行 op=`session-memory-revoke`）：
+ * 只清 consent 与线程/授权记录，不动自动记忆（与关闭口径一致）。
+ */
+export async function clearScopeConsent(scope: string) {
+  return withScopeWriteLockRetry(scope, 'session-memory-revoke', async () => {
+    const db = snapshot(scope);
+    db.threads = [];
+    db.grants = [];
+    delete db.scopeConsent;
+    persist(file(scope), db);
+  });
+}
+
+interface ReadCacheEntry {
+  stamp: string;
+  state: State;
+}
+const readCache = new Map<string, ReadCacheEntry>();
+
+/**
+ * 只读快照（带 mtime+size 缓存）：供 `ki_search` 热路径读取自动记忆，避免每次检索都同步重读并解析整份状态文件。
+ * 返回对象只读使用（调用方不得修改）；文件不存在按空状态。
+ */
+export function snapshotReadonly(scope: string): State {
+  const f = file(scope);
+  let stamp = '';
+  try {
+    const st = fs.statSync(f);
+    stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  const hit = readCache.get(f);
+  if (hit && hit.stamp === stamp) return hit.state;
+  const state = load<State>(f, { format: 1, grants: [], threads: [], memories: [] });
+  if (state.format !== 1) throw Error('SESSION_FORMAT');
+  if (stamp) {
+    try {
+      const after = fs.statSync(f);
+      if (`${after.mtimeMs}:${after.size}:${after.ino}` === stamp) {
+        if (readCache.size > 64) readCache.clear();
+        readCache.set(f, { stamp, state });
+      }
+    } catch { /* 文件刚被删/改：本次不缓存 */ }
+  }
+  return state;
+}
+
 export function thread(db: State, g: Grant, threadId: string) {
   return db.threads.find(
     (t) =>
@@ -200,6 +368,11 @@ export function thread(db: State, g: Grant, threadId: string) {
 }
 export function trace(t: Thread, kind: string, extra: Partial<Trace> = {}) {
   t.history.push({ kind, time: Date.now(), seq: t.seq, event: t.task, ...extra });
+}
+/** 记录已推送片段 key（去重 + 截断到 SEEN_CAP；回执路径与只检索模式共用） */
+export function markSeen(t: Thread, keys: string[]) {
+  if (!keys.length) return;
+  t.seen = [...new Set([...t.seen, ...keys])].slice(-SEEN_CAP);
 }
 export function wipe(t: Thread) {
   t.turns = [];
@@ -233,8 +406,9 @@ export async function consent(
   )
     throw Error('SESSION_CONSENT_INVALID');
   return transaction(a.scope, (db) => {
-    const key = owner(a),
-      prior = permission(db, a);
+    const key = owner(a);
+    const directory = hash(path.resolve(a.cwd));
+    const prior = db.grants.find((g) => g.owner === key && g.directory === directory);
     if (
       prior &&
       policy &&
@@ -248,6 +422,6 @@ export async function consent(
     db.threads = db.threads.filter((t) => t.owner !== key);
     db.grants = db.grants.filter((g) => g.owner !== key);
     if (policy)
-      db.grants.push({ ...policy, owner: key, directory: hash(path.resolve(a.cwd)), revision: randomUUID() });
+      db.grants.push({ ...policy, owner: key, directory: hash(path.resolve(a.cwd)), cwd: path.resolve(a.cwd), revision: randomUUID() });
   });
 }

@@ -17,7 +17,7 @@ export const templates = {
 ## 匹配事件
 只从 {{候选事件}} 选择与当前片段直接相关的事件。优先采纳用户明确提及的编号，标题相似不足以确认关联。证据不足时返回空列表并标记待确认，不自行绑定。`,
     schema:
-      'change: new | changed | unchanged | uncertain；goal: 字符串；stage: 字符串；anchors: 字符串数组；eventIds: 候选编号数组；review: 布尔值；evidence: 简短依据。',
+      'change: new | changed | unchanged | uncertain；goal: 字符串；stage: 字符串；anchors: 字符串数组；constraints: 字符串数组（已确认约束，可省略）；eventIds: 候选编号数组；review: 布尔值；evidence: 简短依据。',
   },
   select: {
     vars: ['当前场景', '检索锚点', '候选记忆', '事件摘要'],
@@ -59,6 +59,7 @@ export const sceneSchema = z
     goal: short,
     stage: short,
     anchors: z.array(short).max(3),
+    constraints: z.array(short).max(5).default([]),
     eventIds: z.array(z.number().int().positive()).max(5),
     review: z.boolean(),
     evidence: short,
@@ -92,7 +93,21 @@ interface Template {
 }
 function config(step: Step) {
   if (!Object.hasOwn(templates, step)) throw Error('INVALID_STEP');
-  return load<Template>(privateFile('prompt-' + step), { revision: 0, custom: null, history: [] });
+  const saved = load<Template>(privateFile('prompt-' + step), { revision: 0, custom: null, history: [] });
+  if (
+    !saved || typeof saved !== 'object'
+    || !Number.isInteger(saved.revision) || saved.revision < 0
+    || (saved.custom !== null && typeof saved.custom !== 'string')
+    || !Array.isArray(saved.history)
+    || (saved.history as unknown[]).some((h) => {
+      const entry = h as { revision?: unknown; text?: unknown; at?: unknown } | null;
+      return !entry || typeof entry !== 'object'
+        || !Number.isInteger(entry.revision) || typeof entry.text !== 'string' || !Number.isFinite(entry.at);
+    })
+  ) {
+    throw Error('PROMPT_CONFIG_CORRUPT');
+  }
+  return saved;
 }
 export function promptView(step: Step) {
   const saved = config(step);
@@ -117,7 +132,14 @@ export function savePrompt(
 ) {
   if (canWrite !== true) throw Error('OPS_WRITE_REQUIRED');
   return withScopeWriteLockRetry('session-prompts:global', 'session-memory', async () => {
-    const old = promptView(step);
+    let old: ReturnType<typeof promptView>;
+    try {
+      old = promptView(step);
+    } catch (err) {
+      if ((err as Error).message !== 'PROMPT_CONFIG_CORRUPT') throw err;
+      // 损坏文件允许以 revision=0 覆盖修复；读路径/模型装配仍拒绝坏内容
+      old = { ...templates[step], revision: 0, custom: null, history: [], text: templates[step].prompt };
+    }
     if (old.revision !== revision) throw Error('PROMPT_CONFLICT');
     const next =
       change !== null && typeof change === 'object'

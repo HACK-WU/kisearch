@@ -34,6 +34,7 @@ import { scheduleConsume } from '../visibility-queue.js';
 import { GovernanceError } from '../governance-errors.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
 import { toolError } from './event-create.js';
+import { ID_RE } from '../session-memory/id.js';
 
 const DocRef = z.object({
   group: z.string().describe('Group 路径'),
@@ -71,7 +72,7 @@ const CandidateInput = z.object({
  * 两者都想改时调两次，符合本工具「一次只做一类、字段不匹配即报错」的既有纪律 ——
  * 合并会让「只想改预期效果」的调用意外把描述清掉的风险出现（反之亦然）。
  */
-type Action = 'description' | 'expectedEffect' | 'analysis' | 'members' | 'references' | 'stage' | 'memberVisibility';
+type Action = 'description' | 'expectedEffect' | 'analysis' | 'members' | 'references' | 'stage' | 'memberVisibility' | 'sessions';
 
 /** 每个 action 允许出现的字段（其余字段传了即报错，防"看起来都对但其实没生效"） */
 const ALLOWED_FIELDS: Record<Action, readonly string[]> = {
@@ -83,13 +84,29 @@ const ALLOWED_FIELDS: Record<Action, readonly string[]> = {
   stage: ['stage', 'note'],
   /* 单篇改档：只需要一个文档 + 一个目标值 */
   memberVisibility: ['docRefs', 'visibility'],
+  /* 会话关联（REQ-20261228-001 · R3）：追加 / 解除 / 改角色 */
+  sessions: ['threadIds', 'sessionAction', 'sessionRole'],
 };
 
 /** ⚠ 白名单：不登记在这里的字段，调用时会被 `assertActionShape` 直接判成调用方式错误 */
 const KNOWN_FIELDS = [
   'description', 'expectedEffect', 'conclusion', 'chain', 'candidates', 'unconfirmed', 'dataFlow', 'targetDir',
   'overwrite', 'skipInvalidCandidates', 'expectedRunId', 'docRefs', 'docAction', 'stage', 'note', 'visibility',
+  'threadIds', 'sessionAction', 'sessionRole',
 ] as const;
+
+
+/** 会话记忆回调：由 mcp-server-factory 用当前 token 身份装配（MCP 工具本身拿不到 tokenId） */
+export interface EventEditSessionDeps {
+  linkThreads?: (input: {
+    scope: string;
+    eventId: string;
+    threadIds: string[];
+    role: 'task' | 'side' | 'reference';
+  }) => Promise<boolean>;
+  /** 返回解绑数量；null 表示当前身份无权解绑/库未开启会话记忆（与「无匹配关联」的 0 区分） */
+  unlinkThreads?: (input: { scope: string; eventId: string; threadIds: string[] }) => Promise<number | null>;
+}
 
 type EditArgs = {
   scope: string;
@@ -114,6 +131,10 @@ type EditArgs = {
   visibility?: 'stage' | 'searchable' | 'hidden';
   stage?: string;
   note?: string;
+  /** 仅 `action=sessions`：本 token 已登记的 Codex 主会话 ID */
+  threadIds?: string[];
+  sessionAction?: 'add' | 'remove';
+  sessionRole?: 'task' | 'side' | 'reference';
 };
 
 function ok(payload: Record<string, unknown>) {
@@ -192,6 +213,20 @@ function assertActionShape(args: EditArgs): void {
     case 'stage':
       if (!args.stage) badArgs('action=stage 需要 stage（阶段 key 或名称）');
       return;
+    case 'sessions': {
+      if (
+        !Array.isArray(args.threadIds)
+        || args.threadIds.length < 1
+        || args.threadIds.length > 50
+        || args.threadIds.some((v) => typeof v !== 'string' || !ID_RE.test(v))
+      ) {
+        badArgs('action=sessions 需要 threadIds（1~50 个会话 ID，字符限字母数字与 _.:-）');
+      }
+      if (args.sessionAction === 'remove' && args.sessionRole !== undefined) {
+        badArgs('sessionAction=remove 不接受 sessionRole');
+      }
+      return;
+    }
     default:
       badArgs(`未知 action：${String(args.action)}`);
   }
@@ -580,42 +615,117 @@ async function handleStage(args: EditArgs) {
   });
 }
 
-export function registerEventEditTool(server: McpServer): void {
+/** 会话关联（REQ-20261228-001 · R3）：追加 / 解除 / 改角色；须由服务端注入当前 token 的回调 */
+async function handleSessions(args: EditArgs, deps?: EventEditSessionDeps) {
+  if (!deps?.linkThreads || !deps?.unlinkThreads) {
+    throw new Error('当前服务未接入会话记忆（需要服务端提供 action=sessions 支持）');
+  }
+  const detail = getEventDetail(args.scope, { ref: args.event });
+  const event = detail.event;
+  const threadIds = args.threadIds!;
+  const shortId = String(event.shortId).startsWith('#') ? String(event.shortId) : `#${event.shortId}`;
+  const base = {
+    ok: true,
+    scope: args.scope,
+    action: 'sessions' as const,
+    event: { id: event.id, shortId, title: event.title },
+    threadIds,
+  };
+  if (args.sessionAction === 'remove') {
+    const unlinked = await withTimeout(
+      deps.unlinkThreads({ scope: args.scope, eventId: event.id, threadIds }),
+      TOOL_TIMEOUT.WRITE,
+      'ki_event_edit',
+    );
+    if (unlinked === null) {
+      throw new Error('会话解绑未执行：该 Token 未授权此 scope，或该库尚未开启会话记忆（retain）');
+    }
+    return ok({
+      ...base,
+      sessionAction: 'remove',
+      unlinked,
+      hint: unlinked > 0
+        ? `已解除 ${unlinked} 个会话关联（解绑后相同线索不自动回绑）`
+        : '没有找到与指定会话的关联（未做变更）',
+    });
+  }
+  const role = args.sessionRole ?? 'side';
+  const linked = await withTimeout(
+    deps.linkThreads({ scope: args.scope, eventId: event.id, threadIds, role }),
+    TOOL_TIMEOUT.WRITE,
+    'ki_event_edit',
+  );
+  if (!linked) {
+    throw new Error(
+      '会话关联未建立：该 Token 未授权此 scope、事件不存在或已收口、会话未登记或已暂停，'
+      + '或该库尚未开启会话记忆（retain）；批量中任一会话不满足会整批失败',
+    );
+  }
+  return ok({
+    ...base,
+    sessionAction: 'add',
+    role,
+    linked: true,
+    hint: SESSION_ROLE_HINT[role],
+  });
+}
+/** 追加/改角色提示：已是当前任务的事件会保持 task 角色（不切换主任务），文案如实说明 */
+const SESSION_ROLE_HINT: Record<'task' | 'side' | 'reference', string> = {
+  task: '已设为这些会话的当前任务',
+  side: '已追加/保持旁支关联（不切换主任务；已是当前任务的事件保持 task）',
+  reference: '已追加/保持参考关联（不改变当前任务；已是当前任务的事件保持 task）',
+};
+
+export function registerEventEditTool(server: McpServer, deps?: EventEditSessionDeps): void {
+  // 未注入会话回调时不暴露 sessions 动作与字段（避免模型浪费一次必败调用）
+  const baseActions = ['description', 'expectedEffect', 'analysis', 'members', 'references', 'stage', 'memberVisibility'];
+  const actionValues = (deps ? [...baseActions, 'sessions'] : baseActions) as [string, ...string[]];
+  const inputShape: Record<string, z.ZodType> = {
+    scope: z.string().optional().default('default').describe('知识库名'),
+    event: z.string().describe('事件 id（evt_…）或 #shortId（如 #3）'),
+    action: z.enum(actionValues).describe(`要做的唯一一类操作：${actionValues.join(' / ')}`),
+    description: z.string().optional().describe('[description] 事件描述，≤4000 字'),
+    expectedEffect: z.string().optional().describe(
+      '[expectedEffect] 预期效果（修好之后应当看到什么 / 怎么算收口），≤4000 字，会注入 AI 分析上下文',
+    ),
+    conclusion: z.string().optional().describe('[analysis] 一句话结论（≤4000 字）'),
+    chain: z.array(ChainNodeInput).optional().describe('[analysis] 因果链（≤5 节点，顺序即阅读顺序）'),
+    candidates: z.array(CandidateInput).optional().describe('[analysis] 代码位置（必填，≥1；服务端逐条验真）'),
+    unconfirmed: z.array(z.string()).optional().describe('[analysis] 未确认点（≤20 条 × ≤300 字）'),
+    dataFlow: z.string().optional().describe(
+      '[analysis] 数据链路（多行文本树，≤40 行 / ≤3000 字）；不传表示这份结论没有链路',
+    ),
+    targetDir: z.string().optional().describe('[analysis] 可省略；传入时必须等于当前分析有效根目录（工作区模式下为工作树映射目录）'),
+    overwrite: z.boolean().optional().describe('[analysis] 覆盖已有 AI 结论必须传 true（不可恢复）'),
+    skipInvalidCandidates: z.boolean().optional().describe('[analysis] 剔除验真失败的位置（默认 false=整批失败）'),
+    expectedRunId: z.string().nullable().optional().describe('[analysis] 并发闸门：期望的当前 runId；null=期望没有草稿'),
+    docRefs: z.array(DocRef).min(1).max(50).optional().describe('[members/references] 文档清单（≤50）'),
+    docAction: z.enum(['add', 'remove']).optional().describe('[members/references] add / remove'),
+    visibility: z.enum(['stage', 'searchable', 'hidden']).optional().describe(
+      '[memberVisibility] 目标可见性：stage=跟随事件阶段 / searchable=可检索（删事件后保留）/ hidden=不可检索（删事件时进回收站）',
+    ),
+    stage: z.string().optional().describe('[stage] 目标阶段：key（st_3）或名称（如「已定位」）'),
+    note: z.string().optional().describe('[stage] 可选备注，落流转日志'),
+  };
+  if (deps) {
+    inputShape.threadIds = z.array(z.string().regex(ID_RE)).min(1).max(50).optional().describe(
+      '[sessions] 本 Token 已登记的 Codex 主会话 ID（1~50 个）',
+    );
+    inputShape.sessionAction = z.enum(['add', 'remove']).optional().describe(
+      '[sessions] add=追加/改角色（默认） / remove=解除关联（解绑后相同线索不自动回绑）',
+    );
+    inputShape.sessionRole = z.enum(['task', 'side', 'reference']).optional().describe(
+      '[sessions] 关联角色：task=当前任务 / side=旁支（默认，不切换主任务）/ reference=参考',
+    );
+  }
   server.tool(
     'ki_event_edit',
-    '编辑事件：description=改描述 / expectedEffect=改预期效果（修好之后应当看到什么） / analysis=上传结论与数据链路 / members=挂或解绑关联文档 / memberVisibility=改某篇成员文档的可见性 / references=增删参考文档 / stage=流转阶段。'
-      + '一次只做一类（单值 action，字段不匹配即报错）；analysis 必须带 candidates。'
+    '编辑事件：description=改描述 / expectedEffect=改预期效果（修好之后应当看到什么） / analysis=上传结论与数据链路 / members=挂或解绑关联文档 / memberVisibility=改某篇成员文档的可见性 / references=增删参考文档 / stage=流转阶段'
+      + (deps ? ' / sessions=追加、解除或改角色关联 Codex 主会话' : '')
+      + '。一次只做一类（单值 action，字段不匹配即报错）；analysis 必须带 candidates。'
       + '注意：members 的 remove 只是解绑（文档仍可检索、不删除）；stage 到末位「已关闭」只改检索档位、**不搬文档**，文档去留在删除事件时按逐篇可见性判定。'
       + '已关闭的事件不能再增删文档（需先重新打开）。',
-    {
-      scope: z.string().optional().default('default').describe('知识库名'),
-      event: z.string().describe('事件 id（evt_…）或 #shortId（如 #3）'),
-      action: z.enum(['description', 'expectedEffect', 'analysis', 'members', 'references', 'stage', 'memberVisibility']).describe(
-        '要做的唯一一类操作：description / expectedEffect / analysis / members / references / stage / memberVisibility',
-      ),
-      description: z.string().optional().describe('[description] 事件描述，≤4000 字'),
-      expectedEffect: z.string().optional().describe(
-        '[expectedEffect] 预期效果（修好之后应当看到什么 / 怎么算收口），≤4000 字，会注入 AI 分析上下文',
-      ),
-      conclusion: z.string().optional().describe('[analysis] 一句话结论（≤4000 字）'),
-      chain: z.array(ChainNodeInput).optional().describe('[analysis] 因果链（≤5 节点，顺序即阅读顺序）'),
-      candidates: z.array(CandidateInput).optional().describe('[analysis] 代码位置（必填，≥1；服务端逐条验真）'),
-      unconfirmed: z.array(z.string()).optional().describe('[analysis] 未确认点（≤20 条 × ≤300 字）'),
-      dataFlow: z.string().optional().describe(
-        '[analysis] 数据链路（多行文本树，≤40 行 / ≤3000 字）；不传表示这份结论没有链路',
-      ),
-      targetDir: z.string().optional().describe('[analysis] 可省略；传入时必须等于当前分析有效根目录（工作区模式下为工作树映射目录）'),
-      overwrite: z.boolean().optional().describe('[analysis] 覆盖已有 AI 结论必须传 true（不可恢复）'),
-      skipInvalidCandidates: z.boolean().optional().describe('[analysis] 剔除验真失败的位置（默认 false=整批失败）'),
-      expectedRunId: z.string().nullable().optional().describe('[analysis] 并发闸门：期望的当前 runId；null=期望没有草稿'),
-      docRefs: z.array(DocRef).min(1).max(50).optional().describe('[members/references] 文档清单（≤50）'),
-      docAction: z.enum(['add', 'remove']).optional().describe('[members/references] add / remove'),
-      visibility: z.enum(['stage', 'searchable', 'hidden']).optional().describe(
-        '[memberVisibility] 目标可见性：stage=跟随事件阶段 / searchable=可检索（删事件后保留）/ hidden=不可检索（删事件时进回收站）',
-      ),
-      stage: z.string().optional().describe('[stage] 目标阶段：key（st_3）或名称（如「已定位」）'),
-      note: z.string().optional().describe('[stage] 可选备注，落流转日志'),
-    },
+    inputShape,
     async (args) => {
       try {
         assertActionShape(args as EditArgs);
@@ -635,6 +745,8 @@ export function registerEventEditTool(server: McpServer): void {
             return await handleReferences(a);
           case 'stage':
             return await handleStage(a);
+          case 'sessions':
+            return await handleSessions(a, deps);
           default:
             return badArgs(`未知 action：${String(a.action)}`);
         }

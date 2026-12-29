@@ -96,14 +96,42 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
   // ⚠️ 新增写工具必须放在本块内，否则会暴露给只读 Token；
   //    tools/call 侧另有一道白名单拦截（mcp-http.ts::findReadOnlyViolation）兜住缓存/构造调用。
   if (!readOnly) {
+    // 会话事件关联的公共入口：`auth === null`（本地 stdio/免鉴权）与「无 token id 的全权身份」
+    // 走库级 consent 路径，其余按 token 身份；两者都必须先过 scope 授权（本地免鉴权不限）。
+    const sessionScopeAllowed = (scope: string) => !auth || auth.scopes.includes('all') || auth.scopes.includes(scope);
+    const linkSessionThreads = async (
+      scope: string,
+      eventId: string,
+      threadIds: string[],
+      role: 'task' | 'side' | 'reference',
+      origin: boolean,
+    ): Promise<boolean> => {
+      if (!sessionScopeAllowed(scope)) return false;
+      if (auth?.id) {
+        const { linkThreads } = await import('./session-memory/domain.js');
+        return await linkThreads(scope, auth.id, eventId, threadIds, role, origin);
+      }
+      const { linkThreadsScope } = await import('./session-memory/domain.js');
+      return await linkThreadsScope(scope, eventId, threadIds, role, origin);
+    };
+    const unlinkSessionThreads = async (
+      scope: string,
+      eventId: string,
+      threadIds?: string[],
+    ): Promise<number | null> => {
+      if (!sessionScopeAllowed(scope)) return null;
+      if (auth?.id) {
+        const { unlinkThreads } = await import('./session-memory/domain.js');
+        return await unlinkThreads(scope, auth.id, eventId, threadIds);
+      }
+      const { unlinkThreadsScope } = await import('./session-memory/domain.js');
+      return await unlinkThreadsScope(scope, eventId, threadIds);
+    };
     // 事件 CRUD（REQ-20261116-004）
     registerEventCreateTool(server, authScopes, {
-      linkOrigin: async ({ scope, eventId, origin, threadIds }) => {
-        if (!auth?.id || !(auth.scopes.includes('all') || auth.scopes.includes(scope))) return 'unmatched';
-        const { linkThreads } = await import('./session-memory/domain.js');
-        return await linkThreads(scope, auth.id, eventId, threadIds ?? [origin.threadId], 'side', true)
-          ? 'linked' : 'unmatched';
-      },
+      linkOrigin: async ({ scope, eventId, origin, threadIds }) => (await linkSessionThreads(
+        scope, eventId, threadIds ?? [origin.threadId], 'side', true,
+      ) ? 'linked' : 'unmatched'),
     });
     registerEventDeleteTool(server);
     /*
@@ -111,7 +139,13 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
      * `ki_event_set_stage` 三工具已合并为 `ki_event_edit`（单值 action）。旧名不保留别名——
      * 双份维护会让模型在旧名与新名之间随机选，排查时更难定位。
      */
-    registerEventEditTool(server);
+    registerEventEditTool(server, {
+      // 会话关联（REQ-20261228-001 · R3）：用当前 token 身份追加 / 解除，与 ki_event_create 的 linkOrigin 同口径
+      linkThreads: ({ scope, eventId, threadIds, role }) =>
+        linkSessionThreads(scope, eventId, threadIds, role, false),
+      unlinkThreads: ({ scope, eventId, threadIds }) =>
+        unlinkSessionThreads(scope, eventId, threadIds),
+    });
     registerEventRecordTool(server);
     registerSyncRelationTool(server);
     registerEditRelationTool(server);

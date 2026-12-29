@@ -40,7 +40,8 @@ import {
   MEMORY_HIT_DEFAULT_LIMIT,
   MEMORY_HIT_MAX_LIMIT,
 } from './lib/memory/service.js';
-import type { MemorySearchHit } from './lib/memory/service.js';
+import type { MemorySearchHit, MemorySearchHitInternal } from './lib/memory/service.js';
+import { searchAutomaticMemories } from './lib/session-memory/domain.js';
 
 /**
  * tag 优先级：默认搜全部时，ki-search（内容）优先，其次 ki-relation / ki-path
@@ -55,6 +56,29 @@ function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+}
+
+/**
+ * 记忆分区选取：正式记忆与临时（会话自动）记忆分池排序，给临时条目保留最多一半名额，
+ * 避免词法高分的临时条目按全局排序挤占正式记忆命中；某侧为空时名额全部让给另一侧。
+ */
+function pickMemoryHits(items: MemorySearchHitInternal[], limit: number): MemorySearchHitInternal[] {
+  const byScore = (a: MemorySearchHitInternal, b: MemorySearchHitInternal) =>
+    b.score - a.score || a.title.localeCompare(b.title, 'zh-CN');
+  const formal = items.filter((x) => !x.temporary).sort(byScore);
+  const auto = items.filter((x) => x.temporary).sort(byScore);
+  if (!auto.length) return formal.slice(0, limit);
+  if (!formal.length) return auto.slice(0, limit);
+  if (limit === 1) return [...formal, ...auto].sort(byScore).slice(0, 1);
+  const autoQuota = Math.max(1, Math.floor(limit / 2));
+  const chosenFormal = formal.slice(0, limit - autoQuota);
+  const chosenAuto = auto.slice(0, autoQuota);
+  const rest = [...formal.slice(chosenFormal.length), ...auto.slice(chosenAuto.length)].sort(byScore);
+  return [
+    ...chosenFormal,
+    ...chosenAuto,
+    ...rest.slice(0, limit - chosenFormal.length - chosenAuto.length),
+  ].sort(byScore);
 }
 
 /**
@@ -968,15 +992,7 @@ async function executeSearchLocalInner(params: {
         MEMORY_HIT_MAX_LIMIT,
         Math.max(1, Math.floor(params.memoryLimit ?? MEMORY_HIT_DEFAULT_LIMIT)),
       );
-      const collected: Array<{
-        scope: string;
-        relationKey: string;
-        title: string;
-        anchor: string;
-        content: string;
-        score: number;
-        truncated?: boolean;
-      }> = [];
+      const collected: MemorySearchHitInternal[] = [];
       let totalHits = 0;
       const degradeNotes: string[] = [];
       // 复用 HTTP 预计算的查询向量（无预计算时 searchMemoryHits 内部自行 embed）
@@ -1001,22 +1017,50 @@ async function executeSearchLocalInner(params: {
         } catch (err) {
           skipped.push({ scope: sc, reason: `记忆检索失败：${(err as Error).message}` });
         }
+        try {
+          // 自动记忆（会话记忆）只读合并（2026-12-29 用户拍板：写入即可搜；不写正式库/不计冷热）。
+          // 其 autoScore 为词法分（0~0.99），不使用面向语义量表的 threshold，单独按名额选取。
+          const auto = searchAutomaticMemories(sc, params.query, { limit: MEMORY_HIT_MAX_LIMIT });
+          for (const it of auto.items) {
+            const truncated = it.content.length > MEMORY_HIT_CONTENT_MAX;
+            collected.push({
+              scope: sc,
+              relationKey: '',
+              title: it.title,
+              anchor: it.anchor,
+              content: truncated ? `${it.content.slice(0, MEMORY_HIT_CONTENT_MAX)}…` : it.content,
+              score: it.score,
+              ...(truncated ? { truncated: true } : {}),
+              temporary: true,
+              expiresAt: it.expiresAt,
+              ...(it.event ? { event: it.event } : {}),
+            });
+          }
+          totalHits += Math.min(auto.total, MEMORY_HIT_MAX_LIMIT);
+        } catch (err) {
+          // 读取失败不阻断正式记忆检索，但要留下可观察的降级原因（不能静默当成「没有自动记忆」）
+          degradeNotes.push(`自动记忆读取失败：${(err as Error).message}`);
+        }
       }
-      // 按相关度排序（冷热不参与排序）；跨 scope 分数口径可能不同，仅作稳定排序
-      collected.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'zh-CN'));
-      const picked = collected.slice(0, memoryLimit);
+      // 选取（冷热不参与排序；正式记忆与临时记忆分池，临时条目有独立名额）
+      const picked = pickMemoryHits(collected, memoryLimit);
       memories = picked.map((it) => ({
         title: it.title,
         anchor: it.anchor,
         content: it.content,
         score: it.score,
         ...(it.truncated ? { truncated: true } : {}),
+        ...(it.temporary ? { temporary: true } : {}),
+        ...(it.expiresAt ? { expiresAt: it.expiresAt } : {}),
+        ...(it.event ? { event: it.event } : {}),
       }));
       memoryTotal = totalHits;
-      // 命中计数（REQ-20261225-003 · S-03）：只对本次实际返回的记忆触发 recordUse（5 分钟防刷）
+      // 命中计数（REQ-20261225-003 · S-03）：只对本次实际返回的正式记忆触发 recordUse（5 分钟防刷）；
+      // 自动记忆（temporary，无 relationKey）不计冷热，避免临时条目污染正式记忆热度。
       try {
         const keysByScope = new Map<string, string[]>();
         for (const it of picked) {
+          if (it.temporary || !it.relationKey) continue;
           const list = keysByScope.get(it.scope) ?? [];
           list.push(it.relationKey);
           keysByScope.set(it.scope, list);

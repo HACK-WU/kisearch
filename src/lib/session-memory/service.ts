@@ -1,6 +1,7 @@
 import { authorized, bind, candidates, catalog, clean, current, events, search } from './domain.js';
 import {
   hash,
+  markSeen,
   request,
   thread,
   trace,
@@ -24,7 +25,7 @@ function receipt(t: Thread, input: Input, retain: boolean) {
   const h = t.history.find((v) => v.kind === 'offered' && v.request === r.requestId);
   if (!h || t.history.some((v) => v.kind === 'receipt' && v.request === r.requestId)) return;
   const keys = r.keys.filter((k) => h.keys?.includes(k));
-  if (h.epoch === t.epoch) t.seen = [...new Set([...t.seen, ...keys])];
+  if (h.epoch === t.epoch) markSeen(t, keys);
   trace(t, 'receipt', { request: r.requestId, epoch: h.epoch, event: h.event, seq: h.seq, keys });
 }
 function accept(db: State, a: Actor, input: Input, text: string, deps: Dependencies) {
@@ -59,6 +60,7 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
   }
   if (t.paused || t.requests.includes(requestId)) return;
   if (t.retired.includes(epoch) || (epoch !== t.epoch && !reset)) return;
+  t.updatedAt = Date.now();
   receipt(t, input, g.retain);
   if (prompt && t.turns.some((r) => r.id === turnId)) return;
   const fingerprint = hash(event, turnId, epoch, text);
@@ -171,6 +173,7 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
   if (!work) return { response };
   const job = { a, threadId, grant: work.grant };
   const background = work.work ? () => schedule(job, deps) : undefined;
+  let searchOnlyDelivered: string[] = [];
   if (work.deliver) {
     const ranked = work.meaningful ? await lookup(text, scope, deps) : [];
     await transaction(
@@ -194,7 +197,12 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
           ranked ?? [],
           event === 'SessionStart' || (work.meaningful && /#\d+/.test(text)),
         );
-        if (g.retain && hits.length) trace(t, 'candidates', { keys: hits.map((h) => h.key) });
+        const refOf = (key: string) => {
+          const v = all.get(key);
+          return v?.ref ? { key, id: v.ref.id, title: v.ref.title } : { key };
+        };
+        if (g.retain && hits.length)
+          trace(t, 'candidates', { keys: hits.map((h) => h.key), refs: hits.map((h) => refOf(h.key)) });
         if (!ranked && g.retain) trace(t, 'failed', { reason: 'lookup' });
         // A fresh task must not consume a queued result from the previous topic.
         const queued = work.meaningful ? [] : t.ready;
@@ -211,18 +219,43 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
                 ? 'budget'
                 : '';
           if (!v || reason) {
-            if (g.retain) trace(t, 'skipped', { reason, keys: [key] });
+            if (g.retain) trace(t, 'skipped', { reason, keys: [key], refs: [refOf(key)] });
             continue;
           }
           items.push({ key, text: v.text, expiresAt: v.expiresAt });
           budget -= cost;
         }
         if (g.retain)
-          trace(t, 'offered', { request: requestId, epoch: t.epoch, keys: items.map((v) => v.key), items });
+          trace(t, 'offered', {
+            request: requestId,
+            epoch: t.epoch,
+            keys: items.map((v) => v.key),
+            items,
+            refs: items.map((v) => refOf(v.key)),
+          });
+        // 只检索模式不落回执（receipt 被 retain 门禁跳过）：key 在最终授权复查通过后再记 seen，
+        // 避免授权恰好变化时把未真正返回的候选永久标记为已推送。
+        if (!g.retain && items.length) searchOnlyDelivered = items.map((v) => v.key);
       },
       75,
     );
   }
   if (!deps.check()) throw Error('SESSION_DENIED');
+  if (searchOnlyDelivered.length) {
+    try {
+      await transaction(
+        scope,
+        (db) => {
+          if (!deps.check()) return;
+          const t = current(db, a, threadId);
+          if (authorized(db, a).retain) return;
+          markSeen(t, searchOnlyDelivered);
+        },
+        75,
+      );
+    } catch {
+      /* 记录去重失败不阻断本次交付：最坏下一轮重发同批候选 */
+    }
+  }
   return { response, background };
 }

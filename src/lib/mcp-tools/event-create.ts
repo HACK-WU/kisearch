@@ -24,6 +24,7 @@
  */
 
 import { z } from 'zod';
+import { ID_RE } from '../session-memory/id.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { loadConfig, type KiConfig } from '../config.js';
 import {
@@ -87,7 +88,7 @@ export interface CodexEventOrigin {
 export function readCodexOrigin(meta: unknown): CodexEventOrigin | undefined {
   if (!meta || typeof meta !== 'object') return undefined;
   const { threadId, sessionId } = meta as Record<string, unknown>;
-  const valid = (id: unknown): id is string => typeof id === 'string' && /^[\w.:-]{1,160}$/.test(id);
+  const valid = (id: unknown): id is string => typeof id === 'string' && ID_RE.test(id);
   if (!valid(threadId)) return undefined;
   return { threadId, ...(valid(sessionId) ? { sessionId } : {}) };
 }
@@ -137,7 +138,7 @@ export function registerEventCreateTool(
       stage: z.string().optional().describe('起始阶段：key（st_1）或名称（如「排查中」）；缺省首阶段'),
       docs: z.array(DocRef).max(50).optional().describe('初始关联文档（≤50 篇）'),
       refs: z.array(DocRef).max(50).optional().describe('初始参考文档（≤50 条）'),
-      threadIds: z.array(z.string().regex(/^[\w.:-]{1,160}$/)).min(1).max(50).optional()
+      threadIds: z.array(z.string().regex(ID_RE)).min(1).max(50).optional()
         .describe('当前身份在本库已登记的 Codex 主会话 ID，只追加旁支关联，不切换主任务'),
       waitFind: z.boolean().optional().describe(
         '是否等待本轮自动查找结果再返回（默认 true）。false = 立即返回 find.status=pending，查找仍在后台继续；'

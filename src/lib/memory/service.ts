@@ -62,7 +62,7 @@ export class MemoryError extends Error {
 }
 
 /** 解析已有记忆的关联目标（排除记忆组本身） */
-function buildResolver(scope: string): (group: string, relation: string) => boolean {
+export function buildResolver(scope: string): (group: string, relation: string) => boolean {
   const existing = new Set<string>();
   for (const [group, cache] of readAllGroupCaches(scope)) {
     if (isMemoryGroup(group)) continue;
@@ -479,6 +479,12 @@ export interface MemorySearchHit {
   content: string;
   score: number;
   truncated?: boolean;
+  /** 会话记忆的临时自动条目（只读合并，不在正式记忆库） */
+  temporary?: boolean;
+  /** 临时条目的到期时间（Unix 毫秒） */
+  expiresAt?: number;
+  /** 临时条目归属的事件 id（事件限定自动记忆；普通条目缺省） */
+  event?: string;
 }
 
 export interface MemorySearchHitInternal extends MemorySearchHit {

@@ -74,6 +74,17 @@ function queryScoped(method: string, path: string, capability: Capability): Rule
   };
 }
 
+/** 带 `?scope=` 的模式路由：登记 + `scopeInQuery` 标记（只读单资源端点） */
+function patternScoped(method: string, regex: RegExp, capability: Capability): Rule {
+  return {
+    method,
+    test: (p) => regex.test(p),
+    kind: 'permission',
+    capability,
+    scopeInQuery: true,
+  };
+}
+
 /** 仅管理员本人可调的路由：`permission` + 指定能力 + `adminOnly` 标记 */
 function adminRoute(method: string, path: string, capability: Capability): Rule {
   return {
@@ -344,6 +355,9 @@ const RULES: Rule[] = [
   // 记忆导入 / 导出（2026-12-25）：导出读，导入写（knowledge.write）
   queryScoped('GET', '/governance/memories/export', 'knowledge.read'),
   exact('POST', '/governance/memories/import', 'permission', 'knowledge.write'),
+  // 记忆单条读取（深链 ?scope=&id= 用）：读权限，按 query scope 鉴权
+  // 负向前瞻排除子资源，避免未来新增 GET 子路由被这条单段规则先命中
+  patternScoped('GET', /^\/governance\/memories\/(?!activities$|wiki-candidates$|export$|import$)[^/]+$/, 'knowledge.read'),
 
   // ── Wiki 回写一键开启（REQ-20261223-001）：仅管理员本人（admin 会话 / local-admin），Token 一律 403 ──
   adminQueryScoped('GET', '/wiki-sync/preview', 'knowledge.read'),
@@ -356,6 +370,22 @@ const RULES: Rule[] = [
   exact('POST', '/restore/cancel', 'permission', 'tasks.cancel'),
   exact('POST', '/vector/optimize', 'permission', 'ops.write'),
   exact('POST', '/import/cancel', 'permission', 'tasks.cancel'),
+
+  // ── 会话记忆（REQ-20261228-001 · R1/R3/R7/R8/R10）：读 knowledge.read / 写 knowledge.write ──
+  // ⚠️ 写路由的 scope 来自 body（非 query），无法标 scopeInQuery：scope 授权由 handler 内的
+  //    resolveScopeArg(..., ctx.authScopes) 承担（见 session-memory/http.ts）；mcp-http-api 必须继续透传 authScopes。
+  queryScoped('GET', '/session-memory', 'knowledge.read'),
+  queryScoped('GET', '/session-memory/consent', 'knowledge.read'),
+  exact('PUT', '/session-memory/consent', 'permission', 'knowledge.write'),
+  exact('DELETE', '/session-memory/consent', 'permission', 'knowledge.write'),
+  queryScoped('GET', '/session-memory/threads', 'knowledge.read'),
+  exact('POST', '/session-memory/control', 'permission', 'knowledge.write'),
+  queryScoped('GET', '/session-memory/memories', 'knowledge.read'),
+  pattern('POST', /^\/session-memory\/memories\/[^/]+$/, 'permission', 'knowledge.write'),
+  exact('GET', '/session-memory/prompts', 'permission', 'knowledge.read'),
+  pattern('PUT', /^\/session-memory\/prompts\/[^/]+$/, 'permission', 'ops.write'),
+  pattern('POST', /^\/session-memory\/prompts\/[^/]+\/preview$/, 'permission', 'knowledge.read'),
+  exact('POST', '/session-memory/links', 'permission', 'knowledge.write'),
 ];
 
 export function matchRoute(method: string, path: string): RouteMatch {
