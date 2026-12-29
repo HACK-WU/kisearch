@@ -50,8 +50,44 @@ function normalizeTypeDescription(input: unknown): string | undefined {
   return text;
 }
 
+/** 自动归档天数合法区间（REQ-20261228-002）：1~365 整数，null = 关闭 */
+export const ARCHIVE_AFTER_DAYS_MIN = 1;
+export const ARCHIVE_AFTER_DAYS_MAX = 365;
+export const DEFAULT_ARCHIVE_AFTER_DAYS = 1;
+
+/**
+ * 归一自动归档天数：
+ *   · `undefined` → 不改（PATCH 省略即保持）；
+ *   · `null` → 关闭（返回 null）；
+ *   · 数字：必须是 1~365 的整数，否则 fail-loud（不静默截断/取整）；
+ *   · 其它类型 → 报错。
+ */
+function normalizeArchiveAfterDays(input: unknown): number | null | undefined {
+  if (input === undefined) return undefined;
+  if (input === null) return null;
+  if (typeof input !== 'number' || !Number.isInteger(input)
+    || input < ARCHIVE_AFTER_DAYS_MIN || input > ARCHIVE_AFTER_DAYS_MAX) {
+    throw new GovernanceError(
+      'ARCHIVE_DAYS_INVALID',
+      `自动归档天数必须是 ${ARCHIVE_AFTER_DAYS_MIN}~${ARCHIVE_AFTER_DAYS_MAX} 的整数或 null（关闭），收到「${String(input)}」`,
+      { min: ARCHIVE_AFTER_DAYS_MIN, max: ARCHIVE_AFTER_DAYS_MAX },
+    );
+  }
+  return input;
+}
+
 function nowMs(): number {
   return Date.now();
+}
+
+/**
+ * 补齐 archiveAfterDays（2026-12-28：关闭后自动归档**默认开启**）。
+ *
+ * 显式 `null` = 用户手动关闭，保留；**缺字段**（早于该字段落盘的老数据）补默认 1 天。
+ * 内置类型在 `mergeBuiltinTypes` 里先按内置定义回填，只有非内置存量类型才落到这里的 1 天。
+ */
+function withDefaultArchiveDays(t: EventTypeRecord): EventTypeRecord {
+  return t.archiveAfterDays === undefined ? { ...t, archiveAfterDays: DEFAULT_ARCHIVE_AFTER_DAYS } : t;
 }
 
 /** 当前类型视图：文件不存在时用内置（不落盘） */
@@ -90,11 +126,17 @@ function mergeBuiltinTypes(scope: string, disk: EventTypeRecord[]): EventTypeRec
        * 副作用是有意的：清空内置类型的描述 = 恢复默认描述（自定义类型不受影响，仍可留空）。
        */
       const needsDescription = !disk.description && Boolean(builtin.description);
-      if (needsBuiltinFlag || needsDescription) {
+      /*
+       * archiveAfterDays 与描述同款回填：只补「盘上没有该键」（早于字段落盘的老数据），
+       * 让内置类型拿到内置默认天数；用户显式设过的值（含 null=关闭）以盘上为准，绝不打回。
+       */
+      const needsArchiveDays = disk.archiveAfterDays === undefined && typeof builtin.archiveAfterDays === 'number';
+      if (needsBuiltinFlag || needsDescription || needsArchiveDays) {
         out[claimIdx] = {
           ...disk,
           ...(needsBuiltinFlag ? { builtin: true } : {}),
           ...(needsDescription ? { description: builtin.description } : {}),
+          ...(needsArchiveDays ? { archiveAfterDays: builtin.archiveAfterDays } : {}),
         };
       }
       continue;
@@ -112,7 +154,7 @@ function mergeBuiltinTypes(scope: string, disk: EventTypeRecord[]): EventTypeRec
     );
     out.push({ ...builtin, id: newId });
   }
-  return out;
+  return out.map(withDefaultArchiveDays);
 }
 
 export function getType(scope: string, id: string): EventTypeRecord | null {
@@ -225,6 +267,11 @@ export interface CreateTypeInput {
   stages?: Array<{ name: string; visibility: Visibility; disabled?: boolean }>;
   terminalAction?: 'keep' | 'trash';
   fallbackDays?: number | null;
+  /**
+   * 关闭后自动归档天数（REQ-20261228-002）：1~365 整数或 null=关闭；省略时新建默认 1。
+   * 类型为 unknown：边界（HTTP body / 脚本调用）原样传入，由 `normalizeArchiveAfterDays` 统一校验。
+   */
+  archiveAfterDays?: unknown;
 }
 
 export async function createType(scope: string, input: CreateTypeInput): Promise<EventTypeRecord> {
@@ -258,6 +305,7 @@ export async function createType(scope: string, input: CreateTypeInput): Promise
     validateStages(stages);
 
     const description = normalizeTypeDescription(input.description);
+    const archiveDays = normalizeArchiveAfterDays(input.archiveAfterDays);
     const now = nowMs();
     const record: EventTypeRecord = {
       id: nextTypeId(types),
@@ -268,6 +316,7 @@ export async function createType(scope: string, input: CreateTypeInput): Promise
       stages,
       terminalAction: input.terminalAction ?? 'keep',
       fallbackDays: input.fallbackDays === undefined ? 90 : input.fallbackDays,
+      archiveAfterDays: archiveDays === undefined ? DEFAULT_ARCHIVE_AFTER_DAYS : archiveDays,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -288,6 +337,8 @@ export interface UpdateTypePatch {
   stages?: Array<{ key?: string; name: string; visibility: Visibility; disabled?: boolean }>;
   terminalAction?: 'keep' | 'trash';
   fallbackDays?: number | null;
+  /** 关闭后自动归档天数：省略 = 不改；null = 关闭；1~365 整数（边界原样传，由 normalize 校验） */
+  archiveAfterDays?: unknown;
 }
 
 export async function updateType(scope: string, id: string, patch: UpdateTypePatch): Promise<EventTypeRecord> {
@@ -393,12 +444,14 @@ export async function updateType(scope: string, id: string, patch: UpdateTypePat
     }
 
     const nextName = patch.name?.trim() || current.name;
+    const archiveDays = normalizeArchiveAfterDays(patch.archiveAfterDays);
     const next: EventTypeRecord = {
       ...current,
       name: nextName,
       stages,
       terminalAction: patch.terminalAction ?? current.terminalAction,
       fallbackDays: patch.fallbackDays === undefined ? current.fallbackDays : patch.fallbackDays,
+      ...(archiveDays === undefined ? {} : { archiveAfterDays: archiveDays }),
       revision: current.revision + 1,
       updatedAt: nowMs(),
     };

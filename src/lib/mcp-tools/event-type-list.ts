@@ -12,7 +12,7 @@
 
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { listTypes } from '../events/type-service.js';
+import { ARCHIVE_AFTER_DAYS_MAX, ARCHIVE_AFTER_DAYS_MIN, listTypes } from '../events/type-service.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
 
 export function registerEventTypeListTool(server: McpServer): void {
@@ -42,6 +42,7 @@ export function registerEventTypeListTool(server: McpServer): void {
             builtin: type.builtin,
             terminalAction: type.terminalAction,
             fallbackDays: type.fallbackDays,
+            archiveAfterDays: type.archiveAfterDays ?? null,
             revision: type.revision,
             stages: type.stages.map((stage, index) => ({
               key: stage.key,
@@ -62,6 +63,7 @@ export function registerEventTypeListTool(server: McpServer): void {
            * 「90 天」当保障转述给用户（"到期会自动收口"是假的，全仓没有清理任务）。
            */
           fallbackDaysNote: '预留字段：当前没有到期清理任务，fallbackDays 配了也不会自动收口',
+          archiveAfterDaysNote: `关闭后自动归档天数：${ARCHIVE_AFTER_DAYS_MIN}~${ARCHIVE_AFTER_DAYS_MAX} 整数或 null=关闭；事件关闭满该天数后自动写入 archivedAt（已终止事件不自动归档）；默认开启，内置 bug 1 / 性能 2 / 需求 3 / 技术债 7 天，新建类型默认 1 天，早于该字段落盘的存量类型读取时回填默认天数`, // eslint-disable-line
           terminalActionNote: '预留字段：收口不再执行该动作（文档留在事件上）；删除事件时按逐篇可见性判定——可检索保留、不可检索进回收站',
           hint: '选类型时优先依据 description（说明这类事件装什么），不要只看 name；流转用 ki_event_edit stage（stage 可传阶段 key 或名称）；创建事件用 ki_event_create（type 可传 id 或名称）；类型本身只能在页面增删改',
         };

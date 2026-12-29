@@ -89,6 +89,8 @@ export interface EventSummaryCardProps {
   pinned: boolean;
   /** 已标记（markedAt 有值）：决定「标记 / 取消标记」文案与 aria-pressed（2026-12-28） */
   marked: boolean;
+  /** 已归档（archivedAt 非空）：决定「归档 / 取消归档」按钮文案（REQ-20261228-002） */
+  archived?: boolean;
   canWrite: boolean;
   busy: boolean;
   delConfirm: boolean;
@@ -115,6 +117,8 @@ export interface EventSummaryCardProps {
   onTogglePin: () => void;
   /** 标记 / 取消标记（2026-12-28）：仅列表视觉标识，不参与排序与筛选免疫 */
   onToggleMark: () => void;
+  /** 归档 / 取消归档（REQ-20261228-002）：仅已关闭/已终止事件可归档 */
+  onToggleArchive?: () => void;
   onReopen: () => void;
   /** 继续事件（REQ-20261217-004）：已终止事件恢复为未收口，留在原阶段 */
   onContinue?: () => void;

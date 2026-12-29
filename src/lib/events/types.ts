@@ -60,6 +60,17 @@ export interface EventTypeRecord {
    * 末位阶段被停用的事件确实只能人工在页面捞。
    */
   fallbackDays: number | null;
+  /**
+   * 关闭后自动归档天数（REQ-20261228-002）：正整数 1~365；null = 关闭。
+   *
+   * **默认开启**：新建类型默认 1 天；内置类型默认 bug 1 / 性能 2 / 需求 3 / 技术债 7 天；
+   * 早先落盘、缺该字段的存量类型在读取时回填（内置按内置默认，自定义补 1 天，
+   * 不写盘直到首次保存）；用户显式存为 `null` 才表示关闭。
+   * 由 daemon 定时扫描消费（`event-archive-scheduler.ts`）：满足 `now - closedAt >=
+   * archiveAfterDays * DAY_MS` 且未归档、非终止的事件写入 `archivedAt`。
+   * 与 `fallbackDays`（未收口兜底预留字段，不消费）是两套独立语义，不复用。
+   */
+  archiveAfterDays?: number | null;
   /** 乐观锁（N12：两个标签页同时编辑） */
   revision: number;
   createdAt: number;
@@ -67,6 +78,9 @@ export interface EventTypeRecord {
 }
 
 export const EVENT_DESCRIPTION_MAX_CHARS = 4000;
+
+/** 一天的毫秒数（自动归档等时间计算共用，避免多处魔数漂移） */
+export const DAY_MS = 86_400_000;
 
 /**
  * 事件「预期效果」的上限（2026-11-24）。
@@ -134,6 +148,15 @@ export interface EventRecord {
    * 列表只多一颗星，`status=marked` 时才按它过滤。
    */
   markedAt?: number;
+  /**
+   * 归档时间（REQ-20261228-002）：非空 = 已归档，缺省 = 未归档（老数据无需迁移）。
+   *
+   * 归档与关闭（`closedAt`）正交：关闭是状态机终态，归档只是列表收纳状态。
+   * 只有已关闭（含已终止）事件可归档；归档只写本字段，**不改 `closedAt` / 阶段 /
+   * 文档可见性 / `updatedAt` / `revision`**（仿 `pinnedAt`）。默认列表排除已归档，
+   * `status=archived` 才返回；重新打开 / 继续事件会清除本字段。
+   */
+  archivedAt?: number | null;
   revision: number;
   createdAt: number;
   updatedAt: number;

@@ -251,6 +251,10 @@ const RULES: Rule[] = [
   // 子路径必须先于单段短路（否则 /events/:id 会先命中）
   // 正在跑分析的事件 id 清单（2026-11-19）：列表行「分析中」标记；漏登记同样是 404
   exact('GET', '/governance/events/running', 'permission', 'knowledge.read'),
+  // 事件批量操作（REQ-20261228-002）：必须排在 /events/:id 子路径规则之前；漏登记 = 404
+  exact('POST', '/governance/events/batch', 'permission', 'knowledge.write'),
+  // 事件归档 / 取消归档（REQ-20261228-002）：写操作；漏登记 = 404
+  pattern('POST', /^\/governance\/events\/[^/]+\/archive$/, 'permission', 'knowledge.write'),
   // 关联文档增删（REQ-20261116-004）：漏登记会直接 404（matchRoute 未命中 = unknown = 404）
   // 置顶 / 取消置顶（2026-11-19）：漏登记同样是 404，不是 403
   pattern('POST', /^\/governance\/events\/[^/]+\/pin$/, 'permission', 'knowledge.write'),

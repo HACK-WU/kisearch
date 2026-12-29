@@ -94,7 +94,7 @@ describe('③ 列表行：黄色五角星，未标记不渲染', () => {
 
 describe('④ 状态筛选：新增「已标记」选项', () => {
   it('Status 类型含 marked', () => {
-    assert.match(page, /type Status = 'open' \| 'closed' \| 'all' \| 'marked';/);
+    assert.match(page, /type Status = 'open' \| 'closed' \| 'all' \| 'marked' \| 'archived';/);
   });
 
   it('下拉 options 有已标记项', () => {
@@ -106,7 +106,7 @@ describe('④ 状态筛选：新增「已标记」选项', () => {
   });
 
   it('接口层 status 类型含 marked、新增 setEventMarked', () => {
-    assert.match(api, /status\?: 'open' \| 'closed' \| 'all' \| 'marked';/);
+    assert.match(api, /status\?: 'open' \| 'closed' \| 'all' \| 'marked' \| 'archived';/);
     assert.match(api, /export function setEventMarked\(/);
     assert.match(api, /\/mark`, \{/);
   });

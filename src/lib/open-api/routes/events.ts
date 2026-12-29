@@ -25,9 +25,9 @@
 
 import type http from 'node:http';
 
-import { findEventIn, isEventClosed, readAllEvents } from '../../events/store.js';
+import { findEventIn, isEventClosed, isEventArchived, readAllEvents } from '../../events/store.js';
 import { getType } from '../../events/type-service.js';
-import { listEvents } from '../../events/event-service.js';
+import { listEvents, EVENT_STATUSES } from '../../events/event-service.js';
 import type { EventRecord, EventTypeRecord, Visibility } from '../../events/types.js';
 import type { OpenApiContext } from '../index.js';
 import type { OpenApiPrincipal } from '../auth.js';
@@ -41,7 +41,7 @@ const MAX_LIMIT = 50;
 const DEFAULT_LIMIT = 20;
 /** 事件不存在时回显的可用事件条数（与上传链路的 details 同口径） */
 const AVAILABLE_MAX = 5;
-const STATUSES = ['open', 'closed', 'all'] as const;
+const STATUSES = EVENT_STATUSES;
 
 export interface OpenApiEventView {
   id: string;
@@ -53,6 +53,9 @@ export interface OpenApiEventView {
   /** 当前阶段与它决定的可见性；类型/阶段悬空时为 null */
   stage: { key: string; name: string; visibility: Visibility } | null;
   closed: boolean;
+  /** 已归档（REQ-20261228-002）：archivedAt 非空；默认列表（open/closed/all）不含已归档 */
+  archived: boolean;
+  archivedAt: number | null;
   updatedAt: number;
 }
 
@@ -72,6 +75,8 @@ function toView(event: EventRecord, type: EventTypeRecord | null): OpenApiEventV
     terminalAction: type?.terminalAction ?? null,
     stage: stage ? { key: stage.key, name: stage.name, visibility: stage.visibility } : null,
     closed: isEventClosed(event),
+    archived: isEventArchived(event),
+    archivedAt: event.archivedAt ?? null,
     updatedAt: event.updatedAt,
   };
 }
@@ -148,7 +153,7 @@ export async function handleOpenApiEvents(input: {
 
   const q = (url.searchParams.get('q') ?? '').trim() || undefined;
   const result = listEvents(scope, {
-    status: statusRaw as 'open' | 'closed' | 'all',
+    status: statusRaw as (typeof STATUSES)[number],
     ...(q ? { q } : {}),
     limit,
   });

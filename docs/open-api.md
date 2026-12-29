@@ -275,7 +275,7 @@ curl -s -H "Authorization: Bearer $KI_TOKEN" \
 curl -s -H "Authorization: Bearer $KI_TOKEN" \
   "http://127.0.0.1:7423/open/v1/events?scope=default&event=%233"
 
-# 列出未收口的事件（默认 status=open，可改 closed / all；q 按标题过滤）
+# 列出未收口的事件（默认 status=open，可改 closed / all / archived；open/closed/all 默认排除已归档；q 按标题过滤）
 curl -s -H "Authorization: Bearer $KI_TOKEN" \
   "http://127.0.0.1:7423/open/v1/events?scope=default&q=登录"
 ```

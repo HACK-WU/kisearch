@@ -39,6 +39,7 @@ import { embedQueryOnce, findMissingScopeCollections, getVectorResourceMetrics, 
 import { SERVICE_NAME } from './constants.js';
 import { getSharedOperationCoordinator, kindForMcpToolNames, GLOBAL_SCOPE } from './operation-coordinator.js';
 import { getDataSourceSchedulerState } from './datasource-scheduler.js';
+import { getEventArchiveSchedulerState } from './events/event-archive-scheduler.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { loadConfig, getConfigLoadIssue, resolveScope, runWithConfigSnapshot, getKiDir, type KiConfig } from './config.js';
 import { makeViewNameResolver } from './scope-view.js';
@@ -852,6 +853,8 @@ export function createMcpHttpServer(opts: HttpAppOptions): McpHttpApp {
         ...(configError !== undefined ? { configError } : {}),
         queue: getSharedOperationCoordinator().snapshot(),
         datasourceScheduler: getDataSourceSchedulerState(),
+        // 自动归档调度器状态（REQ-20261228-002）：与数据源调度器同位置暴露，运维可区分「禁用」与「失效」
+        eventArchiveScheduler: getEventArchiveSchedulerState(),
         vectorResources: getVectorResourceMetrics(),
         vectorization: getVectorizationMetrics(),
         // S0-4（REQ-20260930-002）：进程资源证据——导入成功输出后 CPU/内存仍高时，

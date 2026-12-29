@@ -103,6 +103,11 @@ export function isEventTerminated(event: Pick<EventRecord, 'terminatedAt'>): boo
   return event.terminatedAt !== null && event.terminatedAt !== undefined;
 }
 
+/** 事件是否已归档（REQ-20261228-002）：`archivedAt` 非空即已归档；与关闭正交 */
+export function isEventArchived(event: Pick<EventRecord, 'archivedAt'>): boolean {
+  return event.archivedAt !== null && event.archivedAt !== undefined;
+}
+
 /**
  * 统计 scope 下未收口事件数（`isEventClosed` 为 false 的条数）。
  *

@@ -4107,3 +4107,61 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
 .event-pack-conflict__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .event-pack-conflict__head strong { font-size: var(--ki-font-size-sm); font-weight: 600; color: var(--ki-color-text); }
 .event-pack-conflict .gov-select { width: 100%; }
+/* ════════ 事件列表 · 多选与批量操作（REQ-20261228-002）════════ */
+.gov-pane__batch-toggle { margin-left: auto; }
+.gov-pane__batch-toggle.is-active {
+  color: var(--ki-color-primary);
+  background: var(--ki-color-primary-soft);
+}
+.gov-pane__bar .gov-pane__batch-toggle + .gov-pane__refresh { margin-left: 0; }
+.gov-ev__check {
+  flex: 0 0 auto;
+  /* .gov-ev__title 的 gap 为 0，这里留 6px 才是复选框与标题块的间距 */
+  margin: 3px 6px 0 0;
+  cursor: pointer;
+  accent-color: var(--ki-color-primary);
+}
+.gov-ev__check:focus-visible {
+  outline: 2px solid var(--ki-color-focus);
+  outline-offset: 2px;
+}
+/* 已归档徽标：与阶段徽标底色区分，不跟「已关闭」共用同一个灰 */
+.gov-ev__stage--archived {
+  color: var(--ki-color-text-subtle);
+  background: var(--ki-color-bg-muted);
+  border-radius: var(--ki-radius-tag);
+  padding: 0 5px;
+}
+/* 归档开关激活态：与置顶的蓝区分（归档是收纳，不是偏好高亮） */
+.gov-btn--archived {
+  border-color: transparent;
+  background: var(--ki-color-bg-muted);
+  color: var(--ki-color-text-muted);
+}
+.gov-btn--archived:hover:not(:disabled) { background: var(--ki-color-hover); }
+.gov-summary__sink--archived { color: var(--ki-color-text-muted); }
+.gov-pane__batch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ki-color-border);
+  background: var(--ki-color-primary-soft);
+  font-size: var(--ki-font-size-xs);
+  color: var(--ki-color-text);
+}
+.gov-pane__batch-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gov-typedesc__archive { margin-top: 8px; }
+/* 天数输入框：窄宽即可（1~365），不跟描述输入一样吃满整行；margin-left:auto 让编辑组整组靠右 */
+.gov-typedesc__archive-input { flex: 0 0 84px; width: 84px; margin-left: auto; }
+/* 编辑态整组靠右（与读态的「文本 + ✎ 编辑」同一右边界，输入时不跳位） */
+.gov-typedesc__archive .gov-hint { flex: 0 0 auto; }
