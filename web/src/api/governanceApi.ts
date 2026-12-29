@@ -2034,15 +2034,44 @@ export async function confirmSinkDeletions(
   );
 }
 
+/** 事件包压缩包上限：与服务端 `MAX_ARCHIVE_BYTES`（src/lib/memory/pack-archive.ts）保持一致 */
+export const EVENT_PACK_MAX_BYTES = 16 * 1024 * 1024;
+
 export interface EventPackResult {
   created: number;
   updated: number;
   unchanged: number;
   conflicts: Array<{ id: string; title: string; token: string; localTitle: string; differences: string[]; local: number; incoming: number }>;
-  errors: Array<{path: string; error: string}>;
+  errors: Array<{ path: string; error: string }>;
 }
-export function importEventPack(scope: string, fileName: string, contentBase64: string, choices: Record<string,string>) {
+
+export function importEventPack(scope: string, fileName: string, contentBase64: string, choices: Record<string, string>) {
   return req<EventPackResult>('/api/governance/event-pack/import', {
-    method: 'POST', body: JSON.stringify({scope, fileName, contentBase64, choices}),
+    method: 'POST', body: JSON.stringify({ scope, fileName, contentBase64, choices }),
   });
+}
+
+/**
+ * 导出事件包：GET `/api/governance/event-pack/export?scope=&id=` → zip 字节。
+ * 走 API 层统一网络/错误归一化（与 `importEventPack` 对称）。
+ */
+export async function exportEventPack(scope: string, id?: string): Promise<{ bytes: Uint8Array }> {
+  const params = new URLSearchParams({ scope });
+  if (id) params.set('id', id);
+  let res: Response;
+  try {
+    res = await fetch('/api/governance/event-pack/export?' + params.toString(), { credentials: 'same-origin' });
+  } catch {
+    throw new GovernanceApiError('连接不上服务（可能正在重启或网络中断），请稍后重试', 0);
+  }
+  if (!res.ok) {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await res.json()) as Record<string, unknown>; } catch { /* 非 JSON 响应按状态码报错 */ }
+    throw new GovernanceApiError(
+      String(payload.error ?? `导出失败（HTTP ${res.status}）`),
+      res.status,
+      typeof payload.code === 'string' ? payload.code : undefined,
+    );
+  }
+  return { bytes: new Uint8Array(await res.arrayBuffer()) };
 }

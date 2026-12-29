@@ -55,6 +55,8 @@ export interface ExportResult {
     assets: number;
   };
   skipped: Array<{ groupPath: string; relation: string; reason: string }>;
+  /** 事件包（events/）写入失败时的告警：Wiki 文档已导出，不因事件包问题整体失败 */
+  eventExportWarning?: string;
 }
 
 interface RelationEntry {
@@ -393,7 +395,15 @@ export function handleExport(options: ExportOptions): ExportResult {
     }
   }
 
-  if (!group) writeEventMarker(scope, path.join(absOutputDir, exportRoot));
+  let eventExportWarning: string | undefined;
+  if (!group) {
+    try {
+      writeEventMarker(scope, path.join(absOutputDir, exportRoot));
+    } catch (err) {
+      // Wiki 文档与附件已写盘；事件包导出失败只作告警，不丢弃已完成的结果。
+      eventExportWarning = `事件包导出失败（Wiki 文档已导出）：${(err as Error).message}`;
+    }
+  }
   return {
     ok: true,
     action: 'export',
@@ -401,6 +411,7 @@ export function handleExport(options: ExportOptions): ExportResult {
     outputDir: absOutputDir,
     stats,
     skipped,
+    ...(eventExportWarning ? { eventExportWarning } : {}),
   };
 }
 

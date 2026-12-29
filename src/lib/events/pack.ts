@@ -39,6 +39,16 @@ import type { EventRecord, EventTypeRecord } from './types.js';
  */
 
 export const EVENT_MARKER = 'events/_event-dir.json';
+
+/** 事件包导出/导入的可判别错误：HTTP 层按 code 映射状态码，避免依赖中文文案。 */
+export class EventPackError extends Error {
+  readonly code: 'EVENT_NOT_FOUND' | 'EVENT_PACK_INVALID';
+  constructor(code: 'EVENT_NOT_FOUND' | 'EVENT_PACK_INVALID', message: string) {
+    super(message);
+    this.name = 'EventPackError';
+    this.code = code;
+  }
+}
 const FRONTMATTER_RE = /^---\r?\ngroupPath: [^\n]*\nrelation: [^\n]*\nexportedAt: [^\n]*\n---\r?\n/;
 const EVENT_FILE_RE = /^evt_[a-z0-9]+_[a-z0-9]+\.json$/;
 const id = z.string().regex(/^evt_[a-z0-9]+_[a-z0-9]+$/);
@@ -94,7 +104,8 @@ const docMeta = z.object({
   visibilityOverride: z.enum(['full', 'hidden']).optional(),
 });
 const doc = docMeta.extend({
-  content: z.string().refine((s) => !!s.trim()),
+  // 允许空正文：导出时缺 KB 正文的关联文档保留元数据占位，导入端对该事件逐条报错而不是让整包导出失败。
+  content: z.string(),
   assets: z.array(z.object({ ref: z.string(), bytes: z.base64() })).optional(),
 });
 const sidecar = z.looseObject({ version: z.literal(1), eventId: id });
@@ -164,29 +175,51 @@ const markerSchema = z.object({
 type Item = z.infer<typeof item>;
 type Pack = z.infer<typeof legacySchema>;
 type History = Item['history'];
-export interface EventPackError {
+export interface EventPackItemError {
   path: string;
   error: string;
 }
 interface ParsedPackage {
   pack: Pack;
   skip: Set<string>;
-  errors: EventPackError[];
+  errors: EventPackItemError[];
 }
 const parts = Object.keys(history.shape) as (keyof History)[];
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const file = (scope: string, key: string, suffix: string) => path.join(getEventsDir(scope), key + '.' + suffix);
 const docPath = (d: { group: string; name: string }) => path.posix.join(groupToRelDir(d.group), d.name + '.md');
 const stripFrontmatter = (text: string) => text.replace(FRONTMATTER_RE, '');
-function snapshot(scope: string, record: EventRecord, members = collectMembers(scope, record.id)): Item {
-  const type = listTypes(scope).find((t) => t.id === record.typeId);
+function snapshot(
+  scope: string,
+  record: EventRecord,
+  members = collectMembers(scope, record.id),
+  opts: {
+    types?: Map<string, EventTypeRecord | null>;
+    kbCache?: Map<string, Record<string, string | { moduleInfo?: string; content?: string }> | null>;
+  } = {},
+): Item {
+  const types = opts.types ?? new Map<string, EventTypeRecord | null>();
+  if (!types.has(record.typeId)) types.set(record.typeId, listTypes(scope).find((t) => t.id === record.typeId) ?? null);
+  const type = types.get(record.typeId);
+  const kbCache = opts.kbCache ?? new Map();
   const docs = members
     .map(({ group, name, relation }) => {
-      const entry = readJson<Record<string, string | { moduleInfo?: string; content?: string }>>(
-        getLocalKbDir(scope, group),
-      )?.[name];
+      if (!kbCache.has(group)) {
+        kbCache.set(group, readJson<Record<string, string | { moduleInfo?: string; content?: string }>>(getLocalKbDir(scope, group)));
+      }
+      const entry = kbCache.get(group)?.[name];
       const content = typeof entry === 'string' ? entry : (entry?.moduleInfo ?? entry?.content);
-      if (content === undefined) throw Error('缺少关联文档正文 ' + group + '/' + name);
+      // 缺正文的关联文档不阻断整包：保留元数据与空正文占位，由导入端记录错误而不是在导出端 throw。
+      if (content === undefined || !content.trim()) {
+        return {
+          group,
+          name,
+          content: '',
+          assets: undefined,
+          tags: relation.tags,
+          visibilityOverride: relation.visibilityOverride,
+        };
+      }
       const assets = [];
       for (const ref of new Set(extractImageRefs(content))) {
         const asset = resolveAssetPath(scope, group, ref);
@@ -241,7 +274,7 @@ function portable(h: History, source: string, target: string) {
 }
 export function exportEvents(scope: string, only?: string): Pack {
   const records = readAllEvents(scope).filter((e) => !only || e.id === only);
-  if (only && !records.length) throw Error('事件不存在');
+  if (only && !records.length) throw new EventPackError('EVENT_NOT_FOUND', '事件不存在');
   // 全库只扫描一次关系分片，避免每个事件重复读整座库。
   const members = new Map<string, MemberDoc[]>();
   if (records.length)
@@ -253,7 +286,9 @@ export function exportEvents(scope: string, only?: string): Pack {
         members.set(relation.eventId, docs);
       }
     }
-  const items = records.map((record) => snapshot(scope, record, members.get(record.id) ?? []));
+  const types = new Map<string, EventTypeRecord | null>();
+  const kbCache = new Map<string, Record<string, string | { moduleInfo?: string; content?: string }> | null>();
+  const items = records.map((record) => snapshot(scope, record, members.get(record.id) ?? [], { types, kbCache }));
   for (const row of items) portable(row.history, scope, scope);
   return { kind: 'ki-event-directory', version: 1, scope, items };
 }
@@ -321,7 +356,12 @@ export function writeEventMarker(scope: string, root: string) {
   if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) throw Error('事件目录不能是软链接');
   if (fs.existsSync(dest)) {
     if (fs.lstatSync(dest).isSymbolicLink()) throw Error('事件目录标记不能是软链接');
-    const existing = JSON.parse(fs.readFileSync(dest, 'utf8'));
+    let existing: { kind?: string; scope?: string };
+    try {
+      existing = JSON.parse(fs.readFileSync(dest, 'utf8')) as { kind?: string; scope?: string };
+    } catch {
+      throw Error(`已有事件目录标记损坏，请先检查或移除 ${dest}`);
+    }
     if (existing.kind !== pack.kind || existing.scope !== scope)
       throw Error('目标事件包不属于当前库，请选择其他目录');
   }
@@ -366,15 +406,9 @@ function commitRow(row: Item, ids: Set<string>, paths: Set<string>): void {
   ids.add(row.event.id);
   for (const d of row.docs) paths.add(docPath(d));
 }
+/** 旧版单文件 v1 包解析（薄包装，校验逻辑统一走 parsePackage，避免两套校验漂移） */
 export function parseEvents(raw: string): Pack {
-  const pack = legacySchema.parse(JSON.parse(raw));
-  const ids = new Set<string>(),
-    paths = new Set<string>();
-  for (const row of pack.items) {
-    validateRow(row, ids, paths);
-    commitRow(row, ids, paths);
-  }
-  return pack;
+  return parsePackage(raw, () => undefined).pack;
 }
 function parsePackage(raw: string, readFile: (rel: string) => Buffer | undefined): ParsedPackage {
   const data = JSON.parse(raw);
@@ -391,14 +425,17 @@ function parsePackage(raw: string, readFile: (rel: string) => Buffer | undefined
         skip.add(p);
         let buf: Buffer | undefined;
         try { buf = readFile(p); } catch { buf = undefined; }
-        if (buf) d.content = stripFrontmatter(buf.toString('utf8'));
+        if (buf) {
+          const text = stripFrontmatter(buf.toString('utf8'));
+          if (text.trim()) d.content = text;
+        }
       }
     }
     return { pack, skip, errors: [] };
   }
   const marker = markerSchema.parse(data);
   const items: Item[] = [];
-  const errors: EventPackError[] = [];
+  const errors: EventPackItemError[] = [];
   const skip = new Set<string>([EVENT_MARKER]);
   const ids = new Set<string>();
   const paths = new Set<string>();
@@ -464,7 +501,7 @@ function parsePackage(raw: string, readFile: (rel: string) => Buffer | undefined
 /** 读取压缩包解开后的条目（HTTP 导入用）：支持 v2 分包与旧版内联单文件 */
 export function parseEventPackage(entries: readonly { path: string; bytes: Buffer }[]): {
   pack: Pack;
-  errors: EventPackError[];
+  errors: EventPackItemError[];
 } {
   const normalized = entries.map((e) => ({
     path: e.path.replace(/\\/g, '/').replace(/^\.\//, ''),
@@ -510,13 +547,22 @@ export function detectEvents(root: string) {
       .map((e) => e.name),
   ].filter((prefix) => fs.existsSync(path.join(root, prefix, EVENT_MARKER)));
   if (!roots.length) return;
-  if (roots.length > 1) throw Error('检测到多个事件包，请分别导入');
+  if (roots.length > 1) {
+    const list = roots.map((prefix) => path.posix.join(prefix, EVENT_MARKER)).join('、');
+    throw Error(`检测到多个事件包（${list}），请分别导入`);
+  }
   const prefix = roots[0];
   const marker = path.join(root, prefix, EVENT_MARKER);
   if (!fs.realpathSync(marker).startsWith(fs.realpathSync(root) + path.sep))
     throw Error('事件包路径超出导入目录');
   const packageRoot = path.join(root, prefix);
-  const parsed = parsePackage(fs.readFileSync(marker, 'utf8'), fsReader(packageRoot, root));
+  let parsed: ParsedPackage;
+  try {
+    parsed = parsePackage(fs.readFileSync(marker, 'utf8'), fsReader(packageRoot, root));
+  } catch (err) {
+    // 带出 marker 文件路径，避免损坏时只抛裸 JSON 解析错误/ZodError
+    throw Error(`事件包标记 ${path.posix.join(prefix, EVENT_MARKER)} 无效：${(err as Error).message}`);
+  }
   if (parsed.errors.length > 0) {
     // 目录导入会把未被 skip 的 md 当普通 Wiki 文档导入；损坏事件文件对应的关联文档
     // 无法从 JSON 得知路径，可能绕过 hidden 可见性被公开导入，因此这里 fail-loud。
@@ -528,7 +574,7 @@ export function detectEvents(root: string) {
   return { pack: parsed.pack, skip, prefix, errors: parsed.errors };
 }
 
-function mapType(scope: string, row: Item): EventTypeRecord {
+function mapType(scope: string, row: Item): { type: EventTypeRecord; created: boolean } {
   const types = listTypes(scope);
   const existing = types.find((t) => t.name === row.type.name);
   if (existing) {
@@ -546,7 +592,7 @@ function mapType(scope: string, row: Item): EventTypeRecord {
       log.toKey = keys.get(log.toKey) ?? log.toKey;
     }
     row.type = eventType.parse(existing);
-    return existing;
+    return { type: existing, created: false };
   }
   let n = 1;
   while (types.some((t) => t.id === 'et_' + n)) n++;
@@ -564,7 +610,22 @@ function mapType(scope: string, row: Item): EventTypeRecord {
     revision: (readTypesDoc(scope)?.revision ?? 0) + 1,
     types: [...types, type],
   });
-  return type;
+  return { type, created: true };
+}
+
+/** 事件导入失败时回滚本次新建的自定义类型，避免留下无事件的孤儿类型。 */
+function rollbackCreatedType(scope: string, typeId: string): void {
+  try {
+    const types = listTypes(scope);
+    if (!types.some((t) => t.id === typeId)) return;
+    writeTypesDoc(scope, {
+      version: 1,
+      revision: (readTypesDoc(scope)?.revision ?? 0) + 1,
+      types: types.filter((t) => t.id !== typeId),
+    });
+  } catch {
+    /* 回滚失败不掩盖原始错误 */
+  }
 }
 
 export interface EventImportResult {
@@ -609,16 +670,33 @@ export async function importEvents(
   const result: EventImportResult = { created: 0, updated: 0, unchanged: 0, conflicts: [], errors: [] };
   const records = new Map(readAllEvents(scope).map((r) => [r.id, r]));
   const resolving = Object.keys(choices).length > 0;
+  const { writeEventDocumentLocked } = await import('../../sync-relation.js');
+  // 全库关系分片 / KB 正文 / 类型只读一次，避免每个事件、每个文档重复全库扫描（大库导入 O(N×docs)）。
+  const membersByEvent = new Map<string, MemberDoc[]>();
+  for (const [group, cache] of readAllGroupCaches(scope)) {
+    for (const relation of cache.hot_relations) {
+      if (!relation.eventId) continue;
+      const docs = membersByEvent.get(relation.eventId) ?? [];
+      docs.push({ group, name: relation.text, relation });
+      membersByEvent.set(relation.eventId, docs);
+    }
+  }
+  const typesCache = new Map<string, EventTypeRecord | null>();
+  const kbCache = new Map<string, Record<string, string | { moduleInfo?: string; content?: string }> | null>();
+  const snapshotLocal = (record: EventRecord) =>
+    snapshot(scope, record, membersByEvent.get(record.id) ?? [], { types: typesCache, kbCache });
   for (const original of pack.items) {
     // 冲突确认是第二次请求，只处理用户已选项，避免重放已成功的其他事件。
     if (resolving && !Object.hasOwn(choices, original.event.id)) continue;
     const row = structuredClone(original);
     const key = row.event.id;
+    let createdTypeId: string | null = null;
+    let mutated = false;
     try {
       const existing = records.get(key);
       const baselinePath = file(scope, key, 'import.json');
       const base = existing && fs.existsSync(baselinePath) ? readJson<Baseline>(baselinePath) : null;
-      const current = existing ? snapshot(scope, existing) : null;
+      const current = existing ? snapshotLocal(existing) : null;
       if (
         current &&
         (readAskRunning(scope, key) ||
@@ -701,7 +779,10 @@ export async function importEvents(
       }
       if (current?.docs.some((d) => !row.docs.some((r) => docPath(r) === docPath(d))))
         throw Error('来源已移除关联文档，请先核对本地绑定');
-      const type = mapType(scope, row);
+      const mapped = mapType(scope, row);
+      const type = mapped.type;
+      if (mapped.created) createdTypeId = type.id;
+      typesCache.set(type.id, type);
       const record: EventRecord = {
         ...row.event,
         scope,
@@ -712,19 +793,19 @@ export async function importEvents(
         pinnedAt: existing?.pinnedAt,
         markedAt: existing?.markedAt,
       };
+      mutated = true;
       for (const [dest, bytes] of images) {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.writeFileSync(dest, bytes, { flag: 'wx' });
       }
       writeEvent(scope, record);
       for (const d of row.docs) {
-        const { writeEventDocumentLocked } = await import('../../sync-relation.js');
         const written = await writeEventDocumentLocked({
           scope,
           group: d.group,
           relation: d.name,
           moduleInfo: d.content,
-          tags: d.tags?.join(','),
+          tags: d.tags,
           vector,
           // 事件包恢复不应改写用户 wiki 目录里的同名文件（写回为覆盖语义）。
           skipWikiWriteback: true,
@@ -738,14 +819,32 @@ export async function importEvents(
         if (data) walWrite(dest, data);
         else if (current?.history[part]) fs.rmSync(dest, { force: true });
       }
-      fs.writeFileSync(
-        file(scope, key, 'log.jsonl'),
-        row.logs.map((l) => JSON.stringify({ ...l, eventId: key }) + '\n').join(''),
-      );
-      walWrite(baselinePath, { source, local: fingerprint(snapshot(scope, record)) });
+      // 空日志不覆盖本地已有记录；写入走临时文件 + rename，避免崩溃留下半截日志。
+      if (row.logs.length) {
+        const logPath = file(scope, key, 'log.jsonl');
+        const tmp = logPath + '.tmp';
+        fs.writeFileSync(tmp, row.logs.map((l) => JSON.stringify({ ...l, eventId: key }) + '\n').join(''));
+        fs.renameSync(tmp, logPath);
+      }
+      // baseline 需反映写入后的最新状态（文档正文已变化）：成员即 row.docs（已按 carryOver 绑定），
+      // 直接用它们构造成员视图，避免每个事件再做一次全库 collectMembers 扫描。
+      const writtenMembers = row.docs.map((d) => ({
+        group: d.group,
+        name: d.name,
+        relation: { tags: d.tags, visibilityOverride: d.visibilityOverride } as MemberDoc['relation'],
+      }));
+      walWrite(baselinePath, {
+        source,
+        local: fingerprint(snapshot(scope, record, writtenMembers, { types: typesCache, kbCache })),
+      });
       result[existing ? 'updated' : 'created']++;
     } catch (err) {
-      result.errors.push({ path: key, error: (err as Error).message });
+      if (createdTypeId) rollbackCreatedType(scope, createdTypeId);
+      const message = (err as Error).message;
+      result.errors.push({
+        path: key,
+        error: mutated ? `${message}（该事件已部分写入，请检查后重试导入）` : message,
+      });
     }
   }
   return result;

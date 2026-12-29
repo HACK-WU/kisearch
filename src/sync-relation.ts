@@ -448,8 +448,8 @@ export interface SyncRelationParams {
   moduleInfo: string;
   /** 是否写入向量层（内容向量）。false = 不写 dense，改写入 FTS-only Collection。 */
   vector?: boolean;
-  /** 文档内容的自定义标签（逗号分隔多个）。FIX-4：一份内容一条向量，标签存数组，无内置默认标签 */
-  tags?: string;
+  /** 文档内容的自定义标签（逗号分隔字符串，或数组直传——数组元素可含逗号）。FIX-4：一份内容一条向量，标签存数组，无内置默认标签 */
+  tags?: string | string[];
   /**
    * 导入源相对路径（`relation.sourcePath`）。
    *
@@ -1563,7 +1563,7 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     }
     // 内置记忆标签（P-02）：普通写入显式携带一律报错，不静默丢弃
     if (params.internalMemoryWrite !== true) {
-      try { assertNoReservedMemoryTags(parseContentTags(params.tags)); }
+      try { assertNoReservedMemoryTags(parseTagsParam(params.tags)); }
       catch (err) { return { ok: false, error: (err as Error).message, code: (err as { code?: string }).code }; }
     }
     // 批次 2（护栏 #7）：组键归一（布局感知，见 normalizeGroupKeyForWrite；入口一次性判定）
@@ -1730,7 +1730,7 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
     // 文档级自定义 tag 持久化到 KB 层（relation.tags）：
     // 无论是否向量化都记录，供 rebuild-vector/restore 恢复 tag 向量、以及 /api/doc/list tag 过滤。
     // （向量化时 memoryIds 由 vectorWriteBack 回填；tags 在此统一写，避免两处不一致。）
-    const customTags = parseContentTags(params.tags);
+    const customTags = parseTagsParam(params.tags);
     const groupData = cache.groups[group];
     const relRec = groupData?.hot_relations.find((r) => r.text === relation);
     /* 改字段前的有效档位：hidden 摘除要以它为 `from`（不能写死 full，fts-only 也要能摘） */
@@ -2034,7 +2034,10 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
   }
 }
 
-/** 事件包恢复已持锁，归属及可见性须在索引前携带，含已关闭事件。 */
+/**
+ * 事件包恢复专用：**仅限已持 scope 写锁的内部调用方**（importEvents）；
+ * 本函数不加锁，外部误用会绕过 scope 写锁与只读门禁。归属及可见性须在索引前携带，含已关闭事件。
+ */
 export function writeEventDocumentLocked(params: Pick<SyncRelationParams, "scope"|"group"|"relation"|"moduleInfo"|"tags"|"vector"|"carryOver"|"skipWikiWriteback">) {
   return executeSyncRelationLocal(params);
 }

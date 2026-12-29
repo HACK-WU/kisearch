@@ -4095,7 +4095,7 @@ details.gov-dcard[open] > .gov-dcard__head--toggle .gov-collapse-chev { transfor
 .event-link-block-reason { margin-top: 6px; color: var(--ki-color-danger-ink); }
 
 /* ── 事件导入导出弹窗（2026-12-28）：冲突处理卡片，复用 .mem-map-modal 外壳 ── */
-.event-pack-conflicts { display: grid; gap: 8px; }
+.event-pack-conflicts { display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
 .event-pack-conflict {
   display: grid;
   gap: 6px;

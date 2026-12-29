@@ -52,7 +52,7 @@ import {
   computeMemoryHeats,
   MemoryError,
 } from './memory/service.js';
-import { EVENT_MARKER, exportEventFiles, importEvents, parseEventPackage } from './events/pack.js';
+import { EVENT_MARKER, EventPackError, exportEventFiles, importEvents, parseEventPackage } from './events/pack.js';
 import { readMemories } from './memory/store.js';
 import { loadMemoryPackFromSource, importMemoryPack } from './memory/import-pack.js';
 import {
@@ -1243,13 +1243,17 @@ export async function handleGovernanceRoutes(
         try {
           entries = exportEventFiles(scope, only);
         } catch (err) {
-          if (only && (err as Error).message === '事件不存在') {
-            return sendJson(res, 404, { ok: false, error: (err as Error).message });
+          if (err instanceof EventPackError && err.code === 'EVENT_NOT_FOUND') {
+            return sendJson(res, 404, { ok: false, code: err.code, error: err.message });
           }
           throw err;
         }
+        // 先按未压缩条目总量快失败，避免超限包先整包序列化再判大小。
+        if (entries.reduce((n, e) => n + e.content.length, 0) > MAX_ARCHIVE_BYTES) {
+          return sendJson(res, 413, { ok: false, error: '事件包超过上限，请分事件导出' });
+        }
         const zip = createMemoryZip(entries);
-        if (zip.length > MAX_ARCHIVE_BYTES) return sendJson(res, 413, { error: '事件包超过上限，请分事件导出' });
+        if (zip.length > MAX_ARCHIVE_BYTES) return sendJson(res, 413, { ok: false, error: '事件包超过上限，请分事件导出' });
         res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="events.zip"', 'Cache-Control': 'no-store' });
         res.end(zip);
         return true;
@@ -1257,12 +1261,15 @@ export async function handleGovernanceRoutes(
       if (method === 'POST' && segs[1] === 'import') {
         let b: Record<string, unknown>;
         try {
-          b = await readApiJsonBody(req, MAX_ARCHIVE_BYTES * 2) as Record<string, unknown>;
+          const raw = await readApiJsonBody(req, Math.ceil(MAX_ARCHIVE_BYTES * 4 / 3) + 256 * 1024);
+          b = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
         } catch (err) {
-          const msg = (err as Error).message ?? '';
-          return sendJson(res, /too large/i.test(msg) ? 413 : 400, {
+          const tooLarge = /too large/i.test((err as Error).message ?? '');
+          return sendJson(res, tooLarge ? 413 : 400, {
             ok: false,
-            error: /too large/i.test(msg) ? '事件包超过上限，请分事件导出' : '请求体无法解析（应为 JSON）',
+            error: tooLarge
+              ? `导入文件超过上限 ${(MAX_ARCHIVE_BYTES / 1024 / 1024).toFixed(0)} MB，请分事件导出`
+              : '请求体无法解析（应为 JSON）',
           });
         }
         const scope = scopeFromBody(b);
@@ -1275,7 +1282,11 @@ export async function handleGovernanceRoutes(
         let pack;
         let parseErrors: Array<{ path: string; error: string }> = [];
         try {
-          const bytes = Buffer.from(contentBase64, 'base64');
+          const compact = contentBase64.replace(/\s+/g, '');
+          if (compact.length === 0 || compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+            throw Error('导入文件内容不是合法 base64');
+          }
+          const bytes = Buffer.from(compact, 'base64');
           if (bytes.length === 0) throw Error('导入文件为空');
           if (bytes.length > MAX_ARCHIVE_BYTES) throw Error('事件包超过上限');
           const entries = fileName.endsWith('.json') ? [{ path: EVENT_MARKER, bytes }] : unpackMemoryArchive(fileName, bytes);
@@ -3061,6 +3072,21 @@ export async function handleGovernanceRoutes(
 
     // ─── 记忆（REQ-20261224-004）────────────────────────────
     if (segs[0] === 'memories') {
+      // 单条读取（深链 ?scope=&id= 用）：按 id 在物理库或视图成员库中定位
+      if (
+        method === 'GET' && segs[1] && !segs[2]
+        && !['activities', 'wiki-candidates', 'export'].includes(segs[1])
+      ) {
+        const id = decodeURIComponent(segs[1]);
+        const targets = readTargets(str(q.get('scope')));
+        for (const member of targets.members) {
+          try {
+            const memory = listMemories(member).find((m) => m.id === id);
+            if (memory) return sendJson(res, 200, { ok: true, scope: member, memory });
+          } catch { /* 单成员失败继续 */ }
+        }
+        return sendJson(res, 404, { ok: false, code: 'MEMORY_NOT_FOUND', error: '记忆不存在或已被删除' });
+      }
       /** 请求体 → 记忆草稿（POST/PATCH 共用，避免两处字段映射漂移） */
       const readMemoryDraft = (b: Record<string, unknown>): MemoryDraft => ({
         title: String(b.title ?? ''),

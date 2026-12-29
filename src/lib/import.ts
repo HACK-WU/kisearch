@@ -924,6 +924,9 @@ async function handleDirectImportUnlocked(
   // 记忆目录分流（REQ-20261224-004 · REQ-08 / P-06=D1）：
   // 目录导入且未显式 --group 子目录时，识别 memories/ + _memory-dir.json；命中后把该目录子树
   // 从普通 Markdown 扫描与 skippedNonMd 统计中分流，后续按记忆导入（不落普通 Group）。
+  // 事件包探测保持 fail-loud：损坏/多包时若静默按普通 Markdown 导入，
+  // 事件关联的 hidden 文档会绕过可见性隔离被公开导入（见 pack.ts detectEvents 注释）。
+  // 错误信息已带出 marker 路径（pack.ts）。
   const eventDir = sourceIsFile || group ? undefined : detectEvents(sourceDir);
   let eventImport: EventImportResult | undefined;
   if (eventDir) {
@@ -956,8 +959,19 @@ async function handleDirectImportUnlocked(
   let memoryImport: MemoryImportSummary | undefined;
   const ensurePackImport = async (): Promise<void> => {
     if (eventDir && !eventImport) {
-      eventImport = await importEvents(scope, eventDir.pack, {}, vector);
-      if (eventDir.errors.length) eventImport.errors.unshift(...eventDir.errors);
+      try {
+        eventImport = await importEvents(scope, eventDir.pack, {}, vector);
+        if (eventDir.errors.length) eventImport.errors.unshift(...eventDir.errors);
+      } catch (err) {
+        eventImport = { created: 0, updated: 0, unchanged: 0, conflicts: [], errors: [{ path: eventDir.prefix || 'events', error: (err as Error).message }] };
+      }
+      if (eventImport.conflicts.length > 0) {
+        logWarn(
+          `有 ${eventImport.conflicts.length} 个事件与本地冲突（已保留本地，未导入）：` +
+          `${eventImport.conflicts.slice(0, 5).map((c) => c.title).join('、')}${eventImport.conflicts.length > 5 ? ' …' : ''}。` +
+          '请在事件列表「导入事件」中选择保留或覆盖。',
+        );
+      }
     }
     if (memoryImport !== undefined) return;
     try {
@@ -966,9 +980,10 @@ async function handleDirectImportUnlocked(
       memoryImport = { created: 0, updated: 0, unchanged: 0, unresolvedAssociations: [], errors: [{ path: memoryDirInfo?.relPrefix ?? '', error: (err as Error).message }] };
     }
   };
+  // 事件冲突是可解决的「保留本地」结果，不并入 errors（否则 stats.errors 把待确认冲突计成硬失败）；
+  // 结构化冲突随 eventImport.conflicts 透出，冲突由事件列表「导入事件」弹窗处理。
   const packErrors = () => [
     ...(memoryImport?.errors ?? []), ...(eventImport?.errors ?? []),
-    ...(eventImport?.conflicts ?? []).map(c => ({path: c.id, error: '事件冲突，已保留本地。请在事件列表导入事件包确认：' + c.title})),
   ];
   if (files.length === 0 && !hasPackContent) {
     throw new Error(`未发现 .md 文件（格式白名单：${extensions.join(', ')}）：${sourceDir}`);

@@ -254,6 +254,8 @@ export interface WikiExportStats {
   /** 非法 relation / 写盘失败 */
   skipped: number;
   failed: number;
+  /** 事件包导出失败时的非致命告警（文档导出已完成） */
+  eventExportWarning?: string;
 }
 
 /**
@@ -275,6 +277,7 @@ export function runWikiExportForScope(
       empty: r.stats.empty,
       skipped: r.stats.skipped,
       failed: r.stats.failed ?? 0,
+      ...(r.eventExportWarning ? { eventExportWarning: r.eventExportWarning } : {}),
     };
     if (!r.ok) return { ok: false, stats, error: r.error };
     return { ok: true, stats, ...(r.targetDir ? { targetDir: r.targetDir } : {}) };

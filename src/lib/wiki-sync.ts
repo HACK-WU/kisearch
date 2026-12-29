@@ -556,6 +556,8 @@ export interface WikiBackfillResult {
   action: 'wiki-backfill';
   scope: string;
   error?: string;
+  /** 事件包导出失败时的非致命告警：文档补齐已完成，结果仍为 ok */
+  eventExportWarning?: string;
   /** 实际写回的目标目录（成功时） */
   targetDir?: string;
   /** existed：已存在而跳过的文件数（缺省幂等模式；--force 时为 0）；failed：写盘/路径失败数 */
@@ -695,11 +697,21 @@ export function backfillWiki(scope: string, opts: { documentsOnly?: boolean; for
   }
 
   // 单篇编辑触发的自动补齐不导出整库的事件历史。
+  let eventExportWarning: string | undefined;
   if (!opts.documentsOnly) {
     try { writeEventMarker(scope, targetDir); }
     catch (err) {
-      return { ok: false, action: 'wiki-backfill', scope, error: '事件导出失败：' + (err as Error).message, stats, skipped };
+      // 文档补齐已经完成：事件包失败只记告警（保留 targetDir 便于定位），不把整次补齐判成失败。
+      eventExportWarning = '事件导出失败：' + (err as Error).message;
     }
   }
-  return { ok: true, action: 'wiki-backfill', scope, targetDir, stats, skipped };
+  return {
+    ok: true,
+    action: 'wiki-backfill',
+    scope,
+    targetDir,
+    stats,
+    skipped,
+    ...(eventExportWarning ? { eventExportWarning } : {}),
+  };
 }
