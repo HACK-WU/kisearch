@@ -291,3 +291,149 @@ describe('顶部提示：只在未开启会话记忆时出现', () => {
     assert.doesNotMatch(html, /需开启会话记忆/);
   });
 });
+
+describe('会话时间线 · 日期、回执、失败与快照', () => {
+  const trace = (kind, fields = {}) => ({ kind, time: NOW, seq: 9, ...fields });
+  const nodes = (history) => model.buildMem2Timeline(session({ history }), baseData().rows);
+  it('同轮五条全重复，没有空返回节点', () => {
+    const keys = ['1', '2', '3', '4', '5'];
+    const list = nodes([
+      trace('candidates', { keys }),
+      ...keys.map((k) => trace('skipped', { keys: [k], reason: 'duplicate' })),
+      trace('offered', { time: NOW + 1, keys: [], items: [] }),
+      trace('offered', { seq: 10, keys: [] }),
+    ]);
+    assert.deepEqual(
+      list.map((n) => [n.kind, n.hits, n.returned, n.skipped]),
+      [['search', 5, 0, 5]],
+    );
+  });
+  it('相同轮次与毫秒内的独立请求不串，回执按请求和片段匹配，保留历史快照', () => {
+    const list = nodes([
+      trace('candidates', { request: 'a', keys: ['m_1'] }),
+      trace('offered', {
+        request: 'a',
+        keys: ['m_1'],
+        items: [{ key: 'm_1', text: '旧快照' }],
+        refs: [{ key: 'm_1', title: '旧标题' }],
+      }),
+      trace('offered', { request: 'b', keys: ['m_1'] }),
+      trace('receipt', { request: 'a', keys: ['m_1'] }),
+    ]);
+    assert.equal(list.length, 2);
+    assert.deepEqual(list[0].items[0], { key: 'm_1', text: '旧快照', title: '旧标题', confirmed: true });
+    assert.equal(list[1].items[0].confirmed, false);
+    assert.match(list[1].items[0].text, /未保留/);
+  });
+  it('自然日边界按本地时间，包含结束日', () => {
+    const now = new Date(2026, 0, 1, 0, 0).getTime();
+    const items = [{ time: now }, { time: now - 1 }, { time: now - 3 * DAY }];
+    assert.deepEqual(model.timelineInRange(items, 'today', now, '', ''), items.slice(0, 1));
+    assert.deepEqual(model.timelineInRange(items, 'yesterday', now, '', ''), items.slice(1, 2));
+    assert.deepEqual(model.timelineInRange(items, '3', now, '', ''), items.slice(0, 2));
+    assert.deepEqual(
+      model.timelineInRange(items, 'custom', now, '2025-12-31', '2026-01-01'),
+      items.slice(0, 2),
+    );
+    assert.equal(model.timelineInRange(items, 'all', now, '', '').length, 3);
+  });
+  it('默认今天，区分失败阶段，不把失败显示为未命中或没有产出', () => {
+    const history = [
+      trace('failed', {
+        reason: 'organize',
+        retry: { status: 'pending', turns: [2, 3], nextAt: NOW + 60000, failures: 2 },
+      }),
+      trace('failed', { reason: 'lookup' }),
+      trace('failed', { reason: 'select' }),
+      trace('failed', { reason: 'scene', time: NOW - DAY }),
+    ];
+    const html = render({
+      initialTab: 'sessions',
+      initialData: { ...baseData(), sessions: [session({ history })] },
+    });
+    for (const term of ['自动整理失败', '检索失败', '记忆筛选失败', '等待重试', '仅看失败', '失败 3 条'])
+      assert.ok(html.includes(term), term);
+    assert.doesNotMatch(html, /场景判断失败|本轮没有命中|本次整理没有产出/);
+  });
+});
+
+describe('会话追溯', () => {
+  it('按轮次聚合，同批次连续失败折叠，时间视图仍逐条显示', () => {
+    const retry = { turns: [1, 2], failures: 1, nextAt: NOW + 60000 };
+    const history = [
+      { seq: 3, time: NOW - 4, kind: 'UserPromptSubmit', summary: '测试与验收 · 10 字' },
+      { seq: 3, time: NOW - 3, kind: 'scene', scene: session().scene },
+      { seq: 3, time: NOW - 2, kind: 'prepared', reason: 'no-match' },
+      ...[1, 0].map((n) => ({ seq: 1, time: NOW - n, kind: 'failed', reason: 'organize', retry })),
+    ];
+    const entries = model.buildMem2Timeline(session({ history }), []);
+    const groups = model.timelineGroups(entries, true);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].entries[0].repeats.length, 1);
+    assert.equal(groups[1].entries.length, 2);
+    assert.equal(model.timelineGroups(entries, false).length, 4);
+    const html = render({
+      initialTab: 'sessions',
+      initialData: { ...baseData(), sessions: [session({ history })] },
+    });
+    assert.match(html, /测试与验收 · 10 字/);
+    assert.match(html, /连续失败 2 次/);
+    assert.match(html, /临时输入调试/);
+  });
+  it('同毫秒按请求号和版本定位，避免跳到另一版本', () => {
+    const history = ['one', 'two'].flatMap((request) => [
+      { seq: 1, time: NOW, kind: 'offered', request, versions: [request], keys: ['m'] },
+      { seq: 1, time: NOW, kind: 'receipt', request, versions: [request], keys: ['m'] },
+    ]);
+    history.push({ seq: 2, time: NOW, kind: 'candidates' },
+      { seq: 2, time: NOW, kind: 'skipped', reason: 'duplicate', versions: ['one'], keys: ['m'] });
+    const nodes = model.buildMem2Timeline(session({ history }), []);
+    assert.equal(nodes[0].skips[0].previousRequest, 'one');
+    assert.deepEqual(nodes.slice(1).map(n => n.offerRequest), ['one', 'two']);
+  });
+  it('过期的失败不展示重试，待处理记录可手动重试', () => {
+    for (const status of ['historical', 'due', 'manual']) {
+      const history = [{ seq: 1, time: NOW, kind: 'failed', reason: 'organize',
+        retry: { status, failures: 1, nextAt: NOW, turns: [1] } }];
+      const html = render({ initialTab: 'sessions', initialData: { ...baseData(), sessions: [session({ history })] } });
+      assert.equal(html.includes('重试此批次'), status !== 'historical');
+    }
+  });
+  it('追溯已确认返回与实际预算，不拿当前内容长度猜测', () => {
+    const nodes = model.buildMem2Timeline(
+      session({
+        history: [
+          { seq: 1, time: 1, kind: 'offered', request: 'a', keys: ['a'] },
+          { seq: 1, time: 2, kind: 'receipt', request: 'a', keys: ['a'] },
+          { seq: 2, time: 3, kind: 'candidates', keys: ['a', 'b'] },
+          { seq: 2, time: 3, kind: 'skipped', reason: 'duplicate', keys: ['a'] },
+          { seq: 2, time: 3, kind: 'skipped', reason: 'budget', keys: ['b'], bytes: 345, remaining: 12 },
+        ],
+      }),
+      [],
+    );
+    assert.equal(nodes[0].skips[0].previous, 1);
+    assert.match(nodes[0].skips[1].detail, /345 字节.*12 字节/);
+  });
+});
+
+describe('会话时间线失败节点', () => {
+  it('区分自动整理失败与检索失败，并透出脱敏 detail', () => {
+    const session = { history: [
+      { kind: 'failed', time: 2000, seq: 4, reason: 'organize', detail: '整体超时(overall) · 120010ms' },
+      { kind: 'failed', time: 1000, seq: 1, reason: 'lookup' },
+    ] };
+    const nodes = model.buildMem2Timeline(session, []);
+    assert.equal(nodes[0].title, '自动整理失败');
+    assert.equal(nodes[0].kind, 'organize');
+    assert.match(nodes[0].text, /整体超时\(overall\)/);
+    assert.equal(nodes[1].title, '检索失败');
+  });
+  it('prepared trace 生成正常记忆筛选节点，支持筛选器命中', () => {
+    const nodes = model.buildMem2Timeline({ history: [{ kind: 'prepared', time: 3000, seq: 2, keys: ['k1'], reason: '直接相关' }] }, [{ id: 'k1', title: '流式导出方案' }]);
+    assert.equal(nodes.length, 1);
+    assert.equal(nodes[0].kind, 'select');
+    assert.equal(nodes[0].title, '记忆筛选');
+    assert.match(nodes[0].text, /流式导出方案/);
+  });
+});

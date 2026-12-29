@@ -5,6 +5,8 @@
  *   GET  /api/session-memory/memories?scope=&all=1       自动记忆列表（含 keywords/associations/unresolved/updatedAt）
  *   POST /api/session-memory/memories/:id                approve / extend / disable / adopt / edit / delete
  *   GET  /api/session-memory/threads?scope=&all=1        会话列表 + 时间线（含 name/ended/updatedAt/workspace/turns/history）
+ *   POST /api/session-memory/input-debug             本人限时调试状态、开启、查看及清除
+ *   POST /api/session-memory/retry                   失败重试，仅返回状态
  *   POST /api/session-memory/control                     pause / resume / delete / unlink / correct（可带 revision）
  *   POST /api/session-memory/links                       事件 ↔ 会话关联（role: task / side / reference）
  *
@@ -152,6 +154,12 @@ export interface ThreadTraceApi {
   keys?: string[];
   refs?: Array<{ key: string; id?: string; title?: string }>;
   reason?: string;
+  detail?: string;
+  batch?: { turns: number[]; trigger: 'manual'|'end'|'compact' };
+  summary?: string;
+  bytes?: number;
+  remaining?: number;
+  retry?: { status?: 'pending' | 'due' | 'manual' | 'processed' | 'historical'; failures: number; nextAt: number; turns: number[] };
   items?: Array<{ key: string; text: string; expiresAt?: number }>;
   request?: string;
   epoch?: string;
@@ -228,5 +236,27 @@ export function linkThreadsToEvent(
   return req<LinkThreadsResult>(`${BASE}/links`, {
     method: 'POST',
     body: JSON.stringify({ scope, eventId, threadIds, role }),
+  });
+}
+
+export type DebugInputResult = { expires: number; seqs: number[]; text?: string };
+export function debugInput(scope: string, threadId: string, action: { hours?: number; seq?: number }) {
+  return req<DebugInputResult>(BASE + '/input-debug', {
+    method: 'POST',
+    cache: 'no-store',
+    body: JSON.stringify({ scope, threadId, ...action }),
+  });
+}
+export function retrySessionFailure(
+  scope: string,
+  threadId: string,
+  time: number,
+  seq: number,
+  reason: string,
+) {
+  return req<{ status: string }>(BASE + '/retry', {
+    cache: 'no-store',
+    method: 'POST',
+    body: JSON.stringify({ scope, threadId, time, seq, reason }),
   });
 }

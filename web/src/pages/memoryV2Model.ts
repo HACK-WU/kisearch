@@ -5,6 +5,7 @@
  *  · 真实数据由 `memoryV2Adapter.ts` 把 memoryApi / sessionMemoryAdminApi / governanceApi 的返回转成这些类型；
  *  · 时间默认按本地时区与 `Date.now()` 计算；SSR 需要可复现时由调用方传 `now`。
  */
+import type { ThreadTraceApi } from '@/api/sessionMemoryAdminApi';
 import type { HeatLevel } from '@/api/httpApi';
 import type { MemoryListView } from '@/lib/memoryModel';
 
@@ -14,9 +15,9 @@ const DAY = 86_400_000;
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
 /** HH:mm（本地时区；与 `memoryModel.formatMemoryShortTime` 同口径） */
-export function mem2Clock(ts: number): string {
+export function mem2Clock(ts: number, seconds = false): string {
   const d = new Date(ts);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}` + (seconds ? ':' + pad2(d.getSeconds()) : '');
 }
 
 /** 相对时间：刚刚 / N 小时前 / N 天前（口径对齐 demo 的 pretty） */
@@ -277,6 +278,14 @@ export interface Mem2Trace {
   event?: string;
   keys?: string[];
   reason?: string;
+  detail?: string;
+  batch?: { turns: number[]; trigger: 'manual'|'end'|'compact' };
+  summary?: string;
+  bytes?: number;
+  remaining?: number;
+  versions?: string[];
+  refs?: { key: string; title?: string }[];
+  retry?: ThreadTraceApi['retry'];
   items?: Mem2TraceItem[];
   scene?: Mem2Scene;
   request?: string;
@@ -371,21 +380,29 @@ export function mem2EventFragments(
 
 /* ════════════════ 会话时间线 ════════════════ */
 
-export type Mem2NodeKind = 'search' | 'scene' | 'organize' | 'skipped' | 'returned' | 'compact';
+export type Mem2NodeKind = 'select' | 'failure' | 'search' | 'scene' | 'organize' | 'skipped' | 'returned' | 'compact';
 
 export interface Mem2NodeItem {
+  confirmed: boolean;
   key: string;
   title: string;
   text: string;
 }
 
 export interface Mem2NodeSkip {
+  previous?: number;
+  previousRequest?: string;
   why: 'duplicate' | 'budget' | 'inactive';
   title: string;
   detail: string;
 }
 
 export interface Mem2TimelineNode {
+  failed: boolean;
+  reason?: string;
+  retry?: Mem2Trace['retry'];
+  event?: string;
+  offerRequest?: string;
   kind: Mem2NodeKind;
   title: string;
   tag: string | null;
@@ -411,12 +428,33 @@ export function buildMem2Timeline(
 ): Mem2TimelineNode[] {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const traces = [...session.history].sort((a, b) => b.time - a.time || b.seq - a.seq);
-  const hasScene = traces.some((t) => t.kind === 'scene');
   const nodes: Mem2TimelineNode[] = [];
-  const usedOffered = new Set<number>();
+  // 历史按写入顺序成组，再按时间倒序展示。旧版 candidates 无请求号，按同轮次相邻记录匹配。
+  const groups = new Map<Mem2Trace, Mem2Trace[]>();
+  const merged = new Set<Mem2Trace>();
+  const receipts = new Map<string, Set<string>>();
+  let active: Mem2Trace | undefined;
+  for (const h of session.history) {
+    if (h.kind === 'receipt' && h.request) receipts.set(h.request, new Set(h.keys));
+    if (h.kind === 'candidates') {
+      active = h;
+      groups.set(h, []);
+    } else if (active && active.seq === h.seq && (!active.request || h.request === active.request)
+      && (h.kind === 'skipped' || h.kind === 'offered')) {
+      groups.get(active)!.push(h);
+      if (h.kind === 'offered') {
+        merged.add(h);
+        active = undefined;
+      }
+    } else if (h.kind !== 'failed') active = undefined;
+  }
 
   const empty = (kind: Mem2NodeKind, title: string, t: Mem2Trace): Mem2TimelineNode => ({
     kind,
+    failed: t.kind === 'failed',
+    reason: t.reason,
+    retry: t.retry,
+    event: t.event,
     title,
     tag: null,
     time: t.time,
@@ -431,69 +469,122 @@ export function buildMem2Timeline(
     organized: [],
   });
 
-  const itemOf = (key: string, fallbackText: string): Mem2NodeItem => {
-    const row = byId.get(key);
-    return { key, title: row?.title ?? key, text: row?.body ?? fallbackText };
+  const titleOf = (t: Mem2Trace, key: string) =>
+    t.refs?.find(r => r.key === key)?.title || byId.get(key)?.title || '历史记忆';
+  const fragments = (t: Mem2Trace): Mem2NodeItem[] => {
+    const items = new Map(t.items?.map(it => [it.key, it.text]));
+    return [...new Set([...(t.keys ?? []), ...items.keys()])].map(key => ({
+      key, title: titleOf(t, key),
+      confirmed: !!t.request && !!receipts.get(t.request)?.has(key),
+      text: items.get(key) || '历史记录未保留该片段快照。',
+    }));
   };
 
+  // 以写入顺序和原始版本键追溯，避免时间戳碰撞、同一记忆跨版本误配。
+  const lastOffer = new Map<string, Mem2Trace>();
+  const prior = new Map<Mem2Trace, Map<string, Mem2Trace>>();
+  const visibleTurns = new Set<number>();
+  for (const h of session.history) {
+    if (['candidates', 'scene', 'failed'].includes(h.kind) || (h.kind === 'offered' && h.items?.length)) {
+      visibleTurns.add(h.seq);
+    }
+    if (h.kind === 'offered' && h.request) {
+      const ack = receipts.get(h.request);
+      h.keys?.forEach((key, i) => {
+        if (ack?.has(key)) lastOffer.set(h.versions?.[i] ?? key, h);
+      });
+    }
+    if (h.kind === 'skipped' && h.reason === 'duplicate') {
+      const matches = new Map<string, Mem2Trace>();
+      for (const version of h.versions ?? h.keys ?? []) {
+        const hit = lastOffer.get(version);
+        if (hit) matches.set(version, hit);
+      }
+      prior.set(h, matches);
+    }
+  }
   for (const t of traces) {
     if (t.kind === 'candidates') {
-      const sameSeq = traces.filter((x) => x.seq === t.seq && x.kind !== 'candidates' && x.kind !== 'receipt');
+      const sameSeq = groups.get(t) ?? [];
       const offered = sameSeq.filter((x) => x.kind === 'offered');
       const skipped = sameSeq.filter((x) => x.kind === 'skipped');
       const node = empty('search', '记忆检索', t);
-      node.tag = hasScene ? '场景检索' : '即时检索';
+      node.tag = '即时检索';
       node.hits = t.keys?.length ?? 0;
-      node.returned = offered.reduce((n, x) => n + (x.keys?.length ?? 0), 0);
+      node.offerRequest = offered[0]?.request;
+      node.items = offered.flatMap(fragments);
+      node.returned = node.items.length;
       node.skipped = skipped.reduce((n, x) => n + (x.keys?.length ?? 0), 0);
-      for (const o of offered) {
-        usedOffered.add(o.time);
-        for (const it of o.items ?? []) node.items.push(itemOf(it.key, it.text));
-      }
       for (const s of skipped) {
-        for (const key of s.keys ?? []) {
-          const row = byId.get(key);
+        for (const [index, key] of (s.keys ?? []).entries()) {
           const why = (s.reason === 'duplicate' || s.reason === 'budget' || s.reason === 'inactive')
             ? s.reason
             : 'inactive';
+          const earlier = prior.get(s)?.get(s.versions?.[index] ?? key);
           let detail = '该记忆不参与召回。';
           if (why === 'duplicate') {
-            const earlier = traces
-              .filter((x) => x.kind === 'offered' && x.time <= t.time && (x.keys ?? []).includes(key))
-              .sort((a, b) => b.time - a.time)[0];
-            detail = `${earlier ? mem2Clock(earlier.time) : '此前'} 已返回相同版本。`;
+            detail = earlier ? `第 ${earlier.seq} 轮 ${mem2Clock(earlier.time)} 已确认返回。` : '旧版本回执不在留存范围内。';
           } else if (why === 'budget') {
-            const len = (row?.body ?? '').length;
-            detail = `超出本轮注入预算（该片段 ${len} 字），本轮未返回。`;
+            detail = '超出本轮注入预算，未返回。';
+            if (s.bytes !== undefined && s.remaining !== undefined) {
+              const limit = s.bytes > s.remaining ? '超出字节预算' : '已达单轮条数上限';
+              detail = `${limit} · 片段含分隔符 ${s.bytes} 字节 · 剩余 ${s.remaining} 字节`;
+            }
           }
-          node.skips.push({ why, title: row?.title ?? key, detail });
+          node.skips.push({ previous: earlier?.time, previousRequest: earlier?.request, why, title: titleOf(s, key), detail });
         }
       }
       nodes.push(node);
       continue;
     }
     if (t.kind === 'offered') {
-      if (usedOffered.has(t.time)) continue;
-      const node = empty('returned', '已返回 Codex', t);
-      for (const it of t.items ?? []) node.items.push(itemOf(it.key, it.text));
+      if (merged.has(t)) continue;
+      const items = fragments(t);
+      if (!items.length) continue;
+      const node = empty('returned', items.every(it => it.confirmed) ? '已返回 Codex' : '已提供片段', t);
+      node.offerRequest = t.request;
+      node.items = items;
       node.returned = node.items.length;
       node.hits = node.items.length;
+      nodes.push(node);
+      continue;
+    }
+    if (t.kind === 'UserPromptSubmit' && t.reason !== 'filtered' && !visibleTurns.has(t.seq)) {
+      const node=empty('skipped','未提供片段',t);
+      node.text='本轮没有可展示的返回片段。';
+      nodes.push(node);
+      continue;
+    }
+    if (t.kind === 'lookup-retry') {
+      const node=empty('search','手动重新检索',t);node.reason='manual-lookup';
+      node.text=`命中 ${t.keys?.length ?? 0} 条，仅复查，不重新投递。`;
       nodes.push(node);
       continue;
     }
     if (t.kind === 'scene') {
       const node = empty('scene', '场景判断', t);
       const sc = t.scene;
-      node.text = session.prompt;
+      node.text = sc?.goal ?? '';
       node.evidence = sc
         ? `场景目标 · ${sc.goal}\n阶段 · ${sc.stage}\n判断依据 · ${sc.evidence}\n锚点 · ${sc.anchors.join('、') || '无'}`
         : null;
       nodes.push(node);
       continue;
     }
+    if (t.kind === 'prepared') {
+      const keys = t.keys ?? [];
+      const node = empty('select', '记忆筛选', t);
+      const names = keys.map((k) => byId.get(k)?.title || t.refs?.find((r) => r.key === k)?.title || k);
+      node.text = keys.length
+        ? `从候选中筛出 ${keys.length} 条${names.length ? `（${names.slice(0, 3).join('、')}${names.length > 3 ? ' 等' : ''}）` : ''}，等待后续输入注入。`
+        : (t.reason === 'no-match' ? '候选记忆中没有匹配项，本次未投递。' : `本次未选出需投递的记忆。${t.reason ? `原因：${t.reason}` : ''}`);
+      nodes.push(node);
+      continue;
+    }
     if (t.kind === 'organized') {
       const node = empty('organize', '自动整理', t);
-      node.tag = session.ended ? '会话结束' : '压缩成功';
+      node.tag = t.batch ? {manual:'手动重试',end:'会话结束',compact:'压缩成功'}[t.batch.trigger] : null;
+      if(t.batch) node.text = `第 ${t.batch.turns.join('、')} 轮 · 生成 ${t.keys?.length ?? 0} 条记忆`;
       for (const key of t.keys ?? []) {
         const row = byId.get(key);
         if (row) node.organized.push(row);
@@ -521,8 +612,28 @@ export function buildMem2Timeline(
       continue;
     }
     if (t.kind === 'failed') {
-      const node = empty('skipped', '检索失败', t);
-      node.text = '本轮检索未完成，未计入已返回。';
+      const types: Record<string, [Mem2NodeKind, string]> = {
+        organize: ['organize', '自动整理失败'], lookup: ['search', '检索失败'],
+        select: ['select', '记忆筛选失败'], scene: ['scene', '场景判断失败'],
+        INVALID_SCENE: ['scene', '场景判断失败'], SENSITIVE_OUTPUT: ['scene', '场景判断失败'],
+      };
+      const [kind, title] = t.reason && Object.hasOwn(types, t.reason)
+        ? types[t.reason]! : ['failure' as const, '处理失败'] as const;
+      const node = empty(kind, title, t);
+      node.tag = '失败';
+      const fallback: Record<string, string> = {
+        INVALID_SCENE: '场景输出格式校验失败', SENSITIVE_OUTPUT: '输出包含敏感信息',
+      };
+      node.text = t.detail || fallback[t.reason ?? ''] || '未记录详细原因';
+      if (t.retry) {
+        const { turns, nextAt, failures } = t.retry;
+        node.text += ` · 第 ${turns.join('、')} 轮 · 连续失败 ${failures} 次。`;
+        if (t.retry.status === 'processed') node.text += '相关轮次后续已处理。';
+        else if (t.retry.status === 'pending') node.text += `等待重试，${localDate(nextAt)} ${mem2Clock(nextAt)} 后由会话活动触发。`;
+        else if (t.retry.status === 'due') node.text += '已到重试时间，等待会话活动或手动重试。';
+        else if (t.retry.status === 'manual') node.text += '自动重试已停止，请修复模型配置后手动重试。';
+        else node.text += '历史失败记录。';
+      }
       nodes.push(node);
     }
   }
@@ -534,6 +645,11 @@ export const MEM2_TIMELINE_FILTERS: ReadonlyArray<{ key: 'all' | Mem2NodeKind; l
   { key: 'all', label: '全部记录' },
   { key: 'search', label: '记忆检索' },
   { key: 'scene', label: '场景判断' },
+  { key: 'select', label: '记忆筛选' },
+  { key: 'failure', label: '处理失败' },
+  { key: 'returned', label: '有返回片段' },
+  { key: 'compact', label: '上下文压缩' },
+  { key: 'skipped', label: '跳过检索' },
   { key: 'organize', label: '自动整理' },
 ];
 
@@ -574,3 +690,69 @@ export function mem2QuickMatch(row: Mem2Row, quick: Mem2Quick): boolean {
 
 // 数据接入点：导出预览 ← `web/src/lib/memoryModel.ts::buildMemoryMarkdown` / `buildMemoryJson`
 //   字段：目录结构 memories/ + 每条 .md / .json
+
+
+export function localDate(time: number): string {
+  const d = new Date(time);
+  return [d.getFullYear(), pad2(d.getMonth()+1), pad2(d.getDate())].join('-');
+}
+
+export type TimelineRange = 'today' | 'yesterday' | '3' | '7' | 'all' | 'custom';
+export function timelineInRange(nodes: Mem2TimelineNode[], range: TimelineRange, now: number, from: string, to: string) {
+  if (range === 'all') return nodes;
+  const day = new Date(now);
+  const offset = (n: number) => localDate(new Date(day.getFullYear(), day.getMonth(), day.getDate()-n).getTime());
+  const offsets = { today: 0, yesterday: 1, '3': 2, '7': 6 };
+  const start = range === 'custom' ? from : offset(offsets[range]);
+  const end = range === 'custom' ? to : offset(Number(range === 'yesterday'));
+  return nodes.filter(n => {
+    const date = localDate(n.time);
+    return (!start || date >= start) && (!end || date <= end);
+  });
+}
+
+export function timelineGroups(nodes: Mem2TimelineNode[], byTurn: boolean) {
+  const groups = new Map<string, Mem2TimelineNode[]>();
+  let previousGroup: Mem2TimelineNode[] | undefined;
+  let previousKey = '';
+  for (const n of nodes) {
+    const batch = n.kind === 'organize';
+    const previous = previousGroup?.[0];
+    const id =
+      byTurn &&
+      batch &&
+      n.failed &&
+      previous?.failed &&
+      previous.kind === 'organize' &&
+      previous.event === n.event &&
+      previous.seq === n.seq &&
+      (n.retry ? n.retry.turns.join() === previous.retry?.turns.join()
+        : !previous.retry && previous.text === n.text) &&
+      localDate(n.time) === localDate(previous.time)
+        ? previousKey
+        : byTurn && !batch && n.kind !== 'compact' && n.seq
+          ? 'turn-' + n.seq
+          : 'op-' + groups.size;
+    if (!groups.has(id)) groups.set(id, []);
+    previousKey = id;
+    previousGroup = groups.get(id)!;
+    previousGroup.push(n);
+  }
+  return Array.from(groups, ([key, records]) => {
+    const first = records[0]!;
+    const entries: { node: Mem2TimelineNode; repeats: Mem2TimelineNode[] }[] = [];
+    for (const node of records) {
+      const last = entries.at(-1);
+      if (
+        last &&
+        node.failed &&
+        last.node.failed &&
+        node.reason === last.node.reason &&
+        node.title === last.node.title
+      ) {
+        last.repeats.push(node);
+      } else entries.push({ node, repeats: [] });
+    }
+    return { key, first, entries };
+  });
+}

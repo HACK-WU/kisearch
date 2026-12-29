@@ -890,3 +890,42 @@
 
 .smp-trial { display:grid; gap:12px; min-width:0; border:0; padding:12px 0; margin:0; }
 .smp-trial .smp-textarea { width:100%; min-height:230px; font-family:monospace; }
+
+/* ── 全局运行参数卡（超时配置） ── */
+.smp-settings,
+.smp-consent { margin-bottom: var(--ki-space-4); }
+.smp-settings .smp-chip {
+  display: inline-block;
+  margin-left: var(--ki-space-2);
+  vertical-align: middle;
+}
+.smp-settings__body { display: flex; flex-direction: column; gap: var(--ki-space-3); }
+.smp-settings__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ki-space-3); }
+.smp-settings__label { font-size: var(--ki-font-size-sm); font-weight: 650; color: var(--ki-color-text); }
+.smp-settings__input-group { display: inline-flex; align-items: center; gap: var(--ki-space-2); }
+.smp-settings__input {
+  width: 110px;
+  padding: var(--ki-space-2) var(--ki-space-3);
+  border: 1px solid var(--ki-color-border-strong);
+  border-radius: var(--ki-radius-md);
+  background: var(--ki-color-bg-secondary);
+  color: var(--ki-color-text);
+  font-family: var(--ki-font-mono);
+  font-size: var(--ki-font-size-md);
+}
+.smp-settings__input:focus {
+  outline: none;
+  border-color: var(--ki-color-primary);
+  box-shadow: 0 0 0 3px var(--ki-color-primary-soft);
+}
+.smp-settings__input:disabled {
+  background: var(--ki-color-bg-muted);
+  color: var(--ki-color-text-muted);
+  cursor: not-allowed;
+}
+.smp-settings__input[aria-invalid="true"] { border-color: var(--ki-color-danger); }
+.smp-settings__unit { font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
+.smp-settings__hint { font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); }
+.smp-settings__error { margin: 0; font-size: var(--ki-font-size-xs); color: var(--ki-color-danger); }
+.smp-settings__note { margin: 0; font-size: var(--ki-font-size-xs); color: var(--ki-color-text-subtle); line-height: 1.6; }
+.smp-settings__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--ki-space-2); }

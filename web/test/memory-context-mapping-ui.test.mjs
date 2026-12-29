@@ -53,7 +53,9 @@ describe('① 记忆页分段与 AI 资源页号位', () => {
   });
 
   it('页头按钮顺序：导入记忆 → 导出记忆 → 新建记忆（刷新在列表工具条）', () => {
-    const header = pageSrc.slice(pageSrc.indexOf('const header = ('), pageSrc.indexOf('</header>'));
+    const start = pageSrc.indexOf('const header = (');
+    assert.notEqual(start, -1);
+    const header = pageSrc.slice(start, pageSrc.indexOf('</header>', start));
     const iImport = header.indexOf('导入记忆');
     const iExport = header.indexOf('导出记忆');
     const iCreate = header.indexOf('新建记忆');

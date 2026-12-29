@@ -243,6 +243,16 @@ test('invalid evidence cannot advance the cursor; retry, interrupt and replaceme
   await send('E', 'Stop', { text: '已确认' });
   await send('E', 'SessionEnd', {}, proposal({ turns: [999] }));
   assert(snapshot(scope).threads.find((t) => t.threadId === 'E')?.turns[0].prompt);
+  // 首次失败后同组进入退避窗口：退避期内新事件只跳过该组、不重复调模型；退避到期后重试成功
+  const backoffGroup = Object.keys(snapshot(scope).threads.find((t) => t.threadId === 'E')?.organizeBackoff || {})[0];
+  const backoffBefore = backoffGroup !== undefined ? snapshot(scope).threads.find((t) => t.threadId === 'E')?.organizeBackoff?.[backoffGroup] : undefined;
+  assert(backoffBefore && backoffBefore.failures === 1 && backoffBefore.nextAt > Date.now());
+  await send('E', 'SessionEnd', {}, proposal({ body: '不应在退避内写入' }));
+  assert(!api.listAutomatic(a).some((m) => m.body === '不应在退避内写入'));
+  await transaction(scope, (db) => {
+    const live = db.threads.find((t) => t.threadId === 'E');
+    if (live?.organizeBackoff?.[backoffGroup]) live.organizeBackoff[backoffGroup].nextAt = 0;
+  });
   await send('E', 'SessionEnd', {}, proposal({ body: '确认导出' }));
   const old = api.listAutomatic(a).find((m) => m.body === '确认导出')!;
   assert.equal(old.state, 'active');

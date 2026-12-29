@@ -88,11 +88,18 @@ export function sessionFromApi(t: ThreadApiItem, now: number): Mem2Session {
   const history: Mem2Trace[] = t.history.map((h) => ({
     time: h.time,
     kind: h.kind,
+    ...(h.batch ? { batch: h.batch } : {}),
+    ...(h.summary ? { summary: h.summary } : {}),
+    ...(h.bytes !== undefined ? { bytes: h.bytes } : {}),
+    ...(h.remaining !== undefined ? { remaining: h.remaining } : {}),
     seq: h.seq,
     ...(h.event ? { event: h.event } : {}),
     ...(h.scene ? { scene: h.scene } : {}),
-    ...(h.keys ? { keys: h.keys.map((k) => refMap.get(k) ?? k) } : {}),
+    ...(h.keys ? { versions:h.keys, keys: h.keys.map((k) => refMap.get(k) ?? k) } : {}),
     ...(h.reason !== undefined ? { reason: h.reason } : {}),
+    ...(h.retry ? { retry: h.retry } : {}),
+    ...(h.refs ? { refs: h.refs.map(r => ({ key: r.id ?? r.key, title: r.title })) } : {}),
+    ...(h.detail !== undefined ? { detail: h.detail } : {}),
     ...(h.items
       ? { items: h.items.map((it) => ({ ...it, key: refMap.get(it.key) ?? it.key })) }
       : {}),

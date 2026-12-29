@@ -12,7 +12,8 @@
  *
  * 全部可选 props 只为 SSR 断言与截图服务（`npm test` / 视觉自查），线上路由不传。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
+import { InputDebugPanel } from '@/components/session-memory/InputDebugPanel';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import '@/styles/governance.css';
 import '@/styles/memory.css';
@@ -48,7 +49,7 @@ import { listEvents } from '@/api/governanceApi';
 import {
   controlThread,
   fetchAutoMemories,
-  fetchThreads,
+  fetchThreads, retrySessionFailure,
   linkThreadsToEvent,
   manageAutoMemory,
   type AutoMemoryApiItem,
@@ -67,7 +68,7 @@ import {
   sideFragmentsFromSessions,
 } from './memoryV2Adapter';
 import {
-  buildMem2Timeline,
+  buildMem2Timeline, timelineGroups, localDate, timelineInRange, type TimelineRange,
   MEM2_ORIGINS,
   MEM2_QUICK_FILTERS,
   MEM2_STATE_FILTERS,
@@ -674,10 +675,42 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
     () => (currentSession ? buildMem2Timeline(currentSession, rows) : []),
     [currentSession, rows],
   );
-  const shownTimeline = useMemo(
-    () => timeline.filter((n) => timelineFilter === 'all' || n.kind === timelineFilter),
-    [timeline, timelineFilter],
-  );
+  const [range, setRange] = useState<TimelineRange>('today');
+  const [from, setFrom] = useState(() => localDate(now));
+  const [to, setTo] = useState(() => localDate(now));
+  const [failedOnly, setFailedOnly] = useState(false);
+  useEffect(() => {
+    const day = new Date(now);
+    const midnight = new Date(day.getFullYear(), day.getMonth(), day.getDate()+1).getTime();
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(1, midnight-Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [now]);
+  const dated = useMemo(() => timelineInRange(timeline, range, now, from, to), [timeline, range, now, from, to]);
+  const [byTurn, setByTurn] = useState(true);
+  const { typed, failures, shownTimeline, grouped } = useMemo(() => {
+    const typed = dated.filter(n => timelineFilter === 'all' ||
+      (timelineFilter === 'returned' ? n.returned > 0 : n.kind === timelineFilter));
+    const failures = typed.filter(n => n.failed);
+    const shownTimeline = failedOnly ? failures : typed;
+    return { typed, failures, shownTimeline, grouped: timelineGroups(shownTimeline, byTurn) };
+  }, [dated, timelineFilter, failedOnly, byTurn]);
+  const [jumpRequest, setJumpRequest] = useState<string | null>(null);
+  useEffect(() => {
+    if (!jumpRequest) return;
+    const target = document.getElementById('mem2-offer-' + jumpRequest);
+    if (!target) toast.push({ tone: 'warn', text: '未找到对应的返回记录', autoDismiss: true });
+    target?.querySelector('details.mem2-disclosure')?.setAttribute('open', '');
+    target?.scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
+    setJumpRequest(null);
+  }, [jumpRequest]);
+  function locatePrevious(request: string) {
+    setRange('all');
+    setTimelineFilter('all');
+    setFailedOnly(false);
+    setByTurn(false);
+    setJumpRequest(request);
+  }
 
   const autoRows = useMemo(() => rows.filter((r) => r.source === 'auto'), [rows]);
   const filteredEvents = useMemo(() => {
@@ -818,6 +851,8 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
     setSubTab('records');
     setSessionId(threadId);
     setTimelineFilter('all');
+    setFailedOnly(false);
+    setRange('today');
   };
 
   const jumpToEvent = (id: string): void => {
@@ -1269,30 +1304,92 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
 
   /* ════════════════ 渲染：会话记录 ════════════════ */
 
+  const retryNode = guardWrite(async (n: ReturnType<typeof buildMem2Timeline>[number]) => {
+    if (!currentSession || !n.reason) return;
+    const warning =
+      n.reason === 'lookup'
+        ? '只复查命中数，不会重新投递。'
+        : '将调用模型并消耗额度，结果可能更新场景或写入记忆。';
+    if (!window.confirm('确认重试？' + warning)) return;
+    try {
+      const { status } = await retrySessionFailure(scope, currentSession.threadId, n.time, n.seq, n.reason);
+      const messages: Record<string, string> = {
+        done: '重试已完成',
+        busy: '会话正在处理，请稍后重试',
+        stale: '记录已过期、已处理或会话已变化',
+        failed: '重试失败，请查看最新记录',
+      };
+      toast.push({
+        tone: status === 'done' ? 'success' : 'warn',
+        text: messages[status] ?? '重试未完成',
+        autoDismiss: true,
+      });
+      await reload({ silent: true });
+    } catch (err) {
+      notifyError(err);
+    }
+  });
   const renderTimelineNode = (n: ReturnType<typeof buildMem2Timeline>[number], key: number): JSX.Element => {
-    const icon = n.kind === 'search' ? 'search' : n.kind === 'scene' ? 'spark' : n.kind === 'organize' ? 'brain' : n.kind === 'returned' ? 'check' : n.kind === 'compact' ? 'layers' : 'chat';
-    const tone = n.kind === 'search' ? ' mem2-node--info' : n.kind === 'scene' ? ' mem2-node--purple' : n.kind === 'skipped' ? ' mem2-node--muted' : '';
+    const icons = { search: 'search', scene: 'spark', organize: 'brain', returned: 'check',
+      compact: 'layers', skipped: 'chat', failure: 'warn', select: 'spark' } as const;
+    const icon = icons[n.kind];
+    const tones: Record<string, string> = { search: ' mem2-node--info', scene: ' mem2-node--purple', skipped: ' mem2-node--muted' };
+    const tone = n.failed ? ' mem2-node--error' : tones[n.kind] ?? '';
+    const retryLabels: Record<string, string> = { lookup: '重新检索', organize: '重试此批次', select: '重新筛选' };
     return (
-      <section className="mem2-track" key={`${n.kind}-${n.time}-${key}`}>
-        <div className={`mem2-node${tone}`}><Icon name={icon} /></div>
+      <section
+        className="mem2-track"
+        tabIndex={-1}
+        id={n.offerRequest ? 'mem2-offer-' + n.offerRequest : undefined}
+        key={`${n.kind}-${n.time}-${key}`}
+      >
+        <div className={`mem2-node${tone}`}>
+          <Icon name={n.failed ? 'warn' : icon} />
+        </div>
         <h3 className="mem2-track__head">
           {n.title}
-          {n.tag ? <Mem2Tag tone="muted">{n.tag}</Mem2Tag> : null}
-          <time className="mem2-track__time">{mem2Clock(n.time)}</time>
+          {n.tag ? <Mem2Tag tone={n.failed ? 'danger' : 'muted'}>{n.tag}</Mem2Tag> : null}
+          <time className="mem2-track__time">
+            {mem2Clock(n.time, true)}
+          </time>
         </h3>
         {n.text ? <p className="mem2-track__text">{n.text}</p> : null}
 
-        {n.kind === 'search' ? (
-          <details className="mem2-disclosure" open>
+        {n.failed &&
+          canWrite &&
+          !currentSession?.paused &&
+          n.reason &&
+          (n.kind === 'organize'
+            ? n.retry && n.retry.status !== 'processed' && n.retry.status !== 'historical'
+            : n.reason === 'lookup' ||
+              (n.kind !== 'failure' &&
+                !currentSession?.ended &&
+                n.seq === Math.max(0, ...(currentSession?.history ?? []).map((h) => h.seq)))) && (
+            <button type="button" disabled={busy} className="mem2-linkbtn" onClick={() => void retryNode(n)}>
+              {retryLabels[n.reason] ?? '重新判断'}
+            </button>
+          )}
+        {!n.failed && n.reason !== 'manual-lookup' && (n.kind === 'search' || n.kind === 'returned') ? (
+          <details className="mem2-disclosure">
             <summary>
-              <span className="mem2-counts">命中 {n.hits} <b>返回 {n.returned}</b> 跳过 {n.skipped}</span>
+              <span className="mem2-counts">
+                {n.kind === 'search' && (
+                  <>
+                    命中 {n.hits} · 跳过 {n.skipped} ·{' '}
+                  </>
+                )}
+                <b>提供 {n.returned} 条</b>
+                {n.returned > 0 && <> · 已确认 {n.items.filter((it) => it.confirmed).length} · 查看快照</>}
+              </span>
               <Icon name="chevron-down" />
             </summary>
             <div>
               {n.items.map((it) => (
                 <div className="mem2-piece" key={it.key}>
                   <div className="mem2-piece__row">
-                    <Mem2Tag><Icon name="check" />已返回</Mem2Tag>
+                    <Mem2Tag tone={it.confirmed ? undefined : 'muted'}>
+                      {it.confirmed ? '已确认返回' : '未收到回执'}
+                    </Mem2Tag>
                     <span className="mem2-piece__title">{it.title}</span>
                   </div>
                   <p className="mem2-quote">{it.text}</p>
@@ -1301,54 +1398,63 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
               {n.skips.map((s, i) => (
                 <div className="mem2-piece" key={`${s.title}-${i}`}>
                   <div className="mem2-piece__row">
-                    <Mem2Tag tone="muted">{s.why === 'duplicate' ? '重复' : s.why === 'budget' ? '超预算' : '不参与召回'}</Mem2Tag>
+                    <Mem2Tag tone="muted">
+                      {s.why === 'duplicate' ? '重复' : s.why === 'budget' ? '超预算' : '不参与召回'}
+                    </Mem2Tag>
                     <span className="mem2-piece__title">{s.title}</span>
                     <span className="mem2-piece__note">{s.detail}</span>
+                    {s.previousRequest && (
+                      <button
+                        type="button"
+                        className="mem2-linkbtn"
+                        onClick={() => locatePrevious(s.previousRequest!)}
+                      >
+                        定位上次返回
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
               {n.items.length === 0 && n.skips.length === 0 ? (
-                <div className="mem2-piece"><span className="mem2-piece__note">本轮没有命中任何片段。</span></div>
+                <div className="mem2-piece">
+                  <span className="mem2-piece__note">本轮没有命中任何片段。</span>
+                </div>
               ) : null}
-            </div>
-          </details>
-        ) : null}
-
-        {n.kind === 'returned' ? (
-          <details className="mem2-disclosure">
-            <summary>
-              {n.items[0]?.title ?? '已返回片段'}
-              <Icon name="chevron-down" />
-            </summary>
-            <div>
-              {n.items.map((it) => (
-                <div className="mem2-piece" key={it.key}><p className="mem2-quote">{it.text}</p></div>
-              ))}
             </div>
           </details>
         ) : null}
 
         {n.kind === 'scene' && n.evidence ? (
           <details className="mem2-disclosure">
-            <summary>查看判断依据<Icon name="chevron-down" /></summary>
-            <div className="mem2-disclosure__body"><div className="mem2-evidence">{n.evidence}</div></div>
+            <summary>
+              查看判断依据
+              <Icon name="chevron-down" />
+            </summary>
+            <div className="mem2-disclosure__body">
+              <div className="mem2-evidence">{n.evidence}</div>
+            </div>
           </details>
         ) : null}
 
-        {n.kind === 'organize' ? (
+        {!n.failed && n.kind === 'organize' ? (
           <div className="mem2-box">
             {n.organized.length === 0 ? (
-              <div className="mem2-organize-row"><span className="mem2-piece__note">本次整理没有产出记忆。</span></div>
-            ) : n.organized.map((row) => (
-              <div className="mem2-organize-row" key={row.id}>
-                <Mem2StateTag row={row} />
-                <span className="mem2-piece__title">{row.title}</span>
-                <span className="mem2-piece__note">{mem2ExpiryLabel(row)}</span>
-                <button type="button" className="mem2-linkbtn" onClick={() => openDetail(row.id)}>
-                  查看记忆<Icon name="arrow" />
-                </button>
+              <div className="mem2-organize-row">
+                <span className="mem2-piece__note">没有可查看的记忆。</span>
               </div>
-            ))}
+            ) : (
+              n.organized.map((row) => (
+                <div className="mem2-organize-row" key={row.id}>
+                  <Mem2StateTag row={row} />
+                  <span className="mem2-piece__title">{row.title}</span>
+                  <span className="mem2-piece__note">{mem2ExpiryLabel(row)}</span>
+                  <button type="button" className="mem2-linkbtn" onClick={() => openDetail(row.id)}>
+                    查看记忆
+                    <Icon name="arrow" />
+                  </button>
+                </div>
+              ))
+            )}
           </div>
         ) : null}
       </section>
@@ -1397,7 +1503,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
           <span className="mem2-meta__item">{mem2DayLabel(s.updatedAt, now)} {mem2Clock(s.updatedAt)} 更新</span>
         </div>
 
-        {s.paused ? <p className="mem2-alert">已暂停新记录，之前的历史仍然保留。</p> : null}
+        {s.paused ? <p className="mem2-alert">已暂停记录，临时输入已清除。</p> : null}
 
         <section className="mem2-scene">
           <Mem2SceneArt />
@@ -1426,21 +1532,62 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
           </div>
         </section>
 
-        <div className="mem2-line">
+        {canWrite && !s.paused && <InputDebugPanel key={scope+'-'+s.threadId} scope={scope} threadId={s.threadId}/>}
+        <div className="mem2-line mem2-timeline-tools">
           <h2>会话时间线</h2>
-          <select
-            className="gov-select"
-            aria-label="时间线筛选"
-            value={timelineFilter}
-            onChange={(e) => setTimelineFilter(e.target.value as Mem2TimelineFilter)}
-          >
-            {MEM2_TIMELINE_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+          <span className="mem2-piece__note">共 {typed.length} 条 · 失败 {failures.length} 条</span>
+          <select className="gov-select" aria-label="查看方式" value={byTurn?'turn':'time'} onChange={e=>setByTurn(e.target.value==='turn')}>
+            <option value="turn">按对话轮次</option><option value="time">按操作时间</option>
           </select>
+          <select className="gov-select" aria-label="时间范围" value={range}
+            onChange={e => setRange(e.target.value as TimelineRange)}>
+            <option value="today">今天</option><option value="yesterday">昨天</option>
+            <option value="3">近 3 天</option><option value="7">近 7 天</option>
+            <option value="all">全部留存记录</option><option value="custom">自定义日期</option>
+          </select>
+          <select className="gov-select" aria-label="时间线筛选" value={timelineFilter}
+            onChange={e => setTimelineFilter(e.target.value as Mem2TimelineFilter)}>
+            {MEM2_TIMELINE_FILTERS.map(f => <option key={f.key} value={f.key}>{f.label}</option>)}
+          </select>
+          <button type="button" className="mem2-fail-filter" aria-pressed={failedOnly}
+            onClick={() => setFailedOnly(v => !v)}>仅看失败</button>
+          {range === 'custom' && <div className="mem2-dates">
+            <input type="date" aria-label="开始日期" value={from} onChange={e=>setFrom(e.target.value)}/>
+            至 <input type="date" aria-label="结束日期" value={to} onChange={e=>setTo(e.target.value)}/>
+          </div>}
         </div>
-
-        {shownTimeline.length === 0 ? (
-          <div className="mem2-empty">当前筛选下没有记录。</div>
-        ) : shownTimeline.map((n, i) => renderTimelineNode(n, i))}
+        {range === 'custom' && from && to && from > to ? (
+          <div className="mem2-empty">开始日期不能晚于结束日期。</div>
+        ) : shownTimeline.length === 0 ? (
+          <div className="mem2-empty">
+            {range === 'today' && !dated.length ? '今天暂无记录。' : failedOnly ? '当前范围内没有失败记录。' : '当前筛选下没有记录。'}
+            {!!timeline.length && <button type="button" className="mem2-linkbtn" onClick={()=>{
+              setRange('all'); setFailedOnly(false); setTimelineFilter('all');
+            }}>查看全部留存记录</button>}
+          </div>
+        ) : grouped.map(({key,first:n,entries},i)=>{
+          const input=s.history.find(h=>h.seq===n.seq&&h.kind==='UserPromptSubmit');
+          const sc=s.history.find(h=>h.seq===n.seq&&h.kind==='scene')?.scene;
+          return <Fragment key={s.threadId+key+n.time}>
+            {(i===0 || localDate(grouped[i-1]!.first.time)!==localDate(n.time)) &&
+              <div className="mem2-time-day">{mem2DayLabel(n.time,now)} · {localDate(n.time)}</div>}
+            <div className={byTurn?'mem2-turn':''}>
+              {byTurn && key.startsWith('turn-') && <header className="mem2-turn-head">
+                <strong>第 {n.seq} 轮</strong>
+                <span>{input?.summary ?? (input?.reason==='filtered'?'简短确认':'未记录输入摘要')}</span>
+                {input && <time>{localDate(input.time)} {mem2Clock(input.time)}</time>}
+                {sc?.goal && <p>场景目标 · {sc.goal}</p>}
+              </header>}
+              {entries.map(({node,repeats},index)=><Fragment key={index}>
+                {renderTimelineNode(node,index)}
+                {repeats.length>0&&<details className="mem2-disclosure"><summary>连续失败 {repeats.length+1} 次 · 查看此前记录</summary>
+                  {repeats.map((r,k)=>renderTimelineNode(r,k))}
+                </details>}
+              </Fragment>)}
+            </div>
+          </Fragment>
+        })}
+        <div className="mem2-piece__note">按本地日期显示，仅包含仍在保留期内的记录。回执仅确认客户端返回，不代表模型采用。</div>
       </>
     );
   };

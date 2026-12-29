@@ -390,3 +390,30 @@
 .mem2-heat__btn { display: inline-flex; align-items: center; gap: 7px; padding-right: 10px; cursor: pointer; }
 .mem2-heat__btn .ki-icon { width: 14px; height: 14px; color: var(--ki-color-text-subtle); }
 .mem2-heat__opt { display: flex; align-items: center; gap: 8px; }
+
+.mem2-timeline-tools { flex-wrap: wrap; }
+.mem2-timeline-tools .gov-select + .gov-select { margin-left: 0; }
+.mem2-dates { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; width:100%; }
+.mem2-dates input, .mem2-fail-filter {
+  background: var(--ki-color-bg); color: var(--ki-color-text);
+  border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-sm); padding: 5px 10px; min-height: 32px;
+}
+.mem2-fail-filter { cursor:pointer; }
+.mem2-fail-filter[aria-pressed=true], .mem2-node--error {
+  color:var(--ki-color-danger-ink); background:var(--ki-color-danger-soft); border-color:currentColor;
+}
+.mem2-time-day { display:flex; align-items:center; gap:12px; color:var(--ki-color-text-muted); margin:12px 0; font-size:var(--ki-font-size-sm); }
+.mem2-time-day::after { content:''; flex:1; border-top:1px solid var(--ki-color-border); }
+.mem2-track .mem2-quote { white-space:pre-wrap; overflow-wrap:anywhere; max-height:22rem; overflow:auto; }
+.mem2-track .mem2-counts { flex-wrap:wrap; }
+.mem2-turn, .mem2-debug { border:1px solid var(--ki-color-border); border-radius:var(--ki-radius-md); padding:14px 16px; margin:0 0 14px; }
+.mem2-turn-head, .mem2-debug-actions { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+.mem2-turn-head { padding-bottom:12px; margin-bottom:10px; border-bottom:1px solid var(--ki-color-border); }
+.mem2-turn-head strong { color:var(--ki-color-primary); }
+.mem2-turn-head time { margin-left:auto; color:var(--ki-color-text-muted); font-size:var(--ki-font-size-sm); }
+.mem2-turn-head p { width:100%; margin:0; overflow-wrap:anywhere; }
+.mem2-debug summary { cursor:pointer; font-weight:600; }
+.mem2-debug p,.mem2-debug-actions { margin:10px 0; font-size:var(--ki-font-size-md); color:var(--ki-color-text-muted); }
+.mem2-debug pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:16rem; overflow:auto; }
+.mem2-track:focus { outline:2px solid var(--ki-color-primary); outline-offset:3px; }
+.mem2-turn .mem2-track:last-child { padding-bottom:4px; }

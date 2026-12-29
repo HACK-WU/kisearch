@@ -43,6 +43,7 @@ import {
 } from '@/lib/sessionPrompts';
 
 import { SessionMemoryConsentPanel } from './SessionMemoryConsentPanel';
+import { SessionMemorySettingsPanel } from './SessionMemorySettingsPanel';
 import { SessionMemoryPromptsView } from './SessionMemoryPromptsView';
 import '@/styles/session-memory-prompts.css';
 
@@ -277,7 +278,12 @@ export function SessionMemoryPromptsPanel({ readOnly }: SessionMemoryPromptsPane
         statusSlot={statusSlot}
         readOnly={readOnly}
         busy={busy}
-        beforeSteps={<SessionMemoryConsentPanel />}
+        beforeSteps={
+          <>
+            <SessionMemorySettingsPanel readOnly={readOnly} />
+            <SessionMemoryConsentPanel />
+          </>
+        }
         onSelect={(step) => dispatch({ type: 'select', step })}
         onDraft={(step, text) => dispatch({ type: 'draft', step, text })}
         onLoadDraft={(step, text) => dispatch({ type: 'loadDraft', step, text })}

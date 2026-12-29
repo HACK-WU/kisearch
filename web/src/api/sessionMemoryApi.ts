@@ -24,6 +24,7 @@ import type { ConsentFlags, ConsentGrant, SessionCounts } from '@/lib/sessionCon
 const BASE = '/api/session-memory';
 const PROMPTS_BASE = `${BASE}/prompts`;
 const CONSENT_BASE = `${BASE}/consent`;
+const SETTINGS_BASE = `${BASE}/settings`;
 
 
 export class SessionMemoryApiError extends Error {
@@ -256,6 +257,54 @@ export interface PromptTrial {
   output?: unknown;
   errors?: string[];
 }
+export interface SessionSettingsView {
+  corrupt: boolean;
+  canWrite: boolean;
+  revision: number;
+  organizeTimeoutMs: number;
+  limits: {
+    organizeTimeoutMinMs: number;
+    organizeTimeoutMaxMs: number;
+    organizeTimeoutDefaultMs: number;
+  };
+}
+
+function normalizeSettings(raw: unknown): SessionSettingsView {
+  const s = (raw ?? {}) as Record<string, unknown>;
+  const l = (s.limits ?? {}) as Record<string, unknown>;
+  const min = Number(l.organizeTimeoutMinMs);
+  const max = Number(l.organizeTimeoutMaxMs);
+  const fallback = Number(l.organizeTimeoutDefaultMs);
+  if (![s.revision, s.organizeTimeoutMs, l.organizeTimeoutMinMs, l.organizeTimeoutMaxMs,
+    l.organizeTimeoutDefaultMs].every(Number.isSafeInteger) || Number(s.revision) < 0 ||
+    min <= 0 || fallback < min || fallback > max || Number(s.organizeTimeoutMs) < min || Number(s.organizeTimeoutMs) > max) {
+    throw new SessionMemoryApiError('服务返回的会话记忆运行参数不完整', 500, 'BAD_RESPONSE');
+  }
+  return {
+    revision: Number(s.revision), organizeTimeoutMs: Number(s.organizeTimeoutMs),
+    canWrite: s.canWrite === true, corrupt: s.corrupt === true,
+    limits: { organizeTimeoutMinMs: min, organizeTimeoutMaxMs: max, organizeTimeoutDefaultMs: fallback },
+  };
+}
+
+/** 全局运行参数（不依赖 scope 或目录映射） */
+export async function fetchSessionSettings(): Promise<SessionSettingsView> {
+  const body = await req<{ ok: true; settings: unknown }>(SETTINGS_BASE);
+  return normalizeSettings(body.settings);
+}
+
+export async function saveSessionSettings(
+  revision: number,
+  organizeTimeoutMs: number,
+  repair = false,
+): Promise<SessionSettingsView> {
+  const body = await req<{ ok: true; settings: unknown }>(SETTINGS_BASE, {
+    method: 'PUT',
+    body: JSON.stringify({ revision, organizeTimeoutMs, repair }),
+  });
+  return normalizeSettings(body.settings);
+}
+
 export async function trialSessionPrompt(step: StepKey, values: unknown[], draft: string) {
   return (await req<{result: PromptTrial}>(`${PROMPTS_BASE}/${step}/trial`, {
     method:'POST', body:JSON.stringify({values,draft}),
