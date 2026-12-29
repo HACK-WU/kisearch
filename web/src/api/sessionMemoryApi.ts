@@ -247,3 +247,17 @@ export async function fetchSessionOverview(scope: string): Promise<SessionOvervi
   const body = await req<Record<string, unknown>>(`${BASE}?${params.toString()}`);
   return { ...normalizeConsentResult(body, scope), counts: normalizeCounts(body.counts) };
 }
+
+export interface PromptTrial {
+  valid: boolean;
+  effect: string;
+  elapsed: number;
+  tokens: number | null;
+  output?: unknown;
+  errors?: string[];
+}
+export async function trialSessionPrompt(step: StepKey, values: unknown[], draft: string) {
+  return (await req<{result: PromptTrial}>(`${PROMPTS_BASE}/${step}/trial`, {
+    method:'POST', body:JSON.stringify({values,draft}),
+  })).result;
+}

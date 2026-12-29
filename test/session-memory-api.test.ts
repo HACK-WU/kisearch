@@ -409,6 +409,12 @@ describe('C. R10 提示词 API', () => {
     assert.equal(got.body.steps.scene.revision, 0);
     const original = got.body.steps.scene.text as string;
 
+    const trialDenied = await call('POST', '/session-memory/prompts/scene/trial', sessionA, {
+      values: ['test', [], null, []], draft: original,
+    });
+    assert.equal(trialDenied.status, 403);
+    assert.equal(trialDenied.body.code, 'OPS_WRITE_REQUIRED');
+
     const editorDenied = await call('PUT', '/session-memory/prompts/scene', sessionA, {
       revision: 0, change: `${original}\n## 补充\n保持简短。`,
     });

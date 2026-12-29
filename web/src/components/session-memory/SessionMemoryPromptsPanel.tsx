@@ -20,6 +20,7 @@ import {
   SessionMemoryApiError,
   fetchSessionPrompts,
   previewSessionPrompt,
+  trialSessionPrompt,
   saveSessionPrompt,
 } from '@/api/sessionMemoryApi';
 import { Notice } from '@/components/Notice';
@@ -284,6 +285,7 @@ export function SessionMemoryPromptsPanel({ readOnly }: SessionMemoryPromptsPane
         onSave={(step) => void handleSave(step)}
         onRestoreVersion={(step, revision) => void handleRestoreVersion(step, revision)}
         preview={preview}
+        onTrial={trialSessionPrompt}
         onPreview={handlePreview}
         onPreviewClose={handlePreviewClose}
       />

@@ -572,7 +572,7 @@ export async function search(scope: string, q: string) {
 export function catalog(scope: string, db: State, task?: string) {
   const open = events(scope),
     effective = open.some((e) => e.id === task) ? task : undefined;
-  const items = new Map<string, Item & { relation?: string; event?: string }>();
+  const items = new Map<string, Item & { relation?: string; event?: string; updatedAt: number; source: string }>();
   for (const m of db.memories) {
     if (!usable(m, effective)) continue;
     const key = hash(m.id, m.version);
@@ -580,6 +580,7 @@ export function catalog(scope: string, db: State, task?: string) {
       key,
       text: clean('【' + m.anchor + '】' + m.condition + '：' + m.body).slice(0, 1600),
       expiresAt: m.expiresAt,
+      updatedAt: m.updatedAt ?? m.created, source: 'automatic',
       event: m.event,
       ref: { id: m.id, title: m.title },
     });
@@ -589,6 +590,7 @@ export function catalog(scope: string, db: State, task?: string) {
     items.set(key, {
       key,
       text: clean('【' + r.anchor + '】' + r.title + '：' + r.content).slice(0, 1600),
+      updatedAt: r.updatedAt, source: 'manual',
       relation: r.relationKey,
       ref: { id: r.id, title: r.title },
     });

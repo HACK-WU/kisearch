@@ -334,3 +334,51 @@ test('model adapter sends structured data to an isolated local stream without to
     resetConfigCache();
   }
 });
+
+test('navigation cannot become a decision or trigger lookup, new constraints still trigger lookup', async () => {
+  await api.consent(a, policy);
+  let lookups = 0;
+  const submit = async (text: string, turnId: string) => {
+    const r = await api.receive(a, input('navigation', 'UserPromptSubmit', { text, turnId }), {
+      ...deps, model, lookup: async () => { lookups++; return []; },
+    });
+    await r.background?.();
+  };
+  await submit('继续验收', '1');
+  assert.equal(lookups, 0);
+  await send('navigation', 'Stop', { turnId: '1', text: '我会先查一下去重' });
+  await send('navigation', 'SessionEnd', {}, async () => ({ items: [{ ...item, body: '虚构的决定' }], skipped: [] }));
+  assert(!api.listAutomatic(a).some(m => m.body === '虚构的决定'));
+  assert(snapshot(scope).threads.find(t => t.threadId === 'navigation')?.turns[0].done);
+  await submit('继续验收，但不要改数据库', '2');
+  assert(lookups > 0);
+});
+
+test('ambiguous events do not block scene retrieval or bind a task', async () => {
+  const r = await api.receive(a, input('untied', 'UserPromptSubmit', { text: '检查去重规则' }), {
+    ...deps, model: async (step, input) => step === 'scene' ? { ...scene, eventIds: [23,25] } : model(step,input),
+  });
+  await r.background?.();
+  const t = snapshot(scope).threads.find(t => t.threadId === 'untied')!;
+  assert.equal(t.task, undefined);
+  assert.equal(t.scene?.eventReview, true);
+  assert(t.history.some(h => h.kind === 'prepared'));
+});
+
+test('prompt trial validates structure and evidence without changing session state', async () => {
+  const { trial } = await import('../src/lib/session-memory/trial.js');
+  const original = snapshot(scope);
+  const draft = api.promptView('organize').text;
+  const args = [[{seq: 1, prompt: '继续验收'}], null, [], ''];
+  const ok = await trial('organize', args, draft, async (_, input, usage) => {
+    assert(input.system.includes('"maxItems"'));
+    usage(42);
+    return {items:[item],skipped:[]};
+  });
+  assert.equal(ok.effect, '跳过续接指令');
+  assert.equal(ok.tokens, 42);
+  for (const bad of [{items:[],skipped:[{}]}, {items:[{...item,turns:[8]}],skipped:[]}]) {
+    assert.equal((await trial('organize', args, draft, async () => bad)).valid, false);
+  }
+  assert.deepEqual(snapshot(scope), original);
+});

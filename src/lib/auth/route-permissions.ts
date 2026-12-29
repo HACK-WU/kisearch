@@ -389,6 +389,7 @@ const RULES: Rule[] = [
   exact('GET', '/session-memory/prompts', 'permission', 'knowledge.read'),
   pattern('PUT', /^\/session-memory\/prompts\/[^/]+$/, 'permission', 'ops.write'),
   pattern('POST', /^\/session-memory\/prompts\/[^/]+\/preview$/, 'permission', 'knowledge.read'),
+  pattern('POST', /^\/session-memory\/prompts\/[^/]+\/trial$/, 'permission', 'ops.write'),
   exact('POST', '/session-memory/links', 'permission', 'knowledge.write'),
 ];
 

@@ -887,3 +887,6 @@
   .smp-consent__modes { grid-template-columns: minmax(0, 1fr); }
   .smp-consent__counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.smp-trial { display:grid; gap:12px; min-width:0; border:0; padding:12px 0; margin:0; }
+.smp-trial .smp-textarea { width:100%; min-height:230px; font-family:monospace; }

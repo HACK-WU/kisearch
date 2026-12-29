@@ -80,6 +80,7 @@ export interface Scene {
   evidence: string;
   eventIds: number[];
   review: boolean;
+  eventReview?: boolean;
   change: string;
 }
 export interface Turn {

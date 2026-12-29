@@ -419,3 +419,19 @@ describe('SSR 渲染 · 结构与只读门禁', () => {
     assert.ok(!html.includes('保存修改'), '未就绪不得渲染写控件');
   });
 });
+
+describe('真实试运行与离线预览', () => {
+  it('只读不展示，打开试运行不发请求', () => {
+    const onTrial = () => { throw Error('unexpected model call'); };
+    assert.doesNotMatch(render({readOnly:true,onTrial}), /模型试运行/);
+    assert.match(render({onTrial,initialSheet:'trial'}), /调用真实模型 · 1 次/);
+  });
+  it('每个场景都能还原为结构化输入', async () => {
+    const {structuredSample} = await vite.ssrLoadModule('/src/lib/sessionPromptSamples.ts');
+    for (const step of lib.STEP_ORDER) for (const i of SAMPLES[step].keys()) {
+      const raw = structuredSample(step,i);
+      assert.deepEqual(lib.toPreviewValues(VARS[step],raw.map(v => typeof v==='string' ? v : JSON.stringify(v))),raw);
+      assert.ok(Array.isArray(raw[step==='scene'?1:step==='select'?2:0]));
+    }
+  });
+});

@@ -84,7 +84,7 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
     return;
   }
   const match = options.find((e) => e.shortId === scene.eventIds[0]);
-  if (scene.eventIds.length > 1 || (scene.eventIds.length && !match)) scene.review = true;
+  if (scene.eventIds.length > 1 || (scene.eventIds.length && !match)) scene.eventReview = true;
   const next = await transaction(scope, (db) => {
     const live = valid(db, j, deps);
     if (live.revision !== version || live.pendingScene !== seq) return;
@@ -92,6 +92,7 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
       scene.change !== 'unchanged' &&
       scene.change !== 'uncertain' &&
       !scene.review &&
+      !scene.eventReview &&
       match &&
       (!live.task || live.links.find((l) => l.event === live.task)?.via === 'model') &&
       events(scope).some((e) => e.id === match.id)
@@ -124,7 +125,9 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
           await invoke(j, deps, 'select', [
             scene,
             scene.anchors,
-            hits.slice(0, 10).map(({ key, text }) => ({ id: key, text: text.slice(0, 600) })),
+            hits.slice(0, 10).map(({ key, text, event, updatedAt, source }) => ({
+              id: key, text: text.slice(0, 600), currentEvent: !!event && event === next.task, updatedAt, source,
+            })),
             clean(options.find((e) => e.id === next.task)?.title),
           ])
         ).output,
@@ -139,6 +142,9 @@ async function predict(j: Job, deps: Dependencies, t: Thread) {
     delete live.pendingScene;
     trace(live, 'prepared', { keys: live.ready, reason: clean(chosen.reason), seq });
   });
+}
+export function navigationOnly(text: string) {
+  return /^(?:请)?(?:继续|接着)(?:验收|测试|执行|处理|检查|实施)?[。！!\s]*$/.test(text.trim());
 }
 function pending(t: Thread) {
   return t.turns.filter(
@@ -221,6 +227,8 @@ async function organize(j: Job, deps: Dependencies, t: Thread) {
         prior &&
         db.memories.find((m) => m.id === prior.id && m.version === prior.version && usable(m, event));
       const words = evidence.map((r) => r.prompt).join('\n');
+      // A plan invented by the assistant cannot turn a navigation command into a decision.
+      if (evidence.every(r => navigationOnly(r.prompt ?? ''))) continue;
       const uncertain =
         /可能|建议|考虑|能否|是否|[?？]/.test(words) && !/确定|确认|决定|就用|明确/.test(words);
       const replace =

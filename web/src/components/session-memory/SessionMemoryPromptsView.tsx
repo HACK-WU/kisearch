@@ -17,7 +17,9 @@ import { createPortal } from 'react-dom';
 import { toast } from '@/components/Toast';
 import { Icon } from '@/components/icons';
 import { useDialogA11y } from '@/lib/useDialogA11y';
-import { SAMPLES } from '@/lib/sessionPromptSamples';
+import { PromptTrialView } from './PromptTrialView';
+import type { trialSessionPrompt } from '@/api/sessionMemoryApi';
+import { SAMPLES, structuredSample } from '@/lib/sessionPromptSamples';
 import {
   STEP_META,
   STEP_ORDER,
@@ -51,6 +53,7 @@ export interface SessionMemoryPromptsViewProps {
   initialSheet?: SheetKind;
   /** 插在三张步骤卡之上的独立卡片（「当前库会话记忆」开关卡） */
   beforeSteps?: ReactNode;
+  onTrial?: typeof trialSessionPrompt;
   onSelect: (step: StepKey) => void;
   onDraft: (step: StepKey, text: string) => void;
   /** 把某步草稿整体替换（撤销修改 / 载入默认 / 载入历史） */
@@ -65,7 +68,7 @@ export interface SessionMemoryPromptsViewProps {
   onPreviewClose: () => void;
 }
 
-export type SheetKind = 'flow' | 'history' | 'compare' | 'schema' | 'save' | 'restore' | 'restoreVersion' | null;
+export type SheetKind = 'trial' | 'flow' | 'history' | 'compare' | 'schema' | 'save' | 'restore' | 'restoreVersion' | null;
 
 /** 处理流程：三步提示词与程序控制项的分工（改模板绕不过程序那一列） */
 const FLOW: ReadonlyArray<{ kind: '程序' | '提示词'; title: string; body: string }> = [
@@ -249,7 +252,7 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
       return;
     }
     setManualCopy(null);
-    onPreview(step, [...sample.values]);
+    onPreview(step, structuredSample(step, chosenIndex).map(v => typeof v === 'string' ? v : JSON.stringify(v)));
   };
 
   const copyPreview = async (): Promise<void> => {
@@ -466,6 +469,7 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
               <Icon name="eye" className="ki-icon ki-icon--sm" />
               预览完整提示词
             </button>
+            {!readOnly && props.onTrial && <button type="button" className="ki-btn ki-btn--secondary smp-full" disabled={!!error} onClick={() => setSheet('trial')}>模型试运行与对比</button>}
           </div>
         </section>
       </div>
@@ -479,6 +483,11 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
       </div>
 
       {/* ── 弹窗 ─────────────────────────────────────────────── */}
+      {sheet === 'trial' && props.onTrial && !readOnly && (
+        <Sheet title={'模型试运行 · '+meta.title} onClose={() => setSheet(null)}>
+          <PromptTrialView step={step} index={chosenIndex} draft={shown} baseline={view.prompt} vars={view.vars} run={props.onTrial}/>
+        </Sheet>
+      )}
       {sheet === 'flow' ? (
         <Sheet title="会话记忆处理流程" onClose={() => setSheet(null)}>
           <p className="smp-sheet__lead">

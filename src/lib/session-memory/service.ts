@@ -13,12 +13,12 @@ import {
   type State,
   wipe,
 } from './store.js';
-import { schedule, type Dependencies } from './worker.js';
+import { navigationOnly, schedule, type Dependencies } from './worker.js';
 export * from './domain.js';
 export { consent } from './store.js';
 export { assemble, promptView, savePrompt } from './prompts.js';
 
-const trivial = /^(好[的吧]?|继续|确认|按你的建议来|实施吧|可以)[。！!\s]*$/;
+const trivial = /^(好[的吧]?|确认|按你的建议来|实施吧|可以)[。！!\s]*$/;
 function receipt(t: Thread, input: Input, retain: boolean) {
   const r = input.receipt;
   if (!r || !retain) return;
@@ -87,7 +87,7 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
   }
   if (start || prompt) t.ended = false;
   if (start) t.revision++;
-  const meaningful = prompt && !!text && input.search && !trivial.test(text);
+  const meaningful = prompt && !!text && input.search && !trivial.test(text) && !navigationOnly(text);
   if (prompt) {
     t.seq++;
     if (meaningful) {
@@ -98,7 +98,7 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
       if (
         g.retain &&
         ref &&
-        !/旁支|顺便|上报|参考|不要|解除|解绑/.test(text) &&
+        !/旁支|顺便|上报|参考|不要|解除|解绑|背景|举例|别切换|不绑定/.test(text) &&
         (!t.blocked.includes(ref.id) || /(?:继续|接手|绑定|切换到)\s*(?:事件)?\s*#/.test(text))
       )
         bind(t, ref.id, 'task', 'manual');

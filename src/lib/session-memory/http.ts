@@ -20,6 +20,7 @@
  * 视图名与只读库拒绝写；不信任 body 里的身份/管理员标记。
  */
 
+import { trial } from './trial.js';
 import type http from 'node:http';
 import path from 'node:path';
 import type { KiConfig } from '../config.js';
@@ -483,6 +484,16 @@ export async function handleSessionMemoryApi(
         }
         const prompt = await savePrompt(step, revision, change as string | null | { restore: number }, canWritePrompts(principal));
         return sendJson(res, 200, { ok: true, step, prompt });
+      }
+      if (segs.length === 3 && segs[2] === 'trial' && method === 'POST') {
+        assertWritable(principal);
+        if (!canWritePrompts(principal)) throw new ApiError(403, 'OPS_WRITE_REQUIRED', '需要运维写权限');
+        const step = assertStep(segs[1]!);
+        const b = await readBody(req);
+        if (!Array.isArray(b.values) || typeof b.draft !== 'string' || JSON.stringify(b.values).length > 24000)
+          throw new ApiError(400, 'INVALID_ARGUMENT', '请提供模板和不超过 24000 字的模拟输入');
+        const result = await trial(step, b.values, b.draft);
+        return sendJson(res, 200, { ok: true, result });
       }
       if (segs.length === 3 && segs[2] === 'preview' && method === 'POST') {
         const step = assertStep(segs[1]!);

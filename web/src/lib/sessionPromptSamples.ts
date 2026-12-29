@@ -156,3 +156,58 @@ export const SAMPLES: Readonly<Record<StepKey, readonly SampleCase[]>> = {
     },
   ],
 };
+
+// 模拟输入使用与 worker 相同的结构，简短文案仅供卡片展示。
+export function structuredSample(step: StepKey, index: number): unknown[] {
+  const [a, b, c, d] = SAMPLES[step][index]!.values;
+  const scene = (goal: string, stage: string, anchors: string[]) => ({
+    goal,
+    stage,
+    anchors,
+    constraints: [],
+    change: 'new',
+    eventIds: [23],
+    review: false,
+    evidence: '已确认',
+  });
+  if (step === 'scene')
+    return [
+      a,
+      [{ seq: 1, prompt: b }],
+      index === 2
+        ? null
+        : scene(index ? '验证会话去重' : '设计会话记忆', index ? '测试验证' : '方案设计', ['会话去重']),
+      [...d!.matchAll(/#(\d+) ([^；]+)/g)].map((m) => ({ number: Number(m[1]), title: m[2] })),
+    ];
+  if (step === 'select') {
+    const anchors = b!.split('、');
+    return [
+      scene(a!, '实施', anchors),
+      anchors,
+      c!
+        .split('；')
+        .map((s) => ({
+          id: s.split(' ')[0],
+          text: s.slice(s.indexOf(' ') + 1),
+          source: 'manual',
+          currentEvent: false,
+        })),
+      index === 1 ? '' : '会话记忆与接续',
+    ];
+  }
+  const rows = [
+    [
+      { seq: 8, prompt: '默认保留多久？', reply: '建议默认七天。' },
+      { seq: 9, prompt: '确定，默认就用七天。', reply: '已确认。' },
+    ],
+    [{ seq: 6, prompt: '是否可以考虑保留一个月？', reply: '还未确定。' }],
+    [{ seq: 12, prompt: '默认还是七天。', reply: '收到。' }],
+    [{ seq: 14, prompt: '纠正之前的说法，确定只保留七天。', reply: '已确认。' }],
+  ];
+  return [
+    rows[index],
+    scene(b!, '设计', ['有效期']),
+    index ? [{ id: 'M8', condition: '自动记忆', body: c!.slice(3) }] : [],
+    '会话记忆',
+  ];
+}

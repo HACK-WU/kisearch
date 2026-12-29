@@ -229,7 +229,13 @@ export function sampleRemark(step: StepKey, values: readonly string[]): { label:
 
 /** 按 `vars` 顺序装配预览入参（后端要求数组长度与顺序都等于 vars） */
 export function toPreviewValues(vars: readonly string[], inputs: readonly string[]): unknown[] {
-  return vars.map((_, i) => inputs[i] ?? '');
+  return vars.map((_, i) => {
+    const text = inputs[i] ?? '';
+    if (/^\s*(?:\[|\{|null\s*$)/.test(text)) {
+      try { return JSON.parse(text); } catch { /* incomplete text while editing */ }
+    }
+    return text;
+  });
 }
 
 /** 历史版本的时间展示（本地时区；后端给的是毫秒时间戳） */
