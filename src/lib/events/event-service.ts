@@ -34,6 +34,7 @@ import { bindMembersLocked, collectMembers, MEMBER_LIMIT, type BindMembersOutcom
 import { removeAnalysisFile } from './analysis-store.js';
 import { removeCommitsFile } from './commits-store.js';
 import { removeIssuesFile } from './issues-store.js';
+import { removePlanFile } from './plan-store.js';
 import { removeEventWorkspace } from './workspace-service.js';
 import { removeFindFile } from './find-store.js';
 import { removeAskFile } from './analysis-ask-store.js';
@@ -1539,6 +1540,8 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     // 提交记录 / Issue 列表 sidecar（REQ-20261215-003）：随事件删除一并清理
     removeCommitsFile(scope, event.id);
     removeIssuesFile(scope, event.id);
+    // 任务计划 sidecar（事件 #26）：与其它事件附属文件一并清理（在 event-delete 写锁内，防迟到写重建孤儿）
+    removePlanFile(scope, event.id);
     // 会话记忆关联（REQ-20261228-001 · §3.0/§5.4）：只摘链接与该事件线索，已采纳正式记忆保留
     try {
       const { purgeEventLinks } = await import('../session-memory/domain.js');

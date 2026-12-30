@@ -327,6 +327,10 @@ const RULES: Rule[] = [
   // 与上面 `/analysis/draft` 并列，正则互斥（一个带 `/draft` 段、一个不带），顺序无关。
   pattern('DELETE', /^\/governance\/events\/[^/]+\/analysis$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/events\/[^/]+\/analysis\/confirmed\/[^/]+$/, 'permission', 'knowledge.write'),
+  // 任务计划（事件 #26）：读计划 / 变更历史走 read，提交批量操作走 write；漏登记 = 404
+  pattern('GET', /^\/governance\/events\/[^/]+\/plan$/, 'permission', 'knowledge.read'),
+  pattern('PATCH', /^\/governance\/events\/[^/]+\/plan$/, 'permission', 'knowledge.write'),
+  pattern('GET', /^\/governance\/events\/[^/]+\/plan\/history$/, 'permission', 'knowledge.read'),
   pattern('GET', /^\/governance\/events\/[^/]+$/, 'permission', 'knowledge.read'),
   pattern('PATCH', /^\/governance\/events\/[^/]+$/, 'permission', 'knowledge.write'),
   pattern('DELETE', /^\/governance\/events\/[^/]+$/, 'permission', 'knowledge.write'),

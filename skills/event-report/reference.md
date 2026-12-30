@@ -32,7 +32,7 @@
 |---|---|---|---|
 | `ki_event_type_list` | — | — | 只读，返回阶段链 + 每阶段可见性（`terminalAction` 仍回显但不执行） |
 | `ki_event_list` | — | `status`(open/closed/all) / `type` / `q` / `limit`≤100 / `offset` / `docs_preview_limit`≤10 / `locations_preview_limit`≤10 | 只读 |
-| `ki_event_get` | `event` | `members_limit` / `refs_limit` / `logs_limit` / `locations_limit` / `location_snippet_limit`（均 0 = 不返回该块） | 只读；**list 用来找，get 用来读**。返回描述全文、结论全文、未确认点、已确认位置、文档三元组（scope+group+name，可直接 `ki_get_module_info` 取正文）；过程与候选正文不返回 |
+| `ki_event_get` | `event` | `members_limit` / `refs_limit` / `logs_limit` / `locations_limit` / `location_snippet_limit`（均 0 = 不返回该块）/ `plan`（`none` 默认不返回，`summary` 版本 + 计数 + 可接手任务，`full` 全量任务，`history` 最近 50 条变更） | 只读；**list 用来找，get 用来读**。返回描述全文、结论全文、未确认点、已确认位置、文档三元组（scope+group+name，可直接 `ki_get_module_info` 取正文）；过程与候选正文不返回 |
 | `ki_sync_relation`（绑定事件） | `group` / `relation` / `module_info` / `lifecycle=event` / `event` | `visibility`：`stage`（跟随阶段）/ `searchable` / `hidden`；不传=保持原值。覆盖已绑定文档时可省略 `lifecycle` | 写正文 + 绑定事件；非事件文档传 `visibility` 会报 `VISIBILITY_REQUIRES_EVENT`；已收口事件改档会被拒（`EVENT_CLOSED`） |
 | `ki_event_create` | `title` / `type` | `description`≤4000 / `expectedEffect`≤4000 / `stage` / `docs`≤50 / `refs`≤50 / `waitFind`（默认 true；false 不等待查找结果） | 写事件 + 阶段日志（`by: 'ai'`）；`expectedEffect` = 「修好之后应当看到什么」，想不出就留空不编造；**默认等待本轮自动 AI 查找并返回 `find`（`status` / `addedRefs` / `summary`）**，工具超时 = 查找超时 + 20 秒（默认 80 秒）；全局「创建事件后等待查找结果」关闭或 `waitFind=false` 时立即返回 `find.status=pending`（查找仍在后台），事件需后续处理、当前任务不关心查找结果时可传 false；使用前 MCP 客户端单次调用超时需调到 ≥ 查找超时 + 20 秒 |
 | `ki_event_edit(action=analysis)` | `event` / `action` / `candidates` | `conclusion` / `chain[]`≤5 / `unconfirmed[]`≤20 / `dataFlow`（多行树，≤40 行 / ≤3000 字）/ `targetDir` / `overwrite` / `skipInvalidCandidates` / `expectedRunId` | 覆盖 AI 结论须 `overwrite=true`（不可恢复）；**不传 `dataFlow` = 该结论没有链路**（覆盖时随之清空）；超限整批拒绝不截断；候选逐条验真，`skipInvalidCandidates` 才剔除失败项 |
@@ -42,6 +42,7 @@
 | `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50，每项可带 `visibility`（`stage`/`searchable`/`hidden`） | **add 会把文档分类改为 `event`**，可见性取该篇的 `visibility`（**应显式给**，默认表见 SKILL §1.1）；**本入口"不传"等同 `stage` 且会清掉已有指定**——与 `ki_sync_relation` / `upload` 的"不传=保留原值"相反（入口差异表见 SKILL §1.1）；只用于任务型记录 / 产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除），**此时不接受 visibility** |
 | `ki_event_edit(action=memberVisibility)` | `event` / `action` / `docRefs`（限 1 条）/ `visibility` | `visibility`: `stage` / `searchable` / `hidden` | 改**已有成员**的可见性，不必解绑再绑；已关闭事件会被拒（`EVENT_CLOSED`） |
 | `ki_event_edit(action=references)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50 | 只建引用；与关联文档冲突的项会被拒；`visibility` 只接受 `stage`（引用不改变被引文档） |
+| `ki_event_edit(action=plan)` | `event` / `action` / `baseRevision` / `ops` | `baseRevision`≥0 整数（首次创建传 0；取上次 `planRevision`）；`ops` 1~50 条批量操作（整批原子：`createGroup` / `renameGroup` / `moveGroup` / `deleteGroup` / `addTask` / `updateTask` / `moveTask` / `removeTask` / `confirmReview`）；`reason`；`requestId`（幂等键） | 写任务计划 sidecar（不碰事件 `revision`/`updatedAt`）；版本冲突返回 `EVENT_PLAN_REVISION_CONFLICT`（**不自动重试**，须重新读取后提交）；重开已完成 / 解除阻塞必须填 `reason`；不改变事件阶段与文档可见性 |
 | `ki_event_delete` | `event` | `doc_action`（可选，缺省 `auto`：按每篇可见性自动判定；`wiki` / `trash` 整批覆盖）、`dry_run`（只返回计划，不删数据） | **事件须已关闭**；未收口一律拒绝（先走到末位「已关闭」）；已有参考文档只解除引用、正文保留 |
 
 - `event` 两种写法都行：事件 id（`evt_…`）或 `#shortId`（如 `#37`）。

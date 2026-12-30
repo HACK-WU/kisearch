@@ -145,6 +145,8 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
         linkSessionThreads(scope, eventId, threadIds, role, false),
       unlinkThreads: ({ scope, eventId, threadIds }) =>
         unlinkSessionThreads(scope, eventId, threadIds),
+      tokenId: auth?.id ?? null,
+      hasAuth: auth !== null,
     });
     registerEventRecordTool(server);
     registerSyncRelationTool(server);

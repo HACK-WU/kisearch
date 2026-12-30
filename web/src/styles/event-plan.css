@@ -1,0 +1,291 @@
+/*
+ * 事件任务计划与进度（事件 #26 / REQ-20261229-001）
+ *
+ * 视觉基线：demo/event-plan/index.html（已归档为只读基线）+ 项目 token（ki.css）。
+ * 本文件只补计划特有的列表 / 进度条 / 详情排版；卡壳、按钮、输入、分段控件、弹窗一律复用
+ * `gov-*` 与 `ki-*`，**不改 ki.css / governance.css**（落地约束 L2）。
+ * 色值不裸写：四个状态色在 `.ep-card` 上集中定义，状态类只引用 `--ep-tone` / `--ep-soft`。
+ */
+
+.ep-card {
+  /* 状态色：done / doing 复用全站语义色；blocked 用暖橙（demo 同色相），
+     todo 用中性灰 —— 不占语义色，避免「待开始」被读成警告 */
+  --ep-tone-done: var(--ki-color-success);
+  --ep-tone-doing: var(--ki-color-info);
+  --ep-tone-blocked: #c2613a;
+  --ep-tone-todo: var(--ki-color-text-subtle);
+}
+
+[data-theme='dark'] .ep-card {
+  --ep-tone-blocked: #e08a5c;
+}
+
+.ep-badge--done, .ep-filter--done, .ep-track__seg--done, .ep-task--done {
+  --ep-tone: var(--ep-tone-done);
+  --ep-soft: color-mix(in srgb, var(--ep-tone-done) 12%, transparent);
+}
+.ep-badge--doing, .ep-filter--doing, .ep-track__seg--doing, .ep-task--doing {
+  --ep-tone: var(--ep-tone-doing);
+  --ep-soft: color-mix(in srgb, var(--ep-tone-doing) 12%, transparent);
+}
+.ep-badge--blocked, .ep-filter--blocked, .ep-track__seg--blocked, .ep-task--blocked {
+  --ep-tone: var(--ep-tone-blocked);
+  --ep-soft: color-mix(in srgb, var(--ep-tone-blocked) 14%, transparent);
+}
+.ep-badge--todo, .ep-filter--todo, .ep-track__seg--todo, .ep-task--todo {
+  --ep-tone: var(--ep-tone-todo);
+  --ep-soft: color-mix(in srgb, var(--ep-tone-todo) 12%, transparent);
+}
+
+/* 卡壳沿用 .gov-dcard，但计划区内部是「头部 → 进度条 → 工具条 → 列表」通栏结构，
+   去掉 .gov-dcard__body 的内距与间距，由各块自带内距（对齐 demo） */
+.ep-card .gov-dcard__head { padding: 8px 14px; flex-wrap: wrap; }
+.ep-card .gov-dcard__body { padding: 0; gap: 0; }
+
+/* ── 通用小件 ── */
+.ep-muted { color: var(--ki-color-text-subtle); font-size: var(--ki-font-size-sm); font-weight: 400; }
+.ep-push { margin-left: auto; }
+.ep-row-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ep-tag {
+  display: inline-flex; align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--ki-radius-tag);
+  background: var(--ki-color-primary-soft);
+  color: var(--ki-color-primary);
+  font-size: var(--ki-font-size-xs); font-weight: 600;
+  white-space: nowrap;
+}
+.ep-error { margin-right: auto; color: var(--ki-color-danger-ink); font-size: var(--ki-font-size-sm); }
+.ep-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ep-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--ki-radius-track);
+  background: var(--ep-soft);
+  color: var(--ep-tone);
+  font-size: var(--ki-font-size-sm); font-weight: 500;
+  white-space: nowrap;
+}
+.ep-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ep-tone); flex: none; }
+
+.ep-owner { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ep-avatar {
+  display: inline-grid; place-items: center;
+  width: 23px; height: 23px; flex: none;
+  border-radius: 50%;
+  background: var(--ki-color-primary-soft);
+  color: var(--ki-color-primary);
+  font-size: 11px; font-weight: 600; font-style: normal;
+}
+
+/* ── 进度与筛选 ── */
+.ep-summary {
+  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--ki-color-border);
+}
+.ep-summary__count { display: flex; align-items: baseline; gap: 6px; }
+.ep-number { font-size: 25px; line-height: 1.3; letter-spacing: -1px; }
+.ep-number__total { font-size: var(--ki-font-size-xl); color: var(--ki-color-text-subtle); }
+.ep-track {
+  display: flex; gap: 3px; flex: 1; min-width: 120px;
+  height: 9px;
+  border-radius: var(--ki-radius-md);
+  overflow: hidden;
+  background: var(--ki-color-bg-muted);
+}
+.ep-track__seg { background: var(--ep-tone); }
+.ep-filters { display: flex; gap: 2px; flex-wrap: wrap; }
+.ep-filter {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 9px;
+  border: 0; border-radius: var(--ki-radius-sm);
+  background: none;
+  font: inherit; font-size: var(--ki-font-size-sm);
+  color: var(--ki-color-text-muted);
+  cursor: pointer;
+}
+.ep-filter:hover { color: var(--ki-color-text); }
+.ep-filter.is-on {
+  background: var(--ep-soft, var(--ki-color-bg-muted));
+  color: var(--ep-tone, var(--ki-color-text));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ep-tone, var(--ki-color-border-strong)) 35%, transparent);
+}
+
+/* ── 工具条 ── */
+.ep-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 18px; }
+.ep-search { position: relative; flex: 1; max-width: 310px; }
+.ep-search__icon { position: absolute; top: 8px; left: 10px; color: var(--ki-color-text-subtle); pointer-events: none; }
+.ep-search .gov-input { width: 100%; padding-left: 32px; }
+.ep-tools .gov-select { max-width: 35%; }
+
+/* ── 列表 ── */
+.ep-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(340px, 1fr); }
+.ep-list { min-width: 0; }
+.ep-aside {
+  min-width: 0;
+  padding: 17px 21px;
+  border-left: 1px solid var(--ki-color-border);
+  background: var(--ki-color-bg-secondary);
+}
+
+.ep-group {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%;
+  padding-right: 8px;
+  border-block: 1px solid var(--ki-color-border);
+  background: var(--ki-color-bg-muted);
+  color: var(--ki-color-text-muted);
+}
+.ep-group__toggle {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 7px;
+  padding: 7px 8px 7px 18px;
+  border: 0; background: none;
+  font: inherit; font-weight: 600; text-align: left;
+  color: inherit; cursor: pointer;
+}
+.ep-group__toggle:hover { color: var(--ki-color-text); }
+.ep-group__actions { display: flex; gap: 2px; flex: none; }
+.ep-group__rename { display: flex; align-items: center; gap: 6px; flex: 1; padding-right: 4px; }
+.ep-group__rename .gov-input { height: 26px; min-width: 120px; }
+.ep-group__actions .gov-btn { padding: 0 6px; }
+.ep-tag--warn { background: var(--ki-color-warning-soft); color: var(--ki-color-warning); }
+.ep-remove {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: var(--ki-radius-md);
+  background: var(--ki-color-bg-muted);
+  display: grid; gap: 8px;
+}
+.ep-error-inline { color: var(--ki-color-danger-ink); font-size: var(--ki-font-size-sm); }
+
+.ep-task {
+  display: grid;
+  grid-template-columns: 18px 35px minmax(0, 1fr) 120px 75px 14px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 18px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ki-color-border) 60%, transparent);
+  background: none;
+  font: inherit; color: inherit; text-align: left;
+  cursor: pointer;
+}
+.ep-task:hover { background: var(--ki-color-hover); }
+.ep-task.is-active {
+  background: var(--ki-color-primary-soft);
+  box-shadow: inset 3px 0 var(--ki-color-primary);
+}
+.ep-task__status { color: var(--ep-tone); }
+.ep-task__code { font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
+.ep-task__main { min-width: 0; overflow-wrap: anywhere; }
+.ep-task__main strong { font-size: var(--ki-font-size-md); font-weight: 500; }
+.ep-task__hint { display: block; font-size: var(--ki-font-size-sm); color: var(--ep-tone-blocked); }
+.ep-task__hint--review { color: var(--ki-color-danger-ink); }
+.ep-task__arr { color: var(--ki-color-text-subtle); }
+
+/* ── 详情 ── */
+.ep-detail { font-size: var(--ki-font-size-sm); overflow-wrap: anywhere; }
+.ep-detail__top { display: flex; align-items: center; gap: 8px; }
+.ep-detail__title { margin: 10px 0 14px; font-size: var(--ki-font-size-xl); font-weight: 600; line-height: 1.4; }
+.ep-detail__h { margin: 19px 0 9px; font-size: var(--ki-font-size-sm); font-weight: 600; color: var(--ki-color-text-muted); }
+.ep-detail__actions { margin-top: 16px; }
+.ep-info { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.ep-info__label { width: 62px; flex: none; color: var(--ki-color-text-subtle); }
+.ep-block {
+  margin: 16px 0;
+  padding: 12px 14px;
+  border-radius: var(--ki-radius-md);
+  background: var(--ki-color-primary-soft);
+  color: var(--ki-color-primary);
+}
+.ep-block p { margin: 5px 0 0; color: var(--ki-color-text-muted); line-height: 1.85; }
+.ep-block--warn {
+  background: color-mix(in srgb, var(--ep-tone-blocked) 12%, transparent);
+  color: var(--ep-tone-blocked);
+}
+.ep-block--warn p { color: var(--ki-color-text-muted); }
+.ep-block__alert { color: inherit !important; }
+.ep-link {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 0;
+  border: 0; background: none;
+  color: var(--ki-color-primary);
+  font: inherit; font-size: var(--ki-font-size-sm); text-align: left;
+  cursor: pointer;
+}
+.ep-link:hover { text-decoration: underline; }
+.ep-proof {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ki-color-border);
+  border-radius: var(--ki-radius-sm);
+  background: var(--ki-color-surface);
+  white-space: pre-wrap;
+}
+
+/* ── 变更记录时间线 ── */
+.ep-timeline { padding: 4px 0; }
+.ep-timeline--global { padding: 18px 23px; }
+.ep-line {
+  position: relative;
+  margin-left: 5px;
+  padding: 0 0 15px 16px;
+  border-left: 1px solid var(--ki-color-border);
+}
+.ep-line::before {
+  content: '';
+  position: absolute; left: -4px; top: 7px;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--ki-color-border-strong);
+}
+.ep-line:first-child::before { background: var(--ki-color-primary); }
+.ep-line:last-child { padding-bottom: 0; }
+.ep-line p { margin: 2px 0 0; }
+
+/* ── 空态 / 底注 / 摘要正文 ── */
+.ep-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 50px 12px;
+  color: var(--ki-color-text-subtle);
+  text-align: center;
+}
+.ep-foot { margin: 0; padding: 12px 20px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
+.ep-foot--row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ep-memo {
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--ki-radius-md);
+  background: var(--ki-color-bg-muted);
+  font: inherit; line-height: 1.85;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* ── 编辑弹窗：两个字段并排（窄屏折行） ── */
+.ep-form-row { display: flex; gap: 12px; }
+.ep-form-row .gov-field { flex: 1; min-width: 0; }
+
+/* ── 响应式（对齐 demo：1050 收起右栏改抽屉，740 任务行折两行） ── */
+@media (max-width: 1050px) {
+  .ep-grid { display: block; }
+  .ep-aside { display: none; }
+  .ep-task.is-active { background: none; box-shadow: none; }
+  .ep-summary { gap: 10px; }
+}
+
+@media (max-width: 740px) {
+  .ep-summary, .ep-tools { padding: 12px; }
+  .ep-task { grid-template-columns: 16px 1fr auto; gap: 5px 9px; padding: 11px 13px; }
+  .ep-task__code, .ep-task__arr { display: none; }
+  .ep-task__status { grid-column: 1; grid-row: 1; }
+  .ep-task__main { grid-column: 2; grid-row: 1; }
+  .ep-task .ep-badge { grid-column: 3; grid-row: 1; }
+  .ep-task .ep-owner { grid-column: 2; grid-row: 2; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
+  .ep-form-row { flex-direction: column; gap: 0; }
+  .ep-search { max-width: none; }
+  .ep-tools .ep-push { display: none; }
+}

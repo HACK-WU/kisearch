@@ -51,6 +51,7 @@ import { EventRefUploadModal } from '@/components/governance/EventRefUploadModal
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { toast } from '@/components/Toast';
 import { EventSummaryCard } from '@/components/governance/event-detail/EventSummaryCard';
+import { EventPlanSection } from '@/components/governance/event-detail/EventPlanSection';
 import { EventAnalysisCard } from '@/components/governance/event-detail/EventAnalysisCard';
 import { EventSinkCard } from '@/components/governance/event-detail/SinkCard';
 import { SinkPromptModal } from '@/components/governance/event-detail/SinkPromptModal';
@@ -3124,6 +3125,22 @@ export function EventsPage(): JSX.Element {
                     }).finally(() => setExpectEdit((s2) => (s2.open ? { ...s2, saving: false } : s2)));
                   }}
                   onExpectCancel={() => setExpectEdit({ open: false, draft: '', saving: false })}
+                />
+
+                {/*
+                  * 任务计划与进度（事件 #26）：接口为事件级 sidecar（GET/PATCH /governance/events/:id/plan）。
+                  * 位置按总体方案 §3.3：概要卡之后、文档 / 提交 / Issue 之前；无计划时卡片内呈轻量「新建首个任务」入口。
+                  * 写请求一律落在事件所属物理库（eventScope），视图下由后端写锁拒绝。
+                  */}
+                <EventPlanSection
+                  key={`plan:${active.id}`}
+                  scope={eventScope}
+                  eventId={active.id}
+                  eventShortId={`#${active.shortId}`}
+                  eventTitle={active.title}
+                  stageName={type?.stages[stageIdx]?.name ?? '未知'}
+                  canWrite={canWrite}
+                  closed={closed}
                 />
 
                 {/*

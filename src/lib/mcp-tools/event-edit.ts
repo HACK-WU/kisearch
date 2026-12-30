@@ -32,6 +32,7 @@ import { saveExternalAnalysis } from '../events/analysis-store.js';
 import { markExternalConclusionReady } from '../events/analysis-runner.js';
 import { scheduleConsume } from '../visibility-queue.js';
 import { GovernanceError } from '../governance-errors.js';
+import { applyEventPlan } from '../events/plan-store.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
 import { toolError } from './event-create.js';
 import { ID_RE } from '../session-memory/id.js';
@@ -72,7 +73,7 @@ const CandidateInput = z.object({
  * 两者都想改时调两次，符合本工具「一次只做一类、字段不匹配即报错」的既有纪律 ——
  * 合并会让「只想改预期效果」的调用意外把描述清掉的风险出现（反之亦然）。
  */
-type Action = 'description' | 'expectedEffect' | 'analysis' | 'members' | 'references' | 'stage' | 'memberVisibility' | 'sessions';
+type Action = 'description' | 'expectedEffect' | 'analysis' | 'members' | 'references' | 'stage' | 'memberVisibility' | 'sessions' | 'plan';
 
 /** 每个 action 允许出现的字段（其余字段传了即报错，防"看起来都对但其实没生效"） */
 const ALLOWED_FIELDS: Record<Action, readonly string[]> = {
@@ -86,6 +87,8 @@ const ALLOWED_FIELDS: Record<Action, readonly string[]> = {
   memberVisibility: ['docRefs', 'visibility'],
   /* 会话关联（REQ-20261228-001 · R3）：追加 / 解除 / 改角色 */
   sessions: ['threadIds', 'sessionAction', 'sessionRole'],
+  /* 任务计划（事件 #26）：按 baseRevision 批量提交 ops，整批原子 */
+  plan: ['baseRevision', 'ops', 'reason', 'requestId'],
 };
 
 /** ⚠ 白名单：不登记在这里的字段，调用时会被 `assertActionShape` 直接判成调用方式错误 */
@@ -93,6 +96,7 @@ const KNOWN_FIELDS = [
   'description', 'expectedEffect', 'conclusion', 'chain', 'candidates', 'unconfirmed', 'dataFlow', 'targetDir',
   'overwrite', 'skipInvalidCandidates', 'expectedRunId', 'docRefs', 'docAction', 'stage', 'note', 'visibility',
   'threadIds', 'sessionAction', 'sessionRole',
+  'baseRevision', 'ops', 'reason', 'requestId',
 ] as const;
 
 
@@ -135,6 +139,14 @@ type EditArgs = {
   threadIds?: string[];
   sessionAction?: 'add' | 'remove';
   sessionRole?: 'task' | 'side' | 'reference';
+  /** 仅 `action=plan`：提交基于的计划版本（乐观锁基线；首次创建传 0） */
+  baseRevision?: number;
+  /** 仅 `action=plan`：批量操作数组（见计划 ops 说明，整批原子） */
+  ops?: unknown[];
+  /** 仅 `action=plan`（或其它带原因的 action）：变更原因 / 返工原因 */
+  reason?: string;
+  /** 仅 `action=plan`：幂等键（同一次提交重试必须带同一个值） */
+  requestId?: string;
 };
 
 function ok(payload: Record<string, unknown>) {
@@ -227,8 +239,80 @@ function assertActionShape(args: EditArgs): void {
       }
       return;
     }
+    case 'plan':
+      if (typeof args.baseRevision !== 'number' || !Number.isInteger(args.baseRevision) || args.baseRevision < 0) {
+        badArgs('action=plan 需要 baseRevision（≥0 的整数）：取上次 planRevision；首次创建计划传 0');
+      }
+      if (!Array.isArray(args.ops) || args.ops.length === 0) {
+        badArgs('action=plan 需要 ops（至少 1 条操作，最多 50 条；整批原子，任一失败全部不生效）');
+      }
+      if (args.ops.length > 50) badArgs('action=plan 单次最多 50 条 ops');
+      return;
     default:
       badArgs(`未知 action：${String(args.action)}`);
+  }
+}
+
+export type EventEditDeps = EventEditSessionDeps & {
+  /** 服务端验真后的 Token 短 ID（不可伪造）；缺省 = 无 Token（本机 stdio）或登录会话无 id */
+  tokenId?: string | null;
+  /** 是否存在已认证会话（Web 登录会话的 TokenAuth 不带 id，不能据此认成本机） */
+  hasAuth?: boolean;
+};
+
+/**
+ * 任务计划写入（事件 #26）：按 baseRevision 批量提交 ops，整批原子。
+ *
+ * · 不做「版本冲突自动重试」—— 方案要求冲突必须回到调用方由人/模型核对后重新提交；
+ * · 操作者身份只取服务端上下文（deps.tokenId），**不接受 args 里自报的身份**；
+ * · 非 GovernanceError 但带 code 的错误（只读 / 视图 / 写锁忙）在工具层补上 code 返回，
+ *   否则模型只能看到错误文本、无法分支处理。
+ */
+async function handlePlan(args: EditArgs, deps?: EventEditDeps) {
+  const tokenId = deps?.tokenId ?? null;
+  const actor = tokenId
+    ? { type: 'token', label: `Token ${tokenId}`, tokenId }
+    : deps?.hasAuth
+      ? { type: 'user', label: '登录会话' }
+      : { type: 'local', label: '本机 MCP' };
+  try {
+    const out = await applyEventPlan(
+      args.scope,
+      args.event,
+      {
+        baseRevision: args.baseRevision as number,
+        ops: Array.isArray(args.ops) ? args.ops : [],
+        reason: args.reason,
+        requestId: args.requestId,
+      },
+      actor,
+    );
+    return ok({
+      ok: true,
+      scope: args.scope,
+      event: { id: out.event.id, shortId: `#${out.event.shortId}` },
+      action: 'plan',
+      planRevision: out.plan.planRevision,
+      created: out.created,
+      changedTaskIds: out.changedTaskIds,
+      duplicate: out.duplicate,
+      counts: out.plan.counts,
+      activeTaskCount: out.plan.activeTaskCount,
+      ...(out.plan.counts.blocked > 0 ? { blocked: out.plan.counts.blocked } : {}),
+      hint: out.duplicate
+        ? '该 requestId 已成功处理过（幂等重放），本次未再写盘'
+        : `任务计划已保存（版本 ${out.plan.planRevision}；完成 ${out.plan.counts.done}/${out.plan.activeTaskCount}，阻塞 ${out.plan.counts.blocked}）`,
+    });
+  } catch (err) {
+    if (err instanceof GovernanceError) throw err;
+    const code = (err as { code?: string }).code;
+    if (code) {
+      return {
+        isError: true as const,
+        content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, code, error: (err as Error).message }, null, 2) }],
+      };
+    }
+    throw err;
   }
 }
 
@@ -676,10 +760,11 @@ const SESSION_ROLE_HINT: Record<'task' | 'side' | 'reference', string> = {
   reference: '已追加/保持参考关联（不改变当前任务；已是当前任务的事件保持 task）',
 };
 
-export function registerEventEditTool(server: McpServer, deps?: EventEditSessionDeps): void {
-  // 未注入会话回调时不暴露 sessions 动作与字段（避免模型浪费一次必败调用）
-  const baseActions = ['description', 'expectedEffect', 'analysis', 'members', 'references', 'stage', 'memberVisibility'];
-  const actionValues = (deps ? [...baseActions, 'sessions'] : baseActions) as [string, ...string[]];
+export function registerEventEditTool(server: McpServer, deps?: EventEditDeps): void {
+  // 未注入会话回调时不暴露 sessions 动作与字段；plan 不需要会话回调，始终可用
+  const hasSessions = Boolean(deps?.linkThreads && deps?.unlinkThreads);
+  const baseActions = ['description', 'expectedEffect', 'analysis', 'members', 'references', 'stage', 'memberVisibility', 'plan'];
+  const actionValues = (hasSessions ? [...baseActions, 'sessions'] : baseActions) as [string, ...string[]];
   const inputShape: Record<string, z.ZodType> = {
     scope: z.string().optional().default('default').describe('知识库名'),
     event: z.string().describe('事件 id（evt_…）或 #shortId（如 #3）'),
@@ -706,8 +791,17 @@ export function registerEventEditTool(server: McpServer, deps?: EventEditSession
     ),
     stage: z.string().optional().describe('[stage] 目标阶段：key（st_3）或名称（如「已定位」）'),
     note: z.string().optional().describe('[stage] 可选备注，落流转日志'),
+    baseRevision: z.number().int().min(0).optional().describe('[plan] 提交基于的计划版本（乐观锁）；首次创建传 0；冲突会返回 EVENT_PLAN_REVISION_CONFLICT 与 currentPlanRevision'),
+    ops: z.array(z.unknown()).max(50).optional().describe(
+      '[plan] 批量操作（1~50 条，整批原子）：createGroup{ref?,name} / renameGroup{groupId,name} / moveGroup{groupId,direction} / deleteGroup{groupId} / '
+      + 'addTask{ref?,groupId,title,assignee?,dependsOn?,status?,blocker?,nextStep?,evidence?} / '
+      + 'updateTask{taskId,patch{title?|groupId?|assignee?|dependsOn?|status?|blocker?|nextStep?|evidence?},reason?} / '
+      + 'moveTask{taskId,direction} / removeTask{taskId,reason} / confirmReview{taskId}',
+    ),
+    reason: z.string().optional().describe('[plan] 可选：整批变更原因（记入变更记录）'),
+    requestId: z.string().optional().describe('[plan] 可选幂等键：同一次提交重试必须带同一个值（内容不同会报错）'),
   };
-  if (deps) {
+  if (hasSessions) {
     inputShape.threadIds = z.array(z.string().regex(ID_RE)).min(1).max(50).optional().describe(
       '[sessions] 本 Token 已登记的 Codex 主会话 ID（1~50 个）',
     );
@@ -721,8 +815,9 @@ export function registerEventEditTool(server: McpServer, deps?: EventEditSession
   server.tool(
     'ki_event_edit',
     '编辑事件：description=改描述 / expectedEffect=改预期效果（修好之后应当看到什么） / analysis=上传结论与数据链路 / members=挂或解绑关联文档 / memberVisibility=改某篇成员文档的可见性 / references=增删参考文档 / stage=流转阶段'
-      + (deps ? ' / sessions=追加、解除或改角色关联 Codex 主会话' : '')
-      + '。一次只做一类（单值 action，字段不匹配即报错）；analysis 必须带 candidates。'
+      + (hasSessions ? ' / sessions=追加、解除或改角色关联 Codex 主会话' : '')
+      + ' / plan=任务计划批量操作（baseRevision + ops，整批原子；不做冲突自动重试）。'
+      + '一次只做一类（单值 action，字段不匹配即报错）；analysis 必须带 candidates。'
       + '注意：members 的 remove 只是解绑（文档仍可检索、不删除）；stage 到末位「已关闭」只改检索档位、**不搬文档**，文档去留在删除事件时按逐篇可见性判定。'
       + '已关闭的事件不能再增删文档（需先重新打开）。',
     inputShape,
@@ -747,6 +842,8 @@ export function registerEventEditTool(server: McpServer, deps?: EventEditSession
             return await handleStage(a);
           case 'sessions':
             return await handleSessions(a, deps);
+          case 'plan':
+            return await handlePlan(a, deps);
           default:
             return badArgs(`未知 action：${String(a.action)}`);
         }
