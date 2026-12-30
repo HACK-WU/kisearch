@@ -70,6 +70,7 @@ import {
 } from '../group-list-view.js';
 import { tagListByScope, type TagItem, type TagListOutcome } from '../tag-list-view.js';
 import { collectMembers } from './event-service.js';
+import { recordAnalysisChange } from './change-store.js';
 import {
   inferAnalysisView,
   resolveKindLabel,
@@ -2433,6 +2434,11 @@ async function executeAnalysisBackground(input: {
       stats: { turns, filesRead: fsCtx.filesRead.size, tokens, ms: elapsedBaseMs + (finishedAt - segmentStart) },
       updatedAt: finishedAt,
     }));
+    /* REQ-20261230-004：只记「最终结论落盘」（ready / partial）；失败/取消不记 */
+    if (finalStatus === 'ready' || finalStatus === 'partial') {
+      /* 带 finishedAt：并发人工校正若更晚落盘，不让本次旧时间戳的记录盖掉它 */
+      await recordAnalysisChange(scope, event.id, 'update', `AI 分析结论已落盘（${finalStatus}）`, finishedAt);
+    }
     /*
      * 收尾写盘成功后才登记「已完成」：列表行据此显示「分析完成 / 分析失败」。
      * 写在 updateDraftIfMatch 之后 —— 写盘失败时状态本就没落地，不该提示已完成。

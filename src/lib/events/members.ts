@@ -21,6 +21,7 @@ import {
   readAllGroupCaches, type GroupCacheDoc,
 } from '../group-cache.js';
 import { isEventClosed, mustFindEvent, readAllEvents, writeEvent } from './store.js';
+import { recordEventChange } from './change-store.js';
 import { getType, resolveStageVisibility } from './type-service.js';
 import { precheckLifecycle } from '../relation-lifecycle.js';
 import {
@@ -347,6 +348,16 @@ export async function bindMembersLocked(
   if (accepted.length > 0) {
     event2 = { ...event, updatedAt: now };
     writeEvent(scope, event2);
+    recordEventChange(scope, event.id, {
+      kind: 'members',
+      entries: accepted.map((item) => ({
+        path: `member:${item.ref.group}/${item.ref.name}`,
+        action: 'add' as const,
+        ...(item.ref.visibility && item.ref.visibility !== 'stage'
+          ? { detail: `可见性：${item.ref.visibility}` }
+          : {}),
+      })),
+    });
   }
 
   return {
@@ -429,6 +440,10 @@ export async function unbindMember(
 
     const next: EventRecord = { ...event, updatedAt: now };
     writeEvent(scope, next);
+    recordEventChange(scope, event.id, {
+      kind: 'members',
+      entries: [{ path: `member:${group}/${name}`, action: 'remove' }],
+    });
 
     return {
       event: next,
@@ -491,6 +506,7 @@ export async function setMemberVisibility(
     const now = Date.now();
     // from 必须在改字段前算（改完再算会把自己算成新档位）
     const from = resolveVisibilityOfRelation(scope, rel).mode;
+    const prevOverride = rel.visibilityOverride;
 
     const override = toVisibilityOverride(choice);
     if (override) rel.visibilityOverride = override;
@@ -507,6 +523,13 @@ export async function setMemberVisibility(
 
     const next: EventRecord = { ...event, updatedAt: now };
     writeEvent(scope, next);
+    /* 无实际变化（档位与指定都没变）不记账：否则空操作会冲掉上一条真实变更 */
+    if (from !== to.mode || prevOverride !== override) {
+      recordEventChange(scope, event.id, {
+        kind: 'members',
+        entries: [{ path: `member:${doc.group}/${doc.name}`, action: 'update', detail: `可见性 ${from} → ${to.mode}` }],
+      });
+    }
 
     return {
       event: next,

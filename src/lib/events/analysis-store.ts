@@ -22,6 +22,7 @@ import { walWrite } from '../wal.js';
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { GovernanceError } from '../governance-errors.js';
 import { normalizeChain, pruneChainRefs } from './conclusion-chain.js';
+import { recordAnalysisChange } from './change-store.js';
 import { normalizeDataFlow } from './data-flow.js';
 import {
   hasEditFields,
@@ -469,7 +470,7 @@ export async function saveDraftEdits(
     ? await buildManualLocations(realRoot, value.confirmedAdd, before.draft?.commit ?? null, now)
     : [];
 
-  return withAnalysisLock(scope, eventId, 'analysis-save-edits', async () => {
+  const saved = await withAnalysisLock(scope, eventId, 'analysis-save-edits', async () => {
     const cur = readAnalysisDocRaw(scope, eventId);
     if (cur.draft?.status === 'running') {
       throw new GovernanceError('ANALYSIS_ALREADY_RUNNING', '分析仍在进行中：请先「停止」或等待完成，再修改结论');
@@ -512,6 +513,8 @@ export async function saveDraftEdits(
     writeAnalysisDoc(scope, next);
     return next;
   });
+  await recordAnalysisChange(scope, eventId, 'update', '人工校正分析结论');
+  return saved;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -675,7 +678,7 @@ export async function saveExternalAnalysis(
     ? pruneChainRefs(value.chain, candidates)
     : value.chain;
 
-  return withAnalysisLock(scope, eventId, 'analysis-import', async () => {
+  const outcome = await withAnalysisLock(scope, eventId, 'analysis-import', async () => {
     const cur = readAnalysisDocRaw(scope, eventId);
     assertExternalImportGate(cur, input);
     /*
@@ -739,10 +742,12 @@ export async function saveExternalAnalysis(
       autoConfirmed: merged.length - cur.confirmed.length,
     };
   });
+  await recordAnalysisChange(scope, eventId, 'update', '外部导入分析结论');
+  return outcome;
 }
 
 export async function discardAnalysisDraft(scope: string, eventId: string, now = Date.now()): Promise<EventAnalysisDoc> {
-  return withAnalysisLock(scope, eventId, 'analysis-discard', async () => {
+  const { doc, hadDraft } = await withAnalysisLock(scope, eventId, 'analysis-discard', async () => {
     const cur = readAnalysisDocRaw(scope, eventId);
     const next: EventAnalysisDoc = {
       version: 1,
@@ -752,8 +757,11 @@ export async function discardAnalysisDraft(scope: string, eventId: string, now =
       updatedAt: now,
     };
     writeAnalysisDoc(scope, next);
-    return next;
+    return { doc: next, hadDraft: cur.draft !== null };
   });
+  /* 没有草稿可丢时不记账（幂等空操作不能冲掉上一条真实变更） */
+  if (hadDraft) await recordAnalysisChange(scope, eventId, 'update', '丢弃分析草稿');
+  return doc;
 }
 
 /**
@@ -771,7 +779,8 @@ export async function discardAnalysisDraft(scope: string, eventId: string, now =
  * 在这里调会让 store 之间互相依赖。
  */
 export async function resetAnalysis(scope: string, eventId: string, now = Date.now()): Promise<EventAnalysisDoc> {
-  return withAnalysisLock(scope, eventId, 'analysis-reset', async () => {
+  const { doc, hadContent } = await withAnalysisLock(scope, eventId, 'analysis-reset', async () => {
+    const cur = readAnalysisDocRaw(scope, eventId);
     const next: EventAnalysisDoc = {
       version: 1,
       eventId,
@@ -780,8 +789,11 @@ export async function resetAnalysis(scope: string, eventId: string, now = Date.n
       updatedAt: now,
     };
     writeAnalysisDoc(scope, next);
-    return next;
+    return { doc: next, hadContent: cur.draft !== null || cur.confirmed.length > 0 };
   });
+  /* 已是空的再 reset（幂等）不记账 */
+  if (hadContent) await recordAnalysisChange(scope, eventId, 'remove', '清空分析结论与已确认位置');
+  return doc;
 }
 
 export async function removeConfirmedLocation(

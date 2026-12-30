@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getEventsDir, isEventClosed, mustFindEvent } from './store.js';
+import { recordEventChange, CHANGE_LIMITS } from './change-store.js';
 import { readJson } from '../store.js';
 import { walWrite } from '../wal.js';
 import { withScopeWriteLockRetry } from '../scope-write-lock.js';
@@ -199,6 +200,35 @@ export async function applyEventPlan(
     }
     fs.mkdirSync(getEventsDir(scope), { recursive: true });
     walWrite(getPlanPath(scope, doc.eventId), doc as unknown as Record<string, unknown>);
+    /* REQ-20261230-004：任务计划变更算一次变更（只留最近一条） */
+    /* 本批的 changes 条目（revision === 新版本）按 taskId 各取一条（最新的在前），
+       不能拿 changes[0] 的 summary 贴给所有任务 —— 那是最后一条 op 的 summary */
+    const batchChanges = doc.changes.filter((c) => c.revision === doc.planRevision);
+    const changeByTask = new Map<string, { summary: string; action: 'add' | 'remove' | 'update' }>();
+    for (const c of batchChanges) {
+      if (!c.taskId || changeByTask.has(c.taskId)) continue;
+      const action = c.kind === 'task-create' ? 'add' : c.kind === 'task-remove' ? 'remove' : 'update';
+      changeByTask.set(c.taskId, { summary: c.summary, action });
+    }
+    const planEntries = applied.changedTaskIds.length > 0
+      ? applied.changedTaskIds.map((taskId) => {
+        const hit = changeByTask.get(taskId);
+        return {
+          path: `plan:${taskId}`,
+          action: (hit?.action ?? 'update') as 'add' | 'remove' | 'update',
+          ...(hit?.summary ? { detail: hit.summary } : {}),
+        };
+      })
+      : batchChanges.slice(0, CHANGE_LIMITS.entries).map((c) => ({
+        path: c.taskId ? `plan:${c.taskId}` : c.groupId ? `plan-group:${c.groupId}` : 'plan',
+        action: (c.kind === 'task-create' || c.kind === 'group-create'
+          ? 'add'
+          : c.kind === 'task-remove' || c.kind === 'group-delete'
+            ? 'remove'
+            : 'update') as 'add' | 'remove' | 'update',
+        ...(c.summary ? { detail: c.summary } : {}),
+      }));
+    recordEventChange(scope, event.id, { kind: 'plan', entries: planEntries });
     return {
       event: eventRefOut,
       plan: toPlanView(doc),

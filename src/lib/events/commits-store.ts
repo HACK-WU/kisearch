@@ -22,6 +22,7 @@ import { walWrite } from '../wal.js';
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { GovernanceError } from '../governance-errors.js';
 import { EVENT_RECORD_LIMITS, type EventCommitsDoc, type EventCommitRecord } from './types.js';
+import { recordEventChange } from './change-store.js';
 
 export interface CommitReportInput {
   branch: string;
@@ -155,6 +156,10 @@ export async function deleteCommitRecord(
     opts?.guard?.({ eventId: event.id, willEmpty: commits.length === 1, currentCount: commits.length });
     const next = commits.filter((c) => c.id !== commitId);
     writeCommitsDoc(scope, { ...doc, commits: next, updatedAt: Date.now() });
+    recordEventChange(scope, event.id, {
+      kind: 'record',
+      entries: [{ path: `commit:${commitId}`, action: 'remove' }],
+    });
     return { deletedId: commitId, remaining: next.length, event: { id: event.id, shortId: event.shortId } };
   });
 }
@@ -184,6 +189,10 @@ export async function clearCommitRecords(
     }
     opts?.guard?.({ eventId: event.id, willEmpty: true, currentCount: commits.length });
     writeCommitsDoc(scope, { ...doc, commits: [], updatedAt: Date.now() });
+    recordEventChange(scope, event.id, {
+      kind: 'record',
+      entries: [{ path: 'commits', action: 'remove', detail: `清空 ${commits.length} 条提交记录` }],
+    });
     return { cleared: commits.length, remaining: 0, event: { id: event.id, shortId: event.shortId } };
   });
 }
@@ -251,6 +260,15 @@ export async function appendCommitRecord(
       branch: existingBranch || branch,
       commits: [...commits, rec],
       updatedAt: now,
+    });
+    recordEventChange(scope, event.id, {
+      kind: 'record',
+      entries: [{
+        /* 与 deleteCommitRecord 同一标识（rec.id）：添加/删除才能对上 */
+        path: `commit:${rec.id}`,
+        action: 'add',
+        ...(description ? { detail: description } : { detail: branch }),
+      }],
     });
     return {
       record: rec,

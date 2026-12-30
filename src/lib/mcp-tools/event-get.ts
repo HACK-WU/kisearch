@@ -12,6 +12,8 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { getEventDetail } from '../events/event-detail.js';
+import { mustFindEvent } from '../events/store.js';
+import { readChangesDoc, type EventChangeDoc, type EventChangeEntry } from '../events/change-store.js';
 import { getEventPlan, getEventPlanHistory } from '../events/plan-store.js';
 import type { EventPlanViewDto } from '../governance-contract.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
@@ -39,14 +41,48 @@ function summarizePlan(view: EventPlanViewDto): Record<string, unknown> {
   };
 }
 
+/**
+ * 提交记录 / Issue 内容属 HTTP 详情专属（`event-detail.ts` 的 `includeRecords` 只给 HTTP）：
+ * view=changes 对 `kind=record` 只给 path + action，不返回 detail（issue 描述 / commit 说明）。
+ */
+function changeEntriesForMcp(doc: EventChangeDoc): EventChangeEntry[] {
+  if (doc.kind !== 'record') return doc.entries;
+  return doc.entries.map((entry) => ({ path: entry.path, action: entry.action }));
+}
+
+function buildChangeView(doc: EventChangeDoc, limit: number): Record<string, unknown> {
+  const all = changeEntriesForMcp(doc);
+  const total = all.length;
+  const entries = limit === 0 ? [] : all.slice(0, limit);
+  return {
+    changeSeq: doc.changeSeq,
+    at: doc.at,
+    kind: doc.kind,
+    entries,
+    total,
+    ...(limit === 0
+      ? { note: 'changes_limit=0：不返回 entries（仍给 total）' }
+      : entries.length < total
+        ? { note: `仅返回前 ${entries.length} 条（共 ${total} 条）；可用 changes_limit 调整` }
+        : {}),
+  };
+}
+
 export function registerEventGetTool(server: McpServer): void {
   server.tool(
     'ki_event_get',
     '读取单条事件的完整详情（只读）：描述全文 / 类型与阶段链 / 当前阶段可见性 / 关联文档（每篇带 visibility 与 visibilitySource）/ '
-      + '参考文档 / AI 分析结论与未确认点 / 已确认代码位置 / 阶段日志。找事件用 ki_event_list，读事件用本工具',
+      + '参考文档 / AI 分析结论与未确认点 / 已确认代码位置 / 阶段日志。'
+      + 'view=changes 时改为「看变更」模式：只返回最近一次变更的差异清单（对比变更前改了什么），不返回现状全量。'
+      + '找事件用 ki_event_list，读事件用本工具',
     {
       scope: z.string().optional().default('default').describe('知识库名'),
       event: z.string().describe('事件 id（evt_…）、#shortId（如 #3）或纯数字（3）'),
+      view: z.enum(['current', 'changes']).optional().default('current')
+        .describe('读取视角：current=看当前内容（默认，与现在完全一致）/ changes=看变更内容：只返回最近一次变更的差异清单（不含现状全量；无记录时 change.empty=true）'),
+      changes_limit: z
+        .number().int().min(0).max(50).optional().default(20)
+        .describe('view=changes 时返回的差异条目上限，默认 20，上限 50；0 = 不返回 entries（仍给 total）'),
       members_limit: z
         .number().int().min(0).max(50).optional().default(20)
         .describe('关联文档返回条数，默认 20，上限 50；0 = 不返回该块（仍给 total）'),
@@ -67,6 +103,30 @@ export function registerEventGetTool(server: McpServer): void {
     },
     async (args) => {
       try {
+        /*
+         * 「看变更」模式（REQ-20261230-004）：与「看当前内容」二选一 —— 只返回最近一次
+         * 变更的差异清单，不返回现状全量（不调 getEventDetail，不夹带 members/analysis 等）。
+         */
+        if ((args.view ?? 'current') === 'changes') {
+          const event = mustFindEvent(args.scope, args.event);
+          const doc = readChangesDoc(args.scope, event.id);
+          const payload = {
+            ok: true,
+            scope: args.scope,
+            view: 'changes',
+            event: { id: event.id, shortId: event.shortId, title: event.title },
+            change: doc
+              ? buildChangeView(doc, args.changes_limit ?? 20)
+              : {
+                empty: true,
+                note: '尚无变更记录：该事件还没有被记录到的内容变更',
+              },
+            hint: 'view=changes 只返回最近一次变更的差异（对比变更前改了什么），不含现状全量；要看事件现状请用 view=current（默认）。'
+              + '其余 members_limit / refs_limit / logs_limit / locations_limit / plan 参数只在 view=current 生效，view=changes 下会被忽略',
+          };
+          return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        }
+
         const detail = await withTimeout(
           Promise.resolve().then(() => getEventDetail(args.scope, {
             ref: args.event,

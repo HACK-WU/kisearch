@@ -15,6 +15,7 @@ import { readJson } from '../store.js';
 import { walWrite } from '../wal.js';
 import { withScopeWriteLock } from '../scope-write-lock.js';
 import { GovernanceError } from '../governance-errors.js';
+import { recordEventChange } from './change-store.js';
 import {
   EVENT_ISSUE_SEVERITIES, EVENT_RECORD_LIMITS,
   type EventIssueSeverity, type EventIssuesDoc, type EventIssueRecord, type EventIssueStatus,
@@ -159,6 +160,10 @@ export async function reportIssue(
       updatedAt: now,
     };
     writeIssuesDoc(scope, { version: 1, eventId: event.id, issues: [...issues, rec], updatedAt: now });
+    recordEventChange(scope, event.id, {
+      kind: 'record',
+      entries: [{ path: `issue:${rec.id}`, action: 'add', detail: description }],
+    });
     return rec;
   });
 }
@@ -242,6 +247,18 @@ export async function updateIssue(
     const issues = doc.issues.slice();
     issues[idx] = next;
     writeIssuesDoc(scope, { ...doc, issues, updatedAt: now });
+    /* 同值 patch（什么都没变）不记账：否则空操作会冲掉上一条真实变更 */
+    const changed = JSON.stringify({ ...cur, updatedAt: 0 }) !== JSON.stringify({ ...next, updatedAt: 0 });
+    if (changed) {
+      recordEventChange(scope, event.id, {
+        kind: 'record',
+        entries: [{
+          path: `issue:${issueId}`,
+          action: 'update',
+          detail: nextStatus !== cur.status ? `状态 ${cur.status} → ${nextStatus}` : 'Issue 已更新',
+        }],
+      });
+    }
     return next;
   });
 }
@@ -260,6 +277,10 @@ export async function deleteIssue(
     }
     const issues = doc.issues.filter((x) => x.id !== issueId);
     writeIssuesDoc(scope, { ...doc, issues, updatedAt: Date.now() });
+    recordEventChange(scope, event.id, {
+      kind: 'record',
+      entries: [{ path: `issue:${issueId}`, action: 'remove' }],
+    });
     return { deletedId: issueId };
   });
 }

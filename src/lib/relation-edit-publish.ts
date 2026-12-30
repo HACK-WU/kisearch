@@ -16,6 +16,7 @@ import { beginPublishLease, contentRevision, endPublishLease, metadataRevision, 
 import { readLiveRelation, relationIndexMode } from './relation-edit-live.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
 import { isMemoryGroup } from './memory/constants.js';
+import { recordDocContentChange } from './events/change-store.js';
 
 type IndexEntry = { text: string; tags: string[]; group?: string };
 type FtsEntry = { text: string; scope: string; group: string; relation: string; tags?: string[] };
@@ -310,6 +311,10 @@ function publishLocalKbAndCache(draft: RelationEditDraft, plan: IndexPlan): void
       kb[draft.relation] = priorContent;
       writeJson(kbPath, kb);
       throw err;
+    }
+    /* REQ-20261230-004：成员文档正文修改 → 记录正文级 diff（不存旧正文） */
+    if (relation.eventId) {
+      recordDocContentChange(draft.scope, relation.eventId, draft.group, draft.relation, priorContent ?? '', draft.content);
     }
     draft.publishedRevision = draft.revision;
     saveDraft(draft);

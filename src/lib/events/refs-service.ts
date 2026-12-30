@@ -17,6 +17,7 @@
 import { readAllGroupCaches, loadGroupCache, writeGroupCache } from '../group-cache.js';
 import { readAllEvents, findEventIn, isEventClosed, mustFindEvent } from './store.js';
 import { addRefDocs, readRefs, refKey, removeRefDoc } from './refs-store.js';
+import { recordEventChange } from './change-store.js';
 import { isReferencedByOtherEvent } from './doc-references.js';
 import { listAllScopes } from '../scope.js';
 import { isScopeAccessAllowed } from '../scope-access.js';
@@ -763,6 +764,19 @@ export async function addRefs(
 
   const result = addRefDocs(scope, event.id, accepted, now);
   for (const dup of result.skipped) skipped.push(`${dup.group}/${dup.name}`);
+  if (result.added.length > 0) {
+    recordEventChange(scope, event.id, {
+      kind: 'refs',
+      entries: result.added.map((ref) => {
+        const crossScope = Boolean(ref.sourceScope && ref.sourceScope !== scope);
+        return {
+          path: crossScope ? `ref:${ref.sourceScope}/${ref.group}/${ref.name}` : `ref:${ref.group}/${ref.name}`,
+          action: 'add' as const,
+          ...(crossScope ? { detail: `来源库：${ref.sourceScope}` } : {}),
+        };
+      }),
+    });
+  }
   return { added: result.added.length, skipped };
   });
 }
@@ -831,6 +845,16 @@ export async function removeRef(
   const removed = removeRefDoc(scope, event.id, target, Date.now());
   if (!removed) {
     throw new GovernanceError('REF_NOT_FOUND', `引用不存在：${target.group}/${target.name}`);
+  }
+  {
+    const crossScope = Boolean(entry?.sourceScope && entry.sourceScope !== scope);
+    recordEventChange(scope, event.id, {
+      kind: 'refs',
+      entries: [{
+        path: crossScope ? `ref:${entry!.sourceScope}/${target.group}/${target.name}` : `ref:${target.group}/${target.name}`,
+        action: 'remove',
+      }],
+    });
   }
 
   /*

@@ -148,6 +148,8 @@ export const GOVERNANCE_CODE_NUMBERS = {
   EVENT_PLAN_INVALID: 1151,
   /** 事件任务计划：baseRevision 与当前 planRevision 不符（事件 #26） */
   EVENT_PLAN_REVISION_CONFLICT: 1152,
+  /** 事件变更记录文件损坏 / 结构无效（REQ-20261230-004） */
+  EVENT_CHANGE_INVALID: 1153,
 
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
@@ -438,6 +440,11 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
    * 前端会把「这条救不回来」误读成「我参数传错了」。
    */
   TRASH_CORRUPTED: 409,
+  /**
+   * 事件变更记录损坏 / 结构无效（REQ-20261230-004）：请求合法，是**数据状态**问题
+   * （文件已保留原件）→ 409，与 TRASH_CORRUPTED 同口径。
+   */
+  EVENT_CHANGE_INVALID: 409,
   REF_NOT_FOUND: 404,
   FIND_TARGET_NOT_AUTHORIZED: 403,
   REF_DOC_NOT_FOUND: 404,

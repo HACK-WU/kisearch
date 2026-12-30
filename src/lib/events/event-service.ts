@@ -28,6 +28,7 @@ import {
   allocateShortId, newEventId,
 } from './store.js';
 import { appendStageLog, removeStageLog } from './stage-log.js';
+import { recordEventChange, removeChangesFile, diffEntry, type EventChangeEntry } from './change-store.js';
 import { addRefDocs, readRefs, removeRefsFile } from './refs-store.js';
 import { REF_LIMIT } from './refs-service.js';
 import { bindMembersLocked, collectMembers, MEMBER_LIMIT, type BindMembersOutcome, type MemberDoc } from './members.js';
@@ -562,6 +563,16 @@ export async function updateEvent(
     if (nextExpected !== undefined) next.expectedEffect = nextExpected;
     else delete next.expectedEffect;
     writeEvent(scope, next);
+    /* REQ-20261230-004：描述 / 预期效果 / 标题的变更差异（正文级 diff，不存旧正文） */
+    const entries: EventChangeEntry[] = [];
+    if (nextTitle !== event.title) {
+      entries.push({ path: 'title', action: 'update', detail: `${event.title} → ${nextTitle}` });
+    }
+    const descEntry = diffEntry('description', event.description ?? '', nextDesc ?? '');
+    if (descEntry) entries.push(descEntry);
+    const expectedEntry = diffEntry('expectedEffect', event.expectedEffect ?? '', nextExpected ?? '');
+    if (expectedEntry) entries.push(expectedEntry);
+    if (entries.length > 0) recordEventChange(scope, event.id, { kind: 'description', entries });
     return next;
   });
 }
@@ -695,6 +706,8 @@ export interface TransitionOutcome {
   /** 索引档位切换失败（文档仍可能被检索到）—— 必须透出，不得静默 */
   visibilityFailed?: Array<{ group: string; name: string; kind: string; error: string }>;
   logWarning: string | null;
+  /** 变更记录写入失败时的提示（主状态已生效）；成功/无变更时为 null */
+  changeWarning?: string | null;
   terminalAction?: 'keep' | 'trash';
 }
 
@@ -960,6 +973,15 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
     });
 
     const currentIdx = type.stages.findIndex((s) => s.key === event.stageKey);
+    /* REQ-20261230-004：阶段流转算一次变更 */
+    const changeRes = recordEventChange(scope, next.id, {
+      kind: 'stage',
+      entries: [{
+        path: 'stage',
+        action: 'update',
+        detail: `阶段：${type.stages[currentIdx]?.name ?? event.stageKey} → ${target.name}${isTerminal ? '（收口）' : ''}`,
+      }],
+    });
     return {
       event: next,
       from: { key: event.stageKey, name: type.stages[currentIdx]?.name ?? '(未知)', index: currentIdx },
@@ -973,6 +995,7 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
       ...(overridden.length > 0 ? { skippedOverridden: overridden.length } : {}),
       ...(visibilityFailed.length > 0 ? { visibilityFailed } : {}),
       logWarning: logged.warning ?? null,
+      ...(changeRes.warning ? { changeWarning: changeRes.warning } : {}),
       ...(isTerminal ? { terminalAction: type.terminalAction } : {}),
     };
   });
@@ -984,6 +1007,11 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
 
 function visibilityToFlags(mode: Visibility): { mode: Visibility; dense: boolean; fts: boolean } {
   return { mode, dense: mode === 'full', fts: mode !== 'hidden' };
+}
+
+/** 变更记录写入失败时把它拼进 hint（主操作已成功，不静默吞掉） */
+function withChangeWarning(hint: string, res: { ok: boolean; warning?: string }): string {
+  return res.warning ? `${hint}（⚠ ${res.warning}）` : hint;
 }
 
 /**
@@ -1542,6 +1570,8 @@ export async function deleteEvent(scope: string, input: DeleteEventInput): Promi
     removeIssuesFile(scope, event.id);
     // 任务计划 sidecar（事件 #26）：与其它事件附属文件一并清理（在 event-delete 写锁内，防迟到写重建孤儿）
     removePlanFile(scope, event.id);
+    // 变更记录 sidecar（REQ-20261230-004）：同上
+    removeChangesFile(scope, event.id);
     // 会话记忆关联（REQ-20261228-001 · §3.0/§5.4）：只摘链接与该事件线索，已采纳正式记忆保留
     try {
       const { purgeEventLinks } = await import('../session-memory/domain.js');
@@ -1636,9 +1666,16 @@ export async function terminateEvent(scope: string, eventRef: string): Promise<T
       note: '终止事件',
       status: 'committed',
     });
+    const changeRes = recordEventChange(scope, next.id, {
+      kind: 'stage',
+      entries: [{ path: 'stage', action: 'update', detail: '事件已终止' }],
+    });
     return {
       event: next,
-      hint: `事件「#${next.shortId} ${next.title}」已终止；未触发 AI 沉淀，可随时点「继续事件」或删除该事件`,
+      hint: withChangeWarning(
+        `事件「#${next.shortId} ${next.title}」已终止；未触发 AI 沉淀，可随时点「继续事件」或删除该事件`,
+        changeRes,
+      ),
     };
   });
 }
@@ -1683,9 +1720,16 @@ export async function continueEvent(scope: string, eventRef: string): Promise<Co
       note: '继续事件',
       status: 'committed',
     });
+    const changeRes = recordEventChange(scope, next.id, {
+      kind: 'stage',
+      entries: [{ path: 'stage', action: 'update', detail: '继续事件（回到未收口）' }],
+    });
     return {
       event: next,
-      hint: `事件「#${next.shortId} ${next.title}」已继续，停留在原阶段`,
+      hint: withChangeWarning(
+        `事件「#${next.shortId} ${next.title}」已继续，停留在原阶段`,
+        changeRes,
+      ),
     };
   });
 }
@@ -1767,14 +1811,25 @@ export async function reopenEvent(scope: string, eventRef: string): Promise<Reop
       note: '重新打开',
       status: 'committed',
     });
+    const changeRes = recordEventChange(scope, next.id, {
+      kind: 'stage',
+      entries: [{
+        path: 'stage',
+        action: 'update',
+        detail: `重新打开：${type.stages.find((s) => s.key === event.stageKey)?.name ?? event.stageKey} → ${first.name}`,
+      }],
+    });
     // 重开后旧沉淀进入「历史」：取消进行中的运行并清 closedAt（产物保留，见 S-01）
     notifyHook(eventReopenedHook, { scope, eventId: next.id, at: now }, 'event-reopened');
     return {
       event: next,
       membersRestored: 0,
-      hint: adjustable.length > 0
-        ? `事件已重开；${adjustable.length} 篇成员文档的可见性已按新阶段调整，文档绑定保持原样`
-        : '事件已重开；成员文档的可见性保持原样（均为显式指定）',
+      hint: withChangeWarning(
+        adjustable.length > 0
+          ? `事件已重开；${adjustable.length} 篇成员文档的可见性已按新阶段调整，文档绑定保持原样`
+          : '事件已重开；成员文档的可见性保持原样（均为显式指定）',
+        changeRes,
+      ),
     };
   });
 }

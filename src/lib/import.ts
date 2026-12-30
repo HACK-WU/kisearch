@@ -67,6 +67,7 @@ import {
 import { precheckLifecycle, applyLifecyclePlan, type LifecyclePlan } from './relation-lifecycle.js';
 import { detectEvents, importEvents, type EventImportResult } from './events/pack.js';
 import { readAllEvents } from './events/store.js';
+import { recordEventChange, docContentEntry, type EventChangeEntry } from './events/change-store.js';
 import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
 
 // 保持既有对外契约：这些工具原先定义在本模块，统一迁到 chunk-entries（与 rebuild 共用）后继续 re-export
@@ -1810,17 +1811,45 @@ async function handleDirectImportUnlocked(
   // "正文已新、列表元数据仍旧"**（用户拍板选项 b 时接受的形态）。
   // 反向的"列表里有、点开 404"不会发生：正常路径不删 KB，删除只出现在回滚路径，
   // 且回滚会同步落盘分片（见 restoreLocalKb / persistTouchedGroups 调用点）。
+  /*
+   * REQ-20261230-004：事件成员文档正文修改 → 正文级 diff（不存旧正文）。
+   * 事件归属取自 in-flight 决策：已有 relation 看 previousRelation.eventId，
+   * 本次新建/改绑的看 lifecyclePlan（`relationsCache0` 是导入前预读，新 relation 还不在里面）。
+   * 同一事件本批改多篇时聚合到一条记录（recordEventChange 是覆盖写，逐条调只剩最后一条）。
+   */
+  const eventIdByDoc = new Map<string, string>();
+  for (const rec of fileRecords) {
+    const evId = rec.previousRelation?.eventId
+      ?? (rec.lifecyclePlan && rec.lifecyclePlan.action === 'event' ? rec.lifecyclePlan.eventId : undefined);
+    if (evId) eventIdByDoc.set(`${rec.groupPath}\u0000${rec.relation}`, evId);
+  }
+  const pendingDocChanges = new Map<string, Map<string, EventChangeEntry>>();
   for (const [groupPath, relations] of pendingKbWrites) {
     if (relations.size === 0) continue;
     const localKbPath = getLocalKbDir(scope, groupPath);
     fs.mkdirSync(path.dirname(localKbPath), { recursive: true });
     const localKb = loadLocalKb(localKbPath);
     for (const [relationText, content] of relations) {
+      const prevText = typeof localKb[relationText] === 'string' ? String(localKb[relationText]) : '';
       localKb[relationText] = content;
+      const eventId = eventIdByDoc.get(`${groupPath}\u0000${relationText}`)
+        ?? relationsCache0.groups[groupPath]?.hot_relations.find((item) => item.text === relationText)?.eventId;
+      if (!eventId) continue;
+      const entry = docContentEntry(groupPath, relationText, prevText, content);
+      if (!entry) continue;
+      let byPath = pendingDocChanges.get(eventId);
+      if (!byPath) {
+        byPath = new Map();
+        pendingDocChanges.set(eventId, byPath);
+      }
+      byPath.set(entry.path, entry);
     }
     writeJson(localKbPath, localKb);
   }
   pendingKbWrites.clear();
+  for (const [eventId, byPath] of pendingDocChanges) {
+    recordEventChange(scope, eventId, { kind: 'doc-content', entries: [...byPath.values()] });
+  }
 
   // 2) Phase 2~5
   const TOTAL = 5;

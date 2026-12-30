@@ -24,6 +24,7 @@ import {
 } from './lib/scope.js';
 import type { GroupIndex } from './lib/scope.js';
 import { calculateScore, recordUse } from './lib/scoring.js';
+import { recordEventChange, recordDocContentChange, docContentEntry, type EventChangeEntry } from './lib/events/change-store.js';
 import type { Relation } from './lib/scoring.js';
 import type { PartitionConfig } from './lib/constants.js';
 import { DEFAULT_PARTITION_CONFIG, parseContentTags } from './lib/constants.js';
@@ -834,6 +835,11 @@ async function executeBulkSyncRelationLocal(params: {
     const itemPriorFtsIds: string[][] = [];
     const itemPriorDenseIds: string[][] = [];
 
+    /* REQ-20261230-004：批量里按组缓存旧正文（避免每条整组读盘）与按事件聚合正文变更条目
+       （循环内只收集，循环后一次记账 —— recordEventChange 是覆盖写，逐条调只剩最后一条） */
+    const priorKbCache = new Map<string, Record<string, string> | null>();
+    const pendingDocChanges = new Map<string, Map<string, EventChangeEntry>>();
+
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       // 与单条模式同口径：item.group 留空 → 落到根（`__root__` 保留键，见 import-path.ts）
@@ -968,9 +974,41 @@ async function executeBulkSyncRelationLocal(params: {
             }).mode
           : 'full';
 
+        /* REQ-20261230-004：正文 diff 需要写前的旧正文（按组缓存，不落盘、用完即弃）。
+           null = 旧正文读不到（不能当成「新文档」记 add）；'' = 确实没有旧正文 */
+        let priorKb = priorKbCache.get(resolvedGroup);
+        if (priorKb === undefined) {
+          try {
+            priorKb = readJson<Record<string, string>>(getLocalKbDir(scope, resolvedGroup)) ?? {};
+          } catch {
+            priorKb = null;
+          }
+          priorKbCache.set(resolvedGroup, priorKb);
+        }
+        const previousContent: string | null = priorKb === null
+          ? null
+          : (typeof priorKb[relation] === 'string' ? priorKb[relation]! : '');
         const result = syncSingleRelation(cache, scope, resolvedGroup, relation, moduleInfo);
+        if (priorKb) priorKb[relation] = moduleInfo; // 同批重复同名文档：后者以已写内容为旧文
         bulkTouchedGroups.add(resolvedGroup);
         const moduleInfoWarning = moduleInfoOverLimitNotice(moduleInfo.length);
+        /* 成员文档正文修改 → 收集正文级 diff（不存旧正文），循环后按事件一次记账 */
+        if (lifecycleCheck.summary.lifecycle === 'event' && lifecycleCheck.summary.eventId) {
+          const entry = previousContent === null
+            ? null
+            : docContentEntry(resolvedGroup, relation, previousContent, moduleInfo);
+          if (previousContent === null) {
+            console.warn(`[events] 旧正文读取失败，跳过正文变更记录（${resolvedGroup}/${relation}）`);
+          } else if (entry) {
+            const eventId = lifecycleCheck.summary.eventId;
+            let byPath = pendingDocChanges.get(eventId);
+            if (!byPath) {
+              byPath = new Map();
+              pendingDocChanges.set(eventId, byPath);
+            }
+            byPath.set(entry.path, entry);
+          }
+        }
 
         // 文档级自定义 tag 持久化到 KB 层（与单条模式一致）
         const customTags = parseContentTags(item.tags);
@@ -1048,6 +1086,11 @@ async function executeBulkSyncRelationLocal(params: {
         failed++;
         itemCustomTags.push([]);
       }
+    }
+
+    /* 循环后按事件一次记账：本批改同一事件的多篇成员文档都保留在一条记录里 */
+    for (const [eventId, byPath] of pendingDocChanges) {
+      recordEventChange(scope, eventId, { kind: 'doc-content', entries: [...byPath.values()] });
     }
 
     // ─── 阶段 1.5：同批重复 (group, relation) 去重 ───
@@ -1725,6 +1768,15 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
       migrateLegacyRelationsCache(scope);
       getSharedOperationCoordinator().withMetadataCommitSync(scope, () => persistCacheShape(scope, cache as unknown as LegacyRelationsCacheShape, new Set([group])));
     }
+    /* REQ-20261230-004：正文 diff 需要写前的旧正文（不落盘、用完即弃）。
+       null = 旧正文读不到（不能当成「新文档」记 add）；'' = 确实没有旧正文 */
+    let previousContent: string | null = '';
+    try {
+      const kbBefore = readJson<Record<string, string>>(getLocalKbDir(scope, group));
+      if (kbBefore && typeof kbBefore[relation] === 'string') previousContent = kbBefore[relation]!;
+    } catch {
+      previousContent = null;
+    }
     const result = syncSingleRelation(cache, scope, group, relation, moduleInfo);
 
     // 文档级自定义 tag 持久化到 KB 层（relation.tags）：
@@ -1990,6 +2042,22 @@ async function executeSyncRelationLocal(params: SyncRelationParams): Promise<Syn
       purgeExpired({ scope });
     } catch (err) {
       console.warn(`[trash] 到期清理失败（不影响写入结果）：${(err as Error).message}`);
+    }
+
+    /*
+     * REQ-20261230-004：成员文档正文修改 → 记录正文级 diff（不存旧正文）。
+     * carryOver（doc-move / 事件包恢复）是同一篇搬移或整包还原，不算正文修改。
+     */
+    if (
+      !params.carryOver
+      && lifecycleSummary.lifecycle === 'event'
+      && lifecycleSummary.eventId
+    ) {
+      if (previousContent === null) {
+        console.warn(`[events] 旧正文读取失败，跳过正文变更记录（${group}/${relation}）`);
+      } else {
+        recordDocContentChange(scope, lifecycleSummary.eventId, group, relation, previousContent, moduleInfo);
+      }
     }
 
     return {
