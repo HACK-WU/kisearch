@@ -35,6 +35,8 @@ export interface ScopeRangePickerProps {
   failedScopes?: ReadonlySet<string>;
   onChange: (next: EventsScopeRange) => void;
   disabled?: boolean;
+  /** 紧凑模式（事件 #30 左栏工具区）：触发按钮只显示范围摘要，前缀「展示范围：」退到 aria-label / title */
+  compact?: boolean;
 }
 
 export function ScopeRangePicker({
@@ -46,6 +48,7 @@ export function ScopeRangePicker({
   failedScopes,
   onChange,
   disabled = false,
+  compact = false,
 }: ScopeRangePickerProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -168,6 +171,7 @@ export function ScopeRangePicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
+        aria-label={compact ? `展示范围：${summary}` : undefined}
         title={`展示范围：${summary}`}
         disabled={disabled}
         onClick={() => {
@@ -176,7 +180,11 @@ export function ScopeRangePicker({
           setOpen((v) => !v);
         }}
       >
-        <span className="gov-range-trigger__text">展示范围：{summary}</span>
+        {compact ? (
+          <span className="gov-range-trigger__text" title={`展示范围：${summary}`}>{summary}</span>
+        ) : (
+          <span className="gov-range-trigger__text">展示范围：{summary}</span>
+        )}
         <span className="gov-range-trigger__caret" aria-hidden="true">▾</span>
       </button>
       {open ? (

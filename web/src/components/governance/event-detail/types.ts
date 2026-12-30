@@ -104,6 +104,8 @@ export interface EventSummaryCardProps {
   expectEdit: { open: boolean; draft: string; saving: boolean };
   /** 阶段线 + 可见性提示条（页面渲染） */
   stageSlot?: ReactNode;
+  /** 详情五 Tab 定位条（事件 #30）：渲染在标题正下方，与标题一起吸顶 */
+  tabs?: ReactNode;
   /** AI 工作区（工作树模式）：null / undefined 时不渲染工作区小节 */
   workspace?: EventWorkspaceView | null;
   /** C-15：未分析态入口引导（`draft === null && confirmed.length === 0`） */

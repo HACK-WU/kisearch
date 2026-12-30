@@ -34,6 +34,8 @@ export interface EventPlanSectionProps {
   canWrite: boolean;
   /** 事件已收口（含已终止）→ 只读 */
   closed: boolean;
+  /** 刷新信号（列表「刷新」按钮递增）：本区自持 plan/changes 副本，必须按信号重拉（2026-12-30 用户反馈） */
+  reloadSignal?: number;
 }
 
 export type PlanSaveOutcome = { ok: true } | { ok: false; message: string };
@@ -41,7 +43,7 @@ export type PlanSaveOutcome = { ok: true } | { ok: false; message: string };
 const HISTORY_PAGE = 100;
 
 export function EventPlanSection({
-  scope, eventId, eventShortId, eventTitle, stageName, canWrite, closed,
+  scope, eventId, eventShortId, eventTitle, stageName, canWrite, closed, reloadSignal = 0,
 }: EventPlanSectionProps): JSX.Element {
   /** undefined = 加载中；null = 尚未创建计划；对象 = 已创建 */
   const [plan, setPlan] = useState<EventPlanViewDto | null | undefined>(undefined);
@@ -76,6 +78,18 @@ export function EventPlanSection({
     setLoadError('');
     void load();
   }, [load]);
+
+  /*
+   * 列表「刷新」连任务计划一起重读（2026-12-30 用户反馈）：计划可能被别的入口改过
+   * （别的标签页 / Agent 上报），本区自持 plan/changes 副本，不跟 detailReload 就会停在旧内容。
+   * 用 ref 比对：首次挂载那次重拉由上面的 load effect 负责，避免重复请求（同 AskBlock 口径）。
+   */
+  const reloadSigRef = useRef(reloadSignal);
+  useEffect(() => {
+    if (reloadSignal === reloadSigRef.current) return;
+    reloadSigRef.current = reloadSignal;
+    void load();
+  }, [reloadSignal, load]);
 
   const loadMoreHistory = useCallback(async (): Promise<void> => {
     try {

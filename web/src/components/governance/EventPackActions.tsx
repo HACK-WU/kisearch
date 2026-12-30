@@ -40,9 +40,32 @@ export function EventPackActions({ scope, current, canWrite, refresh }: Props): 
   const [error, setError] = useState('');
   const [result, setResult] = useState<EventPackResult | null>(null);
   const [choices, setChoices] = useState<Record<string, string>>({});
+  /** 「导入 / 导出」共用入口的下拉菜单（事件 #30：两个流程收进同一入口，流程本身不变） */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const packTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const packMenuRef = useRef<HTMLSpanElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const hint = !scope ? '请先切换到单个知识库' : undefined;
   const conflicts = result?.conflicts ?? [];
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const close = (): void => setMenuOpen(false);
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      setMenuOpen(false);
+      /* Esc 关菜单把焦点还给触发按钮（键盘不至于掉到页面开头） */
+      packTriggerRef.current?.focus();
+    };
+    document.addEventListener('click', close);
+    document.addEventListener('keydown', onKey);
+    /* 打开后焦点进第一项可用菜单项 */
+    packMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    return () => {
+      document.removeEventListener('click', close);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   function reset(): void {
     setMode(null);
@@ -336,22 +359,42 @@ export function EventPackActions({ scope, current, canWrite, refresh }: Props): 
 
   return (
     <>
-      <button
-        className="gov-btn gov-btn--sm"
-        disabled={!scope || !canWrite}
-        title={hint || (!canWrite ? '需要写权限' : '导入事件压缩包')}
-        onClick={() => setMode('import')}
-      >
-        导入事件
-      </button>
-      <button
-        className="gov-btn gov-btn--sm"
-        disabled={!scope}
-        title={hint ?? '导出当前库或当前事件的事件包'}
-        onClick={() => setMode('export')}
-      >
-        导出事件
-      </button>
+      <span className="gov-dd gov-pack-dd">
+        <button
+          type="button"
+          className="gov-btn gov-btn--sm"
+          ref={packTriggerRef}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}
+        >
+          导入 / 导出 ▾
+        </button>
+        {menuOpen ? (
+          <span className="gov-dd__menu" role="menu" ref={packMenuRef} onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="gov-dd__item"
+              role="menuitem"
+              disabled={!scope || !canWrite}
+              title={hint || (!canWrite ? '需要写权限' : '导入事件压缩包')}
+              onClick={() => { setMenuOpen(false); setMode('import'); }}
+            >
+              导入事件
+            </button>
+            <button
+              type="button"
+              className="gov-dd__item"
+              role="menuitem"
+              disabled={!scope}
+              title={hint ?? '导出当前库或当前事件的事件包'}
+              onClick={() => { setMenuOpen(false); setMode('export'); }}
+            >
+              导出事件
+            </button>
+          </span>
+        ) : null}
+      </span>
       {modal ? createPortal(modal, document.body) : null}
     </>
   );

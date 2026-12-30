@@ -103,6 +103,19 @@ const SORT_LABEL: Record<SortKey, string> = {
   'created-asc': '最早创建',
 };
 
+/**
+ * 详情分区定位 Tab（事件 #30 · 2026-12-30）：顺序与文案按确认范围固定，
+ * 每个 key 对应详情页里一个 `[data-detail-section]` 锚点。
+ */
+type DetailTabKey = 'summary' | 'plan' | 'code' | 'ai' | 'docs';
+const DETAIL_TABS: ReadonlyArray<{ key: DetailTabKey; label: string }> = [
+  { key: 'summary', label: '概要' },
+  { key: 'plan', label: '任务计划' },
+  { key: 'code', label: '代码与问题' },
+  { key: 'ai', label: 'AI 分析与沉淀' },
+  { key: 'docs', label: '文档' },
+];
+
 /*
  * 三类「已读」键都上移到 `lib/eventsNotice.ts`（2026-11-30）：
  * 侧栏红点与列表徽标必须共用同一份记录，各写一份必然出现
@@ -282,6 +295,16 @@ export function EventsPage(): JSX.Element {
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<Tab>('list');
+  /** 详情五 Tab 的当前高亮（事件 #30）：点击定位与滚动反推共用 */
+  const [detailTab, setDetailTab] = useState<DetailTabKey>('summary');
+  /** 右栏详情滚动容器（`.gov-pane--flat`）：切事件回顶与滚动高亮定位用 */
+  const detailPaneRef = useRef<HTMLDivElement | null>(null);
+  /** 点击 Tab 后短暂锁住滚动高亮，避免平滑滚动途经中间分区时来回闪 */
+  const detailJumpLockRef = useRef(0);
+  /** 空分组（无提交/问题、无 AI 分析/沉淀）→ 对应定位 Tab 直接置灰（不再显示空态提示） */
+  const [emptyDetailSections, setEmptyDetailSections] = useState<{ code: boolean; ai: boolean }>({ code: false, ai: false });
+  const detailCodeSecRef = useRef<HTMLDivElement | null>(null);
+  const detailAiSecRef = useRef<HTMLDivElement | null>(null);
   /**
    * 状态筛选默认「全部」（2026-11-19 用户拍板）：默认只看未收口时，
    * 页头计数写着「已收口 N」却一条都看不到，容易让人以为事件丢了。
@@ -1263,15 +1286,133 @@ export function EventsPage(): JSX.Element {
   /*
    * 切事件后右栏回到顶部（2026-11-19）：`--noscroll` 下右栏是独立滚动容器，
    * 不回顶就会停在上一条的滚动位置，看着像「点了没反应」。
+   * 2026-12-30（事件 #30）：高亮也同步回到「概要」，不留上一条事件的 Tab。
    */
   useEffect(() => {
-    const el = document.querySelector('.gov-pane--flat');
-    if (el instanceof HTMLElement) el.scrollTop = 0;
+    const el = detailPaneRef.current;
+    if (el) el.scrollTop = 0;
+    setDetailTab('summary');
+    /* 空分区判定也随事件复位：否则会残留上一事件的置灰状态（等详情回来 MutationObserver 再判） */
+    setEmptyDetailSections({ code: false, ai: false });
   }, [activeId]);
 
   // 分析进度轮询已下沉到 AiAnalyzePanel（1.5s，单一真源）；页面不再持有轮询
 
   const active = useMemo(() => events.find((e) => e.id === activeId) ?? detail?.event ?? null, [events, activeId, detail]);
+
+  /**
+   * 详情五 Tab 的滚动容器（事件 #30）：桌面 `--noscroll` 下 `.gov-pane--flat` 自己滚；
+   * ≤1080 单列时它不再滚，换成整页的 `.ki-content` 滚 —— 两处都按实际可滚动者算。
+   */
+  const pickDetailScroller = useCallback((): HTMLElement | null => {
+    const pane = detailPaneRef.current;
+    if (!pane) return null;
+    if (pane.scrollHeight > pane.clientHeight + 1) return pane;
+    const outer = document.querySelector('.ki-content');
+    if (outer instanceof HTMLElement && outer.scrollHeight > outer.clientHeight + 1) return outer;
+    return pane;
+  }, []);
+
+  /** 点击定位 Tab：滚到对应分区锚点（顶部吸顶 hero 的高度要扣掉，分区标题才不被盖住） */
+  const jumpDetailTab = useCallback((key: DetailTabKey): void => {
+    setDetailTab(key);
+    const pane = detailPaneRef.current;
+    const anchor = pane?.querySelector<HTMLElement>(`[data-detail-section="${key}"]`);
+    const scroller = pickDetailScroller();
+    if (!anchor || anchor.getClientRects().length === 0 || !scroller) return;
+    const hero = pane?.querySelector('.gov-detail-hero');
+    const heroH = hero instanceof HTMLElement ? hero.getBoundingClientRect().height : 0;
+    /* 吸顶 hero 贴在滚动容器的 padding 之后（.ki-content 窄屏有 16px 内距），一起扣掉 */
+    const padTop = parseFloat(window.getComputedStyle(scroller).paddingTop) || 0;
+    const delta = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - heroH - padTop;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    detailJumpLockRef.current = Date.now() + 700;
+    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + delta), behavior: reduce ? 'auto' : 'smooth' });
+  }, [pickDetailScroller]);
+
+  /*
+   * 当前分区自动高亮（事件 #30）：监听实际滚动容器，取「顶边已越过分区锚点的最后一个」；
+   * 滚到底强制高亮末分区（同 demo 的 sync —— 最后一段短时也能选到「文档」）。
+   */
+  useEffect(() => {
+    const pane = detailPaneRef.current;
+    if (tab !== 'list' || !activeId || !pane) return undefined;
+    const allAnchors = Array.from(pane.querySelectorAll<HTMLElement>('[data-detail-section]'));
+    if (allAnchors.length === 0) return undefined;
+    /* 空分组的 Tab 已置灰：它们不参与高亮（滚过空白区时不该高亮一个点不动的 Tab）；
+       display:none 的（空分区 / 详情未挂载完）也不参与，否则 getBoundingClientRect 全 0 会让高亮落到末分区 */
+    const disabledKeys = new Set<string>();
+    if (emptyDetailSections.code) disabledKeys.add('code');
+    if (emptyDetailSections.ai) disabledKeys.add('ai');
+    const anchors = allAnchors.filter((el) => (
+      !disabledKeys.has(el.dataset.detailSection ?? '') && el.getClientRects().length > 0
+    ));
+    if (anchors.length === 0) return undefined;
+    let frame = 0;
+    const sync = (): void => {
+      const scroller = pickDetailScroller();
+      if (!scroller) return;
+      const hero = pane.querySelector('.gov-detail-hero');
+      const heroH = hero instanceof HTMLElement ? hero.getBoundingClientRect().height : 0;
+      /* 与 jumpDetailTab 同一口径：吸顶 hero 贴在滚动容器 padding 之后 */
+      const padTop = parseFloat(window.getComputedStyle(scroller).paddingTop) || 0;
+      const top = scroller.getBoundingClientRect().top + heroH + padTop;
+      let key = (anchors[0]?.dataset.detailSection ?? 'summary') as DetailTabKey;
+      anchors.forEach((el) => {
+        if (el.getBoundingClientRect().top <= top + 2) key = el.dataset.detailSection as DetailTabKey;
+      });
+      if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) {
+        key = (anchors[anchors.length - 1]?.dataset.detailSection ?? key) as DetailTabKey;
+      }
+      setDetailTab((cur) => (cur === key ? cur : key));
+    };
+    const onScroll = (): void => {
+      if (Date.now() < detailJumpLockRef.current) return;
+      if (frame !== 0) return;
+      frame = window.requestAnimationFrame(() => { frame = 0; sync(); });
+    };
+    const targets: HTMLElement[] = [pane];
+    const outer = document.querySelector('.ki-content');
+    if (outer instanceof HTMLElement && outer !== pane) targets.push(outer);
+    targets.forEach((el) => el.addEventListener('scroll', onScroll, { passive: true }));
+    window.addEventListener('resize', onScroll);
+    sync();
+    return () => {
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      targets.forEach((el) => el.removeEventListener('scroll', onScroll));
+      window.removeEventListener('resize', onScroll);
+    };
+  /*
+   * 依赖必须含 tab 与 active?.id：切「事件类型」再切回时详情 DOM 会整块重建（activeId 没变）、
+   * 新建事件时 activeId 先变而 active 稍后才出现在列表里 —— 少了这两个信号，effect 不重跑，
+   * 监听/锚点/容器会停在已卸载的旧节点上（2026-12-30 T2 独立审查发现的阻塞项）。
+   */
+  }, [tab, activeId, active?.id, pickDetailScroller, emptyDetailSections]);
+
+  /*
+   * 「代码与问题」「AI 分析与沉淀」两组的卡都是「无数据整卡不渲染」：
+   * 容器里子节点为空 = 该分组无内容 → 对应 Tab 直接置灰（2026-12-30 用户反馈，不再显示空态提示）。
+   * 用 MutationObserver 盯住两个锚点容器：子卡（异步）挂载 / 卸载时同步；若当前高亮恰在这个 Tab 上则回到「概要」。
+   * 只在「当前事件的详情已到」后判空（detail.event.id === active.id，同 activeCommits 守卫）——
+   * 否则切事件那一帧 / 详情请求失败时会把 Tab 误置灰。
+   */
+  useEffect(() => {
+    const codeEl = detailCodeSecRef.current;
+    const aiEl = detailAiSecRef.current;
+    if (tab !== 'list' || !activeId || !active || !codeEl || !aiEl) return undefined;
+    if (detail?.event.id !== active.id) return undefined;
+    const sync = (): void => {
+      const code = codeEl.childElementCount === 0;
+      const ai = aiEl.childElementCount === 0;
+      setEmptyDetailSections((prev) => (prev.code === code && prev.ai === ai ? prev : { code, ai }));
+      setDetailTab((cur) => ((cur === 'code' && code) || (cur === 'ai' && ai) ? 'summary' : cur));
+    };
+    sync();
+    const mo = new MutationObserver(sync);
+    mo.observe(codeEl, { childList: true });
+    mo.observe(aiEl, { childList: true });
+    return () => mo.disconnect();
+  }, [tab, activeId, active?.id, detail]);
   /**
    * 渲染期闸门：只有「打开时记录的事件」仍是当前事件，面板才渲染。
    * 切事件时这一帧就为 false —— 子组件不会再拿新事件跑一次 start（后台化后不会被 abort 兜住）。
@@ -1959,6 +2100,17 @@ export function EventsPage(): JSX.Element {
 
   /** 状态筛选的显示名：下拉与置顶分区标题共用，避免两处措辞飘 */
   const statusLabel = status === 'open' ? '未收口' : status === 'closed' ? '已收口' : status === 'marked' ? '已标记' : status === 'archived' ? '已归档' : '全部';
+  /** 类型下拉的当前值文案（事件 #30 对齐 demo：未选时显示「全部类型」而不是裸「类型」） */
+  const typeFilterLabel = typeFilter === ''
+    ? '全部类型'
+    : isGrouped
+      ? typeFilter
+      : (() => {
+        const t = types.find((x) => (x.typeKey ?? x.id) === typeFilter);
+        /* 与下拉选项同口径：只有视图下才带库名（单库再显示 scope 是重复）；
+           类型未加载/已删时回退到原始值，不要谎报「全部类型」（筛选其实是生效的） */
+        return t ? (isViewScope && t.scope ? `${t.scope} · ${t.name}` : t.name) : typeFilter;
+      })();
 
   /**
    * 单行事件卡。抽成函数而不是两段 JSX：置顶区与普通区必须**完全同构**，
@@ -2056,33 +2208,25 @@ export function EventsPage(): JSX.Element {
                 </span>
               ) : null}
               {/*
-                * 编号（2026-11-19）：从标题行挪进 meta 行，标题因此吃满整行宽度；
-                * 正文只显示裸数字（`#` 留在 title / aria-label），样式与详情页编号 chip 同源。
-                */}
+               * 编号 / 类型 / 阶段 / 更新时间（事件 #30 对齐 demo · 2026-12-30）：
+               * 一行读成「#编号 → 类型 → 阶段 → 更新时间」，时间推到行尾（对应 demo 的 grow 占位）。
+               */}
               <span
                 className="gov-ev__id"
                 title={event.scope ? `事件 #${event.shortId} · ${event.scope}` : `事件 #${event.shortId}`}
                 aria-label={`事件 #${event.shortId}`}
               >
-                {event.shortId}
+                #{event.shortId}
               </span>
               {/*
                * 视图下 shortId 是**各库独立计数**（两个库都有 #1）：必须紧跟库名，
                * 否则用户看到的编号在库之间不可比较，也无法判断该切哪个库。
                */}
               {event.scope && isViewScope ? (
-                <>
-                  <span className="gov-ev__sep" aria-hidden="true">·</span>
-                  <span className="gov-cell-muted" title={`事件所属库：${event.scope}`}>{event.scope}</span>
-                </>
+                <span className="gov-ev__scope gov-cell-muted" title={`事件所属库：${event.scope}`}>{event.scope}</span>
               ) : null}
-              <span className="gov-ev__sep" aria-hidden="true">·</span>
-              <span>{listTimeText(event)}</span>
               {t ? (
-                <>
-                  <span className="gov-ev__sep" aria-hidden="true">·</span>
-                  <span className={typeBadgeClass(t.name)}>{t.name}</span>
-                </>
+                <span className={typeBadgeClass(t.name)}>{t.name}</span>
               ) : null}
               {/*
                 * 当前阶段紧跟类型徽标：同一行读成「类型 → 走到哪」。
@@ -2090,34 +2234,26 @@ export function EventsPage(): JSX.Element {
                 * 序号这类精确位置放进 title，不占版面。
                 */}
               {stageName ? (
-                <>
-                  <span className="gov-ev__sep" aria-hidden="true">·</span>
-                  <span
-                    className={`gov-badge gov-ev__stage${isClosed ? ' gov-ev__stage--closed' : ''}`}
-                    title={stageIdx2 >= 0 && stageTotal > 0
-                      ? `当前阶段 第 ${stageIdx2 + 1}/${stageTotal} 步「${stageName}」`
-                      : `当前阶段「${stageName}」`}
-                  >
-                    {stageName}
-                  </span>
-                </>
+                <span
+                  className={`gov-badge gov-ev__stage${isClosed ? ' gov-ev__stage--closed' : ''}`}
+                  title={stageIdx2 >= 0 && stageTotal > 0
+                    ? `当前阶段 第 ${stageIdx2 + 1}/${stageTotal} 步「${stageName}」`
+                    : `当前阶段「${stageName}」`}
+                >
+                  {stageName}
+                </span>
               ) : null}
               {isTerminated ? (
-                <>
-                  <span className="gov-ev__sep" aria-hidden="true">·</span>
-                  <span className="gov-badge gov-ev__stage gov-ev__stage--closed" title="事件已终止：不触发 AI 沉淀，可继续事件或删除">
-                    已终止
-                  </span>
-                </>
+                <span className="gov-badge gov-ev__stage gov-ev__stage--closed" title="事件已终止：不触发 AI 沉淀，可继续事件或删除">
+                  已终止
+                </span>
               ) : null}
               {event.archivedAt !== null && event.archivedAt !== undefined ? (
-                <>
-                  <span className="gov-ev__sep" aria-hidden="true">·</span>
-                  <span className="gov-badge gov-ev__stage gov-ev__stage--archived" title="已归档：默认列表不显示，可在「已归档」筛选查看或取消归档">
-                    已归档
-                  </span>
-                </>
+                <span className="gov-badge gov-ev__stage gov-ev__stage--archived" title="已归档：默认列表不显示，可在「已归档」筛选查看或取消归档">
+                  已归档
+                </span>
               ) : null}
+              <span className="gov-ev__time">{listTimeText(event)}</span>
             </div>
           </div>
         </div>
@@ -2253,106 +2389,20 @@ export function EventsPage(): JSX.Element {
     // `--fill` 只在列表视图挂：它让高度链一路撑到视口底（见上方 `--noscroll` 的注释）
     <div className={`gov-page${tab === 'list' ? ' gov-page--fill' : ''}`}>
       {/*
-       * 页头栅格（2026-11-20 用户要求「类型按钮与事件详情卡片左对齐」）：
-       * 只有事件页用 `--events` 三列（300 左列 / 中列 / 右列），与下方 `.gov-split` 的
-       * 300px+16 栅格一致 → 筛选按钮的 x 与右侧详情卡片的 x 天然相等。
-       * 不加修饰类会影响 TrashPage / LifecyclePage 复用同一个 `.gov-head`。
+       * 页头只剩两组页级入口（事件 #30 · 2026-12-30）：
+       * 左侧「事件列表 / 事件类型」视图切换，右侧「导入 / 导出」「＋ 新建事件」；
+       * 列表的范围 / 计数 / 搜索 / 筛选 / 批量 / 刷新全部收进左栏工具区（`.gov-pane__filters`）。
+       * 仅事件页挂 `--events`：TrashPage / LifecyclePage 复用 `.gov-head` 但不用这个修饰类。
        */}
       <header className="gov-head gov-head--events">
-        <p className="gov-head__path">
-          <span className="gov-badge gov-badge--kb" title={rangeBadge.title}>{rangeBadge.text}</span>
-          {/* 计数读取失败时整段不渲染：留空 span 会让 flex gap 多出一段空白，也会让人以为"0 个" */}
-          {counts ? (
-            <span className="gov-cell-muted">
-              未收口 {counts.open} · 已收口 {counts.closed}
-              {typeof counts.archived === 'number' ? ` · 已归档 ${counts.archived}` : ''}
-            </span>
-          ) : null}
-        </p>
-        {/*
-         * 中列 = 筛选按钮 + 搜索框（2026-11-20 用户要求）：整列起点与右侧详情卡左边界对齐，
-         * 搜索框紧跟「最近更新」右侧。只在「事件列表」视图渲染 —— 「事件类型」页没有事件可过滤。
-         */}
-        <div className="gov-head__mid">
-        {/*
-         * 筛选：类型 / 状态 / 排序不再单独占一行。
-         */}
-        {tab === 'list' ? (
-          <div className="gov-head__filters">
-            <ScopeRangePicker
-              scopes={scopeListQuery.data?.scopes ?? []}
-              range={range}
-              topScope={topScope}
-              topIsView={topIsView}
-              summary={rangeBadge.text}
-              failedScopes={failedScopeSet}
-              onChange={handleRangeChange}
-            />
-            <DropdownFilter
-              label="类型"
-              value={typeFilter}
-              options={isGrouped
-                ? [
-                  { value: '', label: '全部类型' },
-                  ...multiTypeNames.map((name) => ({ value: name, label: name })),
-                ]
-                : [
-                  { value: '', label: '全部类型' },
-                  ...types.map((t) => ({
-                    /*
-                     * 视图下裸 id（`et_1`）在每个库都存在 → 必须用 `库:et_N` 精确定位；
-                     * label 带库名，否则两库里同名的自定义类型无法区分。
-                     */
-                    value: t.typeKey ?? t.id,
-                    label: t.scope ? `${t.scope} · ${t.name}` : t.name,
-                  })),
-                ]}
-              onChange={setTypeFilter}
-            />
-            <DropdownFilter
-              label={statusLabel}
-              value={status}
-              options={[
-                { value: 'open', label: '未收口' },
-                { value: 'closed', label: '已收口' },
-                { value: 'marked', label: '已标记' },
-                { value: 'archived', label: '已归档' },
-                { value: 'all', label: '全部' },
-              ]}
-              onChange={(v) => setStatus(v as Status)}
-            />
-            <DropdownFilter
-              label={SORT_LABEL[sort]}
-              value={sort}
-              options={[
-                { value: 'updated-desc', label: '最近更新' },
-                { value: 'created-desc', label: '最新创建' },
-                { value: 'created-asc', label: '最早创建' },
-              ]}
-              onChange={(v) => setSort(v as SortKey)}
-            />
-          </div>
-        ) : null}
-          {/* 搜索框（2026-11-20）：紧跟「最近更新」右侧，与其同列；只过滤左侧列表 */}
-          {tab === 'list' ? (
-            <div className="gov-head__search">
-              <input
-                className="gov-input"
-                placeholder="搜索事件名或编号…"
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-              />
-            </div>
-          ) : null}
+        {/* 页面级视图切换放左侧：切的是整页内容（列表 / 类型），不参与列表过滤 */}
+        <div className="gov-seg" role="group" aria-label="视图">
+          <button aria-pressed={tab === 'list'} onClick={() => setTab('list')}>事件列表</button>
+          <button aria-pressed={tab === 'types'} onClick={() => setTab('types')}>事件类型</button>
         </div>
         <div className="gov-head__actions">
-          {tab === "list" && <EventPackActions key={singleWriteScope} scope={isViewScope || isGrouped ? null : singleWriteScope} current={active} canWrite={canWrite} refresh={refreshList} />}
-          {/* 视图切换挪到主操作左侧：它切的是整页内容（列表 / 类型），属页面级，
-              放在下一行左端会与「列表过滤器」混成一条，看起来像在过滤自己 */}
-          <div className="gov-seg" role="group" aria-label="视图">
-            <button aria-pressed={tab === 'list'} onClick={() => setTab('list')}>事件列表</button>
-            <button aria-pressed={tab === 'types'} onClick={() => setTab('types')}>事件类型</button>
-          </div>
+          {/* 导入 / 导出是页级入口（弹窗按事件库操作），事件类型视图下同样保留 */}
+          <EventPackActions key={singleWriteScope} scope={isViewScope || isGrouped ? null : singleWriteScope} current={tab === 'list' ? active : null} canWrite={canWrite} refresh={refreshList} />
           <button
             className="gov-btn gov-btn--sm"
             disabled={libWriteBlocked}
@@ -2695,41 +2745,120 @@ export function EventsPage(): JSX.Element {
           {/* 左：事件列表（`--list` 让它吸附视口，列表本身内滚，见 `.gov-pane--list`） */}
           <div className="gov-pane gov-pane--list">
             {/*
-             * 列表工具条（2026-11-20 用户要求）：刷新按钮属于**事件列表**，所以放在列表右上角，
-             * 不跟搜索框走（搜索框已搬到页头）。这一条只占 30px，让「刷的是这个列表」有明确归属。
+             * 左栏工具区（事件 #30 · 2026-12-30）：范围、计数、搜索、类型、状态、排序、批量、刷新
+             * 集中到左侧列表顶部（对齐 demo 的 aside.filters）；筛选逻辑沿用既有控件与状态，只换位置。
              */}
-            <div className="gov-pane__bar">
-              <span className="gov-pane__bar-title">事件列表</span>
-              {/*
-                批量操作入口（2026-12-28 用户要求）：默认不显示行内复选框，避免干扰日常浏览；
-                点这里才进入批量模式（出现复选框与批量操作条），再点或点「退出批量」退出。
-              */}
-              <button
-                type="button"
-                className={`gov-btn gov-btn--ghost gov-btn--sm gov-pane__batch-toggle${batchMode ? ' is-active' : ''}`}
-                aria-pressed={batchMode}
-                disabled={events.length === 0 && !batchMode}
-                title={batchMode ? '退出批量操作（清空已选）' : '进入批量操作：显示复选框并批量归档 / 关闭 / 删除'}
-                onClick={() => {
-                  if (batchMode) exitBatchMode();
-                  else setBatchMode(true);
-                }}
-              >
-                {batchMode ? '退出批量' : '批量操作'}
-              </button>
-              <button
-                type="button"
-                className={`gov-btn gov-btn--ghost gov-pane__refresh${(listLoading || refreshing) ? ' is-loading' : ''}`}
-                onClick={refreshList}
-                disabled={listLoading || refreshing}
-                aria-label="刷新事件列表"
-                title="刷新事件列表（保留筛选、搜索与选中）"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                  <path d="M21 3v6h-6" />
+            <div className="gov-pane__filters">
+              <div className="gov-pane__filters-row">
+                <ScopeRangePicker
+                  scopes={scopeListQuery.data?.scopes ?? []}
+                  range={range}
+                  topScope={topScope}
+                  topIsView={topIsView}
+                  summary={rangeBadge.text}
+                  failedScopes={failedScopeSet}
+                  onChange={handleRangeChange}
+                  compact
+                />
+                {/*
+                  批量操作入口（2026-12-28 用户要求）：默认不显示行内复选框，避免干扰日常浏览；
+                  点这里才进入批量模式（出现复选框与批量操作条），再点或点「退出批量」退出。
+                */}
+                <button
+                  type="button"
+                  className={`gov-btn gov-btn--ghost gov-btn--sm gov-pane__batch-toggle${batchMode ? ' is-active' : ''}`}
+                  aria-pressed={batchMode}
+                  disabled={events.length === 0 && !batchMode}
+                  title={batchMode ? '退出批量操作（清空已选）' : '进入批量操作：显示复选框并批量归档 / 关闭 / 删除'}
+                  onClick={() => {
+                    if (batchMode) exitBatchMode();
+                    else setBatchMode(true);
+                  }}
+                >
+                  {batchMode ? '退出批量' : '批量操作'}
+                </button>
+                <button
+                  type="button"
+                  className={`gov-btn gov-btn--ghost gov-pane__refresh${(listLoading || refreshing) ? ' is-loading' : ''}`}
+                  onClick={refreshList}
+                  disabled={listLoading || refreshing}
+                  aria-label="刷新事件列表"
+                  title="刷新事件列表（保留筛选、搜索与选中）"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <path d="M21 3v6h-6" />
+                  </svg>
+                </button>
+              </div>
+              {/* 计数读取失败时整段不渲染：留空会让行高跳动，也会让人以为「0 个」 */}
+              {counts ? (
+                <div className="gov-pane__stats">
+                  未收口 {counts.open} · 已收口 {counts.closed}
+                  {typeof counts.archived === 'number' ? ` · 已归档 ${counts.archived}` : ''}
+                </div>
+              ) : null}
+              <label className="gov-pane__search">
+                <svg className="gov-pane__search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.6-3.6" />
                 </svg>
-              </button>
+                <input
+                  className="gov-pane__search-input"
+                  type="search"
+                  placeholder="搜索事件名或编号"
+                  aria-label="搜索事件名或编号"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                />
+              </label>
+              <div className="gov-pane__filters-row gov-pane__filters-dd">
+                <DropdownFilter
+                  label={typeFilterLabel}
+                  value={typeFilter}
+                  options={isGrouped
+                    ? [
+                      { value: '', label: '全部类型' },
+                      ...multiTypeNames.map((name) => ({ value: name, label: name })),
+                    ]
+                    : [
+                      { value: '', label: '全部类型' },
+                      ...types.map((t) => ({
+                        /*
+                         * 视图下裸 id（`et_1`）在每个库都存在 → 必须用 `库:et_N` 精确定位；
+                         * 只有**视图**下拉才带库名 label（两库同名类型才能区分）。
+                         * 单库下类型记录也自带 `scope` 字段（builtin-types 填的），但列表已在一个库里，
+                         * 再显示「default · 需求实现」是重复的 scope 名（2026-12-30 用户反馈去掉）。
+                         */
+                        value: t.typeKey ?? t.id,
+                        label: isViewScope && t.scope ? `${t.scope} · ${t.name}` : t.name,
+                      })),
+                    ]}
+                  onChange={setTypeFilter}
+                />
+                <DropdownFilter
+                  label={status === 'all' ? '全部状态' : statusLabel}
+                  value={status}
+                  options={[
+                    { value: 'open', label: '未收口' },
+                    { value: 'closed', label: '已收口' },
+                    { value: 'marked', label: '已标记' },
+                    { value: 'archived', label: '已归档' },
+                    { value: 'all', label: '全部状态' },
+                  ]}
+                  onChange={(v) => setStatus(v as Status)}
+                />
+                <DropdownFilter
+                  label={SORT_LABEL[sort]}
+                  value={sort}
+                  options={[
+                    { value: 'updated-desc', label: '最近更新' },
+                    { value: 'created-desc', label: '最新创建' },
+                    { value: 'created-asc', label: '最早创建' },
+                  ]}
+                  onChange={(v) => setSort(v as SortKey)}
+                />
+              </div>
             </div>
             {/*
               * 未读提示带（2026-11-30）：左栏固定 300px，工具条一行放不下
@@ -2905,7 +3034,13 @@ export function EventsPage(): JSX.Element {
                         * 解释句不再常驻（每屏都要读一遍的噪音），收进 ⓘ 的 title。
                         */}
                       <div className="gov-evgroup">
-                        <span className="gov-evgroup__label">置顶</span>
+                        <span className="gov-evgroup__label">
+                          {/* demo：置顶分组标题前带图钉图标 */}
+                          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z" />
+                          </svg>
+                          置顶
+                        </span>
                         <span className="gov-evgroup__count">{pinnedEvents.length}</span>
                         <span
                           className="gov-evgroup__info"
@@ -2942,7 +3077,7 @@ export function EventsPage(): JSX.Element {
           </div>
 
           {/* 右：详情（卡片自己承担边界，外层不再画一层白卡，见 .gov-pane--flat） */}
-          <div className="gov-pane gov-pane--flat">
+          <div className="gov-pane gov-pane--flat" ref={detailPaneRef}>
             {!active ? (
               <div className="gov-cell-muted" style={{ padding: 24 }}>左侧选择一个事件查看详情</div>
             ) : (
@@ -3125,13 +3260,35 @@ export function EventsPage(): JSX.Element {
                     }).finally(() => setExpectEdit((s2) => (s2.open ? { ...s2, saving: false } : s2)));
                   }}
                   onExpectCancel={() => setExpectEdit({ open: false, draft: '', saving: false })}
+                  /* 详情五 Tab 定位条（事件 #30）：标题正下方，点击定位 / 滚动自动高亮 */
+                  tabs={(
+                    <nav className="gov-detail-tabs" aria-label="详情分区">
+                      {DETAIL_TABS.map((t) => {
+                        const empty = (t.key === 'code' && emptyDetailSections.code) || (t.key === 'ai' && emptyDetailSections.ai);
+                        return (
+                          <button
+                            key={t.key}
+                            type="button"
+                            disabled={empty}
+                            aria-current={detailTab === t.key ? 'true' : undefined}
+                            title={empty ? (t.key === 'code' ? '暂无提交记录或关联问题' : '暂无 AI 分析结果或沉淀记录') : undefined}
+                            onClick={() => jumpDetailTab(t.key)}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </nav>
+                  )}
                 />
 
                 {/*
                   * 任务计划与进度（事件 #26）：接口为事件级 sidecar（GET/PATCH /governance/events/:id/plan）。
                   * 位置按总体方案 §3.3：概要卡之后、文档 / 提交 / Issue 之前；无计划时卡片内呈轻量「新建首个任务」入口。
                   * 写请求一律落在事件所属物理库（eventScope），视图下由后端写锁拒绝。
+                  * 外层 `.gov-detail-sec` 是「任务计划」Tab 的定位锚点（事件 #30）。
                   */}
+                <div className="gov-detail-sec" data-detail-section="plan">
                 <EventPlanSection
                   key={`plan:${active.id}`}
                   scope={eventScope}
@@ -3141,13 +3298,18 @@ export function EventsPage(): JSX.Element {
                   stageName={type?.stages[stageIdx]?.name ?? '未知'}
                   canWrite={canWrite}
                   closed={closed}
+                  reloadSignal={detailReload}
                 />
+                </div>
 
                 {/*
                   * [6] 提交记录 / [7] Issue 列表（REQ-20261215-003）：
                   * 数据取自 detail（不取 active——它可能来自列表项，不含新字段）；
                   * 两卡默认折叠、无数据整卡不渲染；AI 分析 / 追问 / 沉淀不读取这两块。
+                  * 外层 `.gov-detail-sec` 是「代码与问题」Tab 的锚点；两卡都空时不渲染任何子节点，
+                  * MutationObserver 发现容器为空即把该 Tab 置灰（2026-12-30 用户反馈：不要空态提示）。
                   */}
+                <div className="gov-detail-sec" data-detail-section="code" ref={detailCodeSecRef}>
                 <EventCommitCard
                   key={`commit:${active.id}`}
                   origin={activeCommits?.origin ?? ''}
@@ -3174,7 +3336,13 @@ export function EventsPage(): JSX.Element {
                     return '已删除该 Issue';
                   })}
                 />
+                </div>
 
+                {/*
+                  * 「AI 分析与沉淀」Tab 锚点（事件 #30）：分析卡与沉淀卡都可整卡不渲染；
+                  * 两卡都空时该 Tab 直接置灰（MutationObserver 盯容器子节点，同上）。
+                  */}
+                <div className="gov-detail-sec" data-detail-section="ai" ref={detailAiSecRef}>
                 {/* AI 分析（默认不渲染：无草稿且无已确认位置时整卡不出现） */}
                 <EventAnalysisCard
                   key={active.id}
@@ -3238,7 +3406,12 @@ export function EventsPage(): JSX.Element {
                   onOpenDoc={(item) => setDocTarget({ scope: item.scope ?? eventScope, group: item.group, name: item.relation })}
                   onDeleted={() => { void loadDetail(active.id); }}
                 />
+                </div>
 
+                {/*
+                  * 「文档」Tab 锚点（事件 #30）：包含关联文档 + 参考文档两张卡（顺序不变）。
+                  */}
+                <div className="gov-detail-sec" data-detail-section="docs">
                 {/* 关联文档：未指定时随阶段，指定后不再随阶段变化（行内可改） */}
                 <EventDocsCard
                   mode="member"
@@ -3487,6 +3660,7 @@ export function EventsPage(): JSX.Element {
                     </>
                   )}
                 />
+                </div>
 
               </div>
             )}
@@ -4007,9 +4181,10 @@ function DropdownFilter(args: {
         className="gov-btn gov-btn--sm"
         aria-haspopup="listbox"
         aria-expanded={open}
+        title={args.label}
         onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
       >
-        {args.label} ▾
+        <span className="gov-dd__label">{args.label}</span> ▾
       </button>
       {open ? (
         <span className="gov-dd__menu" onClick={(e) => e.stopPropagation()}>

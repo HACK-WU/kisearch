@@ -1,8 +1,10 @@
 /**
- * governance-events-toolbar.test.mjs —— 事件页工具条布局 / 列表排序 / 已收口灰底（2026-11-17）
+ * governance-events-toolbar.test.mjs —— 事件页工具条布局 / 列表排序 / 已收口样式
  *
- * web 单测不渲染 React（无 jsdom），沿用仓库既有做法做**源码契约断言**：
- * 把「视图切换在页头、过滤器贴左、排序默认降序、已收口行灰底」钉住，避免后续改版悄悄回退。
+ * web 单测不渲染 React（无 jsdom），沿用仓库既有做法做**源码契约断言**。
+ * 2026-12-30（事件 #30）起布局口径：页头只剩页级入口（左视图切换 / 右导入导出+新建），
+ * 范围 / 计数 / 搜索 / 筛选 / 批量 / 刷新收进左栏 `.gov-pane__filters`；
+ * 列表行按 demo 对齐（#编号 / 类型 / 阶段 / 时间，2 行标题，收口只降文字不铺灰底）。
  */
 
 import { describe, it } from 'node:test';
@@ -17,48 +19,65 @@ const read = (rel) => fs.readFileSync(path.join(webRoot, rel), 'utf-8');
 const page = read('src/pages/EventsPage.tsx');
 const css = read('src/styles/governance.css');
 
-/** 页头 actions 区 */
-const headerEnd = page.indexOf('</header>');
-const headActions = page.slice(page.indexOf('gov-head__actions'), headerEnd);
+/** 页头（事件 #30）：only 两组页级入口 —— 左视图切换、右导入导出 + 新建 */
+const headerStart = page.indexOf('<header className="gov-head gov-head--events">');
+const headerEnd = page.indexOf('</header>', headerStart);
+const header = page.slice(headerStart, headerEnd);
 /**
- * 过滤器区（2026-11-20 用户要求：类型 / 状态 / 排序挪进**页头中列**，与右侧详情卡左边界对齐）。
- * 原先断言取的是 `</header>` 之后那一段，改版后那里已经没有过滤器了 —— 取页头内的过滤区。
- * 范围止于紧随其后的搜索框，避免把「事件类型」页 legit 的工具条混进来（那里有 spacer 与下拉）。
+ * 左栏工具区（事件 #30）：范围 / 计数 / 搜索 / 类型 / 状态 / 排序 / 批量 / 刷新
+ * 全部收进左侧列表顶部（`.gov-pane__filters`），范围止于未读提示带之前。
  */
-const filtersStart = page.lastIndexOf("{tab === 'list' ? (", page.indexOf('gov-head__filters'));
-const filtersSection = page.slice(filtersStart, page.indexOf('gov-head__search', filtersStart));
+const filtersStart = page.indexOf('<div className="gov-pane__filters">');
+const filtersSection = page.slice(filtersStart, page.indexOf('gov-pane__unread', filtersStart));
 
-describe('① 视图切换：挪进页头，位于主操作左侧', () => {
-  it('「事件列表 / 事件类型」在 gov-head__actions 内', () => {
-    assert.match(headActions, /事件列表/);
-    assert.match(headActions, /事件类型/);
+describe('① 页头：左侧视图切换、右侧导入导出与新建（事件 #30）', () => {
+  it('「事件列表 / 事件类型」在页头内、排在导入导出与新建事件之前', () => {
+    assert.match(header, /事件列表/);
+    assert.match(header, /事件类型/);
+    assert.ok(header.indexOf('事件列表') < header.indexOf('EventPackActions'), '视图切换应在导入导出左侧');
+    assert.ok(header.indexOf('事件列表') < header.indexOf('＋ 新建事件'), '视图切换应在新建事件左侧');
   });
 
-  it('视图切换排在「＋ 新建事件」之前', () => {
-    assert.ok(
-      headActions.indexOf('事件列表') < headActions.indexOf('＋ 新建事件'),
-      '视图切换应在新建事件按钮左侧',
-    );
+  it('页头只剩页级入口：不再放过滤 / 搜索 / 范围 / 计数', () => {
+    assert.doesNotMatch(header, /gov-head__filters/);
+    assert.doesNotMatch(header, /gov-head__search/);
+    assert.doesNotMatch(header, /ScopeRangePicker/);
+    assert.doesNotMatch(header, /counts\.open/);
   });
 
   it('视图切换带分组语义（role=group + aria-label）', () => {
-    assert.match(headActions, /role="group"[\s\S]{0,40}aria-label="视图"/);
+    assert.match(header, /role="group"[\s\S]{0,40}aria-label="视图"/);
+  });
+
+  it('导入 / 导出是页级入口：两种视图下都渲染（不再只挂 tab === list）', () => {
+    assert.match(header, /<EventPackActions /);
+    assert.doesNotMatch(header, /tab === ["']list["']\s*&&\s*<EventPackActions/);
   });
 });
 
-describe('② 过滤器：贴左、只在列表视图渲染', () => {
-  it('过滤器区不再用 spacer 把下拉顶到视口右侧', () => {
-    assert.doesNotMatch(filtersSection, /gov-toolbar__spacer/);
-    assert.match(page, /className="gov-head__filters"/, '过滤器区落在页头中列（与详情卡左对齐）');
+describe('② 左栏工具区：范围 / 计数 / 搜索 / 类型 / 状态 / 排序 / 批量 / 刷新（事件 #30）', () => {
+  it('工具区落在左栏列表内（.gov-pane__filters），范围选择器在其中', () => {
+    assert.match(page, /className="gov-pane__filters"/);
+    assert.match(filtersSection, /<ScopeRangePicker/);
+    assert.match(filtersSection, /compact/);
   });
 
-  it('工具条只在 tab === list 时渲染（类型页没有事件可过滤）', () => {
-    assert.match(filtersSection, /tab === 'list' \? \(/);
+  it('计数 / 搜索 / 批量 / 刷新都在左栏工具区', () => {
+    assert.match(filtersSection, /className="gov-pane__stats"/);
+    assert.match(filtersSection, /className="gov-pane__search"/);
+    assert.match(filtersSection, /gov-pane__batch-toggle/);
+    assert.match(filtersSection, /gov-pane__refresh/);
   });
 
-  it('三个过滤器都在工具条内：类型 / 状态 / 排序', () => {
+  it('三个过滤器都在工具区内：类型 / 状态 / 排序', () => {
     const ddCount = (filtersSection.match(/<DropdownFilter/g) ?? []).length;
-    assert.equal(ddCount, 3, `工具条应有 3 个下拉，实际 ${ddCount} 个`);
+    assert.equal(ddCount, 3, `工具区应有 3 个下拉，实际 ${ddCount} 个`);
+  });
+
+  it('工具区只在事件列表分支内（事件类型页不渲染筛选）', () => {
+    const typesAt = page.indexOf("tab === 'types' ? (");
+    const filtersAt = page.indexOf('<div className="gov-pane__filters">');
+    assert.ok(typesAt > 0 && filtersAt > typesAt, '工具区应在 types 分支之后的列表分支内');
   });
 });
 
@@ -95,22 +114,21 @@ describe('③ 排序：默认降序，三种口径', () => {
   });
 });
 
-describe('④ 已收口事件：灰底但不禁用', () => {
+describe('④ 已收口事件：只降文字、不铺灰底、不禁用（事件 #30 对齐 demo）', () => {
   it('列表行按 closedAt 打上 gov-ev--closed', () => {
     assert.match(page, /isClosed \? ' gov-ev--closed' : ''/);
     assert.match(page, /closedAt !== null && event\.closedAt !== undefined/);
   });
 
-  it('灰底用中性灰专用变量（`--ki-color-bg-muted` 是暖绿灰，用户明确说"不是灰"）', () => {
-    assert.match(css, /\.gov-ev--closed \{[^}]*--gov-closed-bg\b/);
-    // 竖条由 `.gov-ev.gov-ev--active` 提供，closed 联合选择器再写 box-shadow 会抢值
-    assert.doesNotMatch(css, /\.gov-ev--closed\.gov-ev--active \{[^}]*box-shadow/);
+  it('收口行不再铺整块灰底（用户原话「关闭的要变暗，咋这么突出」；demo 只用 muted 文字）', () => {
+    assert.doesNotMatch(css, /\.gov-ev--closed \{/);
+    assert.match(css, /\.gov-ev--closed \.gov-ev__name \{[^}]*font-weight: 400/);
+    assert.match(css, /\.gov-ev--closed \.gov-ev__name \{[^}]*--gov-closed-fg/);
   });
 
-  it('关闭态靠字重降权（650 → 400），底色只做极轻下沉（2026-11-19 用户：「咋这么突出」）', () => {
-    assert.match(css, /\.gov-ev--closed \.gov-ev__name \{[^}]*font-weight: 400/);
-    assert.match(css, /--gov-closed-bg: #fafafa/);
-    assert.match(css, /\.gov-ev--closed:hover \{[^}]*--gov-closed-bg-hover/);
+  it('选中的已收口行仍按选中态显示（标题主色；竖条由选中规则提供，不另写 box-shadow）', () => {
+    assert.doesNotMatch(css, /\.gov-ev--closed\.gov-ev--active \{[^}]*box-shadow/);
+    assert.match(css, /\.gov-ev--closed\.gov-ev--active \.gov-ev__name \{[^}]*--ki-color-primary/);
   });
 });
 
@@ -154,16 +172,17 @@ describe('⑦ 列表行显示当前阶段（2026-11-19）', () => {
     assert.match(page, /rawStageName !== '\(未知阶段\)'/);
   });
 
-  it('阶段不做成带框徽标（描边 + 内边距像按钮，会被误认为可点）', () => {
+  it('阶段做成 demo 的浅绿胶囊（无描边：软底 + 圆点，不是带框按钮）', () => {
     const m = css.match(/\.gov-ev__stage \{([^}]*)\}/);
     assert.ok(m, '未能定位 .gov-ev__stage 规则');
     assert.doesNotMatch(m[1], /border:\s*1px/);
-    assert.match(m[1], /padding: 0/);
-    assert.match(m[1], /background: none/);
+    assert.match(m[1], /padding: 2px 7px/);
+    assert.match(m[1], /background: var\(--ki-color-primary-soft\)/);
+    assert.match(m[1], /border-radius: 5px/);
   });
 
-  it('已收口行的阶段退回弱色（灰底上不浮出一块主色）', () => {
-    assert.match(css, /\.gov-ev__stage--closed \{ color: var\(--ki-color-text-subtle\); \}/);
+  it('已收口行的阶段退回弱色 + 浅底（不浮出一块主色）', () => {
+    assert.match(css, /\.gov-ev__stage--closed \{ color: var\(--ki-color-text-muted\); background: var\(--ki-color-bg\); \}/);
   });
 });
 
@@ -219,31 +238,46 @@ describe('⑨ 深链兜底只判一次（2026-11-19 误报修复）', () => {
   });
 });
 
-describe('⑩ 列表行改版：缩略 / 编号 chip / 刷新 / 撑满视口（2026-11-19）', () => {
-  it('标题缩略 1 行，完整标题走 title 属性（否则折 4-5 行，行高在 60~120px 间跳）', () => {
+describe('⑩ 列表行改版：缩略 / 编号 / 刷新 / 撑满视口（2026-11-19，2026-12-30 对齐 demo）', () => {
+  it('标题缩略 1 行（2026-12-30 用户反馈），完整标题走 title 属性', () => {
     assert.match(css, /\.gov-ev__name \{[^}]*-webkit-line-clamp: 1;/);
     assert.match(page, /className="gov-ev__name" title=\{event\.title\}/);
   });
 
-  it('编号移入 meta 行、正文只显示裸数字（`#` 只留在 title / aria-label）', () => {
+  it('编号在 meta 行、正文显示 `#编号`（对齐 demo）；完整「事件 #N」留在 title / aria-label', () => {
     const metaStart = page.indexOf('className="gov-ev__meta"');
     assert.ok(metaStart > 0, '未能定位 gov-ev__meta');
     const metaBlock = page.slice(metaStart, page.indexOf('</div>', metaStart));
     assert.match(metaBlock, /className="gov-ev__id"/);
+    assert.match(metaBlock, /#\{event\.shortId\}/);
     // 2026-11-20 起 title 追加「 · 库名」（视图下 shortId 各库独立计数，不加就无法区分）
     assert.match(page, /title=\{[^}]*`事件 #\$\{event\.shortId\}[^`]*`/);
     assert.match(page, /aria-label=\{`事件 #\$\{event\.shortId\}`\}/);
-    assert.doesNotMatch(page, />\s*#\{event\.shortId\}/, '正文节点不能拼 `#`');
   });
 
-  it('分隔点用真实节点，不用 ::before（徽标是 inline-flex，伪元素会跑进它自己的背景）', () => {
-    assert.match(page, /className="gov-ev__sep"/);
-    assert.match(css, /\.gov-ev__sep \{ margin: 0 5px;/);
-    assert.doesNotMatch(css, /\.gov-ev__meta > \* \+ \*::before/);
+  it('meta 行按 demo 顺序：#编号 → 类型 → 阶段 → 更新时间（时间推到行尾）', () => {
+    const metaStart = page.indexOf('className="gov-ev__meta"');
+    const metaBlock = page.slice(metaStart, page.indexOf('</div>', metaStart));
+    const idAt = metaBlock.indexOf('gov-ev__id');
+    const typeAt = metaBlock.indexOf('typeBadgeClass');
+    const stageAt = metaBlock.indexOf('gov-ev__stage');
+    const timeAt = metaBlock.indexOf('gov-ev__time');
+    assert.ok(idAt >= 0, '缺 gov-ev__id');
+    assert.ok(typeAt > idAt, '类型应在编号之后');
+    assert.ok(stageAt > typeAt, '阶段应在类型之后');
+    assert.ok(timeAt > stageAt, '更新时间应在最后');
+    assert.match(css, /\.gov-ev__time \{[^}]*margin-left: auto/);
   });
 
-  it('图钉与编号 chip 之间有间距（否则图标贴着 chip 边框）', () => {
-    assert.match(css, /\.gov-ev__pin \{[^}]*margin-right: 5px/);
+  it('meta 项用 flex gap 分隔，不再插分隔点节点', () => {
+    assert.doesNotMatch(page, /gov-ev__sep/, '列表行不再插分隔点（改 flex gap）');
+    assert.doesNotMatch(css, /\.gov-ev__sep/, '分隔点样式同步删除');
+    assert.match(css, /\.gov-ev__meta \{[^}]*gap: var\(--ki-space-2\)/);
+  });
+
+  it('图钉 / 星标 / 未读点不带额外右外边距（间距统一交给 meta 的 gap）', () => {
+    assert.match(css, /\.gov-ev__pin \{ display: inline-flex; align-items: center; \}/);
+    assert.match(css, /\.gov-ev__mark \{[^}]*align-items: center; color: var\(--gov-mark\)/);
   });
 
   it('刷新按钮同时刷列表与详情、在途禁用；请求序号丢弃过期响应（搜索与刷新并发不互相覆盖）', () => {
@@ -257,6 +291,15 @@ describe('⑩ 列表行改版：缩略 / 编号 chip / 刷新 / 撑满视口（2
     assert.match(page, /const seq = \+\+listSeq\.current;/);
     assert.match(page, /if \(seq !== listSeq\.current\) return;/);
     assert.match(page, /if \(seq === listSeq\.current\) setListLoading\(false\)/);
+  });
+
+  it('刷新也重读「任务计划」（2026-12-30）：detailReload 传进 EventPlanSection，按信号重拉', () => {
+    const planSection = read('src/components/governance/event-detail/EventPlanSection.tsx');
+    assert.match(page, /<EventPlanSection[\s\S]*?reloadSignal=\{detailReload\}[\s\S]*?\/>/);
+    assert.match(planSection, /reloadSignal\?: number;/);
+    assert.match(planSection, /const reloadSigRef = useRef\(reloadSignal\);/);
+    assert.match(planSection, /if \(reloadSignal === reloadSigRef\.current\) return;/);
+    assert.match(planSection, /reloadSigRef\.current = reloadSignal;\s*\n\s*void load\(\);/);
   });
 
   it('列表撑满视口靠 noscroll + flex 高度链，不再拿固定值估页头高度', () => {
@@ -280,9 +323,10 @@ describe('⑩ 列表行改版：缩略 / 编号 chip / 刷新 / 撑满视口（2
     assert.match(page, /el\.scrollTop = 0;/);
   });
 
-  it('分区标题与首行无缝：吸顶不露内容、首行顶部直角', () => {
-    assert.match(css, /\.gov-evgroup \+ \.gov-ev \{ border-radius: 0 0/);
-    assert.match(css, /\.gov-pane__list \{[^}]*padding: 0 var\(--ki-space-2\) 10px/);
+  it('列表底部留白 16px（demo）、行间用 border-bottom 分隔、无置顶分组时首行也不留圆角', () => {
+    assert.match(css, /\.gov-pane__list \{[^}]*padding: 0 var\(--ki-space-2\) var\(--ki-space-4\)/);
+    assert.match(css, /\.gov-ev \{[^}]*border-bottom: 1px solid var\(--gov-line\)/);
+    assert.doesNotMatch(css, /\.gov-ev \+ \.gov-ev \{ border-top/);
     assert.match(page, /gov-evgroup__count/);
   });
 });

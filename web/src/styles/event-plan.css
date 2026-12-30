@@ -135,8 +135,9 @@
   width: 100%;
   padding-right: 8px;
   border-block: 1px solid var(--ki-color-border);
-  background: var(--ki-color-bg-muted);
-  color: var(--ki-color-text-muted);
+  /* 2026-12-30 用户反馈：灰底太贴近背景、主色绿又嫌绿 → 改浅蓝灰（info 10% 混表面色）作结构色 */
+  background: color-mix(in srgb, var(--ki-color-info) 10%, var(--ki-color-surface));
+  color: var(--ki-color-text);
 }
 .ep-group__toggle {
   flex: 1; min-width: 0;
@@ -146,7 +147,7 @@
   font: inherit; font-weight: 600; text-align: left;
   color: inherit; cursor: pointer;
 }
-.ep-group__toggle:hover { color: var(--ki-color-text); }
+.ep-group__toggle:hover { background: var(--ki-color-hover); }
 .ep-group__actions { display: flex; gap: 2px; flex: none; }
 .ep-group__rename { display: flex; align-items: center; gap: 6px; flex: 1; padding-right: 4px; }
 .ep-group__rename .gov-input { height: 26px; min-width: 120px; }

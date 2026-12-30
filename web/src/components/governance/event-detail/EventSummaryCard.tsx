@@ -19,7 +19,7 @@ import type { EventSummaryCardProps } from './types';
 export function EventSummaryCard(props: EventSummaryCardProps) {
   const {
     event, typeName, stageName, memberCount, refCount, closed, terminated, pinned, archived, marked, canWrite, busy, delConfirm, llmReady = true,
-    descEdit, expectEdit, stageSlot, workspace, showAnalyzeGuide, sinkStatus,
+    descEdit, expectEdit, stageSlot, tabs, workspace, showAnalyzeGuide, sinkStatus,
     onAnalyze, onSink, onDiscuss, onTogglePin, onToggleMark, onToggleArchive, onReopen, onContinue, onDelete, onTransition,
     onDescEdit, onDescChange, onDescSave, onDescCancel,
     onExpectEdit, onExpectChange, onExpectSave, onExpectCancel,
@@ -122,7 +122,13 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
   }, [expectEdit.open, expectEdit.draft, syncExpectHeight]);
 
   return (
-    <section className="gov-dcard gov-dcard--summary">
+    <>
+      {/*
+       * 详情顶部 hero（事件 #30 · 2026-12-30）：操作栏 + 标题 + 五个定位 Tab 一起吸顶。
+       * 操作栏仍是原卡片那一组（顺序 / 禁用规则 / 文案沿用，不改行为）；
+       * 卡片本体在下方，从 meta 开始（顺序不变：meta → 阶段条 → 工作区 → 描述 → 预期效果）。
+       */}
+      <div className="gov-dcard gov-dcard--summary gov-detail-hero">
       <div className="gov-dcard__head">
         <span className="gov-dcard__icon" aria-hidden="true">◈</span>
         <span className="gov-dcard__title">事件概要</span>
@@ -258,7 +264,6 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
         </span>
       </div>
 
-      <div className="gov-dcard__body">
         <div className="gov-summary__head">
           {/* 编号与标题分离：UI 里只显示裸数字，`#` 退到 title / aria-label，
               纯文本流仍用 `#38` 以便 AI 与人共同指代同一条事件 */}
@@ -271,6 +276,12 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
           </span>
           <div className="gov-summary__title">{event.title}</div>
         </div>
+        {tabs}
+
+      </div>
+
+      <section className="gov-dcard gov-dcard--summary" data-detail-section="summary">
+        <div className="gov-dcard__body">
         <div className="gov-summary__meta">
           <span>{typeName}</span>
           <span className="gov-summary__dot">·</span>
@@ -436,7 +447,8 @@ export function EventSummaryCard(props: EventSummaryCardProps) {
         {showAnalyzeGuide ? (
           <p className="gov-inline-tip">想让 AI 定位相关代码？点右上「AI 分析」，会读取配置的目标目录并给出候选位置。</p>
         ) : null}
-      </div>
-    </section>
+        </div>
+      </section>
+    </>
   );
 }
