@@ -11,13 +11,16 @@
  *   · 未配置代码目录：卡顶告警条 + 去配置链接 + 保存禁用（运行时 409 由容器兜底）。
  */
 
-import { useRef, type JSX, type ReactNode } from 'react';
+import { useRef, useState, type JSX, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 
 import { Notice } from '@/components/Notice';
 import { Icon } from '@/components/icons';
 import { useDialogA11y } from '@/lib/useDialogA11y';
+import { FLOW_PREVIEW } from '@/lib/sessionMemoryFlow';
+import { SessionMemoryFlowCompareDialog, SessionMemoryFlowDialog } from './SessionMemoryFlowPreview';
+
 import {
   CONSENT_MODES,
   COUNT_ITEMS,
@@ -140,6 +143,9 @@ export function SessionMemoryConsentView(props: SessionMemoryConsentViewProps): 
     onRetry,
   } = props;
 
+  /** 流程预览浮层（只读演示）：null=关；flow=某档流程；compare=四档对比 */
+  const [flowPreview, setFlowPreview] = useState<null | { kind: 'flow'; mode: ConsentMode } | { kind: 'compare' }>(null);
+
   const dirty = isConsentDirty(state);
   const blocker = consentSaveBlocker(state);
   const editable = projectEditable(state.mode);
@@ -151,6 +157,8 @@ export function SessionMemoryConsentView(props: SessionMemoryConsentViewProps): 
   /** 保存 / 关闭的额外闸门：未配置目录、超限、无改动 */
   const saveDisabled = controlsDisabled || unmapped || !!blocker || !dirty;
   const canWrite = !readOnly && !isView;
+  /** 预览浮层里的「当前」/高亮列只在读取就绪时可信（加载中 / 失败时 state 可能是旧值） */
+  const knownSavedMode = status === 'ready' ? state.savedMode : null;
 
   const badges: ReactNode[] = [
     <span key="mode" className={`smp-badge${state.savedMode === 'off' ? '' : ' smp-badge--info'}`}>
@@ -167,6 +175,14 @@ export function SessionMemoryConsentView(props: SessionMemoryConsentViewProps): 
           <Icon name="brain" className="ki-icon" />
           当前库会话记忆
         </h3>
+        <button
+          type="button"
+          className="ki-btn ki-btn--ghost ki-btn--small smp-consent__compare"
+          onClick={() => setFlowPreview({ kind: 'compare' })}
+        >
+          <Icon name="compare" className="ki-icon ki-icon--sm" />
+          {FLOW_PREVIEW.compareAction}
+        </button>
         <span className="smp-chip">{scope}</span>
         <small className="smp-consent__note">仅对本库生效</small>
         <span className="smp-consent__badges smp-push">{badges}</span>
@@ -339,6 +355,21 @@ export function SessionMemoryConsentView(props: SessionMemoryConsentViewProps): 
 
       {confirm ? (
         <ConfirmDialog kind={confirm} mode={confirmMode ?? null} project={state.project} saving={saving} onConfirm={onConfirm} onCancel={onCancelConfirm} />
+      ) : null}
+
+      {flowPreview?.kind === 'flow' ? (
+        <SessionMemoryFlowDialog
+          initialMode={flowPreview.mode}
+          currentMode={knownSavedMode}
+          onClose={() => setFlowPreview(null)}
+        />
+      ) : null}
+      {flowPreview?.kind === 'compare' ? (
+        <SessionMemoryFlowCompareDialog
+          activeMode={knownSavedMode}
+          onPickMode={(mode) => setFlowPreview({ kind: 'flow', mode })}
+          onClose={() => setFlowPreview(null)}
+        />
       ) : null}
     </section>
   );

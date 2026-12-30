@@ -244,12 +244,13 @@ describe('SSR 渲染 · 结构与只读门禁', () => {
     assert.match(html, /提炼决定、识别冲突与重复/);
   });
 
-  it('顶部：标题 + 提示词全局/开关按库徽标 + 处理流程 / 版本记录入口', () => {
+  it('顶部：标题 + 提示词全局/开关按库徽标 + 查看流程 / 版本记录入口（旧「处理流程」已移除）', () => {
     const html = render();
     assert.match(html, /会话记忆/);
     assert.match(html, /提示词全局 · 开关按库/);
-    assert.match(html, /处理流程/);
+    assert.match(html, /查看流程/);
     assert.match(html, /版本记录/);
+    assert.doesNotMatch(html, /处理流程/);
   });
 
   it('beforeSteps 插槽渲染在三张步骤卡之上', () => {
@@ -342,15 +343,26 @@ describe('SSR 渲染 · 结构与只读门禁', () => {
     assert.ok(!render({ readOnly: true, initialSheet: 'history' }, views).includes('回退到此版本'));
   });
 
-  it('处理流程弹窗：三步分工 + 程序控制项逐项列出', () => {
-    const html = render({ initialSheet: 'flow' });
-    assert.match(html, /会话记忆处理流程/);
-    assert.match(html, /输入与即时检索/);
-    assert.match(html, /记忆治理/);
-    assert.match(html, /程序控制项（修改提示词不能绕过）/);
-    for (const guard of ['权限', '短句过滤', '即时检索', '事件绑定', '去重', '预算', '到期失效', '输出校验', '最终写入']) {
-      assert.ok(html.includes(guard), `处理流程应列出程序控制项「${guard}」`);
-    }
+  it('「查看流程」打开新设计的流程预览浮层（旧处理流程清单与程序控制项已删除）', () => {
+    const html = render({ initialFlowOpen: true, consentMode: 'full' });
+    assert.match(html, /aria-label="会话记忆处理流程"/);
+    assert.match(html, /role="dialog"/);
+    assert.match(html, /完整模式/);
+    assert.match(html, /即时检索/);
+    assert.match(html, /场景判断/);
+    assert.match(html, /自动整理/);
+    assert.match(html, /对比四种模式/);
+    assert.match(html, /换个操作，看看记忆去哪了/);
+    // 旧「处理流程」Sheet 的内容不再出现
+    assert.doesNotMatch(html, /程序控制项（修改提示词不能绕过）/);
+    assert.doesNotMatch(html, /输入与即时检索/);
+    assert.doesNotMatch(html, /增量整理与冲突识别/);
+  });
+
+  it('档位未知（consent 未读数）时「查看流程」按完整档打开且不标「当前」', () => {
+    const html = render({ initialFlowOpen: true });
+    assert.match(html, /完整模式/);
+    assert.equal((html.match(/smp-flow__tag/g) ?? []).length, 0, '未知档位时不应标「当前」');
   });
 
   it('输出约束弹窗：展示该步 schema 与固定边界', () => {

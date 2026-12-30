@@ -51,7 +51,15 @@ function codeOf(err: unknown): string | undefined {
   return err instanceof SessionMemoryApiError ? err.code : undefined;
 }
 
-export function SessionMemoryConsentPanel(): JSX.Element {
+export interface SessionMemoryConsentPanelProps {
+  /**
+   * 已保存档位变化（含初次加载）：供「查看流程」读取当前生效档位（只读，不参与开关逻辑）。
+   * 值不可信时传 `null`——加载中 / 读取失败（`state` 可能还是上一个库的）/ 视图 / 未配置目录。
+   */
+  onSavedModeChange?: (mode: ConsentMode | null) => void;
+}
+
+export function SessionMemoryConsentPanel({ onSavedModeChange }: SessionMemoryConsentPanelProps): JSX.Element {
   const scope = useScopeValue();
   const { setScope } = useScope();
   const isView = useIsViewName(scope);
@@ -134,6 +142,11 @@ export function SessionMemoryConsentPanel(): JSX.Element {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    /* 只有「读取就绪 + 物理库 + 已映射目录」时 savedMode 才是可信的当前档位 */
+    onSavedModeChange?.(status === 'ready' && !isView && !unmapped ? state.savedMode : null);
+  }, [status, isView, unmapped, state.savedMode, onSavedModeChange]);
 
   const submit = useCallback(
     async (kind: 'save' | 'off'): Promise<void> => {

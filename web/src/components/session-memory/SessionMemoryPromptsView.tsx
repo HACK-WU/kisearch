@@ -18,7 +18,10 @@ import { toast } from '@/components/Toast';
 import { Icon } from '@/components/icons';
 import { useDialogA11y } from '@/lib/useDialogA11y';
 import { PromptTrialView } from './PromptTrialView';
+import { SessionMemoryFlowDialog } from './SessionMemoryFlowPreview';
 import type { trialSessionPrompt } from '@/api/sessionMemoryApi';
+import type { ConsentMode } from '@/lib/sessionConsent';
+import { FLOW_PREVIEW } from '@/lib/sessionMemoryFlow';
 import { SAMPLES, structuredSample } from '@/lib/sessionPromptSamples';
 import {
   STEP_META,
@@ -51,6 +54,10 @@ export interface SessionMemoryPromptsViewProps {
   busy: boolean;
   /** 初始打开的弹窗；缺省关闭（供 SSR 结构断言与深链使用） */
   initialSheet?: SheetKind;
+  /** 初始打开「查看流程」预览；缺省关闭（供 SSR 结构断言使用） */
+  initialFlowOpen?: boolean;
+  /** 当前库已保存的会话记忆档位（来自「当前库会话记忆」卡；未知为 null）：查看流程的初始预览档位与「当前」标签 */
+  consentMode?: ConsentMode | null;
   /** 插在三张步骤卡之上的独立卡片（「当前库会话记忆」开关卡） */
   beforeSteps?: ReactNode;
   onTrial?: typeof trialSessionPrompt;
@@ -68,59 +75,7 @@ export interface SessionMemoryPromptsViewProps {
   onPreviewClose: () => void;
 }
 
-export type SheetKind = 'trial' | 'flow' | 'history' | 'compare' | 'schema' | 'save' | 'restore' | 'restoreVersion' | null;
-
-/** 处理流程：三步提示词与程序控制项的分工（改模板绕不过程序那一列） */
-const FLOW: ReadonlyArray<{ kind: '程序' | '提示词'; title: string; body: string }> = [
-  {
-    kind: '程序',
-    title: '输入与即时检索',
-    body: '校验权限、工作空间与线程归属。简短确认语可跳过即时检索，但仍可作为整理证据。即时检索不调用生成模型。',
-  },
-  {
-    kind: '提示词',
-    title: '场景判断与事件匹配',
-    body: '根据项目简介、当前片段、历史场景和事件摘要推测任务，给出锚点与候选事件。程序核验同库、人工解绑和关联范围。',
-  },
-  {
-    kind: '程序',
-    title: '查询记忆',
-    body: '仅按锚点检索可用记忆。无事件时照常检索，不查询代码或 Wiki。',
-  },
-  {
-    kind: '提示词',
-    title: '候选筛选与跨会话接续',
-    body: '按相关性选择片段，保留已确认决定、验证结果和待办。',
-  },
-  {
-    kind: '程序',
-    title: '投递前检查',
-    body: '重新校验场景、权限和时效，按会话及压缩后的上下文去重，超预算或迟到的结果不发送。',
-  },
-  {
-    kind: '提示词',
-    title: '增量整理与冲突识别',
-    body: '压缩成功或会话结束后，只整理未处理的轮次。明确决定、待确认提议和更正分别输出。',
-  },
-  {
-    kind: '程序',
-    title: '记忆治理',
-    body: '校验证据与重复项，通过后限当前知识库生效，默认保留七天。待确认内容不召回，永久保留由用户决定。',
-  },
-];
-
-/** 程序控制项清单：改提示词不能绕过（与页脚「程序保障」同口径，这里逐项列出） */
-const PROGRAM_GUARDS = [
-  '权限',
-  '短句过滤',
-  '即时检索',
-  '事件绑定',
-  '去重',
-  '预算',
-  '到期失效',
-  '输出校验',
-  '最终写入',
-] as const;
+export type SheetKind = 'trial' | 'history' | 'compare' | 'schema' | 'save' | 'restore' | 'restoreVersion' | null;
 
 /** 输出约束弹窗里的固定边界说明（服务端还会再校验字段与编号归属） */
 const OUTPUT_GUARD =
@@ -176,6 +131,8 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
     readOnly,
     busy,
     initialSheet,
+    initialFlowOpen,
+    consentMode = null,
     beforeSteps,
     statusSlot,
     onSelect,
@@ -190,6 +147,8 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
   } = props;
 
   const [sheet, setSheet] = useState<SheetKind>(initialSheet ?? null);
+  /** 「查看流程」浮层（只读演示；替换原「处理流程」Sheet） */
+  const [flowOpen, setFlowOpen] = useState(initialFlowOpen ?? false);
   /** 等待二次确认的回退目标版本（回退是立即全局写，不能点一下就发） */
   const [pendingRestore, setPendingRestore] = useState<number | null>(null);
   const [manualCopy, setManualCopy] = useState<string | null>(null);
@@ -281,10 +240,10 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
         <button
           type="button"
           className="ki-btn ki-btn--secondary ki-btn--small smp-push"
-          onClick={() => setSheet('flow')}
+          onClick={() => setFlowOpen(true)}
         >
           <Icon name="workflow" className="ki-icon ki-icon--sm" />
-          处理流程
+          {FLOW_PREVIEW.previewAction}
         </button>
         <button
           type="button"
@@ -488,26 +447,6 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
           <PromptTrialView step={step} index={chosenIndex} draft={shown} baseline={view.prompt} vars={view.vars} run={props.onTrial}/>
         </Sheet>
       )}
-      {sheet === 'flow' ? (
-        <Sheet title="会话记忆处理流程" onClose={() => setSheet(null)}>
-          <p className="smp-sheet__lead">
-            三个可编辑模块描述判断任务。实际调用可合并，场景未变时跳过后续筛选。
-          </p>
-          {FLOW.map((item, i) => (
-            <div key={item.title} className="smp-flow">
-              <h4 className="smp-flow__head">
-                <span className={`smp-badge${item.kind === '程序' ? '' : ' smp-badge--info'}`}>
-                  {item.kind}
-                </span>
-                {i + 1}. {item.title}
-              </h4>
-              <p className="smp-sheet__text">{item.body}</p>
-            </div>
-          ))}
-          <h4 className="smp-sheet__h4">程序控制项（修改提示词不能绕过）</h4>
-          <p className="smp-sheet__text">{PROGRAM_GUARDS.join(' · ')}</p>
-        </Sheet>
-      ) : null}
 
       {sheet === 'history' ? (
         <Sheet title={`版本记录 · ${meta.title}`} onClose={() => setSheet(null)}>
@@ -731,6 +670,16 @@ export function SessionMemoryPromptsView(props: SessionMemoryPromptsViewProps): 
             </>
           ) : null}
         </Sheet>
+      ) : null}
+
+      {flowOpen ? (
+        <SessionMemoryFlowDialog
+          /* 档位未知（consent 还没读完）时先按「完整」预览，避免一打开就是全灰的「关闭」；
+             「当前」标签仍按 null 不标，读完后再落位 */
+          initialMode={consentMode ?? 'full'}
+          currentMode={consentMode}
+          onClose={() => setFlowOpen(false)}
+        />
       ) : null}
     </div>
   );

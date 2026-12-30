@@ -42,6 +42,7 @@ import {
   type StepKey,
 } from '@/lib/sessionPrompts';
 
+import type { ConsentMode } from '@/lib/sessionConsent';
 import { SessionMemoryConsentPanel } from './SessionMemoryConsentPanel';
 import { SessionMemorySettingsPanel } from './SessionMemorySettingsPanel';
 import { SessionMemoryPromptsView } from './SessionMemoryPromptsView';
@@ -64,6 +65,8 @@ export function SessionMemoryPromptsPanel({ readOnly }: SessionMemoryPromptsPane
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  /** 当前库已保存档位（未知为 null）：由「当前库会话记忆」卡上报，供「查看流程」的初始预览与「当前」标签 */
+  const [consentMode, setConsentMode] = useState<ConsentMode | null>(null);
 
   const viewsRef = useRef<PromptViews | null>(null);
   viewsRef.current = views;
@@ -278,10 +281,11 @@ export function SessionMemoryPromptsPanel({ readOnly }: SessionMemoryPromptsPane
         statusSlot={statusSlot}
         readOnly={readOnly}
         busy={busy}
+        consentMode={consentMode}
         beforeSteps={
           <>
             <SessionMemorySettingsPanel readOnly={readOnly} />
-            <SessionMemoryConsentPanel />
+            <SessionMemoryConsentPanel onSavedModeChange={setConsentMode} />
           </>
         }
         onSelect={(step) => dispatch({ type: 'select', step })}

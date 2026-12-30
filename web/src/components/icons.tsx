@@ -296,6 +296,13 @@ const PATHS: Record<string, JSX.Element> = {
       <path d="m9 12 2 2 4-4" />
     </>
   ),
+  // 会话记忆流程预览（REQ-20261230-001）：沿用已确认原型的图标语义
+  power: <path d="M12 2v10M6 5a9 9 0 1 0 12 0" />,
+  bolt: <path d="M14 2 4 14h7l-1 8L20 10h-7z" />,
+  send: <path d="M22 2 2 10l8 4 4 8zM10 14 22 2" />,
+  filter: <path d="M3 4h18l-7 9v6l-4 2v-8z" />,
+  compare: <path d="M4 7h16l-4-4M20 17H4l4 4" />,
+  archive: <path d="M3 4h18v5H3zM5 9v11h14V9m-9 5h4" />,
 };
 
 export type IconName = keyof typeof PATHS;

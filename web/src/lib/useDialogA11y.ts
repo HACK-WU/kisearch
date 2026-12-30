@@ -8,8 +8,8 @@
  *
  * 口径：
  *  · 焦点陷阱：Tab / Shift+Tab 在容器内循环（容器外或首尾越界时接住）；折叠的 `<details>` 只放行 summary；
- *  · Esc：只由**最上层**浮层处理（模块级栈），处理时 `preventDefault + stopPropagation`，
- *    外层浮层与页面级 Esc 监听不会再被同一个按键触发；
+ *  · Esc 与 Tab：都只由**最上层**浮层处理（模块级栈）——嵌套浮层时下层不得抢焦点 / 抢 Esc；
+ *    处理时 `preventDefault + stopPropagation`，外层浮层与页面级监听不会再被同一个按键触发；
  *  · 初始焦点：优先 `initialFocusRef`，否则容器内第一个可聚焦元素；
  *  · 焦点归还：卸载时把焦点还给打开前的元素（元素已从文档摘除则跳过）。
  *
@@ -77,8 +77,10 @@ export function useDialogA11y<T extends HTMLElement>(
     target?.focus();
 
     const onKeyDown = (event: KeyboardEvent): void => {
+      /* 只有最上层浮层能处理键盘：嵌套浮层（如流程预览里的对比弹窗，经 portal 挂在 body）
+         不满足「激活元素在本层 root 内」——下层若也处理 Tab 会与上层互相把焦点抢回各自首元素 */
+      if (openDialogs[openDialogs.length - 1] !== id) return;
       if (event.key === 'Escape') {
-        if (openDialogs[openDialogs.length - 1] !== id) return;
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
