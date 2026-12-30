@@ -2174,10 +2174,10 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
           </span>
         </div>
         <div className="ki-card__body" style={{ padding: 20 }}>
-          {/* 拖拽区 */}
+          {/* 拖拽区（保留新版外观：插画 + 点阵底 + 主/次按钮；合并拖拽 / 文件选择 / 目录选择既有行为） */}
           <div
             ref={dropzoneRef}
-            className={`ki-dropzone${dragOver ? ' ki-dropzone--over' : ''}${attention === 'files' ? ' ki-attention' : ''}`}
+            className={`ki-dropzone ki-write-dropzone${dragOver ? ' ki-dropzone--over' : ''}${attention === 'files' ? ' ki-attention' : ''}`}
             onClick={() => {
               // 只读库：上传暂存也禁止（后端 /api/import/upload 同样会 409）
               if (scopeReadonly) return;
@@ -2192,16 +2192,36 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
             onDragLeave={() => setDragOver(false)}
             onDrop={onDrop}
           >
-            <div className="ki-dropzone__icon">
-              <Icon name="upload" />
+            <div className="ki-write-dropzone__art" aria-hidden="true">
+              <svg width="136" height="96" viewBox="0 0 136 96" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ki-write-jade" x2=".25" y2="1">
+                    <stop stopColor="#87ceb0" />
+                    <stop offset="1" stopColor="#399271" />
+                  </linearGradient>
+                </defs>
+                <ellipse cx="68" cy="87" rx="49" ry="5" fill="var(--ki-color-primary-soft)" />
+                <path d="M21 76V27Q21 21 28 21H48L58 30H108Q114 30 114 37V76Z" fill="var(--ki-color-primary)" />
+                <g transform="rotate(-10 62 40)">
+                  <rect x="36" y="10" width="58" height="65" rx="5" fill="var(--ki-color-primary-soft)" />
+                </g>
+                <g transform="rotate(8 76 43)">
+                  <rect x="48" y="6" width="54" height="70" rx="5" fill="var(--ki-color-surface)" stroke="#a8cabc" />
+                  <path d="M59 18H77M59 26H91M59 34H85" stroke="#abcdbf" strokeWidth="3.5" strokeLinecap="round" />
+                </g>
+                <path d="M15 49Q14 42 21 42H115Q122 42 121 49L115 80Q114 86 107 86H29Q22 86 21 80Z" fill="url(#ki-write-jade)" />
+                <path d="M68 74V54M60 62L68 54 76 62" stroke="white" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                <path d="M118 5Q119 14 127 15Q119 16 118 25Q117 16 109 15Q117 14 118 5" fill="#d5a24c" />
+                <circle cx="10" cy="31" r="3" fill="#8fcbb2" />
+              </svg>
             </div>
-            <div className="ki-dropzone__title">拖拽 Markdown 文件或目录到此处，或点击选择</div>
+            <div className="ki-dropzone__title">拖放 Markdown 文件或目录到这里</div>
             <div className="ki-dropzone__hint">
-              文档：{importPolicy.extensions.join(', ')}；Markdown 引用的图片附件会一并处理，其他文件自动跳过
+              支持 {importPolicy.extensions.join(', ')} 文件；Markdown 引用的图片附件会一并处理，其他文件自动跳过
             </div>
             <div className="ki-dropzone__actions">
               <button
-                className="ki-btn ki-btn--secondary ki-btn--small"
+                className="ki-btn ki-btn--primary"
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -2211,16 +2231,18 @@ export function ImportPage({ onTaskChange }: { onTaskChange?: (task: ImportTaskS
                   }
                 }}
               >
+                <Icon name="plus" className="ki-icon ki-icon--sm" />
                 选择文件
               </button>
               <button
-                className="ki-btn ki-btn--secondary ki-btn--small"
+                className="ki-btn ki-btn--secondary"
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   openDirPicker();
                 }}
               >
+                <Icon name="folder" className="ki-icon ki-icon--sm" />
                 选择目录
               </button>
             </div>

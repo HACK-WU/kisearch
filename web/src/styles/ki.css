@@ -10334,3 +10334,24 @@ select.ki-chat-cfg__ta--select {
   font-size: 10px;
   color: var(--ki-color-text-subtle);
 }
+
+/* 导入页拖放区（保留新版样式：插画 + 点阵底 + 主/次按钮） */
+.ki-write-dropzone {
+  margin-top: 4px;
+  padding: 30px 16px;
+  border-color: color-mix(in srgb, var(--ki-color-primary) 38%, var(--ki-color-border-strong));
+  background:
+    radial-gradient(color-mix(in srgb, var(--ki-color-primary) 16%, transparent) 0.8px, transparent 0.9px) 0 0 / 16px 16px,
+    var(--ki-color-bg-secondary);
+}
+.ki-write-dropzone__art { display: flex; justify-content: center; margin-bottom: 10px; }
+.ki-write-dropzone__art svg { width: 136px; height: 96px; flex: none; }
+.ki-write-dropzone .ki-dropzone__title { font-size: 17px; }
+.ki-write-dropzone .ki-dropzone__hint { margin-top: 6px; }
+.ki-write-dropzone .ki-dropzone__actions { margin-top: 16px; gap: 10px; }
+.ki-write-dropzone .ki-dropzone__actions .ki-btn { min-height: 38px; padding: 0 16px; }
+@media (max-width: 540px) {
+  .ki-write-dropzone { padding: 20px 10px; }
+  .ki-write-dropzone .ki-dropzone__title { font-size: 16px; }
+  .ki-write-dropzone .ki-dropzone__actions .ki-btn { padding: 0 12px; font-size: var(--ki-font-size-sm); }
+}
