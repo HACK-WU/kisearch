@@ -19,6 +19,8 @@ import type {
   DocSearchHit,
   DocVisibilityChoiceDto,
   EventAnalysisDto,
+  EventPlanChangeDto,
+  EventPlanViewDto,
   FindRunViewDto,
   RefCandidateDto,
   RefSearchCallDto,
@@ -2074,4 +2076,73 @@ export async function exportEventPack(scope: string, id?: string): Promise<{ byt
     );
   }
   return { bytes: new Uint8Array(await res.arrayBuffer()) };
+}
+
+
+/* ══════════ 事件任务计划（事件 #26）══════════ */
+
+export interface EventPlanReadResult {
+  ok: true;
+  scope: string;
+  event: { id: string; shortId: number };
+  /** null = 尚未创建计划（界面呈「新建首个任务」入口） */
+  plan: EventPlanViewDto | null;
+}
+
+/** 读取事件任务计划（不存在返回 plan:null；文件损坏抛 EVENT_PLAN_INVALID） */
+export function getEventPlan(scope: string, eventId: string): Promise<EventPlanReadResult> {
+  const params = new URLSearchParams({ scope });
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/plan?${params.toString()}`);
+}
+
+export interface EventPlanSaveInput {
+  /** 乐观锁基线：提交基于的 planRevision（首次创建传 0） */
+  baseRevision: number;
+  /** 批量操作（整批原子）：createGroup / addTask / updateTask / moveTask / removeTask / confirmReview … */
+  ops: unknown[];
+  reason?: string;
+  /** 幂等键（同一次提交重试必须同值） */
+  requestId?: string;
+}
+
+export interface EventPlanSaveResult {
+  ok: true;
+  scope: string;
+  event: { id: string; shortId: number };
+  plan: EventPlanViewDto;
+  created: {
+    groups: Array<{ ref: string | null; id: string }>;
+    tasks: Array<{ ref: string | null; id: string; number: number; groupId: string }>;
+  };
+  changedTaskIds: string[];
+  duplicate: boolean;
+}
+
+/** 提交任务计划批量操作：冲突 409（code=EVENT_PLAN_REVISION_CONFLICT，details.currentPlanRevision） */
+export function saveEventPlan(scope: string, eventId: string, input: EventPlanSaveInput): Promise<EventPlanSaveResult> {
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/plan`, {
+    method: 'PATCH',
+    body: JSON.stringify({ scope, ...input }),
+  });
+}
+
+export interface EventPlanHistoryResult {
+  ok: true;
+  scope: string;
+  event: { id: string; shortId: number };
+  items: EventPlanChangeDto[];
+  total: number;
+  hasMore: boolean;
+}
+
+/** 计划变更历史（新的在前；offset 分页，PageResult 口径） */
+export function getEventPlanHistory(
+  scope: string,
+  eventId: string,
+  opts: { offset?: number; limit?: number } = {},
+): Promise<EventPlanHistoryResult> {
+  const params = new URLSearchParams({ scope });
+  if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+  if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+  return req(`/api/governance/events/${encodeURIComponent(eventId)}/plan/history?${params.toString()}`);
 }

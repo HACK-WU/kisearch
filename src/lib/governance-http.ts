@@ -29,6 +29,7 @@ import { isUserAssignableGroup, deriveGroupPath, relationOfPath } from './import
 import { readRefs } from './events/refs-store.js';
 import { deleteIssue } from './events/issues-store.js';
 import { clearCommitRecords, deleteCommitRecord } from './events/commits-store.js';
+import { applyEventPlan, getEventPlan, getEventPlanHistory, planActorFromOperator } from './events/plan-store.js';
 import { removeEventWorkspace } from './events/workspace-service.js';
 import {
   readGovernance, writeGovernance, validateTrashSettings, validatePresetKind, BUILTIN_PRESETS, TRASH_KEEP_DAYS,
@@ -236,6 +237,8 @@ async function cleanupWorkspaceAfterCommitsEmpty(
 export interface GovernanceRouteContext {
   /** Token 授权范围；null = 免鉴权（本机 stdio / 回环） */
   authScopes: string[] | null;
+  /** 服务端解析出的操作者快照（事件任务计划的变更记录用它盖章，拒绝请求体自报身份） */
+  operator?: { type: string; label: string; userId?: string; tokenId?: string };
 }
 
 /**
@@ -344,6 +347,19 @@ function fail(res: ServerResponse, err: unknown): void {
   }
   if (isScopeReadonlyError(err)) {
     sendJson(res, 409, scopeReadonlyBody(err));
+    return;
+  }
+  /*
+   * scope 写锁排队超时（并发写同一库）：不是服务端故障，应按并发冲突回 409，
+   * 否则前端只能看到 500「服务器错误」，用户不知道可以稍后重试。
+   */
+  if ((err as { code?: string }).code === 'SCOPE_OPERATION_BUSY') {
+    sendJson(res, 409, {
+      ok: false,
+      code: 'SCOPE_OPERATION_BUSY',
+      error: (err as Error).message,
+      hint: '该知识库正有其它写入在进行，请稍后重试',
+    });
     return;
   }
   sendJson(res, 500, { ok: false, error: (err as Error).message });
@@ -2388,6 +2404,52 @@ export async function handleGovernanceRoutes(
           await cleanupWorkspaceAfterCommitsEmpty(scope, out.event.id, '清空提交记录');
         }
         return sendJson(res, 200, { ok: true, scope, cleared: out.cleared, remaining: out.remaining });
+      }
+
+      // ─── 任务计划（事件 #26）───
+      // 计划是事件级 sidecar（`.events/{eventId}.plan.json`）：写路径不展开视图，
+      // 视图名交给写锁里的 assertNotScopeView 拒绝；已收口由 plan-store 在锁内判。
+      if (id && segs[2] === 'plan') {
+        if (method === 'GET' && !segs[3]) {
+          const scope = scopeFromQuery();
+          const out = getEventPlan(scope, id);
+          return sendJson(res, 200, { ok: true, scope, event: out.event, plan: out.plan });
+        }
+        if (method === 'GET' && segs[3] === 'history' && !segs[4]) {
+          const scope = scopeFromQuery();
+          const offsetRaw = Number(str(q.get('offset')) ?? '0');
+          const limitRaw = Number(str(q.get('limit')) ?? '20');
+          const out = getEventPlanHistory(scope, id, {
+            offset: Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0,
+            limit: Number.isFinite(limitRaw) ? Math.max(1, Math.floor(limitRaw)) : 20,
+          });
+          return sendJson(res, 200, { ok: true, scope, event: out.event, ...out.history });
+        }
+        if (method === 'PATCH' && !segs[3]) {
+          const b = await body();
+          const scope = scopeFromBody(b);
+          const baseRevision = Number(b.baseRevision);
+          const out = await applyEventPlan(
+            scope,
+            id,
+            {
+              baseRevision,
+              ops: Array.isArray(b.ops) ? b.ops : [],
+              reason: typeof b.reason === 'string' ? b.reason : undefined,
+              requestId: typeof b.requestId === 'string' ? b.requestId : undefined,
+            },
+            planActorFromOperator(ctx.operator),
+          );
+          return sendJson(res, 200, {
+            ok: true,
+            scope,
+            event: out.event,
+            plan: out.plan,
+            created: out.created,
+            changedTaskIds: out.changedTaskIds,
+            duplicate: out.duplicate,
+          });
+        }
       }
 
       // ─── 关联文档（事件成员）───

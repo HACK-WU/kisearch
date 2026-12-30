@@ -111,7 +111,7 @@ export function buildKiMcpServer(auth: TokenAuth | null = null): McpServer {
      * `ki_event_set_stage` 三工具已合并为 `ki_event_edit`（单值 action）。旧名不保留别名——
      * 双份维护会让模型在旧名与新名之间随机选，排查时更难定位。
      */
-    registerEventEditTool(server);
+    registerEventEditTool(server, { tokenId: auth?.id ?? null, hasAuth: auth !== null });
     registerEventRecordTool(server);
     registerSyncRelationTool(server);
     registerEditRelationTool(server);

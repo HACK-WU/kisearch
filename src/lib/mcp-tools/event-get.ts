@@ -12,8 +12,32 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { getEventDetail } from '../events/event-detail.js';
+import { getEventPlan, getEventPlanHistory } from '../events/plan-store.js';
+import type { EventPlanViewDto } from '../governance-contract.js';
 import { withTimeout, TOOL_TIMEOUT } from './util.js';
 import { toolError } from './event-create.js';
+
+function summarizePlan(view: EventPlanViewDto): Record<string, unknown> {
+  const ready = view.tasks
+    .filter((task) => task.displayStatus === 'todo' && !task.removed)
+    .map((task) => ({
+      id: task.id,
+      number: task.number,
+      code: `T${String(task.number).padStart(2, '0')}`,
+      title: task.title,
+      assignee: task.assignee,
+      groupId: task.groupId,
+    }));
+  return {
+    planRevision: view.planRevision,
+    updatedAt: view.updatedAt,
+    counts: view.counts,
+    activeTaskCount: view.activeTaskCount,
+    removedCount: view.removedCount,
+    groups: view.groups,
+    ready,
+  };
+}
 
 export function registerEventGetTool(server: McpServer): void {
   server.tool(
@@ -38,6 +62,8 @@ export function registerEventGetTool(server: McpServer): void {
       location_snippet_limit: z
         .number().int().min(0).max(2000).optional().default(200)
         .describe('每个代码位置的快照字符数，默认 200；0 = 只给位置不给代码'),
+      plan: z.enum(['none', 'summary', 'full', 'history']).optional().default('none')
+        .describe('任务计划（事件 #26）：none=不返回（默认，响应不变）/ summary=版本 + 进度计数 + 可接手任务 / full=全量分组与任务 / history=最近 50 条变更记录'),
     },
     async (args) => {
       try {
@@ -54,10 +80,25 @@ export function registerEventGetTool(server: McpServer): void {
           'ki_event_get',
         );
 
+        const planWant = args.plan ?? 'none';
+        let planBlock: unknown;
+        if (planWant !== 'none') {
+          const read = getEventPlan(args.scope, args.event);
+          if (planWant === 'full') {
+            planBlock = read.plan;
+          } else if (planWant === 'history') {
+            const hist = getEventPlanHistory(args.scope, args.event, { limit: 50 });
+            planBlock = { planRevision: read.plan?.planRevision ?? 0, ...hist.history };
+          } else {
+            planBlock = read.plan ? summarizePlan(read.plan) : null;
+          }
+        }
+
         const payload = {
           ok: true,
           scope: args.scope,
           ...detail,
+          ...(planWant !== 'none' ? { plan: planBlock } : {}),
           hint: [
             '成员与引用每条都带 (scope, group, name) 三元组，取正文直接调 ki_get_module_info，不要只按名字猜 group',
             // 事件本身不含文档正文（只有成员/引用的三元组），图片清单挂在正文读取工具上；
@@ -65,6 +106,9 @@ export function registerEventGetTool(server: McpServer): void {
             '成员/参考文档里的图片不在本工具返回：先用 ki_get_module_info 读出该文档，其返回体的 images 给出清单与 ref',
             'refs 的 visibility 指「被引文档自身」的档位（它可能绑在另一个未收口事件上而收窄），不是引用关系本身的可见性',
             '已确认位置与候选的 file 是相对 analysis.targetDir 的路径，两者一起才定位得到代码',
+            ...(planWant !== 'none'
+              ? ['任务计划已随 plan 返回；修改计划用 ki_event_edit action=plan（必带 baseRevision=当前 planRevision，ops 批量原子提交）']
+              : []),
             detail.event.terminated
               ? '事件已终止：不再接受流转；如需恢复请用「继续事件」（留在原阶段，不触发 AI 沉淀）'
               : detail.event.closed

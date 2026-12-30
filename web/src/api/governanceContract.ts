@@ -1003,3 +1003,72 @@ export interface EventDetailResponseDto {
   analysis: EventAnalysisDetailDto;
   logs: { total: number; items: EventLogDto[]; note?: string };
 }
+
+/** 事件任务计划：操作者快照（服务端盖章，拒绝调用方自报） */
+export interface EventPlanActorDto {
+  type: string;
+  label: string;
+  userId?: string;
+  tokenId?: string;
+}
+
+export interface EventPlanGroupDto {
+  id: string;
+  name: string;
+  order: number;
+}
+
+export interface EventPlanTaskDto {
+  id: string;
+  number: number;
+  groupId: string;
+  order: number;
+  title: string;
+  status: string;
+  displayStatus: string;
+  needsReview: boolean;
+  assignee: string | null;
+  dependsOn: string | null;
+  blocker: string;
+  nextStep: string;
+  evidence: string[];
+  removed: boolean;
+  removedReason: string | null;
+  updatedAt: number;
+}
+
+export interface EventPlanCountsDto {
+  done: number;
+  doing: number;
+  blocked: number;
+  todo: number;
+}
+
+export interface EventPlanViewDto {
+  eventId: string;
+  planRevision: number;
+  updatedAt: number;
+  groups: EventPlanGroupDto[];
+  tasks: EventPlanTaskDto[];
+  removedTasks: EventPlanTaskDto[];
+  counts: EventPlanCountsDto;
+  activeTaskCount: number;
+  removedCount: number;
+}
+
+export interface EventPlanChangeDto {
+  revision: number;
+  taskId: string | null;
+  groupId: string | null;
+  at: number;
+  actor: EventPlanActorDto;
+  kind: string;
+  summary: string;
+  reason: string;
+}
+
+export interface EventPlanHistoryDto {
+  items: EventPlanChangeDto[];
+  total: number;
+  hasMore: boolean;
+}

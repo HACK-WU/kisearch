@@ -2494,7 +2494,7 @@ export async function handleApiRequest(
     // ════════ 知识治理（REQ-20261113-004 · S-06 独占挂载点）════════
     // 单行挂载：/api/governance/* 全部由 governance-http.ts 内部处理；
     // 30 条路由必须同步登记在 auth/route-permissions.ts，否则 matchRoute 判 unknown → 404。
-    if (await handleGovernanceRoutes(req, res, url, { authScopes })) return;
+    if (await handleGovernanceRoutes(req, res, url, { authScopes, operator })) return;
     if (await handleChatRoutes(req, res, url, {
       authScopes,
       /*

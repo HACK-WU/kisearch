@@ -136,6 +136,10 @@ export const GOVERNANCE_CODE_NUMBERS = {
   EVENT_TERMINATED: 1145,
   /** 事件作用域工具入参 eventId 未命中本轮引用事件 / 多事件缺 eventId（REQ-20261217-003） */
   EVENT_CHAT_SCOPE_INVALID: 1146,
+  /** 事件任务计划：参数 / 结构 / 规则校验失败（事件 #26） */
+  EVENT_PLAN_INVALID: 1147,
+  /** 事件任务计划：baseRevision 与当前 planRevision 不符（事件 #26） */
+  EVENT_PLAN_REVISION_CONFLICT: 1148,
 
   // ── S-03 可见性（1200-1299）──
   VISIBILITY_INVALID: 1201,
@@ -454,6 +458,7 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   EVENT_NOT_TERMINATABLE: 409,
   EVENT_NOT_TERMINATED: 409,
   EVENT_TERMINATED: 409,
+  EVENT_PLAN_REVISION_CONFLICT: 409,
   DATASOURCE_LIFECYCLE_LOCKED: 403,
   ANALYSIS_ALREADY_RUNNING: 409,
   ANALYSIS_TARGET_SYNCING: 409,

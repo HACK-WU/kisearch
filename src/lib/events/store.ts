@@ -145,6 +145,8 @@ export function countOpenEvents(scope: string): number | null {
      * 把整库分析文档都 parse 一遍；它们损坏也不该让计数变成「未知」。
      */
     if (name.endsWith('.analysis.json') || name.endsWith('.refs.json') || name.endsWith('.sink.json')) continue;
+    // 任务计划 sidecar（事件 #26）：非事件文件，跳过避免无谓 parse
+    if (name.endsWith('.plan.json')) continue;
     try {
       const rec = readJson<EventRecord>(path.join(dir, name));
       // 与 readAllEvents 同一判据：缺 id / stageKey 的不是事件文件
