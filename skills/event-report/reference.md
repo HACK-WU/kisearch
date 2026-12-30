@@ -37,7 +37,7 @@
 | `ki_event_create` | `title` / `type` | `description`≤4000 / `expectedEffect`≤4000 / `stage` / `docs`≤50 / `refs`≤50 / `waitFind`（默认 true；false 不等待查找结果） | 写事件 + 阶段日志（`by: 'ai'`）；`expectedEffect` = 「修好之后应当看到什么」，想不出就留空不编造；**默认等待本轮自动 AI 查找并返回 `find`（`status` / `addedRefs` / `summary`）**，工具超时 = 查找超时 + 20 秒（默认 80 秒）；全局「创建事件后等待查找结果」关闭或 `waitFind=false` 时立即返回 `find.status=pending`（查找仍在后台），事件需后续处理、当前任务不关心查找结果时可传 false；使用前 MCP 客户端单次调用超时需调到 ≥ 查找超时 + 20 秒 |
 | `ki_event_edit(action=analysis)` | `event` / `action` / `candidates` | `conclusion` / `chain[]`≤5 / `unconfirmed[]`≤20 / `dataFlow`（多行树，≤40 行 / ≤3000 字）/ `targetDir` / `overwrite` / `skipInvalidCandidates` / `expectedRunId` | 覆盖 AI 结论须 `overwrite=true`（不可恢复）；**不传 `dataFlow` = 该结论没有链路**（覆盖时随之清空）；超限整批拒绝不截断；候选逐条验真，`skipInvalidCandidates` 才剔除失败项 |
 | `ki_event_edit(action=description)` | `event` / `description` | — | 改描述正文；与 `expectedEffect` **一次只能改一个**（同传被判调用方式错误） |
-| `ki_event_edit(action=expectedEffect)` | `event` / `expectedEffect` | — | 补写 / 改「预期效果」；空串 = 清除该字段；同样与 `description` 互斥 |
+| `ki_event_edit(action=expectedEffect)` | `event` / `expectedEffect` | — | 补写 / 改「预期效果」；**MCP 侧只收非空文本**（传空串或纯空白会被拒），清空要到事件页操作，与 HTTP 的「空串 = 清除」不同；同样与 `description` 互斥 |
 | `ki_event_edit(action=stage)` | `event` / `stage` | `note` | 唯一的状态写工具；到末位只改检索档位，**不搬文档**（去留在删除事件时判定） |
 | `ki_event_edit(action=members)` | `event` / `action` / `docRefs` | `docAction`: add / remove；`docRefs`≤50，每项可带 `visibility`（`stage`/`searchable`/`hidden`） | **add 会把文档分类改为 `event`**，可见性取该篇的 `visibility`（**应显式给**，默认表见 SKILL §1.1）；**本入口"不传"等同 `stage` 且会清掉已有指定**——与 `ki_sync_relation` / `upload` 的"不传=保留原值"相反（入口差异表见 SKILL §1.1）；只用于任务型记录 / 产物文档，且必须在推终态之前；remove 只是解绑（文档回 wiki，不删除），**此时不接受 visibility** |
 | `ki_event_edit(action=memberVisibility)` | `event` / `action` / `docRefs`（限 1 条）/ `visibility` | `visibility`: `stage` / `searchable` / `hidden` | 改**已有成员**的可见性，不必解绑再绑；已关闭事件会被拒（`EVENT_CLOSED`） |
@@ -61,6 +61,7 @@
 | `STAGE_DISABLED` | 阶段已停用 | 换下一个可用阶段或问用户 |
 | `STAGE_UNCHANGED` | 目标阶段 = 当前阶段 | 无需操作，别重试 |
 | `EVENT_CLOSED` | 事件已收口 | 停手；重新打开只能在页面 |
+| `EVENT_PLAN_INVALID` / `EVENT_PLAN_REVISION_CONFLICT` | 任务计划校验失败 / 版本冲突 | **只给指针不在此重复码表**：ops 语义、幂等 `requestId`、冲突后如何重读重发、scope/只读/视图门禁等自救口径见 [plan-rules.md](plan-rules.md) §1 与 §4–§6 |
 | `EVENT_DESCRIPTION_TOO_LONG` | 描述 > 4000 字 | 压缩，保住"来源 / 现象 / 为何不做"三段 |
 | `EVENT_EXPECTED_EFFECT_TOO_LONG` | 预期效果 > 4000 字（编号 1628，与描述分开计） | 压缩成"修好后看到什么"的一两句，不搬现象与证据 |
 | `EVENT_MEMBER_LIMIT_EXCEEDED` | docs > 50 | 拆成多次或减少关联 |

@@ -1,6 +1,6 @@
 ---
 name: event-report
-description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）与越界发现的事件上报、文档绑定（可见性）与收口。触发："上报事件"、"开始一个 bug/需求/优化任务"、"任务收尾上报"。
+description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）的事件上报、文档绑定（可见性）、任务计划与收口。触发："上报事件"、"开始一个 bug/需求任务"、"任务收尾上报"、"建任务计划"、"跨 Agent 交接任务"。
 ---
 
 # event-report 事件上报与收口
@@ -17,6 +17,7 @@ description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）与�
 - **文档三分法**（§5）：关联文档挂 `docs`（改分类、按显式可见性）、参考文档挂 `refs`（零改动）、通用知识不挂
 - **可见性默认表**（§1.1）：过程 / 证据 → `hidden`、结论 / 复盘 → `searchable`、无依据 → `stage`；删除事件时按逐篇结算
 - 读详情（`ki_event_get`）：结论全文 / 未确认点 / 已确认位置 / 引用；`ki_event_list` 只有 120 字预览，**判断"解决了没有"必须用 get**
+- **事件任务计划**（§4.2）：多轮 / 跨 Agent 时拆任务、认领转派、记录依据与阻塞、待复核恢复、交接摘要
 - 收口（`ki_event_edit(action=stage)`）与召回（接手模块先查未收口）
 - 降级：只读会话 / 无 scope / 无权限 / 类型重名 / 敏感信息
 - 每次上报必有一行对话回执
@@ -27,7 +28,8 @@ description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）与�
 - 任务做完，回看过程中"应该有人跟"的事没做
 - 用户说"这个记一下"、"上报一下"、"别等我提醒"
 - 接手某模块，想知道有哪些未收口事件在跟
-- 不适用：通用可复用知识（走 `use_skill("ki-memories")`）；多步骤执行台账（走 `plan-track`）；与任务无关的信息（AI 判 `wiki` / `temp`，不建事件）
+- 事件下要拆分任务、跟踪/更新任务进度、认领或转派任务、跨 Agent 交接 → **走 §4.2「任务计划」**（`ki_event_get(plan=...)` + `ki_event_edit(action='plan')`，完整规则见 [plan-rules.md](plan-rules.md)）
+- 不适用：通用可复用知识（走 `use_skill("ki-memories")`）；只给自己排、不上事件页的本地执行清单（走 `plan-track`）；与任务无关的信息（AI 判 `wiki` / `temp`，不建事件）
 
 ---
 
@@ -47,7 +49,8 @@ description: 任务型记录（bug / 需求 / 优化 / 技术债 / 排查）与�
   │             └─ 成篇文档 / 多图 → ki-client upload（不经 relation）
   └─ 例外：单点风格/命名、需用户先拍板的事 → 不建，对话说一句
 
-收尾必做：本次做完的事若对应某事件 → 先挂 docs，再 ki_event_edit(action=stage) 推到当前真实阶段
+多轮 / 跨 Agent 分工 → 同时建任务计划（§4.2），并在**推终态之前**把计划回写做完（收口后计划只读）
+收尾必做：本次做完的事若对应某事件 → 先挂 docs、先写完计划回写，再 ki_event_edit(action=stage) 推到当前真实阶段
 ```
 
 ---
@@ -207,6 +210,18 @@ ki_event_edit(event: "#N", action: "description",   description: "<新描述>")
 
 > 走这条通道写的结论**不打「人工修订」标记**（`editedAt`），来源记为 `external`，页面上标注「来源 MCP · 上传于 …」。
 
+## 4.2 任务计划（事件下拆分任务与跟踪进度）
+
+> **接口事实与 ops 细则的真源是 [plan-rules.md](plan-rules.md)**（何时建 / 四步循环 / ops 类型与字段约束 / 待复核恢复 / 并发幂等与错误自救 / 示例 / 禁忌）；本节只是速览，两处不一致时**以 plan-rules.md 为准**。涉及事件任务创建、认领、进度更新、转派、移出或跨会话交接时**先读它**再调用，不要凭本节速览猜字段。
+
+速览三条硬口径：
+1. **读**：`ki_event_get` 默认不返回计划；显式传 `plan='summary'`（拿 `planRevision` 与可接手任务 `ready[]`）或 `plan='full'`（拿全量 `tasks[].id`）。`taskId` / `dependsOn` / `groupId` **只传服务端 `id`（`t_*` / `g_*`）或本批 `ref`**，传组名或展示编号 `T03` 都会报错。
+2. **写**：`ki_event_edit` 传 `action='plan'`、`baseRevision`（取上次读到的 `planRevision`，首次建计划传 `0`）、`ops[]`（1~50 条，整批原子）；`requestId` 用于幂等重试（同内容重试必须同值）。版本冲突（`EVENT_PLAN_REVISION_CONFLICT`）**必须重读计划核对后再提交，禁止把 `baseRevision` 加一重发**。
+3. **边界**：任务状态与事件阶段互相独立（任务全完成不会自动收口事件，事件阶段仍用 `action='stage'`）；完成必须给 `evidence`、重开已完成 / 解除阻塞必须给 `reason`；简单事件可不建计划；**计划是事件所在库的本地 sidecar，不进事件包 / Wiki 迁移**，跨机要留的结论仍写进 `docs`。与 `plan-track` 的分流见 §13。
+4. **顺序与幂等**：事件一旦推到尾阶段（已收口 / 已终止），计划同样**只读**（写会得 `EVENT_CLOSED`）——**先把计划回写完，再推 `stage`**；超时或网络失败要重试时带**同一个 `requestId`**（服务端幂等，不会重复建任务），改了内容必须换新 `requestId`；注意若期间事件已被别人收口，重试会拿到 `EVENT_CLOSED` 而不是幂等回执。
+
+---
+
 ## 5. 文档三分法：关联文档挂 `docs`，参考文档挂 `refs`，通用知识不挂
 
 两个工具做的是**不同的事**，不是「一个安全一个危险」：
@@ -359,7 +374,7 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 | `ki-client` | **成篇的产物文档走它**：`upload --lifecycle event --event '#N' --visibility hidden|searchable|stage`（**可见性必须显式给**，见 §1.1）。它**不做事件预检**——先用 `ki-client events --event '#N'`（或 `ki_event_get`）确认存在 / 未关闭 / 阶段可见性。它绑定的是 `docs`（归属），不是 `refs`（引用）—— 选哪个看 §5 |
 | `code-review` / `debug` / `design-craft` / `auto-review` | 它们的收尾出口检测到越界发现时，调 `use_skill("event-report")` 继续；不复制判据 |
 | `ki_event_list` / `ki_event_get` | **list 用来找**（模糊 + 摘要），**get 用来读**（全文 + 按需裁剪）；判断结论 / 未确认点一律用 get |
-| `plan-track` | 台账记"这件事怎么做"；事件记"这件事有没有收口"。互不替代 |
+| `plan-track` | 分流判据：**需要跨执行者认领、版本化进度、在事件页可见 → 事件任务计划**（§4.2）；只是本会话/本仓的本地执行清单、不需要别人看到 → `plan-track` 台账。同一件事**不要两套并行维护**，选了事件计划就以它为准，台账只留决策与检查点 |
 | `ki-memories` | 上报前若不确定是否已有相关事件 / 相关文档，先查 |
 
 ---
@@ -394,3 +409,4 @@ ki_event_list(scope, q: "<模块名>", status: "open", limit: 10)
 ## 更多资源
 
 - 内置事件类型与阶段链、工具参数与上限、错误码对照、两则事故案例、存量清账清单，参见 [reference.md](reference.md)
+- 事件任务计划使用规则（何时建、ops 速查、有效完成与待复核、并发幂等与错误自救、示例、禁忌），参见 [plan-rules.md](plan-rules.md)

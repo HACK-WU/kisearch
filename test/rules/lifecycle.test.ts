@@ -463,7 +463,7 @@ describe('rules/lifecycle', () => {
 describe('内置规则', () => {
   const def = BUILTIN_RULES[0]!;
 
-  it('读时补齐：10 条内置规则落在 __global__，默认启用', () => {
+  it('读时补齐：全部内置规则落在 __global__，默认启用', () => {
     const config = makeConfig();
     const loaded = loadRulesForScopes(config, ['s']);
     const globalRules = loaded.byScope[GLOBAL_RULE_SCOPE] ?? [];
@@ -484,7 +484,7 @@ describe('内置规则', () => {
       });
     }
     /*
-     * maxChars 必须压到 2000（= 库规则总量）：若用默认 4000，库 2000 + 内置 933 = 2933
+     * maxChars 必须压到 2000（= 库规则总量）：若用默认 4000，库 2000 + 内置千余字仍 < 4000
      * 仍在预算内，**即使内置计入预算也不会截断**，该用例就守不住「不占预算」这条行为。
      */
     const loaded = loadRulesForScopes(config, ['s'], { maxChars: MAX_SCOPE_HUMAN_CHARS });

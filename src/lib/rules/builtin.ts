@@ -6,8 +6,11 @@
  * 口径：
  *   · 内置条目落 `__global__` scope（对所有知识库生效），`source='human'` + `builtin:true`
  *     —— 不新增 `source` 枚举值，兼容既有校验与过滤；
- *   · 内容从 `skills/agents-md-init/AGENTS-template.md` 的四原则 + 安全底线提炼为 10 条，
- *     原文 7548 字符压到 ~933 字（单条 ≤200 字），细项仍由 skill 承载；
+ *   · 内容从 `skills/agents-md-init/AGENTS-template.md` 的四原则 + 安全底线提炼，条数见
+ *     `BUILTIN_RULES`（原文 7548 字符压到千余字），细项仍由 skill 承载；
+ *   · **单条留足余量**：`MAX_RULE_CHARS = 200` 是硬闸门，`isRuleRecord`（store.ts:64）会把超长记录
+ *     **整条丢弃**，随后 `mergeBuiltinRules` 按默认重新追加 —— 用户对该条的禁用 / 改文案会被
+ *     静默重置。故新增或改文案一律压到 190 字以内，`test/rules/store.test.ts` 有断言守着；
  *   · 内置条目**不可删除**，可禁用、可改内容、可恢复默认（`edited` 语义照搬内置 skill）；
  *   · 内置条目**不占**用户 2000 字全局配额，也不占 4000 字注入总预算；
  *   · 文案写成条件式（「能调 ki_recall 时」「若当前会话提供事件工具」）—— 页面对话的
@@ -29,7 +32,10 @@ export interface BuiltinRuleDef {
 }
 
 /**
- * 内置规则表（顺序即展示/排序顺序）。
+ * 内置规则表（顺序 = **新建文件**的展示/排序顺序）。
+ *
+ * 已有文件里盘上没有的内置条目由 `mergeBuiltinRules` **追加到末尾**，老用户看到的顺序
+ * 因此可能与本表不一致（补齐不插队，避免打乱用户自己排好的顺序）。
  *
  * ⚠️ 改 text 后：`edited=false` 的条目会在读取时自动跟随新文案；`edited=true` 的保留
  * 用户文案（与内置 skill 的 `applyBuiltinRefresh` 同口径）。
@@ -59,6 +65,11 @@ export const BUILTIN_RULES: readonly BuiltinRuleDef[] = [
     id: 'builtin-event-first',
     name: '事件先行',
     text: '症状、过程、根因、修复、验收等任务过程记录：若当前会话提供事件工具，先建事件，再以 docs 绑定并显式指定可见性（过程归 hidden，结论归 searchable）；通用可复用知识走普通记忆，不绑事件。',
+  },
+  {
+    id: 'builtin-event-plan',
+    name: '任务计划',
+    text: '多轮分工或跨 Agent 交接时，事件支持可选任务计划（简单任务不建）：若会话提供事件工具，先用 ki_event_get 的 plan=summary 读进度与可接手项，再用 ki_event_edit 的 action=plan 按 baseRevision 批量提交 ops；完成写依据，重开已完成或解除阻塞写原因；冲突先重读最新计划再提交；任务状态独立于事件阶段。',
   },
   {
     id: 'builtin-long-doc',

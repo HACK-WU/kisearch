@@ -14,7 +14,7 @@ import path from 'node:path';
 import type { KiConfig } from '../../src/lib/config.js';
 import { readRules, rulesFilePath, withRulesLock, writeRules } from '../../src/lib/rules/store.js';
 import { BUILTIN_RULES } from '../../src/lib/rules/builtin.js';
-import { RulesError, type RuleRecord, type RulesFile } from '../../src/lib/rules/types.js';
+import { MAX_RULE_CHARS, RulesError, type RuleRecord, type RulesFile } from '../../src/lib/rules/types.js';
 
 const BUILTIN_COUNT = BUILTIN_RULES.length;
 
@@ -135,6 +135,16 @@ describe('rules/store', () => {
     const got = readRules(config);
     assert.equal(userRules(got.rules).length, 1);
     assert.equal(userRules(got.rules)[0]!.id, 'r_00000001');
+  });
+
+  it('内置条目正文不超上限（超长会被 isRuleRecord 整条丢弃 → 用户的禁用/改文案被静默重置）', () => {
+    // 硬闸门先判（否则被下面的余线吞掉、永远拿不到这条严重文案）：
+    // 超过 MAX_RULE_CHARS 的记录会被 isRuleRecord 整条丢弃 → 用户的禁用 / 改文案被静默重置
+    const over = BUILTIN_RULES.filter((d) => d.text.length > MAX_RULE_CHARS);
+    assert.deepEqual(over.map((d) => `${d.name}:${d.text.length}字`), [], `内置条目必须 ≤${MAX_RULE_CHARS} 字（超长即整条丢弃并重置用户状态）`);
+    // 余线：贴线写法下次加个词就掉进上面的硬闸门，所以先在这里拦
+    const tight = BUILTIN_RULES.filter((d) => d.text.length > MAX_RULE_CHARS - 10 && d.text.length <= MAX_RULE_CHARS);
+    assert.deepEqual(tight.map((d) => `${d.name}:${d.text.length}字`), [], `超出 ${MAX_RULE_CHARS - 10} 字余线：先压缩再加词，不要贴线`);
   });
 
   it('内置规则读时补齐：默认启用、edited=false、source=human', () => {

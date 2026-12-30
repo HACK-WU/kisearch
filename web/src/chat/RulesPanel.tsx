@@ -177,7 +177,7 @@ export function RulesPanel({ readOnly, locked }: { readOnly: boolean; locked: bo
   const [globalLoading, setGlobalLoading] = useState(false);
   const [globalError, setGlobalError] = useState('');
   /**
-   * 内置规则分区默认折叠：10 条内置条目会把用户自己的「全局规则」挤出首屏，
+   * 内置规则分区默认折叠：内置条目条数随版本增长，全展开会把用户自己的「全局规则」挤出首屏，
    * 用户日常要看/改的是自己写的那几条。折叠只是隐藏列表，不影响注入与启停状态。
    */
   const [builtinExpanded, setBuiltinExpanded] = useState(false);
