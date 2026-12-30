@@ -1,0 +1,78 @@
+# 本地提交门禁（仅主仓；CodeWikiHub/、kb/ 等资产目录已全局排除）
+# 安装：
+#   pre-commit install --hook-type pre-commit --hook-type commit-msg
+# 紧急绕过：git commit --no-verify
+
+default_stages: [pre-commit]
+default_language_version:
+  node: "22.22.2"
+
+exclude: |
+  (?x)^(
+      kb/.*|
+      ki-wiki/.*|
+      ki-backup/.*|
+      CodeWikiHub/.*|
+      demo/.*|
+      temp/.*|
+      dist/.*|
+      test_data/.*|
+      zvec-probe-node/.*|
+      \.e2e-run/.*|
+      (web/|ki-client/)?node_modules/.*|
+      .*package-lock\.json
+  )
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+        args: ["--assume-in-merge"]
+        exclude: \.md$
+      - id: detect-private-key
+      - id: check-yaml
+      - id: check-json
+        exclude: (^|/)tsconfig.*\.json$
+      - id: check-toml
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: end-of-file-fixer
+        exclude: (?x)(\.md$|/fixtures/.*|/test/fixtures/.*|^test/zvec-lock-demo/data/)
+      - id: trailing-whitespace
+        exclude: (?x)(\.md$|/fixtures/.*|/test/fixtures/.*|^test/zvec-lock-demo/data/)
+      - id: check-executables-have-shebangs
+
+  - repo: https://github.com/alessandrojcm/commitlint-pre-commit-hook
+    rev: v9.27.0
+    hooks:
+      - id: commitlint
+        stages: [commit-msg]
+        entry: commitlint --config .commitlintrc.json --edit
+        pass_filenames: true
+        always_run: true
+        additional_dependencies:
+          - "@commitlint/config-conventional@^21.2.2"
+
+  - repo: local
+    hooks:
+      - id: detect-sensitive-tokens
+        name: 检查 API Key / Token 泄露
+        entry: ./scripts/pre-commit/check_sensitive.py
+        language: script
+        types: [file]
+        exclude: (\.lock$|package-lock\.json$|^scripts/pre-commit/check_sensitive\.py$)
+
+      - id: typecheck-ki-client
+        name: ki-client TypeScript 类型检查
+        entry: ./scripts/pre-commit/run-typecheck.sh ki-client
+        language: script
+        files: ^ki-client/.*\.(ts|tsx|mts|cts|json)$
+        always_run: true
+
+      - id: typecheck-web
+        name: web TypeScript 类型检查
+        entry: ./scripts/pre-commit/run-typecheck.sh web
+        language: script
+        files: ^web/.*\.(ts|tsx|mts|cts|json)$
+        always_run: true

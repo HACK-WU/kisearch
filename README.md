@@ -313,6 +313,27 @@ npm run test:all                 # 全部单元测试
 npx jiti src/search.ts --help    # 直接执行任意命令
 ```
 
+### 本地提交检查（pre-commit）
+
+仓库提供本地提交钩子配置，需要本机已安装 `pre-commit`（如 `pipx install pre-commit`）且已安装 Node.js。首次克隆仓库后在仓库根目录执行一次安装：
+
+```bash
+pre-commit install --hook-type pre-commit --hook-type commit-msg
+```
+
+启用后每次 `git commit` 会自动检查：
+
+- **提交信息**：须符合 Conventional Commits（类型限 `feat` / `fix` / `docs` / `style` / `refactor` / `test` / `chore` / `revert` / `release` / `merge` / `perf` / `ci` / `build`）。超过 100 字符或正文单行超 200 字符仅警告不拦截（警告正文默认不回显，可用 `pre-commit run --hook-stage commit-msg --verbose` 查看）；合并提交（`Merge ...`）自动放行。
+- **文件卫生与安全**：冲突标记、私钥文件、`sk-` 类 API Key / Bearer Token（含 `.env`、`.npmrc` 等文件）、损坏的 YAML/JSON/TOML（`tsconfig*.json` 允许注释）、超过 1MB 的新增文件、可执行文件须带 shebang；行尾空格与文件末尾换行会自动修正，修正后需重新 `git add` 再提交。
+- **TypeScript 类型检查**：本次暂存区包含 `ki-client/` 或 `web/` 下的代码 / 配置文件变更（含删除文件）时，分别运行对应包的类型检查（两个目录都有变更则分别运行）。其中 `web/` 类型检查约需 10 秒左右，未改动对应目录时不运行。如果该子目录还没执行过 `npm install`，钩子会提示先安装依赖。
+
+说明：
+
+- `kb/`、`ki-wiki/`、`CodeWikiHub/`、`demo/`、`temp/`、`dist/`、锁文件等目录与文件不触发任何检查。
+- 提交信息检查使用 `commit-msg` 阶段钩子，修改提交说明（`git commit --amend`）同样会检查。
+- 紧急情况下可用 `git commit --no-verify` 跳过本次全部检查。
+- 提交信息检查环境固定使用预编译 Node 22.22.2（首次安装或清理缓存后需要联网从 nodejs.org 下载约 50MB）；平时本机切换 Node 版本不影响提交信息检查。
+
 ## <a id="license"></a>📄 License
 
 MIT
