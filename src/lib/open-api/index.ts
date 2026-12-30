@@ -33,7 +33,7 @@ import { handleOpenApiImportPrune } from './routes/prune.js';
 import { handleOpenApiEvents } from './routes/events.js';
 import { handleOpenApiEventCommit } from './routes/event-commit.js';
 import { handleOpenApiAtlasMd, handleOpenApiAtlasPackage, handleOpenApiAtlasStatus } from './routes/atlas.js';
-import { handleSession, handleOpenApiContext, handleOpenApiContextMapping, handleOpenApiContextScope } from './routes/context.js';
+import { handleSession, handleSessionDelivery, handleOpenApiContext, handleOpenApiContextMapping, handleOpenApiContextScope } from './routes/context.js';
 /**
  * 只读取件两端点（REQ-20261124-002 · S-02 / S-03）。
  *
@@ -83,10 +83,12 @@ interface OpenApiRoute {
  */
 const SESSION_TURN = `${OPEN_API_PREFIX}/session/turn`;
 const SESSION_OBSERVE = `${OPEN_API_PREFIX}/session/observe`;
-const isSessionPath = (name: string) => name === SESSION_TURN || name === SESSION_OBSERVE;
+const SESSION_DELIVERY = `${OPEN_API_PREFIX}/session/delivery`;
+const isSessionPath = (name: string) => name === SESSION_TURN || name === SESSION_OBSERVE || name === SESSION_DELIVERY;
 const ROUTES: OpenApiRoute[] = [
   { method: 'POST', path: SESSION_TURN, handler: handleSession },
   { method: 'POST', path: SESSION_OBSERVE, handler: handleSession },
+  { method: 'POST', path: SESSION_DELIVERY, handler: handleSessionDelivery },
   { method: 'GET', path: `${OPEN_API_PREFIX}/ping`, handler: handleOpenApiPing },
   { method: 'POST', path: `${OPEN_API_UPLOAD_PATH}/upload`, handler: handleOpenApiImportUpload },
   { method: 'GET', path: `${OPEN_API_UPLOAD_PATH}/status`, handler: handleOpenApiImportStatus },

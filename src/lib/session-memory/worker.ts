@@ -12,6 +12,7 @@ import {
   type State,
 } from './store.js';
 import { bind, candidates, catalog, clean, current, events, search, usable, authorized } from './domain.js';
+import { clearReady, inFlightKeys, publishBatch } from './batch.js';
 
 export interface Dependencies {
   check: () => boolean;
@@ -114,7 +115,7 @@ async function predict(j: Job, deps: Dependencies, t: Thread, phase: { step: 'sc
       return;
     }
     live.scene = scene;
-    live.ready = [];
+    clearReady(live, 'scene-change');
     return { revision: live.revision, task: live.task };
   });
   if (!next) return;
@@ -130,8 +131,9 @@ async function selectForScene(j:Job,deps:Dependencies,scene:NonNullable<Thread['
   const db = snapshot(scope),
     fresh = valid(db, j, deps);
   if (fresh.revision !== next.revision) return;
-  const hits = candidates(catalog(scope, db, next.task), q, ranked, true).filter(
-    (v) => !fresh.seen.includes(v.key),
+  const inflight = inFlightKeys(fresh);
+  const hits = candidates(catalog(scope, db, next.task, fresh.threadId), q, ranked, true).filter(
+    (v) => !fresh.seen.includes(v.key) && !inflight.has(v.key),
   );
   const chosen = hits.length
     ? selection.parse(
@@ -150,11 +152,12 @@ async function selectForScene(j:Job,deps:Dependencies,scene:NonNullable<Thread['
   await transaction(scope, (d) => {
     const live = valid(d, j, deps);
     if (live.revision !== next.revision || live.pendingScene !== seq) return;
-    live.ready = [...new Set(chosen.selected)].filter(
+    const keys = [...new Set(chosen.selected)].filter(
       (k) => hits.slice(0, 10).some((v) => v.key === k) && !chosen.review.includes(k),
     );
+    publishBatch(live, keys, seq);
     delete live.pendingScene;
-    trace(live, 'prepared', { keys: live.ready, reason: clean(chosen.reason), seq });
+    trace(live, 'prepared', { keys, reason: clean(chosen.reason), seq });
   });
 }
 export function navigationOnly(text: string) {
@@ -506,7 +509,7 @@ export async function retryFailure(
           )
             return 'stale';
           // 失败记录的归属在写入时冻结，turn.event 可能已被模型重新关联。
-          const hits = candidates(catalog(scope, d, h.event), turn.prompt!, ranked, /#\d+/.test(turn.prompt!));
+          const hits = candidates(catalog(scope, d, h.event, live.threadId), turn.prompt!, ranked, /#\d+/.test(turn.prompt!));
           trace(live, 'lookup-retry', { keys: hits.map((v) => v.key), seq, event: h.event });
           return 'done';
         });

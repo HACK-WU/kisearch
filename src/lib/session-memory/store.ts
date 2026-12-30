@@ -14,9 +14,12 @@ import { ID_RE } from './id.js';
 
 export const DAY = 86400000;
 export const SEEN_CAP = 2048;
+export const BATCH_CAP = 8;
 export const hash = (...values: unknown[]) =>
   createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const id = z.string().regex(ID_RE);
+/** v2 投递协议的确认回执：按批次凭据幂等确认（不覆盖其他批次回执） */
+const receipts = z.array(z.object({ credential: id, keys: z.array(id).max(3) })).max(8);
 export const request = z
   .object({
     host: z.literal('codex'),
@@ -26,7 +29,7 @@ export const request = z
     turnId: id.optional(),
     epoch: id,
     requestId: id,
-    event: z.enum(['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact', 'SessionEnd', 'Interrupt']),
+    event: z.enum(['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact', 'SessionEnd', 'Interrupt', 'PreToolUse']),
     source: z
       .string()
       .regex(/^[a-zA-Z_-]{1,64}$/)
@@ -34,10 +37,39 @@ export const request = z
     text: z.string().max(8192).optional(),
     search: z.boolean().default(false),
     receipt: z.object({ requestId: id, keys: z.array(id).max(3) }).optional(),
+    /** =2 表示客户端支持批次领取/封存（仅协商到 sessionDelivery=2 的客户端才会发送） */
+    delivery: z.literal(2).optional(),
+    receipts: receipts.optional(),
+    /** Stop：客户端允许为有效候选发起一次续跑复核 */
+    canContinue: z.boolean().optional(),
   })
   .strict()
   .refine((x) => !['UserPromptSubmit', 'Stop'].includes(x.event) || !!x.turnId);
 export type Input = z.infer<typeof request>;
+/** 封存 / 释放领取（领取由事件请求本身完成；封存前客户端可复核本地条件） */
+export const deliveryRequest = z
+  .object({
+    host: z.literal('codex'),
+    scope: z.string().min(1).max(128),
+    cwd: z.string().min(1).max(4096),
+    threadId: id,
+    epoch: id,
+    requestId: id,
+    delivery: z.literal(2),
+    action: z.enum(['seal', 'release']),
+    batchId: id,
+    credential: id,
+    /** seal：客户端实际选入输出的键（1~3 个，必须属于该批次） */
+    keys: z.array(id).max(3).optional(),
+    /** release 可选原因：already-seen = 所选键客户端已选入过，关闭该批次避免反复领取 */
+    reason: z.enum(['no-output', 'already-seen']).optional(),
+    receipts: receipts.optional(),
+  })
+  .strict()
+  .refine((x) => x.action !== 'seal' || (Array.isArray(x.keys) && x.keys.length > 0), {
+    message: 'seal 需要 1~3 个选入键',
+  });
+export type DeliveryInput = z.infer<typeof deliveryRequest>;
 export interface Grant {
   owner: string;
   directory: string;
@@ -93,6 +125,8 @@ export interface Turn {
   reply?: string;
   interrupted?: boolean;
   done?: boolean;
+  /** Stop 续跑：本主轮次已被续跑一次（仅允许一次；续跑后的最终回复覆盖暂存回复） */
+  continued?: boolean;
 }
 export interface Link {
   event: string;
@@ -120,12 +154,51 @@ export interface Trace {
   items?: Item[];
   request?: string;
   epoch?: string;
+  /** v2 投递：所属批次标识与领取入口（PreToolUse / Stop / UserPromptSubmit / SessionStart） */
+  batchId?: string;
+  entry?: string;
 }
 /** 按事件分组（event 为空串代表未绑事件）记录的整理退避游标，避免失败批次阻塞其它事件 */
 export interface OrganizeBackoff {
   manualOnly?: boolean;
   failures: number;
   nextAt: number;
+}
+/**
+ * 候选批次（v2 投递）：后台筛选完成后发布的一次不可变候选；所有入口（PreToolUse / Stop /
+ * 输入与恢复）共用同一份领取与封存，首个封存成功的入口完成该批投递。
+ *
+ * pending → claimed（凭据 + 租约，仅未封存可过期回收）→ sealed（获得输出许可）
+ *   → confirmed（收到回执，实际输出键记已见）/ unknown（缺回执，防重不补发）
+ * pending/claimed → invalid（新实质输入、压缩换代、中断、结束、任务变更、撤权等使旧批失效）
+ */
+export interface DeliveryBatch {
+  id: string;
+  created: number;
+  epoch: string;
+  revision: number;
+  seq: number;
+  task?: string;
+  keys: string[];
+  state: 'pending' | 'claimed' | 'sealed' | 'confirmed' | 'unknown' | 'invalid';
+  claim?: {
+    credential: string;
+    entry: 'PreToolUse' | 'Stop' | 'UserPromptSubmit' | 'SessionStart';
+    requestId: string;
+    turnId?: string;
+    at: number;
+    until: number;
+  };
+  sealed?: {
+    at: number;
+    keys: string[];
+    credential: string;
+    entry: string;
+    requestId: string;
+    turnId?: string;
+  };
+  receipt?: { at: number; requestId: string; keys: string[] };
+  reason?: string;
 }
 export interface Thread {
   debugKey?: string;
@@ -153,6 +226,8 @@ export interface Thread {
   until: number;
   pendingScene?: number;
   organizeBackoff?: Record<string, OrganizeBackoff>;
+  /** 最近的候选批次（v2 投递；最多保留 BATCH_CAP 个） */
+  batches?: DeliveryBatch[];
 }
 export interface AutoMemory {
   id: string;
@@ -410,6 +485,7 @@ export function wipe(t: Thread) {
   t.turns = [];
   t.history = [];
   t.ready = [];
+  t.batches = [];
   delete t.scene;
   delete t.pendingScene;
   t.organizeBackoff = {};

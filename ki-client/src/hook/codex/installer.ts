@@ -95,7 +95,7 @@ function buildMarket(ctx: AgentHookContext, dir: string, configPath: string) {
       }],
     });
     writeJsonAtomic(path.join(plugin, '.codex-plugin/plugin.json'), {
-      name: NAME, version: '1.1.0', description: '按当前项目目录注入 KI 启动上下文',
+      name: NAME, version: '1.2.0', description: '按当前项目目录注入 KI 启动上下文',
     });
     // Desktop 不一定继承终端的 PATH、KI_CLIENT_CONFIG 和 KI_HOOK_HOME。插件只保存路径，不复制凭据。
     const script = renderThinHookMjs(ctx.runtimeAbsPath ?? defaultRuntimeApiPath(), codexAdapter.id, {
@@ -105,9 +105,9 @@ function buildMarket(ctx: AgentHookContext, dir: string, configPath: string) {
     const hooks = Object.fromEntries(Object.entries(sessionEvents).map(([hint, name]) => [
       name, [{ hooks: [{
         type: 'command', command: `"${node}" "\${PLUGIN_ROOT}/hook.mjs" ${hint}`,
-        timeout: name === 'SessionEnd' || name === 'Interrupt' ? 2 : 10,
-        // 仅向允许注入的事件声明上限。
-        ...(hint === 'start' || hint === 'prompt' ? { additionalContextLimit: DEFAULT_HOOK_MAX_BYTES } : {}),
+        timeout: name === 'SessionEnd' || name === 'Interrupt' ? 2 : name === 'PreToolUse' ? 5 : 10,
+        // 仅向允许注入的事件声明上限（PreToolUse 只返回 additionalContext，不拦截/改写工具调用）。
+        ...(hint === 'start' || hint === 'prompt' || hint === 'pre-tool' ? { additionalContextLimit: DEFAULT_HOOK_MAX_BYTES } : {}),
       }] }],
     ]));
     writeJsonAtomic(path.join(plugin, 'hooks/hooks.json'), { hooks });
@@ -158,6 +158,7 @@ export const codexModule: AgentHookModule = {
     assertShellSafePath(configRoot());
     const call = ctx.runCli ?? cli;
     const before = await inspect(call, ctx.agentHome);
+    const previousInstall = readJsonFile<{ stopContinue?: boolean }>(before.file);
     buildMarket(ctx, before.dir, configPath);
     if (!before.registered) await run(call, 'marketplace', 'add', before.dir);
     try {
@@ -178,6 +179,8 @@ export const codexModule: AgentHookModule = {
       mode: 'plugin', remote: remote.name, configRoot: before.root,
       configPath, homeDir: path.dirname(ctx.agentHome),
       maxBytes: DEFAULT_HOOK_MAX_BYTES, timeoutMs: 3000,
+      // 重装/升级保留用户手工设置的开关（如 stopContinue:false）
+      ...(typeof previousInstall?.stopContinue === 'boolean' ? { stopContinue: previousInstall.stopContinue } : {}),
     });
     return {
       agent: 'codex', mode: 'plugin', remote: remote.name,

@@ -20,6 +20,7 @@ import type { ResolvedRemote } from '../remote.js';
 
 export interface ContextReadResponse {
   sessionProtocol?: number;
+  sessionDelivery?: number;
   ok: boolean;
   scope?: string;
   source?: 'scope' | 'cwd';

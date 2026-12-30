@@ -382,10 +382,11 @@ ki-client hook doctor codex --cwd /path/to/project
 ki-client hook status codex --json
 ```
 
-1. 在 CLI 输入 `/hooks`，或打开 Desktop 的「设置 → Hooks」。审阅 `ki-context@ki-client` 的三个 Hook，确认信任后新建会话。更新插件后可能需要重新审阅。
+1. 在 CLI 输入 `/hooks`，或打开 Desktop 的「设置 → Hooks」。审阅 `ki-context@ki-client` 的 Hook 列表，确认信任后新建会话。更新插件后可能需要重新审阅（新增的工具调用前钩子同样需要信任）。
 2. `doctor` 检查当前目录能否取到上下文。未绑定时按提示绑定项目根目录。独立 Git 工作树只使用自己的目录绑定。
 3. `status` 显示插件是否已安装、启用和最近执行记录。启用后仍需审阅，看到 `injected` 表示脚本已输出上下文。若没有记录，先确认两端的配置目录、Hook 信任状态以及 Node 和 ki-client 的安装位置。移动安装位置后请重新安装插件。
 4. 新建会话时注入一次，压缩或恢复后在下一次提问时补充一次。普通连续提问不会重复取件。目录未绑定或服务离线时对话照常继续。
+5. 会话记忆开启「检索 + 场景判断」或「完整」后，后台筛选出的补充记忆会在最早可用的时机送达：工具调用前（只补充参考上下文，不改工具输入与权限）、准备结束时（可能请求一次复核续跑，仅一次）或下一次简短输入/恢复；同一批只投一次。结束续跑会增加少量模型消耗：可在安装记录的 `install.json` 设 `stopContinue: false`，或设环境变量 `KI_HOOK_STOP_CONTINUE=0` 关闭续跑（仍保留回复采集）；工具调用前钩子可在 `/hooks` 中单独停用。
 
 **切换配置时**，Codex Hook 仍使用安装时的配置文件和数据目录。若 `status` 返回 `doctorBlocked`，`doctor` 会停止预览并返回退出码 1。按提示处理后再试。
 

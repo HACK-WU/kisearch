@@ -102,6 +102,7 @@ const HELP = `ki-client —— ki 的远端取件客户端（多源，类比 git
   CODEX_BIN                Codex CLI 路径（默认 codex）
   CODEX_HOME               Codex 配置目录（默认 ~/.codex）
   KI_HOOK_HOME             Hook 数据目录（默认 ~/.ki-client/hook）
+  KI_HOOK_STOP_CONTINUE    设为 0 关闭会话记忆 Stop 受控续跑（仍保留回复采集）
   KI_CLIENT_CONFIG         配置文件路径（低于 --config）
   KI_REMOTE                默认源名（低于 --remote）
   KI_TOKEN_<源名>          该源的 token（覆盖配置里的 token；源名转大写，非字母数字转下划线）

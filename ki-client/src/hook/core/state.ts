@@ -46,6 +46,18 @@ export interface HookSessionState {
     hashes: string[];
     latest?: string;
     receipt?: { requestId: string; keys: string[] };
+    /** 已协商 v2 投递（服务端 /open/v1/context 声明 sessionDelivery=2） */
+    version?: 2;
+    /** 封存后待确认回执：凭据 + 实际选入键（随下一次任意请求带上幂等确认） */
+    receipts?: { credential: string; keys: string[] }[];
+    /** 服务端提示：存在未结场景判断或可领取就绪批次（PreToolUse 本地短路依据） */
+    pending?: boolean;
+    /** 已发起过 Stop 续跑的主轮次（同一轮不再续跑） */
+    continued?: { turnId: string; at: number }[];
+    /** Stop 续跑合成提示：不算用户输入，不触发新场景/检索/整理 */
+    continuation?: { turnId?: string; textHash: string; at: number };
+    /** 用户最近中断的轮次（不参与 Stop 续跑） */
+    interrupted?: { turnId?: string; at: number };
   };
 }
 

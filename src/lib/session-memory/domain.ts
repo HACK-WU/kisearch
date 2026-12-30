@@ -24,6 +24,7 @@ import {
   transaction,
   wipe,
 } from './store.js';
+import { clearReady } from './batch.js';
 
 export function events(scope: string) {
   return readAllEvents(scope)
@@ -49,7 +50,7 @@ export function bind(t: Thread, event: string, role: Link['role'], via: Link['vi
   if (role === 'task' && t.task !== event) {
     for (const l of t.links) if (l.role === 'task') l.role = 'reference';
     t.task = event;
-    t.ready = [];
+    clearReady(t, 'task-change');
     t.revision++;
   }
   const link = t.links.find((l) => l.event === event);
@@ -148,7 +149,7 @@ export async function unlinkThreadsScope(scope: string, eventId: string, threadI
       }
       for (const r of t.turns) if (r.event === eventId) r.interrupted = true;
       t.revision++;
-      t.ready = [];
+      clearReady(t, 'unlink');
       delete t.pendingScene;
       trace(t, 'unlink', { event: eventId });
       count++;
@@ -176,7 +177,7 @@ export async function unlinkThreads(scope: string, tokenId: string, eventId: str
       }
       for (const r of t.turns) if (r.event === eventId) r.interrupted = true;
       t.revision++;
-      t.ready = [];
+      clearReady(t, 'unlink');
       delete t.pendingScene;
       trace(t, 'unlink', { event: eventId });
       count++;
@@ -234,7 +235,7 @@ export async function purgeEventLinks(scope: string, eventId: string) {
       if (changed) {
         t.revision++;
         t.updatedAt = Date.now();
-        t.ready = [];
+        clearReady(t, 'event-purge');
         delete t.pendingScene;
         count++;
       }
@@ -262,7 +263,7 @@ function applyControl(db: State, t: Thread, action: ControlAction, expectedRevis
   }
   t.revision++;
   t.updatedAt = Date.now();
-  t.ready = [];
+  clearReady(t, 'control-' + action.kind);
   delete t.pendingScene;
   switch (action.kind) {
     case 'delete':
@@ -601,12 +602,14 @@ export async function search(scope: string, q: string) {
   const hits = await searchMemoryHits(scope, q, { mode: 'fulltext', limit: 15 });
   return hits.items.map((h) => h.relationKey);
 }
-export function catalog(scope: string, db: State, task?: string) {
+export function catalog(scope: string, db: State, task?: string, excludeThread?: string) {
   const open = events(scope),
     effective = open.some((e) => e.id === task) ? task : undefined;
   const items = new Map<string, Item & { relation?: string; event?: string; updatedAt: number; source: string }>();
   for (const m of db.memories) {
     if (!usable(m, effective)) continue;
+    // 来源会话不回推（#28 已确认原则）：自动记忆不自动投递给产出它的同一会话线程
+    if (excludeThread && m.thread === excludeThread) continue;
     const key = hash(m.id, m.version);
     items.set(key, {
       key,

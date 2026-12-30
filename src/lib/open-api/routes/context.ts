@@ -24,8 +24,8 @@ import { loadConfig, isScopeReadonly } from '../../config.js';
 import { isViewName } from '../../scope-view.js';
 import { assertDaemonIdentityCurrent } from '../../scope-collection.js';
 import { resolveOpenApiPrincipal } from '../auth.js';
-import { request, snapshot, permission, type Actor } from '../../session-memory/store.js';
-import { receive } from '../../session-memory/service.js';
+import { deliveryRequest, request, snapshot, permission, type Actor } from '../../session-memory/store.js';
+import { receive, receiveDelivery } from '../../session-memory/service.js';
 import { sessionMemoryErrorCode, sessionMemoryHttpStatus } from '../../session-memory/error-status.js';
 import path from 'node:path';
 import type http from 'node:http';
@@ -233,7 +233,7 @@ async function handleContextRead(input: RouteInput): Promise<void> {
       ok: true,
       scope,
       source,
-      ...(source === 'cwd' && sessionActor(input, scope, rawCwd) ? { sessionProtocol: 1 } : {}),
+      ...(source === 'cwd' && sessionActor(input, scope, rawCwd) ? { sessionProtocol: 1, sessionDelivery: 2 } : {}),
       block: pkg.block,
       views: pkg.views,
       sections: pkg.sections,
@@ -442,6 +442,24 @@ function sessionActor(input: RouteInput, scope: string, cwd: string): Actor | un
   } catch { /* Keep the original startup bundle on unavailable session storage. */ }
 }
 
+function respondSessionError(res: http.ServerResponse, err: unknown): void {
+  const code = sessionMemoryErrorCode(err);
+  if (code === 'SESSION_DENIED' || code === 'SESSION_NOT_AUTHORIZED') {
+    return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
+  }
+  process.stderr.write(`[open-api] session 处理失败：${code}\n`);
+  const status = sessionMemoryHttpStatus(code);
+  if (status === 400) return sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', '会话事件无效或授权状态不合法');
+  if (status === 404) return sendOpenApiError(res, 404, 'OPEN_API_SCOPE_NOT_FOUND', '会话所属知识库不存在');
+  if (status === 409) {
+    return sendOpenApiError(res, 409, 'OPEN_API_STORAGE_FAILED', '会话处理冲突，请稍后重试', {
+      hint: '等当前任务结束后重试',
+    });
+  }
+  if (status === 403) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
+  sendOpenApiError(res, 500, 'OPEN_API_INTERNAL', '会话处理未完成，请检查授权或稍后重试');
+}
+
 export async function handleSession(input: RouteInput): Promise<void> {
   const { req, res, url, ctx } = input;
   const raw = await readJsonBodyOrFail(req, res);
@@ -464,20 +482,32 @@ export async function handleSession(input: RouteInput): Promise<void> {
     sendJson(res, 200, response);
     if (background) setImmediate(() => { void background().catch(() => {}); });
   } catch (err) {
-    const code = sessionMemoryErrorCode(err);
-    if (code === 'SESSION_DENIED' || code === 'SESSION_NOT_AUTHORIZED') {
-      return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
-    }
-    process.stderr.write(`[open-api] session 处理失败：${code}\n`);
-    const status = sessionMemoryHttpStatus(code);
-    if (status === 400) return sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', '会话事件无效或授权状态不合法');
-    if (status === 404) return sendOpenApiError(res, 404, 'OPEN_API_SCOPE_NOT_FOUND', '会话所属知识库不存在');
-    if (status === 409) {
-      return sendOpenApiError(res, 409, 'OPEN_API_STORAGE_FAILED', '会话处理冲突，请稍后重试', {
-        hint: '等当前任务结束后重试',
-      });
-    }
-    if (status === 403) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
-    sendOpenApiError(res, 500, 'OPEN_API_INTERNAL', '会话处理未完成，请检查授权或稍后重试');
+    respondSessionError(res, err);
+  }
+}
+
+/** v2 投递：封存 / 释放领取凭据（领取本身由 `session/observe|turn` 的响应返回） */
+export async function handleSessionDelivery(input: RouteInput): Promise<void> {
+  const { req, res, ctx } = input;
+  const raw = await readJsonBodyOrFail(req, res);
+  if (!raw) return;
+  const parsed = deliveryRequest.safeParse(raw);
+  if (!parsed.success) {
+    return sendOpenApiError(res, 400, 'OPEN_API_BAD_REQUEST', '会话投递凭据格式不符');
+  }
+  const { scope, cwd } = parsed.data;
+  const a = sessionActor(input, scope, cwd);
+  if (!a) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '请核对会话授权和工作目录映射');
+  const check = () => {
+    const auth = resolveOpenApiPrincipal(req, ctx);
+    return auth.ok && auth.principal.tokenId === a.tokenId &&
+      !!sessionActor({ ...input, principal: auth.principal }, scope, cwd);
+  };
+  try {
+    const response = await receiveDelivery(a, parsed.data, { check });
+    if (!check()) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
+    sendJson(res, 200, response);
+  } catch (err) {
+    respondSessionError(res, err);
   }
 }

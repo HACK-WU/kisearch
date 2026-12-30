@@ -36,6 +36,8 @@ export interface InstallConfigFile {
   maxBytes?: number;
   timeoutMs?: number;
   mode?: 'plugin' | 'settings';
+  /** Stop 受控续跑开关（false = 关闭；缺省/true = 允许；也可用环境变量 KI_HOOK_STOP_CONTINUE=0 关闭） */
+  stopContinue?: boolean;
 }
 
 export function installConfigPath(agentHome: string): string {
@@ -52,6 +54,7 @@ export function readInstallConfig(agentHome: string): InstallConfigFile {
       ? { timeoutMs: Math.min(MAX_REQUEST_TIMEOUT_MS, Math.floor(data.timeoutMs)) }
       : {}),
     ...(data.mode === 'settings' || data.mode === 'plugin' ? { mode: data.mode } : {}),
+    ...(typeof data.stopContinue === 'boolean' ? { stopContinue: data.stopContinue } : {}),
   };
 }
 
@@ -70,7 +73,7 @@ export function bindingKey(remote: ReturnType<typeof hookRemote>, cwd: string, s
 }
 
 type FetchOutcome =
-  | { kind: 'matched'; text: string; scope: string; binding?: string }
+  | { kind: 'matched'; text: string; scope: string; binding?: string; deliveryV2?: boolean }
   | { kind: 'unmatched' }
   | { kind: 'error'; code: string; message: string };
 
@@ -90,7 +93,8 @@ async function doFetchOutsideLock(
     const text = buildContextForBudget({ scope: fetched.scope, block: fetched.block, sections: fetched.sections, maxBytes });
     const binding = fetched.raw.sessionProtocol === 1 && fetched.raw.ok && fetched.raw.source === 'cwd' && fetched.scope
       ? bindingKey(remote, cwd, fetched.scope) : undefined;
-    return { kind: 'matched', text, scope: fetched.scope, binding };
+    const deliveryV2 = binding !== undefined && fetched.raw.sessionDelivery === 2;
+    return { kind: 'matched', text, scope: fetched.scope, binding, ...(deliveryV2 ? { deliveryV2 } : {}) };
   } catch (err) {
     // DOMException（如读 body 阶段 abort）的 code 可能是数字（legacy code 20），归一成字符串契约
     const rawCode = (err as { code?: unknown })?.code;
@@ -235,9 +239,9 @@ export async function runHookEventWithAdapter(
       // ③ 走到这里 currentToken === tokenBefore（同一笔欠账仍在，或本次 startup 初始无欠账且仍无新欠账）
       if (res.kind === 'error') {
         if (currentToken === null) writeDebtMarkerToken(stateDir, sessionId, `${now()}-${process.pid}-err`);
+        // 瞬时拉取失败保留投递状态（含待确认回执 / 续跑与中断标记），下次事件/重试仍可用；确定未绑定时才清空
         const next: HookSessionState = {
           ...current,
-          delivery: undefined,
           profileStale: true,
           lastRun: { ...baseInfo, outcome: 'error', errorCode: res.code, detail: res.message.slice(0, 200) },
         };
@@ -254,12 +258,24 @@ export async function runHookEventWithAdapter(
       }
 
       const outcomeLabel = res.text ? 'injected' : 'empty-block';
+      // 与同一绑定的旧投递状态合并：协商到 v2 时标记 version，降级时去掉 version（未发完的回执保留但不发送）
+      const prevDelivery = res.binding && current.delivery?.binding === res.binding ? current.delivery : undefined;
+      const nextDelivery = res.binding
+        ? (() => {
+            if (prevDelivery) {
+              const { version: _v, ...rest } = prevDelivery;
+              return res.deliveryV2 ? { ...rest, version: 2 as const } : rest;
+            }
+            return {
+              scope: res.scope, binding: res.binding, epoch: 'initial', hashes: [],
+              ...(res.deliveryV2 ? { version: 2 as const } : {}),
+            };
+          })()
+        : undefined;
       const next: HookSessionState = {
         ...current,
         profileStale: false,
-        delivery: res.binding ? current.delivery?.binding === res.binding ? current.delivery : {
-          scope: res.scope, binding: res.binding, epoch: 'initial', hashes: [],
-        } : undefined,
+        delivery: nextDelivery,
         lastRun: {
           ...baseInfo,
           outcome: outcomeLabel,
