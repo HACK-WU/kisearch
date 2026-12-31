@@ -71,7 +71,7 @@ export interface AnchorRecord {
 
 export interface AnchorDefaults {
   normal: { kind: 'days'; days: number } | { kind: 'permanent' };
-  event: { kind: 'follow_event' };
+  event: { kind: 'follow_event' } | { kind: 'days'; days: number } | { kind: 'permanent' };
   revision: number;
 }
 
@@ -289,10 +289,17 @@ function validateDescription(raw: unknown): string {
 
 export function validateAnchorPolicy(kind: AnchorKind, raw: unknown): AnchorPolicy {
   if (kind === 'event') {
-    if (raw === undefined) return { kind: 'follow_event' };
-    const k = (raw as { kind?: unknown } | null)?.kind;
-    if (k !== 'follow_event') throw new GovernanceError('INVALID_POLICY', '事件锚点策略只能是 follow_event');
-    return { kind: 'follow_event' };
+    if (raw === undefined) return { kind: 'inherit' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new GovernanceError('INVALID_POLICY', '锚点策略必须是对象');
+    }
+    const r = raw as { kind?: unknown; days?: unknown };
+    if (r.kind === 'inherit' || r.kind === 'follow_event') return { kind: r.kind };
+    if (r.kind === 'permanent') return { kind: 'permanent' };
+    if (r.kind === 'days' && typeof r.days === 'number' && POLICY_DAYS.has(r.days)) {
+      return { kind: 'days', days: r.days };
+    }
+    throw new GovernanceError('INVALID_POLICY', '事件锚点策略只能是 follow_event / inherit / days（7|30|90）/ permanent');
   }
   if (raw === undefined) return { kind: 'inherit' };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -328,9 +335,16 @@ function validateDefaultsNormal(raw: unknown): AnchorDefaults['normal'] {
 
 function validateDefaultsEvent(raw: unknown): AnchorDefaults['event'] {
   if (raw === undefined) return { kind: 'follow_event' };
-  const k = (raw as { kind?: unknown } | null)?.kind;
-  if (k !== 'follow_event') throw new GovernanceError('INVALID_POLICY', '事件锚点默认只能是 follow_event');
-  return { kind: 'follow_event' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new GovernanceError('INVALID_POLICY', '事件锚点默认策略必须是对象');
+  }
+  const r = raw as { kind?: unknown; days?: unknown };
+  if (r.kind === 'follow_event') return { kind: 'follow_event' };
+  if (r.kind === 'permanent') return { kind: 'permanent' };
+  if (r.kind === 'days' && typeof r.days === 'number' && POLICY_DAYS.has(r.days)) {
+    return { kind: 'days', days: r.days };
+  }
+  throw new GovernanceError('INVALID_POLICY', '事件锚点默认只能是 follow_event / days（7|30|90）/ permanent');
 }
 
 function validateAiMode(raw: unknown): AiMode {
@@ -448,9 +462,26 @@ export function resolveAnchorId(
   return legacyAnchorId(m.anchor ?? '');
 }
 
+function resolveEventDefaultPolicy(defaults: AnchorDefaults, anchorRevision: number | null): ResolvedPolicy {
+  const evDef = defaults.event ?? { kind: 'follow_event' as const };
+  if (evDef.kind === 'days') {
+    return { kind: 'days', days: evDef.days, resolvedDays: evDef.days, source: 'scope_default', policyRevision: defaults.revision, anchorRevision };
+  }
+  if (evDef.kind === 'permanent') {
+    return { kind: 'permanent', days: null, resolvedDays: null, source: 'scope_default', policyRevision: defaults.revision, anchorRevision };
+  }
+  return { kind: 'follow_event', days: null, resolvedDays: null, source: 'event', policyRevision: defaults.revision, anchorRevision };
+}
+
 export function resolveAnchorPolicy(anchor: AnchorRecord | undefined, defaults: AnchorDefaults): ResolvedPolicy {
   if (anchor?.kind === 'event') {
-    return { kind: 'follow_event', days: null, resolvedDays: null, source: 'event', policyRevision: defaults.revision, anchorRevision: anchor.revision };
+    if (anchor.policy.kind === 'days') {
+      return { kind: 'days', days: anchor.policy.days ?? 7, resolvedDays: anchor.policy.days ?? 7, source: 'anchor', policyRevision: anchor.revision, anchorRevision: anchor.revision };
+    }
+    if (anchor.policy.kind === 'permanent') {
+      return { kind: 'permanent', days: null, resolvedDays: null, source: 'anchor', policyRevision: anchor.revision, anchorRevision: anchor.revision };
+    }
+    return resolveEventDefaultPolicy(defaults, anchor.revision);
   }
   if (!anchor) {
     return defaults.normal.kind === 'days'
@@ -474,10 +505,9 @@ export function resolvePolicyForMemory(
 ): { anchorId: string; policy: ResolvedPolicy } {
   const anchorId = resolveAnchorId(store, m);
   if (anchorId.startsWith(EVENT_ANCHOR_PREFIX)) {
-    return {
-      anchorId,
-      policy: { kind: 'follow_event', days: null, resolvedDays: null, source: 'event', policyRevision: store.defaults.revision, anchorRevision: null },
-    };
+    const rec = store.anchors.find((a) => a.id === anchorId && a.kind === 'event');
+    if (rec) return { anchorId, policy: resolveAnchorPolicy(rec, store.defaults) };
+    return { anchorId, policy: resolveEventDefaultPolicy(store.defaults, null) };
   }
   const anchor = store.anchors.find((a) => a.id === anchorId && a.kind === 'normal');
   return { anchorId, policy: resolveAnchorPolicy(anchor, store.defaults) };
@@ -587,39 +617,89 @@ function normalAnchorView(
   };
 }
 
-function eventAnchorViews(scope: string, counts: Map<string, { counts: AnchorCounts; lastUsedAt: number | null }>): AnchorView[] {
+function eventRecordView(
+  e: { id: string; title: string; shortId: number },
+  closed: boolean,
+  archived: boolean,
+  rec: AnchorRecord | undefined,
+  store: AnchorStoreFile,
+  row?: { counts: AnchorCounts; lastUsedAt: number | null },
+): AnchorView {
+  const policyKind: PolicyKind = rec ? rec.policy.kind : 'inherit';
+  const policyDays = rec && rec.policy.kind === 'days' ? (rec.policy.days ?? 7) : null;
+  const resolved = rec ? resolveAnchorPolicy(rec, store.defaults) : resolveEventDefaultPolicy(store.defaults, null);
+  return {
+    id: eventAnchorId(e.id),
+    kind: 'event',
+    name: e.title,
+    aliases: [],
+    description: '',
+    status: closed ? 'disabled' : 'active',
+    eventId: e.id,
+    eventShortId: e.shortId,
+    eventState: archived ? 'archived' : 'open',
+    policy: { kind: policyKind, days: policyDays, resolvedDays: resolved.resolvedDays, source: resolved.source },
+    aiMode: rec?.aiMode ?? 'direct',
+    permanentGrant: rec?.permanentGrant ?? null,
+    counts: row?.counts ?? emptyCounts(),
+    lastUsedAt: row?.lastUsedAt ?? null,
+    revision: rec?.revision ?? 1,
+    allowedActions: closed ? ['view'] : ['edit'],
+  };
+}
+
+function baseEventAnchorRecord(e: { id: string; title: string }, closed: boolean, now: number): AnchorRecord {
+  return {
+    id: eventAnchorId(e.id),
+    kind: 'event',
+    name: e.title,
+    aliases: [],
+    description: '',
+    eventId: e.id,
+    status: closed ? 'disabled' : 'active',
+    policy: { kind: 'inherit' },
+    aiMode: 'direct',
+    permanentGrant: null,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function findEventForAnchor(scope: string, anchorId: string) {
+  if (!anchorId.startsWith(EVENT_ANCHOR_PREFIX)) return undefined;
+  const eventId = anchorId.slice(EVENT_ANCHOR_PREFIX.length);
+  return readAllEvents(scope).find((e) => e.id === eventId && e.scope === scope);
+}
+
+/** 事件锚点默认不落库；首次覆盖策略 / AI 模式时按当前事件状态懒创建覆盖记录 */
+function ensureEventAnchorRecord(scope: string, store: AnchorStoreFile, anchorId: string, now: number): AnchorRecord | undefined {
+  const existing = store.anchors.find((a) => a.id === anchorId && a.kind === 'event');
+  if (existing) return existing;
+  const ev = findEventForAnchor(scope, anchorId);
+  if (!ev) return undefined;
+  const rec = baseEventAnchorRecord(ev, isEventClosed(ev) || isEventTerminated(ev), now);
+  store.anchors.push(rec);
+  return rec;
+}
+
+function eventAnchorViews(scope: string, store: AnchorStoreFile, counts: Map<string, { counts: AnchorCounts; lastUsedAt: number | null }>): AnchorView[] {
   const out: AnchorView[] = [];
   for (const e of readAllEvents(scope)) {
     if (e.scope !== scope) continue;
     const closed = isEventClosed(e) || isEventTerminated(e);
     const archived = closed || isEventArchived(e);
     const id = eventAnchorId(e.id);
-    const row = counts.get(id);
-    out.push({
-      id,
-      kind: 'event',
-      name: e.title,
-      aliases: [],
-      description: '',
-      status: closed ? 'disabled' : 'active',
-      eventId: e.id,
-      eventShortId: e.shortId,
-      eventState: archived ? 'archived' : 'open',
-      policy: { kind: 'follow_event', days: null, resolvedDays: null, source: 'event' },
-      aiMode: 'direct',
-      permanentGrant: null,
-      counts: row?.counts ?? emptyCounts(),
-      lastUsedAt: row?.lastUsedAt ?? null,
-      revision: 1,
-      allowedActions: ['view'],
-    });
+    const rec = store.anchors.find((a) => a.id === id && a.kind === 'event');
+    out.push(eventRecordView(e, closed, archived, rec, store, counts.get(id)));
   }
   return out;
 }
 
 function matchesPolicyFilter(view: AnchorView, filter: string): boolean {
   const p = view.policy;
-  if (filter === 'inherit' || filter === 'days' || filter === 'permanent' || filter === 'follow_event') {
+  if (filter === 'follow_event') return p.kind === 'follow_event' || (p.kind === 'inherit' && p.source === 'event');
+  if (filter === 'inherit' || filter === 'days' || filter === 'permanent') {
     return p.kind === filter;
   }
   if (filter.startsWith('days:')) return p.kind === 'days' && String(p.resolvedDays) === filter.slice('days:'.length);
@@ -647,7 +727,7 @@ export function listAnchors(scope: string, opts: ListAnchorsOptions = {}): {
   const stateMemories = loadAutoMemoriesSafe(scope);
   const counts = countMemories(scope, store, now, stateMemories);
   const showMerged = opts.status === 'merged';
-  const evViews = eventAnchorViews(scope, counts);
+  const evViews = eventAnchorViews(scope, store, counts);
   const activeNormals = store.anchors
     .filter((a) => a.kind === 'normal' && a.status !== 'merged')
     .map((a) => normalAnchorView(a, store, counts));
@@ -836,7 +916,7 @@ function assertNameAvailable(store: AnchorStoreFile, name: string, aliases: stri
   const wanted = new Set<string>([normalizeAnchorName(name), ...aliases.map(normalizeAnchorName)]);
   wanted.delete('');
   for (const a of store.anchors) {
-    if (a.id === selfId) continue;
+    if (a.kind !== 'normal' || a.id === selfId) continue;
     const owned = anchorNormNames(a);
     for (const n of wanted) {
       if (owned.has(n)) {
@@ -903,10 +983,63 @@ export interface EditAnchorInput {
 export async function editAnchor(scope: string, id: string, input: EditAnchorInput, actor = 'local'): Promise<AnchorView> {
   return withScopeWriteLockRetry(scope, ANCHOR_OP, async () => {
     await recoverPendingChanges(scope);
-    if (id.startsWith(EVENT_ANCHOR_PREFIX)) {
-      throw new GovernanceError('ANCHOR_INVALID', '事件锚点由事件目录提供，不能手工修改');
-    }
     const store = readAnchorStore(scope);
+    if (id.startsWith(EVENT_ANCHOR_PREFIX)) {
+      if (input.name !== undefined || input.aliases !== undefined || input.description !== undefined || input.status !== undefined) {
+        throw new GovernanceError('ANCHOR_INVALID', '事件锚点的名称与启停状态由事件同步，只能修改有效期策略、AI 写入模式与永久授权');
+      }
+      const ev = findEventForAnchor(scope, id);
+      if (!ev) throw new GovernanceError('ANCHOR_NOT_FOUND', `事件锚点对应的事件不存在：${id}`);
+      const now = Date.now();
+      const anchor = ensureEventAnchorRecord(scope, store, id, now)!;
+      if (input.expectedRevision !== undefined && anchor.revision !== input.expectedRevision) {
+        throw new GovernanceError('REVISION_CONFLICT', `锚点已被修改（当前 revision ${anchor.revision}）`, { currentRevision: anchor.revision });
+      }
+      let nextGrant = anchor.permanentGrant;
+      if (input.permanentGrant !== undefined) {
+        if (input.permanentGrant === true) {
+          nextGrant = { grantedBy: actor, grantedAt: now, policyRevision: anchor.revision + 1 };
+        } else if (input.permanentGrant === null || input.permanentGrant === false) {
+          nextGrant = null;
+        } else {
+          throw new GovernanceError('ANCHOR_INVALID', 'permanentGrant 只能是 true / false / null');
+        }
+      }
+      const beforeDelta = { policy: clonePolicy(anchor.policy), permanentGrant: cloneGrant(anchor.permanentGrant), status: anchor.status };
+      if (input.policy !== undefined) anchor.policy = validateAnchorPolicy('event', input.policy);
+      if (input.aiMode !== undefined) anchor.aiMode = validateAiMode(input.aiMode);
+      if (anchor.policy.kind !== 'permanent') nextGrant = null;
+      anchor.permanentGrant = nextGrant;
+      const afterDelta = { policy: clonePolicy(anchor.policy), permanentGrant: cloneGrant(anchor.permanentGrant), status: anchor.status };
+      const beforeRevision = anchor.revision;
+      anchor.revision += 1;
+      anchor.updatedAt = now;
+      writeAnchorStore(scope, store);
+      if (!deepEqual(beforeDelta, afterDelta)) {
+        const doc = readChanges(scope);
+        doc.items.push({
+          changeId: 'c_' + randomBytes(8).toString('hex'),
+          at: now,
+          actor,
+          operation: 'edit',
+          targetIds: [anchor.id],
+          before: { anchors: [{ anchorId: anchor.id, ...beforeDelta }] },
+          after: { anchors: [{ anchorId: anchor.id, ...afterDelta }] },
+          affectedCount: 1,
+          undoable: true,
+          undoReason: null,
+          requestId: 'edit-' + randomUUID(),
+          status: 'committed',
+          payloadHash: '',
+          anchorChanges: [{ anchorId: anchor.id, beforeRevision, afterRevision: anchor.revision, before: beforeDelta, after: afterDelta }],
+          memoryChanges: [],
+        });
+        writeChanges(scope, doc);
+      }
+      const closed = isEventClosed(ev) || isEventTerminated(ev);
+      const counts = countMemories(scope, store, now);
+      return eventRecordView(ev, closed, closed || isEventArchived(ev), anchor, store, counts.get(anchor.id));
+    }
     const anchor = store.anchors.find((a) => a.id === id && a.kind === 'normal');
     if (!anchor) throw new GovernanceError('ANCHOR_NOT_FOUND', `锚点不存在：${id}`);
     if (anchor.status === 'merged') throw new GovernanceError('ANCHOR_INVALID', '锚点已合并到其他锚点，不能再编辑');
@@ -1079,10 +1212,9 @@ export async function previewChange(scope: string, input: PreviewChangeInput, ac
   const payload = (input.payload && typeof input.payload === 'object' && !Array.isArray(input.payload))
     ? (input.payload as { policy?: unknown; applyTo?: unknown; targetAnchorId?: unknown; anchorId?: unknown })
     : {};
-  let policy: AnchorPolicy | undefined;
+  const rawPolicy = payload.policy;
   let applyTo: 'future' | 'future_and_existing' = 'future';
   if (operation === 'policy') {
-    policy = validateAnchorPolicy('normal', payload.policy);
     if (payload.applyTo !== undefined) {
       if (payload.applyTo !== 'future' && payload.applyTo !== 'future_and_existing') {
         throw new GovernanceError('ANCHOR_INVALID', 'applyTo 只能是 future / future_and_existing');
@@ -1126,6 +1258,15 @@ export async function previewChange(scope: string, input: PreviewChangeInput, ac
       if (!anchor) throw new GovernanceError('ANCHOR_NOT_FOUND', `锚点不存在：${id}`);
       if (anchor.status === 'merged') throw new GovernanceError('ANCHOR_INVALID', `锚点「${anchor.name}」已合并，不能再参与变更`);
       return anchor;
+    };
+    const requirePolicyTarget = (id: string): AnchorRecord => {
+      if (!id.startsWith(EVENT_ANCHOR_PREFIX)) return requireNormal(id);
+      if (operation !== 'policy') throw new GovernanceError('ANCHOR_INVALID', '事件锚点不能参与该变更');
+      const existing = store.anchors.find((a) => a.id === id && a.kind === 'event');
+      if (existing) return existing;
+      const ev = findEventForAnchor(scope, id);
+      if (!ev) throw new GovernanceError('ANCHOR_NOT_FOUND', `事件锚点对应的事件不存在：${id}`);
+      return baseEventAnchorRecord(ev, isEventClosed(ev) || isEventTerminated(ev), now);
     };
 
     if (operation === 'merge') {
@@ -1240,13 +1381,13 @@ export async function previewChange(scope: string, input: PreviewChangeInput, ac
       });
     } else {
       for (const id of targetIds) {
-        const anchor = requireNormal(id);
+        const anchor = requirePolicyTarget(id);
         checkExpected(id, anchor);
         const before = { policy: clonePolicy(anchor.policy), permanentGrant: cloneGrant(anchor.permanentGrant), status: anchor.status };
         const after = { ...before };
-        if (operation === 'policy' && policy) {
-          after.policy = clonePolicy(policy);
-          if (policy.kind !== 'permanent') after.permanentGrant = null;
+        if (operation === 'policy') {
+          after.policy = validateAnchorPolicy(anchor.kind, rawPolicy);
+          if (after.policy.kind !== 'permanent') after.permanentGrant = null;
         } else if (operation === 'disable') {
           after.status = 'disabled';
         }
@@ -1265,7 +1406,6 @@ export async function previewChange(scope: string, input: PreviewChangeInput, ac
       if (operation === 'policy' && applyTo === 'future_and_existing') {
         const db = loadState();
         const targetSet = new Set(anchorChanges.map((c) => c.anchorId));
-        const newPolicy = policy!;
         for (const m of db.memories) {
           const anchorId = resolveAnchorId(store, m);
           if (!targetSet.has(anchorId)) continue;
@@ -1305,14 +1445,25 @@ export async function previewChange(scope: string, input: PreviewChangeInput, ac
             continue;
           }
           const firstEffectiveAt = m.firstEffectiveAt ?? m.created;
-          const afterRevision = anchorChanges.find((c) => c.anchorId === anchorId)?.afterRevision ?? null;
-          const resolved: ResolvedPolicy = newPolicy.kind === 'days'
-            ? { kind: 'days', days: newPolicy.days ?? 7, resolvedDays: newPolicy.days ?? 7, source: 'anchor', policyRevision: afterRevision, anchorRevision: afterRevision }
-            : newPolicy.kind === 'permanent'
-              ? { kind: 'permanent', days: null, resolvedDays: null, source: 'anchor', policyRevision: afterRevision, anchorRevision: afterRevision }
-              : store.defaults.normal.kind === 'days'
-                ? { kind: 'days', days: store.defaults.normal.days, resolvedDays: store.defaults.normal.days, source: 'scope_default', policyRevision: store.defaults.revision, anchorRevision: afterRevision }
-                : { kind: 'permanent', days: null, resolvedDays: null, source: 'scope_default', policyRevision: store.defaults.revision, anchorRevision: afterRevision };
+          const ac = anchorChanges.find((c) => c.anchorId === anchorId);
+          const storedTarget = store.anchors.find((a) => a.id === anchorId);
+          const tmpTarget: AnchorRecord = {
+            ...(storedTarget ?? {
+              id: anchorId,
+              kind: anchorId.startsWith(EVENT_ANCHOR_PREFIX) ? 'event' : 'normal',
+              name: anchorId,
+              aliases: [],
+              description: '',
+              status: 'active',
+              aiMode: 'direct',
+              permanentGrant: null,
+              createdAt: now,
+              updatedAt: now,
+            }),
+            policy: ac!.after.policy!,
+            revision: ac?.afterRevision ?? storedTarget?.revision ?? 1,
+          };
+          const resolved: ResolvedPolicy = resolveAnchorPolicy(tmpTarget, store.defaults);
           const nextExpiresAt = computeExpiresAt(firstEffectiveAt, resolved, m.hardDeadline ?? null);
           const nextSnapshot = policySnapshotOf(resolved, now, store.defaults.revision);
           if (nextExpiresAt !== null && nextExpiresAt <= now) {
@@ -1354,7 +1505,7 @@ export async function previewChange(scope: string, input: PreviewChangeInput, ac
       skipped,
     };
     const hashPayload = operation === 'policy'
-      ? { policy: policy ? clonePolicy(policy) : undefined, applyTo }
+      ? { policy: rawPolicy !== undefined ? anchorChanges[0]?.after.policy ?? null : undefined, applyTo }
       : operation === 'merge'
         ? { targetAnchorId: payload.targetAnchorId }
         : operation === 'classify'
@@ -1539,7 +1690,7 @@ export async function applyChange(scope: string, input: ApplyChangeInput, actor 
     }
     const store = readAnchorStore(scope);
     for (const ac of preview.plan.anchorChanges) {
-      const anchor = store.anchors.find((a) => a.id === ac.anchorId);
+      const anchor = store.anchors.find((a) => a.id === ac.anchorId) ?? ensureEventAnchorRecord(scope, store, ac.anchorId, now);
       if (!anchor || anchor.revision !== ac.beforeRevision) {
         throw new GovernanceError('PREVIEW_STALE', `锚点已被修改，请重新预演：${ac.anchorId}`);
       }
@@ -1602,7 +1753,7 @@ export async function applyChange(scope: string, input: ApplyChangeInput, actor 
       if (preview.plan.manualChanges?.length) await applyManualChangesAsync(scope, preview.plan.manualChanges, true);
       memoriesApplied = true;
       for (const ac of preview.plan.anchorChanges) {
-        const anchor = store.anchors.find((a) => a.id === ac.anchorId)!;
+        const anchor = store.anchors.find((a) => a.id === ac.anchorId) ?? ensureEventAnchorRecord(scope, store, ac.anchorId, now)!;
         applyAnchorDelta(anchor, ac.after);
         anchor.revision = ac.afterRevision;
         anchor.updatedAt = now;
@@ -1902,7 +2053,7 @@ export async function recoverPendingChanges(scope: string): Promise<void> {
       if (rec.manualChanges?.length) await applyManualChangesAsync(scope, rec.manualChanges, false);
       let anchorDirty = false;
       for (const ac of rec.anchorChanges) {
-        const anchor = store.anchors.find((a) => a.id === ac.anchorId);
+        const anchor = store.anchors.find((a) => a.id === ac.anchorId) ?? ensureEventAnchorRecord(scope, store, ac.anchorId, Date.now());
         if (anchor && anchor.revision < ac.afterRevision) {
           applyAnchorDelta(anchor, ac.after);
           anchor.revision = ac.afterRevision;
@@ -2055,9 +2206,7 @@ async function reviewProposal(
         finish(dup.state, dup.expiresAt);
         return;
       }
-      const resolved = anchorId.startsWith(EVENT_ANCHOR_PREFIX)
-        ? { kind: 'follow_event' as const, days: null, resolvedDays: null, source: 'event' as const, policyRevision: store.defaults.revision, anchorRevision: null }
-        : resolveAnchorPolicy(store.anchors.find((a) => a.id === anchorId), store.defaults);
+      const { policy: resolved } = resolvePolicyForMemory(store, { anchorId });
       const id = randomUUID();
       const eventId = anchorId.startsWith(EVENT_ANCHOR_PREFIX) ? anchorId.slice(EVENT_ANCHOR_PREFIX.length) : undefined;
       const expiresAt = computeExpiresAt(now, resolved, null);
@@ -2120,8 +2269,23 @@ async function reviewProposal(
       finish('disabled', target.expiresAt);
       return;
     }
-    // conflict：原有效内容继续生效，新增一条待确认（指向原事实）
+    // conflict：事件锚点允许「待确认」（原事实继续生效、新说法进该事件 review）；
+    // 普通锚点禁止 review，批准即新结论直接生效、旧目标 superseded，并按普通锚点策略计算到期时间。
     const anchorId = p.anchorId ?? resolveAnchorId(store, target);
+    const isEventTarget = anchorId.startsWith(EVENT_ANCHOR_PREFIX);
+    if (!isEventTarget) {
+      const normalAnchor = store.anchors.find((a) => a.id === anchorId && a.kind === 'normal');
+      if (normalAnchor && normalAnchor.status !== 'active') {
+        throw new GovernanceError('MEMORY_IMMUTABLE', `锚点「${normalAnchor.name}」已停用，不能批准写入`);
+      }
+    } else {
+      const eventId = anchorId.slice(EVENT_ANCHOR_PREFIX.length);
+      const ev = readAllEvents(scope).find((e) => e.id === eventId && e.scope === scope);
+      if (!ev) throw new GovernanceError('EVENT_NOT_FOUND', `事件不存在：${eventId}`);
+      if (isEventClosed(ev) || isEventTerminated(ev)) {
+        throw new GovernanceError('EVENT_CLOSED', `事件已关闭，不能批准写入（#${ev.shortId}）`, { eventId: ev.id });
+      }
+    }
     const condition = p.condition ?? '';
     const body = p.body ?? '';
     const fk = factKeyOf(anchorId, condition, body);
@@ -2132,11 +2296,11 @@ async function reviewProposal(
       finish(dup.state, dup.expiresAt);
       return;
     }
-    const resolved = anchorId.startsWith(EVENT_ANCHOR_PREFIX)
-      ? { kind: 'follow_event' as const, days: null, resolvedDays: null, source: 'event' as const, policyRevision: store.defaults.revision, anchorRevision: null }
-      : resolveAnchorPolicy(store.anchors.find((a) => a.id === anchorId), store.defaults);
+    const { policy: resolved } = resolvePolicyForMemory(store, { anchorId });
     const id = randomUUID();
-    const eventId = anchorId.startsWith(EVENT_ANCHOR_PREFIX) ? anchorId.slice(EVENT_ANCHOR_PREFIX.length) : undefined;
+    const eventId = isEventTarget ? anchorId.slice(EVENT_ANCHOR_PREFIX.length) : undefined;
+    const normalAnchor = !isEventTarget ? store.anchors.find((a) => a.id === anchorId && a.kind === 'normal') : undefined;
+    const newExpiresAt = isEventTarget ? null : computeExpiresAt(now, resolved, null);
     db.memories.push({
       id,
       owner: p.owner,
@@ -2144,21 +2308,27 @@ async function reviewProposal(
       turns: p.turns,
       ...(eventId ? { event: eventId } : {}),
       title: p.title ?? '',
-      anchor: p.anchor ?? target.anchor,
+      anchor: normalAnchor?.name ?? p.anchor ?? target.anchor,
       body,
       condition,
       version: 1,
       created: now,
       updatedAt: now,
       anchorId,
+      ...(isEventTarget ? {} : { firstEffectiveAt: now, replaces: target.id }),
       policySnapshot: policySnapshotOf(resolved, now, store.defaults.revision),
-      expiresAt: null,
-      state: 'review',
+      expiresAt: newExpiresAt,
+      state: isEventTarget ? 'review' : 'active',
       sourceThreads: [...new Set(p.sourceThreads)],
       factKey: fk,
       conflictsWith: target.id,
     });
-    finish('review', null);
+    if (!isEventTarget) {
+      target.state = 'superseded';
+      target.version += 1;
+      target.updatedAt = now;
+    }
+    finish(isEventTarget ? 'review' : 'active', newExpiresAt);
   });
   return result!;
 }

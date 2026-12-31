@@ -401,6 +401,7 @@ export interface RefSearchResultDto {
    * 0 候选时必须说明「查了什么、为什么没有」——与"确实没有相关文档"区分开。
    */
   summary?: string;
+  memories?: Array<{ scope: string; relationKey: string; title: string; anchor: string; reason: string }>;
   /**
    * 自动触发（#140）已成功加入参考文档的候选键：`源库\0group\0name`
    * （与面板 `keyOf` 同构）。面板据此标「已加入」并从勾选默认集剔除；手动查找无此字段。

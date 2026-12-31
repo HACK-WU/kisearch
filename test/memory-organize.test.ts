@@ -770,3 +770,151 @@ describe('提示词：默认模板同步（可用锚点）与旧自定义模板�
     fs.rmSync(file, { force: true });
   });
 });
+
+
+/* ════════════════ 验收修复：只有事件锚点允许 review（非事件防线 + 冲突 P1） ════════════════ */
+describe('非事件锚点禁止 review：普通锚点冲突批准走替换（active + 旧项 superseded + 期限）', () => {
+  it('普通锚点 conflict 批准：新结论 active 生效并按 7 天算到期，旧结论 superseded，不产生待确认', async () => {
+    at(T0);
+    try {
+      const normal = await anchors.registerAnchor(SCOPE, {
+        name: '普通冲突锚点', policy: { kind: 'days', days: 7 }, aiMode: 'direct',
+      });
+      const oldId = 'm-norm-conflict-old';
+      await putMemory({
+        id: oldId, title: '旧规则', anchor: normal.name, anchorId: normal.id,
+        body: '普通锚点缓存保留 1 天', condition: '默认', sourceThreads: ['seed-thread'],
+        state: 'active', expiresAt: T0 + 7 * DAY, firstEffectiveAt: T0,
+      });
+      // 无事件会话命中普通锚点目标，按目标锚点决定 review 资格
+      await organizeRound({
+        threadId: 'norm-conflict-1',
+        text: '确认把普通锚点缓存改为保留 7 天',
+        eventIds: [],
+        organize: async () => ({
+          items: [item({
+            action: 'conflict', targetId: oldId,
+            title: '缓存期限（冲突）', anchor: normal.name, condition: '默认', body: '普通锚点缓存保留 7 天',
+          })],
+          skipped: [],
+        }),
+      });
+      const prop = proposals().find((p) => p.action === 'conflict' && p.targetId === oldId && p.status === 'pending');
+      assert.ok(prop, '应生成冲突提案');
+      assert.equal((await readMemory(oldId))!.state, 'active', '未批准不改旧事实');
+
+      const res = await anchors.reviewMemory(SCOPE, { targetType: 'proposal', targetId: prop!.id, decision: 'approve' });
+      assert.equal(res.state, 'active', '普通锚点批准后直接生效，不进入 review');
+      assert.equal(res.expiresAt, T0 + 7 * DAY, '按普通锚点 7 天策略算到期');
+
+      const original = (await readMemory(oldId))!;
+      assert.equal(original.state, 'superseded', '冲突旧目标转为 superseded（不物理删除）');
+      assert.equal(original.version, 2);
+      const created = memories().find((m) => m.id !== oldId && m.conflictsWith === oldId);
+      assert.ok(created);
+      assert.equal(created!.state, 'active');
+      assert.equal(created!.event, undefined, '普通锚点新记忆不强行挂事件');
+      assert.equal(created!.anchorId, normal.id);
+      assert.equal(created!.expiresAt, T0 + 7 * DAY);
+      assert.equal(created!.firstEffectiveAt, T0);
+      assert.equal(created!.replaces, oldId);
+
+      const reviewList = anchors.listMemories(SCOPE, { anchorId: normal.id, state: 'review' });
+      assert.equal(reviewList.total, 0, '该普通锚点「待确认」列表为空');
+      assert.equal(memories().filter((m) => m.state === 'review' && m.anchorId === normal.id).length, 0);
+      assert.equal(sessionApi.usable(created!, undefined), true, '新记忆立即可参与普通召回');
+
+      // 兜底：提案本身带 event 字段、但归属普通锚点（anchorId 指向普通锚点）时，同样绝不产生 review
+      const oldId2 = 'm-norm-conflict-old-2';
+      await putMemory({
+        id: oldId2, title: '旧规则2', anchor: normal.name, anchorId: normal.id,
+        body: '普通冲突兜底旧正文', condition: '默认', sourceThreads: ['seed-thread'],
+        state: 'active', expiresAt: T0 + 7 * DAY,
+      });
+      await sessionStore.transaction(SCOPE, (db) => {
+        db.proposals = db.proposals ?? [];
+        db.proposals.push({
+          id: 'prop_norm_with_event', owner: 'scope', thread: 'norm-conflict-2', event: 'evt_23',
+          anchorId: normal.id, action: 'conflict', targetId: oldId2, expectedVersion: 1,
+          title: '兜底冲突', anchor: normal.name, condition: '默认', body: '普通冲突兜底新正文',
+          reason: '复现普通锚点冲突', turns: [1], sourceThreads: ['norm-conflict-2'],
+          status: 'pending', idempotencyKey: 'norm-conflict-key-2', created: T0,
+        });
+      });
+      const res2 = await anchors.reviewMemory(SCOPE, { targetType: 'proposal', targetId: 'prop_norm_with_event', decision: 'approve' });
+      assert.equal(res2.state, 'active');
+      const created2 = memories().find((m) => m.conflictsWith === oldId2)!;
+      assert.equal(created2.state, 'active');
+      assert.equal(created2.event, undefined, '普通锚点记忆不带 event');
+      assert.ok(created2.expiresAt !== null);
+    } finally {
+      resetClock();
+    }
+  });
+
+  it('普通锚点弱证据（uncertain / action:review）整理时不跳过也不落 review，而是转提案待人工批准', async () => {
+    at(T0);
+    try {
+      const normal = await anchors.registerAnchor(SCOPE, {
+        name: '普通弱证据锚点', policy: { kind: 'days', days: 30 }, aiMode: 'direct',
+      });
+      await organizeRound({
+        threadId: 'norm-weak-1',
+        text: '也许普通缓存可以改为 30 天？',
+        eventIds: [],
+        organize: async () => ({
+          items: [item({ title: '普通弱结论', anchor: normal.name, condition: '缓存', body: '普通缓存也许改 30 天' })],
+          skipped: [],
+        }),
+      });
+      assert.equal(memories().some((m) => m.body === '普通缓存也许改 30 天'), false, '未批准前不直接写入');
+      assert.equal(memories().some((m) => m.state === 'review' && m.anchorId === normal.id), false, '绝不落普通锚点 review');
+      const prop = proposals().find((p) => p.action === 'new' && p.anchorId === normal.id && p.status === 'pending');
+      assert.ok(prop, '弱证据转待批准提案');
+      assert.match(prop!.reason, /不支持待确认/);
+
+      const res = await anchors.reviewMemory(SCOPE, { targetType: 'proposal', targetId: prop!.id, decision: 'approve' });
+      assert.equal(res.state, 'active');
+      assert.equal(res.expiresAt, T0 + 30 * DAY);
+
+      // 模型显式 action: 'review' 同样只进提案
+      await organizeRound({
+        threadId: 'norm-weak-2',
+        text: '确认普通缓存参数需要再核对',
+        eventIds: [],
+        organize: async () => ({
+          items: [item({ action: 'review', title: '显式 review', anchor: normal.name, condition: '缓存', body: '显式 review 也应走提案' })],
+          skipped: [],
+        }),
+      });
+      assert.equal(memories().some((m) => m.body === '显式 review 也应走提案'), false);
+      assert.equal(memories().filter((m) => m.state === 'review' && !m.event).length, 0, '全库不存在无事件 review 记忆');
+    } finally {
+      resetClock();
+    }
+  });
+
+  it('事件锚点改 AI 模式 approve 后：事件新结论转提案，批准后按事件策略 active 生效', async () => {
+    at(T0);
+    try {
+      await anchors.editAnchor(SCOPE, 'event:evt_23', { aiMode: 'approve' });
+      await organizeRound({
+        threadId: 'ev-approve-1',
+        text: '确认事件方案改为先审后发',
+        eventIds: [23],
+        organize: async () => ({
+          items: [item({ title: '事件先审后发', anchor: '会话记忆', condition: '审批', body: '事件锚点 approve 模式需批准' })],
+          skipped: [],
+        }),
+      });
+      const prop = proposals().find((p) => p.action === 'new' && p.anchorId === 'event:evt_23' && p.status === 'pending');
+      assert.ok(prop, '事件锚点 aiMode=approve 应生效并生成提案');
+      const res = await anchors.reviewMemory(SCOPE, { targetType: 'proposal', targetId: prop!.id, decision: 'approve' });
+      assert.equal(res.state, 'active');
+      assert.equal(res.expiresAt, null, '跟随事件策略到期为空');
+      await anchors.editAnchor(SCOPE, 'event:evt_23', { aiMode: 'direct' });
+    } finally {
+      resetClock();
+    }
+  });
+});

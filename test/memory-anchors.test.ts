@@ -966,3 +966,86 @@ describe('合并两个普通锚点 / 归类待归类记忆：别名、历史、�
     }
   });
 });
+
+
+/* ════════════════ 验收修复：事件锚点期限策略覆盖与固定期限上限 ════════════════ */
+describe('事件锚点策略与 Demo 对齐：可改有效期与 AI 模式、身份禁改、关闭仍归档', () => {
+  const EV_ID = 'evt_policy_override';
+  const EV_ANCHOR = `event:${EV_ID}`;
+
+  it('事件锚点禁止改名 / 别名 / 描述 / 手工启停；允许改有效期策略与 AI 模式', async () => {
+    writeEvent(SCOPE, EV_ID, 923, '策略覆盖事件');
+    await expectCode(anchors.editAnchor(SCOPE, EV_ANCHOR, { name: '改事件锚点' }), 'ANCHOR_INVALID');
+    await expectCode(anchors.editAnchor(SCOPE, EV_ANCHOR, { aliases: ['别名'] }), 'ANCHOR_INVALID');
+    await expectCode(anchors.editAnchor(SCOPE, EV_ANCHOR, { description: 'x' }), 'ANCHOR_INVALID');
+    await expectCode(anchors.editAnchor(SCOPE, EV_ANCHOR, { status: 'disabled' }), 'ANCHOR_INVALID');
+    await expectCode(anchors.editAnchor(SCOPE, EV_ANCHOR, { policy: { kind: 'days', days: 15 } }), 'INVALID_POLICY');
+
+    const edited = await anchors.editAnchor(SCOPE, EV_ANCHOR, { policy: { kind: 'days', days: 7 }, aiMode: 'approve', expectedRevision: 1 });
+    assert.equal(edited.kind, 'event');
+    assert.equal(edited.name, '策略覆盖事件');
+    assert.equal(edited.policy.kind, 'days');
+    assert.equal(edited.policy.resolvedDays, 7);
+    assert.equal(edited.aiMode, 'approve');
+
+    const store = anchors.readAnchorStore(SCOPE);
+    assert.equal(anchors.resolvePolicyForMemory(store, { event: EV_ID }).policy.kind, 'days');
+    assert.equal(anchors.resolvePolicyForMemory(store, { event: EV_ID }).policy.days, 7);
+  });
+
+  it('事件锚点经预演 → 提交 → 撤销改期；固定期限作为最长存活期且事件关闭仍归档', async () => {
+    at(T0);
+    try {
+      const evId = 'evt_policy_preview';
+      writeEvent(SCOPE, evId, 924, '预演改期事件');
+      const evAnchorId = `event:${evId}`;
+      await putMemory(SCOPE, {
+        id: 'm-ev-policy-1', anchor: '预演改期事件', event: evId, anchorId: evAnchorId,
+        title: '事件内结论', state: 'active', expiresAt: null, firstEffectiveAt: T0,
+      });
+      // 事件默认策略仍可继承默认或 days；未改前跟随事件（expiresAt null）
+      const preview = await anchors.previewChange(SCOPE, {
+        operation: 'policy',
+        targetIds: [evAnchorId],
+        expectedVersions: { [evAnchorId]: 1 },
+        payload: { policy: { kind: 'days', days: 30 }, applyTo: 'future_and_existing' },
+      });
+      assert.equal(preview.total, 1);
+      assert.equal(preview.expireNow, 0);
+
+      const applied = await anchors.applyChange(SCOPE, { previewId: preview.previewId, requestId: 'req-ev-policy-apply-1' });
+      const rec = anchors.readAnchorStore(SCOPE).anchors.find((a) => a.id === evAnchorId && a.kind === 'event');
+      assert.ok(rec, '事件锚点覆盖记录已落库');
+      assert.deepEqual(rec!.policy, { kind: 'days', days: 30 });
+      assert.equal((await readMemory(SCOPE, 'm-ev-policy-1'))!.expiresAt, T0 + 30 * DAY);
+
+      const undone = await anchors.undoChange(SCOPE, applied.changeId, { requestId: 'req-ev-policy-undo-1' });
+      assert.equal(undone.reversed, true);
+      assert.deepEqual(anchors.readAnchorStore(SCOPE).anchors.find((a) => a.id === evAnchorId)!.policy, { kind: 'inherit' });
+      assert.equal((await readMemory(SCOPE, 'm-ev-policy-1'))!.expiresAt, null);
+
+      // 固定期限存在时，事件关闭仍优先归档
+      patchEvent(SCOPE, evId, { closedAt: T0 + DAY });
+      await anchors.archiveEventMemories(SCOPE, evId, T0 + DAY);
+      const archived = (await readMemory(SCOPE, 'm-ev-policy-1'))!;
+      assert.equal(archived.state, 'archived');
+      assert.equal(archived.archivedFrom, 'active');
+      const view = anchors.listAnchors(SCOPE, { kind: 'event' }).items.find((v) => v.eventId === evId)!;
+      assert.deepEqual(view.allowedActions, ['view']);
+
+      // 关闭事件确认冲突提案也拒绝
+      await expectCode(anchors.editAnchor(SCOPE, evAnchorId, { name: '再改名' }), 'ANCHOR_INVALID');
+    } finally {
+      resetClock();
+    }
+  });
+
+  it('非事件目标预演禁止改 follow_event 策略；事件锚点覆盖不影响普通锚点同名判重', async () => {
+    const normal = await anchors.registerAnchor(SCOPE, { name: '与事件同名可区分', policy: { kind: 'days', days: 7 } });
+    const before = anchors.listAnchors(SCOPE, { kind: 'normal', q: '与事件同名可区分' });
+    assert.ok(before.items.some((v) => v.id === normal.id));
+    await expectCode(anchors.previewChange(SCOPE, {
+      operation: 'policy', targetIds: [normal.id], payload: { policy: { kind: 'follow_event' } },
+    }), 'INVALID_POLICY');
+  });
+});

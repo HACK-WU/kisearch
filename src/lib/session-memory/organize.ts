@@ -24,6 +24,7 @@ import {
   policySnapshotOf,
   resolveAnchorId,
   resolveAnchorPolicy,
+  resolvePolicyForMemory,
   type AnchorRecord,
   type AnchorStoreFile,
   type ResolvedPolicy,
@@ -99,12 +100,26 @@ function resolveItemAnchor(
 
 function policyFor(store: AnchorStoreFile, resolution: AnchorResolution): ResolvedPolicy {
   if (resolution.mode === 'event') {
-    return {
-      kind: 'follow_event', days: null, resolvedDays: null, source: 'event',
-      policyRevision: store.defaults.revision, anchorRevision: null,
-    };
+    return resolvePolicyForMemory(store, { anchorId: resolution.anchorId }).policy;
   }
   return resolveAnchorPolicy(resolution.anchor, store.defaults);
+}
+
+function aiModeFor(store: AnchorStoreFile, resolution: AnchorResolution): 'direct' | 'approve' | 'forbid' {
+  if (resolution.mode === 'event') {
+    const rec = resolution.anchorId
+      ? store.anchors.find((a) => a.id === resolution.anchorId && a.kind === 'event')
+      : undefined;
+    return rec?.aiMode ?? 'direct';
+  }
+  return resolution.mode === 'normal' ? resolution.anchor!.aiMode : 'approve';
+}
+
+function grantRecordFor(store: AnchorStoreFile, resolution: AnchorResolution): AnchorRecord | undefined {
+  if (resolution.mode === 'event' && resolution.anchorId) {
+    return store.anchors.find((a) => a.id === resolution.anchorId && a.kind === 'event');
+  }
+  return resolution.anchor;
 }
 
 export interface OrganizeCtx {
@@ -274,12 +289,12 @@ export function applyOrganizeOutput(ctx: OrganizeCtx, output: OrganizeOutput): O
         CORRECTION_RE.test(words) &&
         !uncertain;
       // Q60：replace 同样受 AI 写入模式与永久授权约束；未放行 / 未注册锚点时走下方统一 new 流程
-      const aiMode = resolution.mode === 'event' ? 'direct' : resolution.mode === 'normal' ? resolution.anchor!.aiMode : 'approve';
+      const aiMode = aiModeFor(store, resolution);
       const policy = policyFor(store, resolution);
       const govOk =
         resolution.mode !== 'legacy' &&
         aiMode === 'direct' &&
-        !(policy.kind === 'permanent' && !resolution.anchor?.permanentGrant);
+        !(policy.kind === 'permanent' && !grantRecordFor(store, resolution)?.permanentGrant);
       if (replaceOk && target && govOk && resolution.anchorId) {
         target.state = 'superseded';
         target.version += 1;
@@ -365,14 +380,10 @@ export function applyOrganizeOutput(ctx: OrganizeCtx, output: OrganizeOutput): O
       continue;
     }
 
-    // 已归属：事件锚点（direct）或已注册普通锚点
-    const aiMode = resolution.mode === 'event' ? 'direct' : resolution.anchor!.aiMode;
+    // 已归属：事件锚点或已注册普通锚点。只有事件锚点允许 review 状态，普通锚点弱证据一律转提案审批
+    const aiMode = aiModeFor(store, resolution);
     if (aiMode === 'forbid') {
       skipped.push('forbidden');
-      continue;
-    }
-    if (wantReview && !event) {
-      skipped.push('review-requires-event');
       continue;
     }
     const policy = policyFor(store, resolution);
@@ -384,9 +395,10 @@ export function applyOrganizeOutput(ctx: OrganizeCtx, output: OrganizeOutput): O
       continue;
     }
 
-    // 待批准：AI 模式需批准，或永久策略但无逐锚点直接写入授权
+    const eventReview = wantReview && resolution.mode === 'event' && Boolean(event);
+    // 待批准：普通锚点弱证据 / AI 模式需批准 / 永久策略但无逐锚点直接写入授权
     const needsApproval =
-      !wantReview && (aiMode === 'approve' || (policy.kind === 'permanent' && !resolution.anchor?.permanentGrant));
+      (wantReview && !eventReview) || (!eventReview && (aiMode === 'approve' || (policy.kind === 'permanent' && !grantRecordFor(store, resolution)?.permanentGrant)));
     if (needsApproval) {
       ensureProposal({
         owner: live.owner,
@@ -398,7 +410,9 @@ export function applyOrganizeOutput(ctx: OrganizeCtx, output: OrganizeOutput): O
         anchor: resolution.anchorName,
         condition,
         body,
-        reason: aiMode === 'approve' ? '锚点需批准后写入' : '永久锚点无直接写入授权',
+        reason: eventReview || !wantReview
+          ? (aiMode === 'approve' ? '锚点需批准后写入' : '永久锚点无直接写入授权')
+          : '普通锚点不支持待确认记忆，需人工批准后生效',
         turns: item.turns,
         sourceThreads: [threadId],
         idempotencyKey: hash(threadId, item.turns, 'new', resolution.anchorId ?? '', normalizeFactText(condition), normalizeFactText(body)),
@@ -423,13 +437,13 @@ export function applyOrganizeOutput(ctx: OrganizeCtx, output: OrganizeOutput): O
       created: now,
       updatedAt: now,
       anchorId: resolution.anchorId,
-      ...(wantReview ? {} : { firstEffectiveAt: now }),
+      ...(eventReview ? {} : { firstEffectiveAt: now }),
       policySnapshot: snapshotPolicy,
-      expiresAt: wantReview ? null : computeExpiresAt(now, policy, null),
-      state: wantReview ? 'review' : 'active',
+      expiresAt: eventReview ? null : computeExpiresAt(now, policy, null),
+      state: eventReview ? 'review' : 'active',
       sourceThreads: [threadId],
       factKey: fk,
-      ...(wantReview && item.missingVerification ? { missingVerification: clean(item.missingVerification) } : {}),
+      ...(eventReview && item.missingVerification ? { missingVerification: clean(item.missingVerification) } : {}),
     });
     created.push(id);
   }

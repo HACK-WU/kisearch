@@ -161,9 +161,10 @@ function Modal({
   );
 }
 
-function policyOptionsForNormal(): Array<{ value: string; label: string }> {
+function policyOptionsForKind(isEvent: boolean): Array<{ value: string; label: string }> {
   return [
-    { value: 'inherit', label: '继承库默认' },
+    { value: 'inherit', label: isEvent ? '继承库默认（跟随事件）' : '继承库默认' },
+    ...(isEvent ? [{ value: 'follow_event', label: '跟随事件' }] : []),
     { value: 'days:7', label: '7 天' },
     { value: 'days:30', label: '30 天' },
     { value: 'days:90', label: '90 天' },
@@ -419,7 +420,7 @@ export function AnchorManagementPanel(props: AnchorManagementPanelProps): JSX.El
         onClose={closeDialog}
         onSubmit={(form, applyTo, confirmExpireNow) => {
           void guard(async () => {
-            const err = validateAnchorForm(form);
+            const err = anchor?.kind === 'event' ? null : validateAnchorForm(form);
             if (err) {
               setFormErr(err);
               return;
@@ -461,16 +462,15 @@ export function AnchorManagementPanel(props: AnchorManagementPanelProps): JSX.El
             }
             const policyChanged = form.policyKind !== anchor.policy.kind
               || (form.policyKind === 'days' && form.policyDays !== (anchor.policy.days ?? anchor.policy.resolvedDays));
-            const nonPolicyBase = {
-              name: form.name.trim(),
-              description: form.description.trim(),
-              aliases,
-              aiMode: form.aiMode,
-            };
-            const nonPolicyDirty = nonPolicyBase.name !== anchor.name
-              || nonPolicyBase.description !== (anchor.description ?? '')
-              || JSON.stringify(nonPolicyBase.aliases) !== JSON.stringify(anchor.aliases ?? [])
-              || nonPolicyBase.aiMode !== anchor.aiMode;
+            const nonPolicyBase = anchor.kind === 'event'
+              ? { aiMode: form.aiMode }
+              : { name: form.name.trim(), description: form.description.trim(), aliases, aiMode: form.aiMode };
+            const nonPolicyDirty = anchor.kind === 'event'
+              ? form.aiMode !== anchor.aiMode
+              : nonPolicyBase.name !== anchor.name
+                || nonPolicyBase.description !== (anchor.description ?? '')
+                || JSON.stringify(nonPolicyBase.aliases) !== JSON.stringify(anchor.aliases ?? [])
+                || nonPolicyBase.aiMode !== anchor.aiMode;
 
             if (!policyChanged || applyTo === 'future') {
               const patch: Parameters<typeof editAnchor>[2] = {
@@ -537,10 +537,10 @@ export function AnchorManagementPanel(props: AnchorManagementPanelProps): JSX.El
         busy={busy}
         formErr={formErr}
         onClose={closeDialog}
-        onSave={(normal) => {
+        onSave={(normal, event) => {
           void guard(async () => {
             await saveAnchorDefaults(scope, {
-              expectedRevision: defaults.revision, normal, event: { kind: 'follow_event' },
+              expectedRevision: defaults.revision, normal, event,
             });
             closeDialog();
             toast.push({ tone: 'success', text: '默认策略已更新', autoDismiss: true });
@@ -847,7 +847,7 @@ export function AnchorManagementPanel(props: AnchorManagementPanelProps): JSX.El
       <div className="anchor-detail__hero">
         <div className="anchor-detail__hero-top">
           <span className="mem2-tag"><Icon name={a.kind === 'event' ? 'hash' : 'tag'} /></span>
-          {a.kind === 'normal' && a.status !== 'merged' ? (
+          {a.status !== 'merged' && !(a.kind === 'event' && a.status === 'disabled') ? (
             <button type="button" className="gov-btn gov-btn--sm" disabled={manageDisabled || busy} onClick={() => openEdit(a.id)}>
               <Icon name="edit" />编辑策略
             </button>
@@ -1167,9 +1167,9 @@ function AnchorFormDialog({
     name: anchor?.name ?? '',
     description: anchor?.description ?? '',
     aliases: (anchor?.aliases ?? []).join('、'),
-    policyKind: anchor?.policy.kind === 'days' || anchor?.policy.kind === 'permanent' ? anchor.policy.kind : 'inherit',
+    policyKind: anchor?.policy.kind === 'days' || anchor?.policy.kind === 'permanent' || anchor?.policy.kind === 'follow_event' ? anchor.policy.kind : 'inherit',
     policyDays: anchor?.policy.kind === 'days' ? (anchor.policy.days ?? 7) : 7,
-    aiMode: anchor?.aiMode ?? 'approve',
+    aiMode: anchor?.aiMode ?? (anchor?.kind === 'event' ? 'direct' : 'approve'),
     permanentGrant: !!anchor?.permanentGrant,
   }));
   const [applyTo, setApplyTo] = useState<'future' | 'future_and_existing'>('future');
@@ -1239,7 +1239,7 @@ function AnchorFormDialog({
       {isEvent ? (
         <>
           <h2>{anchor?.name}</h2>
-          <p className="anchor-muted">事件锚点由事件目录提供，名称与来源事件同步，不能手工修改。</p>
+          <p className="anchor-muted">名称与来源事件同步，不能手工修改；固定有效期为最长存活期，事件关闭仍会归档。可调整有效期策略与 AI 写入模式。</p>
         </>
       ) : (
         <>
@@ -1283,8 +1283,7 @@ function AnchorFormDialog({
         </>
       )}
 
-      {!isEvent ? (
-        <>
+      <>
           <label className="anchor-field">
             <span>默认有效期</span>
             <select
@@ -1295,20 +1294,20 @@ function AnchorFormDialog({
               onChange={(e) => {
                 const v = e.target.value;
                 let next: AnchorFormInput;
-                if (v === 'inherit' || v === 'permanent') next = { ...form, policyKind: v };
+                if (v === 'inherit' || v === 'permanent' || v === 'follow_event') next = { ...form, policyKind: v };
                 else next = { ...form, policyKind: 'days', policyDays: Number(v.split(':')[1] ?? 7) };
                 setForm(next);
                 void runPreview(next, applyTo);
               }}
             >
-              <option value="inherit">继承库默认{anchor?.policy.resolvedDays != null ? ` · ${anchor.policy.resolvedDays} 天` : ''}</option>
-              {policyOptionsForNormal().filter((o) => o.value !== 'inherit').map((o) => (
+              <option value="inherit">{isEvent ? '继承库默认（跟随事件）' : `继承库默认${anchor?.policy.resolvedDays != null ? ` · ${anchor.policy.resolvedDays} 天` : ''}`}</option>
+              {policyOptionsForKind(!!isEvent).filter((o) => o.value !== 'inherit').map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </select>
           </label>
 
-          {isEdit && anchor?.kind === 'normal' ? (
+          {isEdit ? (
             <div className="anchor-apply" role="group" aria-label="应用范围">
               <label className="anchor-choice">
                 <input
@@ -1347,7 +1346,7 @@ function AnchorFormDialog({
               ) : null}
             </div>
           ) : isEdit && applyTo === 'future' ? (
-            <p className="anchor-note">新增记忆默认{form.policyKind === 'permanent' ? '永久' : form.policyKind === 'inherit' ? '继承库默认' : `${form.policyDays} 天`}，已有记忆保留原期限。</p>
+            <p className="anchor-note">新增记忆默认{form.policyKind === 'permanent' ? '永久' : form.policyKind === 'inherit' ? '继承库默认' : form.policyKind === 'follow_event' ? '跟随事件' : `${form.policyDays} 天`}，已有记忆保留原期限。</p>
           ) : null}
 
           <label className="anchor-field">
@@ -1373,8 +1372,7 @@ function AnchorFormDialog({
             </label>
           ) : null}
           <p className="anchor-note">待批准、待确认与合并 / 失效建议均需人工确认；AI 不能物理删除记忆。</p>
-        </>
-      ) : null}
+      </>
       {formErr ? <div className="anchor-err" role="alert">{formErr}</div> : null}
     </Modal>
   );
@@ -1396,10 +1394,13 @@ function DefaultsDialog({
   busy: boolean;
   formErr: string;
   onClose: () => void;
-  onSave: (normal: AnchorDefaultsApi['normal']) => void;
+  onSave: (normal: AnchorDefaultsApi['normal'], event: AnchorDefaultsApi['event']) => void;
 }): JSX.Element {
   const [normalValue, setNormalValue] = useState<string>(
     defaults.normal.kind === 'days' ? String(defaults.normal.days) : 'permanent',
+  );
+  const [eventValue, setEventValue] = useState<string>(
+    defaults.event.kind === 'days' ? String(defaults.event.days) : defaults.event.kind,
   );
   return (
     <Modal
@@ -1418,7 +1419,12 @@ function DefaultsDialog({
               const normal = normalValue === 'permanent'
                 ? { kind: 'permanent' as const }
                 : { kind: 'days' as const, days: Number(normalValue) };
-              onSave(normal);
+              const event: AnchorDefaultsApi['event'] = eventValue === 'follow_event'
+                ? { kind: 'follow_event' }
+                : eventValue === 'permanent'
+                  ? { kind: 'permanent' }
+                  : { kind: 'days', days: Number(eventValue) };
+              onSave(normal, event);
             }}
           >保存修改</button>
         </>
@@ -1442,8 +1448,18 @@ function DefaultsDialog({
       </label>
       <label className="anchor-field">
         <span>事件锚点默认</span>
-        <select className="gov-select" aria-label="事件锚点默认" value="follow_event" disabled>
+        <select
+          className="gov-select"
+          aria-label="事件锚点默认"
+          value={eventValue}
+          disabled={readOnly || busy}
+          onChange={(e) => setEventValue(e.target.value)}
+        >
           <option value="follow_event">跟随事件</option>
+          <option value="7">7 天（事件关闭仍归档）</option>
+          <option value="30">30 天（事件关闭仍归档）</option>
+          <option value="90">90 天（事件关闭仍归档）</option>
+          <option value="permanent">永久（事件关闭仍归档）</option>
         </select>
       </label>
       {formErr ? <div className="anchor-err" role="alert">{formErr}</div> : null}

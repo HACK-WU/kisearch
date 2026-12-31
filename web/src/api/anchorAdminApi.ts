@@ -102,7 +102,7 @@ export interface AnchorListResult {
 
 export interface AnchorDefaultsApi {
   normal: { kind: 'days'; days: number } | { kind: 'permanent' };
-  event: { kind: 'follow_event' };
+  event: { kind: 'follow_event' } | { kind: 'days'; days: number } | { kind: 'permanent' };
   revision: number;
 }
 

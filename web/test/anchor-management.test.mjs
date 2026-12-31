@@ -204,7 +204,7 @@ describe('锚点管理面板渲染', () => {
     assert.ok(html.includes('查看全部 ›'), '保留「查看全部」入口');
   });
 
-  it('事件锚点视图：跟随事件 / 进行中 / 待确认计数 / 无编辑与停用入口', () => {
+  it('事件锚点视图：跟随事件 / 进行中 / 待确认计数 / 可编辑策略但无停用入口', () => {
     const html = renderPanel({ initialSubTab: 1 });
     assert.ok(html.includes('会话记忆'));
     assert.ok(html.includes('跟随事件'));
@@ -213,8 +213,29 @@ describe('锚点管理面板渲染', () => {
     assert.ok(html.includes('待确认'));
     assert.match(html, /<option value="recent"[^>]*selected[^>]*>最近使用<\/option>/, '事件锚点默认选中「最近使用」');
     assert.equal(findButton(html, '管理记忆'), null);
-    assert.equal(findButton(html, '编辑策略'), null, '事件锚点不提供编辑策略');
+    assertEnabled(html, '编辑策略');
     assert.equal(findButton(html, '停用锚点'), null, '事件锚点不提供停用');
+  });
+
+  it('事件锚点编辑弹层：只改有效期与 AI 模式（含跟随事件），不改名称与启停', () => {
+    const html = renderPanel({ initialSubTab: 1, initialSelectedId: 'event:evt_23', initialDialog: { kind: 'edit', anchorId: 'event:evt_23' } });
+    assert.ok(html.includes('编辑锚点策略'));
+    assert.ok(html.includes('名称与来源事件同步，不能手工修改'));
+    assert.ok(html.includes('aria-label="默认有效期"'));
+    assert.match(html, /<option value="follow_event"[^>]*>跟随事件<\/option>/);
+    assert.ok(html.includes('aria-label="AI 自动写入"'));
+    assert.ok(!html.includes('aria-label="锚点名称"'), '事件锚点不渲染名称输入');
+    assert.ok(!html.includes('aria-label="适用范围"'), '事件锚点不渲染适用范围输入');
+    assert.equal(findButton(html, '停用锚点'), null);
+    const closedHtml = renderPanel({
+      initialData: {
+        anchors: [eventAnchor({ id: 'event:evt_23', status: 'disabled' })], counts: { normal: 0, event: 1, unclassified: 0 },
+        defaults, changes: [], unclassified: [],
+      },
+      initialSubTab: 1,
+      initialSelectedId: 'event:evt_23',
+    });
+    assert.equal(findButton(closedHtml, '编辑策略'), null, '已归档事件锚点不提供编辑入口');
   });
 
   it('待归类视图：列出待归类记忆 + 归类入口', () => {

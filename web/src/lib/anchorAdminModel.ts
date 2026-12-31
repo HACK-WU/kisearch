@@ -34,9 +34,13 @@ export const ANCHOR_STATE_LABELS: Record<string, string> = {
   archived: '已归档',
 };
 
+function isFollowEvent(a: Pick<AnchorViewApi, 'kind' | 'policy'>): boolean {
+  return a.policy.kind === 'follow_event' || (a.kind === 'event' && a.policy.kind === 'inherit' && a.policy.source === 'event');
+}
+
 /** 有效期限展示：永久 / 跟随事件 / N 天 / 继承 · N 天 */
 export function anchorPolicyLabel(a: Pick<AnchorViewApi, 'kind' | 'policy'>): string {
-  if (a.kind === 'event' || a.policy.kind === 'follow_event') return '跟随事件';
+  if (isFollowEvent(a)) return '跟随事件';
   if (a.policy.kind === 'permanent') return '永久';
   if (a.policy.kind === 'days') return `${a.policy.days ?? a.policy.resolvedDays ?? 7} 天`;
   const resolved = a.policy.resolvedDays;
@@ -45,7 +49,7 @@ export function anchorPolicyLabel(a: Pick<AnchorViewApi, 'kind' | 'policy'>): st
 
 /** 列表有效期徽标：固定值与继承区分（继承显示实际解析值） */
 export function anchorPolicyBadge(a: Pick<AnchorViewApi, 'kind' | 'policy'>): string {
-  if (a.kind === 'event' || a.policy.kind === 'follow_event') return '跟随事件';
+  if (isFollowEvent(a)) return '跟随事件';
   if (a.policy.kind === 'permanent') return '永久';
   if (a.policy.kind === 'days') return `${a.policy.days} 天`;
   return a.policy.resolvedDays === null ? '永久' : `${a.policy.resolvedDays} 天`;
@@ -84,7 +88,7 @@ export function filterAnchors(
       if (!hay.includes(q)) return false;
     }
     if (opts.period) {
-      const key = a.kind === 'event' || a.policy.kind === 'follow_event'
+      const key = isFollowEvent(a)
         ? 'follow_event'
         : a.policy.kind === 'permanent' || a.policy.resolvedDays === null
           ? 'permanent'
@@ -138,7 +142,7 @@ export interface AnchorFormInput {
   name: string;
   description: string;
   aliases: string;
-  policyKind: 'inherit' | 'days' | 'permanent';
+  policyKind: 'inherit' | 'days' | 'permanent' | 'follow_event';
   policyDays: number;
   aiMode: AnchorAiModeApi;
   permanentGrant: boolean;
