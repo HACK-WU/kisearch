@@ -1,6 +1,7 @@
 /** ScopeSelect.tsx —— 全局 scope 选择器（支持键盘输入与模糊过滤，不支持新建） */
 
 import { useEffect, useRef, useState } from 'react';
+import { Icon } from './icons';
 import { useScope } from '@/lib/scopeContext';
 import { SCOPE_SWITCH_LOCKED_REASON } from '@/lib/scopeSwitchLock';
 import { useScopeList, useIsViewName, type ScopeEntry } from '@/lib/hooks';
@@ -23,6 +24,7 @@ export interface ScopeSelectProps {
   onFollow?: () => void;
   /** 容器附加类名（尺寸/定位微调，如对话侧边栏的紧凑样式） */
   className?: string;
+  showIcon?: boolean;
 }
 
 export function ScopeSelect({
@@ -32,6 +34,7 @@ export function ScopeSelect({
   followLabel,
   onFollow,
   className,
+  showIcon = false,
 }: ScopeSelectProps): JSX.Element {
   const { scope: globalScope, setScope: setGlobalScope } = useScope();
   const scope = value ?? globalScope;
@@ -168,6 +171,7 @@ export function ScopeSelect({
                 ? `向量层暂不可用，仅显示 KB 层 scope${data?.vectorReason ? `：${data.vectorReason}` : ''}`
                 : `当前${currentIsView ? '视图（只读聚合）' : '知识库'}`}
           >
+            {showIcon && <Icon name={currentIsView ? 'layers' : 'database'} />}
             <span className="ki-scope-picker__name">{scope}</span>
             {currentIsView && <span className="ki-scope-picker__kind">· 视图</span>}
           </div>

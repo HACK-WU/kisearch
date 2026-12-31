@@ -1403,7 +1403,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
 
   /**
    * `☰` 一个按钮、两种语义（按当前视口自适应，不引入第二处真相）：
-   * · 桌面（≥960）：切换左栏折叠 —— 左栏顶部折叠钮收起、导航条最左展开钮展开；
+   * · 桌面（≥960）：切换左栏折叠 —— 左栏顶部折叠钮收起、窄栏上方按钮展开；
    * · 窄屏（<960）：只打开抽屉，**不写折叠偏好**（负向 #5：缩窗口不改写用户选择）。
    */
   const handleSideToggle = useCallback((): void => {
@@ -2343,7 +2343,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   );
 
   /**
-   * 展开会话列表按钮（2026-12-30 布局：仅在**导航条最左**、且折叠态或窄屏时渲染）。
+   * 展开会话列表按钮由桌面窄栏和移动端卡头共用。
    * · 宽屏折叠态：点它展开左栏（`»` 图标）；展开态的收起按钮在左栏「新建会话」右侧；
    * · 窄屏：汉堡图标「打开会话列表」。
    */
@@ -2491,7 +2491,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   /* ── 主列：页面导航条（page）/ 上下文条（dock）+ 横幅 + 工作区 + 输入区 ── */
   /**
    * page 会话空态（无消息且未在生成，**且不是 agent 问答只读详情**）：
-   * 决定 `data-empty`（隐藏消息体 + 居中输入区）、hero 与快捷问题。
+   * 决定 `data-empty`（由欢迎区替代消息流）、hero 与快捷问题。
    * ⚠️ 必须排除 `agentAskId`：agent 详情复用 `.ki-chat-panel__body` 容器，空会话下点进详情
    *   若 `data-empty="true"` 会把详情正文一起隐藏成白屏。
    */
@@ -2556,9 +2556,9 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     <>
       {isPage ? (
         /* ── 页面导航条（2026-12-30 布局）：[展开] 会话标题 …… 状态 · 模型 · 宽度 · 配置 ── */
-        <div className="ki-chatpage__nav">
-          {(!isWideSide || sideCollapsed) ? convBtnNode : null}
-          <strong className="ki-chatpage__heading" title={pageHeading}>{pageHeading}</strong>
+        <div className="ki-chatpage__nav ki-card__head">
+          {!isWideSide ? convBtnNode : null}
+          <strong className="ki-chatpage__heading ki-card__title" title={pageHeading}>{pageHeading}</strong>
           <span className="ki-chatpage__nav-spacer" />
           {statusNode}
           {modelNode}
@@ -2646,6 +2646,41 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           </>
         ) : (
         <>
+        {/* 空态占用消息流的空间，短窗口可独立滚动，输入栏沿用会话中的底部位置。 */}
+        {isPage && isEmptyChat ? (
+          <div className="ki-chatpage__welcome">
+            <div className="ki-chatpage__hero">
+              <svg className="ki-chatpage__heroart" viewBox="-46 -42 92 78" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ki-chatpage-hero-jade" x2="1" y2="1">
+                    <stop stopColor="#51b798" />
+                    <stop offset="1" stopColor="#15563f" />
+                  </linearGradient>
+                </defs>
+                <path fill="#b9e3cd" d="M-37-14Q-15-13 0 3Q15-13 37-14V17Q18 16 0 26Q-18 16-37 17Z" />
+                <path fill="url(#ki-chatpage-hero-jade)" d="M-31-23Q-13-22-2-9V21Q-12 10-31 9ZM2-5Q12-16 29-17V10Q14 11 2 21Z" />
+                <path fill="#e3aa44" d="M16-38Q17-28 27-27Q17-26 16-16Q15-26 5-27Q15-28 16-38" />
+              </svg>
+              <h2 className="ki-chatpage__herot">想从知识库了解什么？</h2>
+            </div>
+            <div className="ki-chatpage__quick">
+              {CHAT_QUICK_PROMPTS.map((p) => (
+                <button
+                  key={p.text}
+                  type="button"
+                  className="ki-chatpage__quickbtn"
+                  onClick={() => {
+                    setDraft(p.text);
+                    composerEl?.focus();
+                  }}
+                >
+                  <Icon name={p.icon} />
+                  <span>{p.text}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {/* ── 消息流 ── */}
         <div
           className="ki-chat-panel__body"
@@ -2837,24 +2872,6 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                   disabled={ackBusy}
                 >{ackBusy ? '确认中…' : '我已知悉'}</button>
               </span>
-            </div>
-          ) : null}
-
-          {/* 空态 hero（2026-12-30 布局）：书页插图 + 引导标题；page 无消息时出现在输入区上方 */}
-          {isPage && isEmptyChat ? (
-            <div className="ki-chatpage__hero">
-              <svg className="ki-chatpage__heroart" viewBox="-46 -42 92 78" aria-hidden="true">
-                <defs>
-                  <linearGradient id="ki-chatpage-hero-jade" x2="1" y2="1">
-                    <stop stopColor="#51b798" />
-                    <stop offset="1" stopColor="#15563f" />
-                  </linearGradient>
-                </defs>
-                <path fill="#b9e3cd" d="M-37-14Q-15-13 0 3Q15-13 37-14V17Q18 16 0 26Q-18 16-37 17Z" />
-                <path fill="url(#ki-chatpage-hero-jade)" d="M-31-23Q-13-22-2-9V21Q-12 10-31 9ZM2-5Q12-16 29-17V10Q14 11 2 21Z" />
-                <path fill="#e3aa44" d="M16-38Q17-28 27-27Q17-26 16-16Q15-26 5-27Q15-28 16-38" />
-              </svg>
-              <h2 className="ki-chatpage__herot">想从知识库了解什么？</h2>
             </div>
           ) : null}
 
@@ -3334,24 +3351,6 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               </span>
             </div>
           ) : null}
-          {isPage && isEmptyChat ? (
-            <div className="ki-chatpage__quick">
-              {CHAT_QUICK_PROMPTS.map((p) => (
-                <button
-                  key={p.text}
-                  type="button"
-                  className="ki-chatpage__quickbtn"
-                  onClick={() => {
-                    setDraft(p.text);
-                    composerEl?.focus();
-                  }}
-                >
-                  <Icon name={p.icon} />
-                  <span>{p.text}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
       </footer>
         </>
         )}
@@ -3425,8 +3424,18 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           data-side-collapsed={sideCollapsed ? 'true' : 'false'}
           data-empty={isEmptyChat ? 'true' : 'false'}
         >
-          <div className="ki-chatpage__side" data-open={sideOpen ? 'true' : 'false'}>
+          <div className="ki-chatpage__side ki-card" data-open={sideOpen ? 'true' : 'false'}>
+            {/* 保持列表挂载，折叠后再展开时保留搜索与分组状态。 */}
             {sideList}
+            {isWideSide && sideCollapsed ? (
+              <div className="ki-chatpage__rail">
+                {convBtnNode}
+                <button type="button" className="ki-icon-button" onClick={handleCreateConversation} aria-label="新建会话" title="新建会话">
+                  <Icon name="plus" />
+                </button>
+                <span className="ki-tree-collapsed__label">会话目录</span>
+              </div>
+            ) : null}
           </div>
           <div
             className="ki-chatpage__mask"
@@ -3434,7 +3443,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
             onClick={() => setSideOpen(false)}
             aria-hidden="true"
           />
-          <section className="ki-chatpage__main">
+          <section className="ki-chatpage__main ki-card">
             {mainColumn}
           </section>
         </aside>

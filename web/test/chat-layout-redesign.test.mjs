@@ -1,7 +1,7 @@
 /**
  * 独立对话页新布局守卫（2026-12-30 · demo/ai-chat-layout，事件 #31）
  *
- * 锁住「保留工作台侧栏 + 全局栏 + 268 会话栏 + 64 导航条 + 空态 hero/快捷问题 + 输入区工具行」这组
+ * 锁住「保留工作台侧栏 + 全局栏 + 268 会话栏 + 57 卡片标题栏 + 空态 hero/快捷问题 + 输入区工具行」这组
  * 结构最容易在后续改动里被悄悄改回去的部件（无组件测试环境，沿用源码契约断言）。
  *
  * 运行：cd web && npm test
@@ -56,7 +56,7 @@ describe('对话页壳（保留工作台侧栏） + 全局栏（AppShell）', ()
 
 describe('主列：导航条 / 空态 hero / 快捷问题 / 输入区工具行', () => {
   it('page 主列为 ki-chatpage__nav（标题 + 状态 + 模型 + 宽度 + 配置）', () => {
-    assert.match(panel, /<div className="ki-chatpage__nav">/);
+    assert.match(panel, /<div className="ki-chatpage__nav ki-card__head">/);
     assert.match(panel, /ki-chatpage__heading/);
     assert.match(panel, /ki-chatpage__nav-spacer/);
   });
@@ -65,12 +65,24 @@ describe('主列：导航条 / 空态 hero / 快捷问题 / 输入区工具行',
     assert.match(panel, /const isEmptyChat = !agentAskId && state\.messages\.length === 0 && !activeStreamingActive/,
       'agent 只读详情下不得算成空态（否则 data-empty 把详情 body 隐藏）');
     assert.match(panel, /data-empty=\{isEmptyChat \? 'true' : 'false'\}/);
-    assert.match(panel, /\{isPage && isEmptyChat \? \(\s*<div className="ki-chatpage__hero">/);
+    assert.match(panel, /\{isPage && isEmptyChat \? \(\s*<div className="ki-chatpage__welcome">/);
+    assert.match(panel, /className="ki-chatpage__hero"/);
     assert.match(panel, /想从知识库了解什么？/);
-    assert.match(panel, /\{isPage && isEmptyChat \? \(\s*<div className="ki-chatpage__quick">/);
+    assert.match(panel, /className="ki-chatpage__quick"/);
     assert.match(panel, /CHAT_QUICK_PROMPTS/);
     // dock 的空态保持不变（page 不再渲染旧 .ki-chat-empty）
     assert.match(panel, /\{!isPage && state\.messages\.length === 0 && !activeStreamingActive \? \(/);
+  });
+
+  it('欢迎区在消息流之前，空态和已有消息共用同一底部输入栏', () => {
+    const welcome = panel.indexOf('className="ki-chatpage__welcome"');
+    const body = panel.indexOf('className="ki-chat-panel__body"', welcome);
+    const footer = panel.indexOf('<footer className="ki-chat-panel__foot">', body);
+    assert.ok(welcome >= 0 && body > welcome && footer > body);
+    assert.match(panel.slice(welcome, body), /ki-chatpage__hero[\s\S]*ki-chatpage__quick/);
+    assert.match(panel.slice(footer, panel.indexOf('</footer>', footer)), /className="ki-chat-composer"/);
+    assert.doesNotMatch(css, /\[data-empty="true"\]\s+\.ki-chat-panel__foot\s*\{/);
+    assert.match(css, /\.ki-chatpage__welcome\s*\{[^}]*flex: 1;[^}]*overflow-y: auto/);
   });
 
   it('快捷问题只填草稿不发送（点按钮 → setDraft）', () => {
@@ -103,14 +115,14 @@ describe('左栏（ConversationList inline 变体）', () => {
     assert.match(list, /\{inline \? null : \(\s*<button[\s\S]{0,200}ki-chat-convpop__newicon/);
   });
 
-  it('会话行：41px 单行 + 更多菜单（重命名 / 归档 / 删除）', () => {
+  it('会话行：39px 单行 + 更多菜单（重命名 / 归档 / 删除）', () => {
     assert.match(list, /renderInlineRow/);
     assert.match(list, /ki-chat-conv__more/);
     assert.match(list, /ki-chat-conv__menu/);
     assert.match(list, /重命名/);
     assert.match(list, /归档会话/);
     assert.match(list, /删除/);
-    assert.match(css, /\.ki-chat-convpop--inline \.ki-chat-conv--inline \{[\s\S]{0,300}height: 41px/);
+    assert.match(css, /\.ki-chat-convpop--inline \.ki-chat-conv--inline \{[\s\S]{0,300}height: 39px/);
   });
 
   it('底部：已归档切换 + 刷新；切到归档时通知上层按需拉取', () => {
@@ -122,9 +134,17 @@ describe('左栏（ConversationList inline 变体）', () => {
 });
 
 describe('布局令牌与断点（CSS）', () => {
-  it('尺寸令牌：侧栏 268 / 顶栏 64 / 正文 880 / 输入框 20 圆角', () => {
+  it('会话目录与正文共用卡片，桌面折叠后保留展开和新建入口', () => {
+    assert.match(panel, /ki-chatpage__side ki-card/);
+    assert.match(panel, /ki-chatpage__main ki-card/);
+    assert.match(list, /ki-chat-convpop__top ki-card__head[\s\S]*?会话目录/);
+    assert.match(panel, /isWideSide && sideCollapsed[\s\S]*?ki-chatpage__rail[\s\S]*?convBtnNode[\s\S]*?handleCreateConversation/);
+    assert.match(css, /data-side-collapsed="true"\] \{ grid-template-columns: 56px minmax\(0, 1fr\)/);
+  });
+
+  it('尺寸令牌：侧栏 268 / 卡头 57 / 正文 880 / 输入框 20 圆角', () => {
     assert.match(css, /--ki-chatpage-side-w: 268px;/);
-    assert.match(css, /--ki-chatpage-topbar-h: 64px;/);
+    assert.match(css, /--ki-chatpage-topbar-h: 57px;/);
     assert.match(css, /--ki-chatpage-main-max: 880px;/);
     assert.match(css, /\.ki-chat-panel--page \.ki-chat-composer \{[\s\S]{0,300}border-radius: 20px/);
   });

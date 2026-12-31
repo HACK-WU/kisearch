@@ -14,6 +14,12 @@ const PATHS: Record<string, JSX.Element> = {
       <circle cx="8.5" cy="8" r="1.5" />
     </>
   ),
+  sidebar: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M9 4v16m7-11-3 3 3 3" />
+    </>
+  ),
   grid: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="1" />

@@ -7,15 +7,10 @@
  * 图集与主区齐平：主区默认有 `8px 16px 16px` 内距（ki.css `.ki-content`），图集包自身
  * 已经是「248px 目录栏 + 正文」的整幅画布，外面再套一层留白会在左/右各留一条背景色通道
  * （2026-11-25 用户反馈「左边这么有空隙，没有完全挨着」）。
- * 手法与对话页 `.ki-content--chatpage` 一致：主区清零，页头由下方规则单独还原全站内距 ——
- * 否则页头标题会比其它页面左移 16px、顶移 8px，全站口径就乱了。
+ * 页头自带内距，此处取消常规页面用于抵消内容内距的负边距。
  */
 .ki-content.ki-content--atlas { padding: 0; }
-.ki-content.ki-content--atlas .ki-content-inner > .ki-topbar { margin: 8px 16px 0; }
-/* 窄屏基类把内距放回 16px（ki.css 的 640px 断点），页头同步 */
-@media (max-width: 640px) {
-  .ki-content.ki-content--atlas .ki-content-inner > .ki-topbar { margin: 16px 16px 0; }
-}
+.ki-content--atlas .ki-workspace-header { margin: 0; }
 
 /* 作为 .ki-content-inner（flex column）的子项吃掉剩余高度；min-height:0 让 iframe 能内部滚动 */
 .atlas-page {

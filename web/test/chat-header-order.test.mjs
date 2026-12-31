@@ -3,7 +3,7 @@
  *
  * 这两处都是"改回去也照样能编译、单测也不红"的地方，只能靠源码守卫：
  * 1. 独立对话页导航条（.ki-chatpage__nav）的元素顺序：
- *    展开按钮（折叠/窄屏才渲染）→ 会话标题 → 状态 → 模型 → 宽度切换 → 配置；
+ *    展开按钮（仅窄屏渲染）→ 会话标题 → 状态 → 模型 → 宽度切换 → 配置；
  *    折叠入口在左栏顶部「新建会话」右侧（ConversationList inline 变体）。
  *    （旧版「切换会话列表按钮夹在 居中/铺满 与 配置 之间」已随 2026-12-30 布局改版作废）
  * 2. `/chat/ask/:askId` 必须排在 `/chat/:convId` **之前**，否则 `ask` 会被当成 convId 吞掉。
@@ -19,7 +19,7 @@ const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)),
 describe('对话页导航条元素顺序（2026-12-30 布局）', () => {
   it('导航条：标题 → 状态 → 模型 → 宽度切换 → 配置', () => {
     const src = read('../src/chat/ChatPanel.tsx');
-    const start = src.indexOf('<div className="ki-chatpage__nav">');
+    const start = src.indexOf('<div className="ki-chatpage__nav ki-card__head">');
     assert.ok(start > 0, '找不到页面导航条 .ki-chatpage__nav');
     const nav = src.slice(start, start + 1200);
 
@@ -36,13 +36,13 @@ describe('对话页导航条元素顺序（2026-12-30 布局）', () => {
     assert.ok(iSeg < iCfg, '宽度切换应在配置之前');
   });
 
-  it('展开会话按钮在导航条最左（折叠/窄屏才渲染），不再夹在宽度与配置之间', () => {
+  it('展开会话按钮在导航条最左（仅窄屏渲染），不再夹在宽度与配置之间', () => {
     const src = read('../src/chat/ChatPanel.tsx');
-    const start = src.indexOf('<div className="ki-chatpage__nav">');
+    const start = src.indexOf('<div className="ki-chatpage__nav ki-card__head">');
     const nav = src.slice(start, start + 800);
     const iHead = nav.indexOf('ki-chatpage__heading');
-    const iBtn = nav.indexOf('{(!isWideSide || sideCollapsed) ? convBtnNode : null}');
-    assert.ok(iBtn > 0, '导航条应有条件渲染的展开按钮（折叠态 / 窄屏）');
+    const iBtn = nav.indexOf('{!isWideSide ? convBtnNode : null}');
+    assert.ok(iBtn > 0, '导航条应有条件渲染的展开按钮（窄屏）');
     assert.ok(iBtn < iHead, '展开按钮必须在标题左侧');
     // dock 的上下文条（.ki-chat-ctx）不再出现 convbtn
     const ctxStart = src.indexOf('<div className="ki-chat-ctx">');

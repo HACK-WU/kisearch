@@ -1250,7 +1250,7 @@ export function AppShell(): JSX.Element {
                   aria-label="收起或展开侧边栏"
                   aria-expanded={!sidebarHidden}
                 >
-                  <Icon name={sidebarHidden ? 'menu' : 'chevron-left'} />
+                  <Icon name={sidebarHidden ? 'menu' : 'sidebar'} />
                 </button>
                 <h1 className="ki-workspace-title">{currentLabel}</h1>
               </div>
@@ -1260,17 +1260,14 @@ export function AppShell(): JSX.Element {
                 {/* D15：顶部开关控制对话面板显隐（关闭 = 隐藏不卸载，不中止生成） */}
                 <button
                   type="button"
-                  className="ki-topbar__chat-toggle"
+                  className="ki-topbar__chat-toggle ki-topbar__chat-toggle--primary"
                   ref={chatToggleRef}
                   onClick={() => setChatOpen(!chatOpen)}
                   title={chatOpen ? '收起 AI 对话' : '打开 AI 对话'}
                   aria-label="AI 对话"
                   aria-pressed={chatOpen}
                 >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M20 11.5a8 8 0 0 1-8 8H5l-3 3V11.5a9 9 0 0 1 18 0Z" />
-                    <path d="M7 11h.01M11 11h.01M15 11h.01" strokeWidth="3" />
-                  </svg>
+                  <Icon name="chat" />
                   <span className="ki-topbar__chat-label">AI 对话</span>
                 </button>
                 {/*
@@ -1291,7 +1288,7 @@ export function AppShell(): JSX.Element {
                   <span className="ki-topbar__chat-label">AI 设置</span>
                 </button>
                 {taskLinkNode}
-                <ScopeSelect locked={chatStreaming} />
+                <ScopeSelect locked={chatStreaming} showIcon />
                 <ServiceBadge />
                 {userMenuNode}
               </div>

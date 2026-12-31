@@ -86,7 +86,8 @@
   --ki-font-size-2xl: 28px;
   /* ── 布局：紧凑侧栏，标题与公共操作共用内容区 ── */
   --ki-header-height: 63px;
-  --ki-sidebar-width: 196px;
+  --ki-sidebar-width: 220px;
+  --ki-shell-height: 64px;
   --ki-content-max-width: 1600px;
   /* ── 交互态 ── */
   --ki-color-hover: rgba(26, 58, 41, 0.045);
@@ -188,20 +189,11 @@ a:hover { text-decoration: underline; }
 /* ══════════ 布局壳 ══════════ */
 .ki-shell { display: flex; height: 100vh; overflow: hidden; }
 
-/* ── 侧边栏：桌面 196px / 600–959 窄轨 72px ── */
+/* ── 侧边栏：桌面 220px / ≤959 窄轨 72px ── */
 .ki-sidebar {
   width: var(--ki-sidebar-width);
   min-width: var(--ki-sidebar-width);
-  /* 顶部内边距：让「ki 知识库」与主区标题（「总览 / 知识库浏览」）**文字的中心**落在同一条水平线
-     （用户 2026-10-16 两轮反馈的最终口径）。
-     为什么按中心而不是文字顶：两者字号差 6px（18 vs 24），对齐文字顶会让**基线**差 6px，
-     小字看着"浮"在大字上半部分 ⇒ 用户原话「ki 知识库要更高一点」。
-     算式：品牌区高 = logo 40px（最高元素），brand 块（含两行文字）高 34.8px 并**居中**于它
-     ⇒ 标题文字中心 = padding-top + 2.6 + 0.9 + 9 = padding-top + 12.5；
-     主区标题文字中心 = 25px（= `.ki-content` 的 8px + 行内居中）
-     ⇒ padding-top = 12px（实测中心差在 1px 内）。
-     ⚠️ 与 `.ki-content` 的 padding-top、`.ki-logo` 尺寸、`.ki-sidebar__title` 字号**成组**：动其一要重算本值。 */
-  padding: 12px 12px 12px;
+  padding: 0 12px;
   background: var(--ki-color-bg-muted);
   border-right: 1px solid var(--ki-color-border);
   display: flex;
@@ -219,38 +211,20 @@ a:hover { text-decoration: underline; }
 .ki-sidebar__header {
   display: flex;
   align-items: center;
-  /* gap 与左右内边距一起压缩，把宽度让给右侧的两行文字 ——
-     「KNOWLEDGE INDEXER」在 10px 等宽字体下需要约 122px，而侧栏只有 196px：
-     logo 40 + gap + 两侧内边距 + 文字宽 ≤ 196 是硬约束（用户要求"图标往左移，文字完整显示"）。
-     原为 padding 0 12px + gap 8 ⇒ 文字只有 100px 可用，必然被省略。 */
-  gap: 6px;
-  /* logo 左边缘 = 侧栏 12px + 本值 ⇒ 16px（原 24px，按用户要求"图标往左移一点点"腾出文字宽度）。
-     为什么停在 4px：实测「KNOWLEDGE INDEXER」（10px 等宽、字距 0）需 103px，
-     本值给出约 110px 可用 —— 留 7px 余量抗字体渲染差异；再往左移只会让 logo
-     与下方导航图标（左边缘 24px）错位更多，得不偿失。 */
-  padding: 0 4px;
-  /* 32 → 24（2026-11-16）：与「组间 / 组标题→首项」构成递减阶梯（原为 32 / 0 / 12，倒挂）。
-     2026-11-25 组间与组标题间距同步压到 10 / 6（768 高兜底），本值随之收到 20 —— 阶梯 20 / 10 / 6 仍递减。
-     2026-12-11 改为随窗口高度自适应（用户 920 高："上下太挤，下面还有很多空间"）：
-     2.6vh 在 768 高 = 19.97 → 被 20 下限截住，短窗口与改前一致；高窗口放到 28 封顶。 */
-  margin-bottom: clamp(20px, 2.6vh, 28px);
+  height: var(--ki-shell-height);
+  gap: 11px;
+  padding: 0 7px;
   flex-shrink: 0;
 }
 .ki-logo {
-  /* 35 → 40px（用户 2026-10-16：「标志和字样大一点太小了」）：主区标题是 24px，
-     侧栏这套若停在 35px/16px，两块并排时侧栏明显偏小、且文字会"浮"在大字的上半部分 */
-  width: 40px; height: 40px;
-  border-radius: var(--ki-radius-md);
+  width: 35px; height: 35px;
+  border-radius: 11px;
   background: var(--ki-color-primary);
   display: grid; place-items: center;
-  color: #fff; font-weight: 700; font-size: 19px; letter-spacing: -0.08em;
+  color: #fff; font: bold 25px Arial, sans-serif; letter-spacing: -2px; padding-right: 3px;
   flex-shrink: 0;
 }
 .ki-sidebar__brand { min-width: 0; }
-/* 两行都必须**不换行**：品牌区宽 = 侧栏 196 − 左右 24 − logo 40 − gap 8 = 124px，
-   字号放大后「KNOWLEDGE INDEXER」实测会在 124px 内折成两行 ⇒ brand 高 34.8 → 46.8px，
-   把 logo 居中推下去 3.4px（表现为「ki 知识库比主区标题低/高」的错位，用户 2026-10-16 反馈）。
-   改用省略号兜底：宁可截断英文副标题，也不让它改变品牌区高度。 */
 .ki-sidebar__title {
   display: block;
   font-size: 18px; font-weight: 700; letter-spacing: -0.04em; line-height: 1.1;
@@ -258,52 +232,24 @@ a:hover { text-decoration: underline; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .ki-sidebar__subtitle {
-  display: block; margin-top: 3px;
+  display: block; margin-top: 5px;
   color: var(--ki-color-text-muted);
-  font: 10px/1.2 var(--ki-font-mono);
-  /* 字距归零（原 0.06em）：省约 10px 宽（17 个字符），是让它在 logo 右侧**完整显示**的关键之一；
-     10px 小字下去掉这点字距肉眼无感，但换来不再被省略号截断 */
-  letter-spacing: 0;
-  /* 单行显示：宁可省略也不折行（折行会把品牌区撑高、logo 被居中推下去） */
+  font: 9px/1.2 Arial, sans-serif;
+  letter-spacing: 1.45px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* 分组：项间距 1px（注释原写 2px，2026-11-25 已压到 1；2026-12-11 行高自适应时**刻意不跟着放大** ——
-   768 高只余 16px 余量，gap 每加 1px 要多吃 9px，且行距的松弛感由行高承担，不靠项间隙）。
-   **组与组之间必须靠留白分开**（2026-11-16 用户反馈"分组是否合适"）。
-   原实现两段 `<nav>` 直接相邻、组间 0px，而组标题离下一项有 12px ⇒「知识治理」读起来是
-   上一组末项（资源）的兄弟项，而不是一个新组的开头 —— 空白阶梯必须是 组间 > 组标题→首项。 */
-.ki-sidebar__section { display: grid; gap: 1px; }
-/* 组间 20 → 14（2026-11-25）：第 4 组「帮助与接入」上线后侧栏多出一个组标题，
-   1440×768 实测内容 826px > 768，页脚被挤出视口（见 `.ki-sidebar__footer` 的 sticky 说明）。
-   先压到 14，仍差 28px（「资源」整项被页脚压住）⇒ 再压到 10，与组标题间距 6 的阶梯保持成立。
-   2026-12-11 随行高一起自适应：1.3vh 在 768 高 = 9.98 → 仍被 10 下限截住，短窗口不变；高窗口长到 16。 */
-.ki-sidebar__section + .ki-sidebar__section { margin-top: clamp(10px, 1.3vh, 16px); }
-/* 8 → 6：同为 768 高兜底，四项累计省 8px */
-.ki-sidebar__section-head { padding: 0 12px; margin-bottom: 6px; }
-/* 组标题的层级必须**弱于**可点项，靠"更小字号 + 更浅颜色 + 上方留白"拉开，不靠字重压制：
-   原 700 比普通项的 500、激活项的 650 都重，看着比可点项还重要；字距原为 0.12em（那是给
-   英文全大写小标签的口径），中文四个字被摊到约 60px，观感接近一个按钮。 */
-.ki-sidebar__section-label {
-  font-size: var(--ki-font-size-xs); font-weight: 600;
-  color: var(--ki-color-text-subtle);
-  letter-spacing: 0.04em;
+/* 组标题自行承担上下间距，短窗口优先留出导航与页脚的操作空间。 */
+.ki-sidebar__section { display: grid; gap: 2px; flex: none; }
+.ki-sidebar__section-head {
+  display: flex; align-items: center; gap: 10px;
+  height: clamp(28px, 4.1vh, 45px); padding: 4px 12px 0;
 }
-
-/* 行高 42 → 34（2026-11-16 用户："每个 tab 上下距离有点太远"）：
-   42 + 3 的节距是 45px，对 14px 字偏高（3.2 倍），12 项累计 534px 把侧栏拉成一条长楼梯。
-   改后 34 + 2 = 36px 节距，累计省 88px —— 顺带解掉一个隐患：侧栏总高原约 779px，
-   768 高的笔记本窗口会溢出，而 `.ki-sidebar` 的滚动条是隐藏的（`::-webkit-scrollbar{width:0}`），
-   页脚（版本号 / 主题切换）会静默沉底且无任何可滚动提示。
-   2026-12-11 改为随窗口高度自适应（用户 920 高："上下太挤，下面还有 168px 空白"）：
-   4.4vh 在 768 高 = 33.8 → 被 34 下限截住，**短窗口与改前逐像素一致**（不重犯 826 > 768 的溢出）；
-   高窗口长到 42 封顶（**不超过 2026-11-16 被否掉的 42px 档**，只把节距 45 → 43）——
-   13 项若无限拉长会把导航变成稀疏长楼梯，剩余空白仍由 spacer 吸收。
-   ⚠️ 行高不再是常数后，所有"绑死 34px"的派生值必须改成百分比 / 居中计算：
-   `.ki-nav-item--active::before` 的竖条、窄轨 `.ki-nav-item__notice/__running` 的 top。 */
+.ki-sidebar__section-head::after { content: ""; flex: 1; height: 1px; background: var(--ki-color-border); }
+.ki-sidebar__section-label { font-size: 12px; color: var(--ki-color-text-subtle); letter-spacing: 1px; }
 .ki-nav-item {
   display: flex; align-items: center; gap: 12px;
-  height: clamp(34px, 4.4vh, 42px); padding: 0 12px; border-radius: var(--ki-radius-md);
+  height: clamp(34px, 4.45vh, 42px); padding: 0 12px; border-radius: 8px;
   cursor: pointer;
   transition: background var(--ki-motion-fast), color var(--ki-motion-fast);
   font-size: var(--ki-font-size-md); color: var(--ki-color-text-muted);
@@ -311,18 +257,8 @@ a:hover { text-decoration: underline; }
   width: 100%; text-align: left; white-space: nowrap;
 }
 .ki-nav-item:hover { background: var(--ki-color-surface); color: var(--ki-color-text); text-decoration: none; }
-.ki-nav-item--active {
-  position: relative;
-  background: var(--ki-color-primary-soft);
-  color: var(--ki-color-primary);
-  font-weight: 650;
-}
-.ki-nav-item--active .ki-icon { color: var(--ki-color-primary); }
-.ki-nav-item--active::before {
-  /* 9 → 7px：随行高 42→34 等比收，保持竖条占行高约 60%；
-     2026-12-11 行高改为自适应后改用百分比（上下各 20% ⇒ 竖条恒占 60%），不再绑死 34px */
-  content: ""; position: absolute; left: 0; top: 20%; bottom: 20%;
-  width: 3px; background: var(--ki-color-primary); border-radius: 0 3px 3px 0;
+.ki-nav-item--active, .ki-nav-item--active:hover {
+  background: var(--ki-color-primary-soft); color: var(--ki-color-primary); font-weight: 650;
 }
 .ki-nav-item__icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 /* 「AI 对话」生成中标记（2026-10-14 用户需求）：图标右上角脉冲点。
@@ -343,7 +279,11 @@ a:hover { text-decoration: underline; }
 .ki-nav-item__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ki-nav-item__ext { font-size: 10px; font-weight: 600; color: var(--ki-color-text-subtle); background: var(--ki-color-surface-muted); padding: 1px 5px; border-radius: var(--ki-radius-tag); flex-shrink: 0; }
 /* 导航项右侧计数（知识治理三项）：与页面数字同源，弱化展示 */
-.ki-nav-item__count { margin-left: auto; font-size: 11px; color: var(--ki-color-text-subtle); font-variant-numeric: tabular-nums; }
+.ki-nav-item__count {
+  margin-left: auto; min-width: 22px; padding: 2px 6px; border-radius: 6px;
+  color: var(--ki-color-text-subtle);
+  font-size: 12px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
+}
 /* 「事件」有新动态的红点（2026-11-25 用户需求）：只给颜色不给文字 / 数字。
    用 danger 而不是 primary —— primary 点已被「AI 对话生成中」占用（.ki-nav-item__busy），
    两者同色会让「正在生成」与「有新东西」混为一谈。
@@ -369,6 +309,10 @@ a:hover { text-decoration: underline; }
   animation: ki-nav-busy 1.6s ease-in-out infinite;
 }
 
+/* 运行点外圈随选中行底色变化。 */
+.ki-nav-item--active .ki-nav-item__busy,
+.ki-nav-item--active .ki-nav-item__running { box-shadow: 0 0 0 2px var(--ki-color-primary-soft); }
+
 /* 图标：对齐 demo .icon（24 视框、1.8px 描边、currentColor） */
 .ki-icon {
   width: 18px; height: 18px; flex: none;
@@ -382,15 +326,16 @@ a:hover { text-decoration: underline; }
    而滚动条是隐藏的（`::-webkit-scrollbar{width:0}`），用户没有任何"下面还有东西"的提示。
    sticky 让页脚始终可见、导航区在它下方滚动 —— 不新增 DOM 包裹（`.ki-sidebar` 自己就是滚动容器）。
    背景色必须有：滚动时内容会从页脚下方经过，不遮挡会叠字。
-   ⚠️ 与窄轨规则（≤959px 的 `.ki-sidebar__footer { padding: 12px 0 0 }`）成组，改 padding 要一起看。 */
+   窄轨下工具纵向排列，避免三枚图标超出侧栏宽度。 */
 .ki-sidebar__footer {
-  margin-top: auto; padding: 10px 12px 0;
+  display: grid; grid-template-columns: 1fr auto; align-items: center;
+  margin-top: auto; padding: 10px 4px 14px;
   border-top: 1px solid var(--ki-color-border); flex-shrink: 0;
   position: sticky; bottom: 0; background: var(--ki-color-bg-muted);
 }
-.ki-sidebar__footer-title { display: block; font-size: var(--ki-font-size-sm); font-weight: 650; color: var(--ki-color-text); }
-.ki-sidebar__footer-meta { display: block; margin-top: 2px; color: var(--ki-color-text-subtle); font: 10px var(--ki-font-mono); }
-.ki-sidebar__footer-row { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+.ki-sidebar__footer-title { font-size: 13px; font-weight: 600; color: var(--ki-color-text); }
+.ki-sidebar__footer-meta { grid-column: 1 / -1; color: var(--ki-color-text-subtle); font: 10px var(--ki-font-mono); }
+.ki-sidebar__footer-row { grid-area: 1 / 2; display: flex; align-items: center; }
 .ki-icon-link {
   width: 28px; height: 28px; border-radius: var(--ki-radius-sm);
   display: flex; align-items: center; justify-content: center;
@@ -403,8 +348,8 @@ a:hover { text-decoration: underline; }
 /* ≤959px：侧栏收窄为 72px 窄轨（对齐 demo 600–959px 形态），仅保留图标 */
 @media (max-width: 959px) {
   :root { --ki-sidebar-width: 72px; }
-  .ki-sidebar { padding: 16px 8px 12px; }
-  .ki-sidebar__header { justify-content: center; padding: 0; margin-bottom: 20px; gap: 0; }
+  .ki-sidebar { padding: 0 8px; }
+  .ki-sidebar__header { justify-content: center; padding: 0; margin-bottom: 12px; gap: 0; }
   /* ⚠️ 必须含 .ki-sidebar__subtitle：它已从 brand 内提出（独占一行），不再随 brand 一起隐藏，
      漏掉就会在图标条里露出一截英文副标题 */
   .ki-sidebar__brand, .ki-sidebar__subtitle, .ki-sidebar__section-head,
@@ -429,11 +374,11 @@ a:hover { text-decoration: underline; }
   /* 窄轨里组标题被 `display:none`，分组感只能靠留白 + 细分隔线撑住 ——
      否则三组塌成一条 12 项图标长列（原实现即如此，组间关系完全丢失） */
   .ki-sidebar__section + .ki-sidebar__section {
-    margin: 16px 4px 0; padding-top: 12px;
+    margin: 12px 4px 0; padding-top: 10px;
     border-top: 1px solid var(--ki-color-border);
   }
-  .ki-sidebar__footer { padding: 12px 0 0; }
-  .ki-sidebar__footer-row { justify-content: center; }
+  .ki-sidebar__footer { display: block; padding: 8px 0; }
+  .ki-sidebar__footer-row { justify-content: center; flex-direction: column; }
 }
 
 /* ── 主区域 ── */
@@ -444,23 +389,40 @@ a:hover { text-decoration: underline; }
   display: flex; align-items: center;
   gap: 12px; flex-shrink: 0; flex-wrap: wrap;
 }
-.ki-workspace-header { justify-content: space-between; }
-.ki-workspace-header__heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ki-workspace-title { font-size: 24px; line-height: 1.35; font-weight: 680; letter-spacing: -0.04em; }
-.ki-workspace-header__actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.ki-workspace-header__actions .ki-scope-picker { min-width: 180px; width: 180px; }
-/* 顶栏 scope 输入框与相邻按钮（AI 对话 / 后台任务 = 32px）等高 —— 2026-10-16 用户要求。
-   ⚠️ 必须同时写 `min-height`：表单基类 `.ki-form-input`（ki.css:668）的 `min-height: 38px`
-   与 `.ki-scope-picker__input` 的 `height: 36px` 特异性相同、定义更晚 ⇒ 实际高度一直是 38px
-   （2026-10-16 实测量到 computed padding 也是基类的 `8px 12px`）；只写 height 会被压回 38px。
-   ★ 只作用于顶栏，**不动全站表单基类**（`.ki-form-input` / `-select` / `-textarea` 被各页共用）。 */
-.ki-workspace-header__actions .ki-scope-picker__input {
-  height: 32px;
-  min-height: 32px;
-  padding-top: 0;
-  padding-bottom: 0;
+/* 抵消内容容器内距，仅让顶栏贴边。地图页的容器无内距。 */
+.ki-workspace-header {
+  justify-content: space-between; min-height: var(--ki-shell-height);
+  margin: -8px -16px 0; padding: 10px 16px 10px 13px;
+  background: var(--ki-color-bg); border-bottom: 1px solid transparent;
 }
-.ki-workspace-header__actions .ki-service-badge { width: 170px; }
+@media (max-width: 640px) {
+  .ki-workspace-header { margin-top: -16px; padding-inline: 8px; }
+}
+.ki-workspace-header__heading .ki-icon { width: 19px; height: 19px; }
+.ki-workspace-header__actions .ki-global-task-link,
+.ki-workspace-header__actions .ki-user-menu__trigger,
+.ki-workspace-header__actions .ki-service-badge {
+  height: 35px; border: 0; background: var(--ki-color-surface); border-radius: 8px;
+  font-size: 13px; font-weight: 500;
+}
+.ki-workspace-header__actions .ki-user-menu__avatar { width: 31px; height: 31px; font-size: 13px; }
+.ki-workspace-header__actions :is(.ki-global-task-link, .ki-user-menu__trigger, .ki-service-badge):hover,
+.ki-workspace-header__actions .ki-service-badge--open { background: var(--ki-color-bg-muted); }
+@media (min-width: 1101px) {
+  .ki-workspace-header__actions :is(.ki-scope-picker, .ki-user-menu) { margin-left: 20px; }
+  .ki-workspace-header__actions :is(.ki-scope-picker, .ki-user-menu)::before {
+    content: ""; position: absolute; top: 50%; left: -12px; transform: translateY(-50%);
+    height: 20px; border-left: 1px solid var(--ki-color-border);
+  }
+}
+.ki-workspace-header__heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ki-workspace-title { font-size: 21px; line-height: 1.35; font-weight: 680; letter-spacing: -0.04em; }
+.ki-workspace-header__actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.ki-workspace-header__actions .ki-scope-picker__input {
+  height: 35px; min-height: 35px; padding-block: 0; gap: 8px;
+  font-size: 13px; border-radius: 8px; background: var(--ki-color-bg);
+}
+.ki-workspace-header__actions .ki-service-badge { background: var(--ki-color-bg); width: auto; max-width: 190px; }
 .ki-icon-button {
   display: inline-grid; place-items: center;
   width: 34px; height: 34px; padding: 0; flex-shrink: 0;
@@ -480,17 +442,18 @@ a:hover { text-decoration: underline; }
 .ki-breadcrumb__sep { margin: 0 8px; color: var(--ki-color-text-subtle); }
 .ki-topbar__chat-toggle {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  flex-shrink: 0; height: 32px; padding: 0 10px;
-  border: 1px solid var(--ki-color-border-strong); border-radius: var(--ki-radius-sm);
+  flex-shrink: 0; height: 35px; padding: 0 10px;
+  border: 0; border-radius: 8px;
   background: var(--ki-color-surface); color: var(--ki-color-text-muted);
-  font: inherit; font-size: var(--ki-font-size-sm); font-weight: 500; white-space: nowrap;
+  font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap;
   cursor: pointer; transition: background var(--ki-motion-fast), color var(--ki-motion-fast);
+}
+.ki-topbar__chat-toggle--primary {
+  padding: 0 14px; font-weight: 600;
 }
 .ki-topbar__chat-toggle:hover { background: var(--ki-color-bg-muted); color: var(--ki-color-text); }
 .ki-topbar__chat-toggle[aria-pressed="true"] {
-  color: var(--ki-color-primary);
-  border-color: color-mix(in srgb, var(--ki-color-primary) 22%, transparent);
-  background: color-mix(in srgb, var(--ki-color-primary) 8%, var(--ki-color-surface));
+  color: var(--ki-color-primary); background: var(--ki-color-primary-soft);
 }
 @media (max-width: 1100px) {
   .ki-topbar__chat-toggle { width: 32px; padding: 0; }
@@ -541,7 +504,7 @@ a:hover { text-decoration: underline; }
    叠加标题行高留白约 4px ⇒ 视觉间距约 20px。改后视觉约 12px。
    左右与底部维持 16px —— 用户说的是"上"这一侧。
    ⚠️ 本规则为**全站主内容区共用**，所有页面顶栏同步变紧（一致性是目的，不是副作用）。 */
-.ki-content { flex: 1; overflow-y: auto; padding: 8px 16px 16px; }
+.ki-content { flex: 1; overflow-y: auto; padding: 8px 16px 16px; background: var(--ki-color-bg); }
 .ki-content::-webkit-scrollbar { width: 6px; }
 .ki-content::-webkit-scrollbar-thumb { background: var(--ki-color-scrollbar); border-radius: 3px; }
 .ki-content-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ki-space-3); }
@@ -1649,9 +1612,11 @@ a:hover { text-decoration: underline; }
 .ki-split { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: var(--ki-space-3); align-items: stretch; min-height: 0; }
 /* 知识目录折叠：左列收成窄条（56px），正文拿到全部宽度 */
 .ki-split--tree-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
-.ki-tree-collapsed {
+.ki-tree-collapsed, .ki-chatpage__rail {
   display: flex; flex-direction: column; align-items: center; gap: 10px;
   height: 100%; padding: 12px 0;
+}
+.ki-tree-collapsed {
   border: 1px solid var(--ki-color-border); border-radius: var(--ki-radius-lg);
   background: var(--ki-color-surface);
 }
@@ -4627,12 +4592,6 @@ input[type="range"].ki-range { width: 180px; accent-color: var(--ki-color-primar
 @media (max-width: 1100px) {
   .ki-topbar { gap: 8px; }
   .ki-scope-picker { min-width: 150px; }
-  /* ⚠️ 本行**当前不生效**：特异性低于 `.ki-workspace-header__actions .ki-service-badge`（170px）。
-     2026-10-16 曾把它"修正"为同等特异性，被 challenger 质疑 #9 拦下并回退 —— 修正会让窄屏徽标
-     从 170px 收窄到 140px（文本可见宽 134→104px，异常文案截断更早），与 REQ-20261016-003
-     「让异常信息更可见」的目标**方向相反**，且属未授权变更。保持原样，待用户决策：
-     要么删掉这条死规则（放弃窄屏收窄意图），要么与更宽的窄屏布局策略一起改。 */
-  .ki-service-badge { width: 140px; }
   .ki-global-task-link { max-width: 160px; }
 }
 @media (max-width: 900px) {
@@ -5975,8 +5934,6 @@ select.ki-chat-cfg__ta--select {
 /* ── 左栏：常驻会话列表（inline 变体覆盖浮层定位与卡片样式）── */
 .ki-chatpage__side {
   display: flex; flex-direction: column; min-height: 0;
-  border-right: 1px solid var(--ki-color-border);
-  background: var(--ki-color-bg-secondary);
 }
 .ki-chat-convpop--inline {
   position: static;
@@ -5999,7 +5956,7 @@ select.ki-chat-cfg__ta--select {
 .ki-chat-panel--page .ki-chat-ctx { min-height: var(--ki-chatpage-topbar-h); }
 
 /* ── 右栏：对话主区 ── */
-.ki-chatpage__main { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--ki-color-bg-secondary); }
+.ki-chatpage__main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .ki-chatpage__ctx-spacer { flex: 1; }
 .ki-chatpage__convbtn { display: none; }
 .ki-chatpage__mask { display: none; }
@@ -6627,19 +6584,6 @@ select.ki-chat-cfg__ta--select {
 /* ── 窄屏（<1024px）：左栏是抽屉、两种宽度等价 ⇒ 关掉切换控件 ── */
 @media (max-width: 1023px) {
   .ki-chatpage__widthseg { display: none; }
-}
-
-/* ── 桌面（≥1024px）：折叠左栏 ──
-   ⚠️ 必须限定在 ≥1024：窄屏 `.ki-chatpage__side` 是 `position:fixed` 抽屉、**脱离 grid 流** ——
-      若此处仍留一列占位，`.ki-chatpage__main` 会落到第一列（0px）上，整个对话区塌成 0 宽。
-   ⚠️ 也不能用 `display:none` 藏左栏（同样让 main 掉到第一列，走查实测 contentWidth = 0）：
-      改用 0 列 + `min-width:0` + `overflow:hidden` —— grid item 的 `min-width:auto`
-      会拒绝收缩到 0，必须显式解除。 */
-@media (min-width: 1024px) {
-  .ki-chat-panel--page[data-side-collapsed="true"] { grid-template-columns: 0 minmax(0, 1fr); }
-  .ki-chat-panel--page[data-side-collapsed="true"] .ki-chatpage__side {
-    min-width: 0; overflow: hidden; visibility: hidden; border-right: 0;
-  }
 }
 
 /* 折叠是瞬变的（不做列宽过渡）：既避免与 reduced-motion 的顺序坑纠缠，
@@ -7706,11 +7650,6 @@ select.ki-chat-cfg__ta--select {
 
 /* ── 页面骨架：48px 顶条 / 纸面 / 唯一抬升输入区 ── */
 .ki-chat-panel--page { --ki-chatpage-topbar-h: 48px; }
-.ki-chat-panel--page .ki-chatpage__side { background: var(--ki-color-bg-muted); }
-.ki-chat-panel--page .ki-chatpage__main {
-  background-image: var(--ki-chat-canvas-glow);
-  background-repeat: no-repeat;
-}
 .ki-chat-panel--page .ki-chat-panel__body { padding: 28px 28px 24px; gap: 28px; }
 .ki-chat-panel--page .ki-chat-panel__foot {
   padding: 8px 28px 20px;
@@ -9564,12 +9503,7 @@ select.ki-chat-cfg__ta--select {
   padding-right: 30px;   /* 只给 ▾ 留位，不预留输入用的 34px */
 }
 
-/*
- * 顶栏里**收起态贴合内容**：`ki.css:352` 给的是固定 180px，
- * 名字短时右侧会空出一大段（用户连续两次指出）。
- * 展开时才需要行宽，用 `--open` 单独给 200px。
- * 两条规则都写在 `.ki-workspace-header__actions` 下，与 352 行同特异性、靠后生效。
- */
+/* 顶栏收起态贴合库名，展开后为搜索输入保留固定宽度。 */
 .ki-workspace-header__actions .ki-scope-picker {
   width: max-content;
   min-width: 0;
@@ -10372,11 +10306,11 @@ select.ki-chat-cfg__ta--select {
 /* ── 全局栏（64px）：返回 · AI 对话 · 知识库 · 后台任务 · AI 设置 · 健康 · 账户 · 更多 ── */
 .ki-chat-topbar {
   flex: none;
-  height: 64px;
+  height: var(--ki-shell-height);
   display: flex; align-items: center; gap: 16px;
   padding: 0 20px;
-  border-bottom: 1px solid var(--ki-color-border);
-  background: var(--ki-color-surface);
+  border-bottom: 1px solid transparent;
+  background: var(--ki-color-bg);
   min-width: 0;
 }
 .ki-chat-topbar__back {
@@ -10488,35 +10422,28 @@ select.ki-chat-cfg__ta--select {
 .ki-chat-topbar__extras-user .ki-user-menu__meta { padding: 8px 10px 6px; border-bottom: 0; margin-bottom: 0; }
 .ki-chat-topbar__extras-user .ki-user-menu__note { margin: 2px 4px; padding: 6px 6px 2px; }
 
-/* ── 对话页容器：左栏 268 / 顶栏 64 ── */
+/* 对话页沿用浏览页的双卡片，标题栏共用高度，目录与消息各自滚动。 */
 .ki-chat-panel--page {
   --ki-chatpage-side-w: 268px;
   --ki-chatpage-main-max: 880px;
-  --ki-chatpage-topbar-h: 64px;
-  background: var(--ki-color-surface);
-}
-.ki-chat-panel--page .ki-chatpage__side {
+  --ki-chatpage-topbar-h: 57px;
+  padding: 0 16px 16px; column-gap: var(--ki-space-3);
   background: var(--ki-color-bg);
-  border-right: 1px solid var(--ki-color-border);
 }
-.ki-chat-panel--page .ki-chatpage__main {
-  background: var(--ki-color-surface);
-  background-image: none;
+.ki-chat-panel--page :is(.ki-chat-convpop__top, .ki-chatpage__nav) {
+  flex: none; min-height: var(--ki-chatpage-topbar-h); padding: 0 16px;
 }
-
-/* ── 左栏：ConversationList（inline）新外观 ── */
-.ki-chat-convpop--inline { padding: 20px 16px 10px; }
-
-/* 顶部：新建会话（主色 42px）+ 折叠 */
+.ki-chat-convpop--inline { padding: 0 10px 10px; }
 .ki-chat-convpop--inline .ki-chat-convpop__top {
-  display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+  gap: 7px; margin: 0 -10px 14px;
 }
+.ki-chat-convpop__top .ki-card__title { margin-right: auto; white-space: nowrap; }
 .ki-chat-convpop--inline .ki-chat-convpop__top .ki-chat-convpop__new {
-  flex: 1; height: 36px; padding: 0 12px;
+  flex: none; height: 32px; padding: 0 11px;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 0; border-radius: 8px;
   background: var(--ki-color-primary); color: var(--ki-chat-on-primary, #fff);
-  font-size: 14px; font-weight: 600; cursor: pointer;
+  font-size: 13px; font-weight: 600; cursor: pointer;
 }
 .ki-chat-convpop--inline .ki-chat-convpop__top .ki-chat-convpop__new:hover:not(:disabled) {
   background: var(--ki-color-primary-hover); color: var(--ki-chat-on-primary, #fff);
@@ -10533,11 +10460,11 @@ select.ki-chat-cfg__ta--select {
 
 /* 搜索框：白底圆角 10 */
 .ki-chat-convpop--inline .ki-chat-convpop__search {
-  height: auto; min-height: 0; padding: 0; margin: 0 0 13px;
+  height: auto; min-height: 0; padding: 0; margin: 0 3px 6px;
   border-bottom: 0; background: transparent;
 }
 .ki-chat-convpop--inline .ki-chat-convpop__searchbox {
-  height: 38px; padding: 0 11px; gap: 8px;
+  height: 36px; padding: 0 11px; gap: 8px;
   border: 1px solid var(--ki-color-border); border-radius: 10px;
   background: var(--ki-color-surface);
 }
@@ -10566,9 +10493,9 @@ select.ki-chat-cfg__ta--select {
 .ki-chat-convpop--inline .ki-chat-conv--inline {
   position: relative;
   display: flex; flex-wrap: nowrap; align-items: center;
-  gap: 10px; width: 100%; height: 41px; padding: 0 8px 0 10px;
-  margin: 3px 0; border-radius: 9px;
-  font-size: 14px; color: var(--ki-color-text);
+  gap: 9px; width: 100%; height: 39px; padding: 0 8px 0 10px;
+  margin: 2px 0; border-radius: 8px;
+  font-size: 13px; color: var(--ki-color-text);
 }
 .ki-chat-convpop--inline .ki-chat-conv--inline:hover { background: color-mix(in srgb, var(--ki-color-primary) 7%, transparent); }
 .ki-chat-convpop--inline .ki-chat-conv--inline[aria-current="true"] {
@@ -10638,7 +10565,7 @@ select.ki-chat-cfg__ta--select {
 /* 底部：已归档 + 刷新 */
 .ki-chat-convpop--inline .ki-chat-convpop__foot {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
-  padding: 10px 0 0; margin-top: 8px;
+  padding: 10px 10px 0; margin: 8px -10px 0;
   border-top: 1px solid var(--ki-color-border);
 }
 .ki-chat-convpop--inline .ki-chat-convpop__footbtn {
@@ -10715,17 +10642,9 @@ select.ki-chat-cfg__ta--select {
   .ki-chat-convpop--inline .ki-ask-grp__caret svg { transition: none; }
 }
 
-/* ── 主区导航条（64px）：[展开] 标题 …… 状态 · 模型 · 宽度 · 配置 ── */
-.ki-chatpage__nav {
-  flex: none;
-  height: var(--ki-chatpage-topbar-h);
-  display: flex; align-items: center; gap: 16px;
-  padding: 0 24px; min-width: 0;
-}
+.ki-chatpage__nav { min-width: 0; }
 .ki-chatpage__heading {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 16px; font-weight: 680; color: var(--ki-color-text);
-  letter-spacing: -0.01em;
 }
 .ki-chatpage__nav-spacer { flex: 1; min-width: 8px; }
 .ki-chatpage__nav .ki-chat-ctx__status {
@@ -10763,20 +10682,22 @@ select.ki-chat-cfg__ta--select {
 }
 
 /* ── 消息区 / 空态 / 输入区（page 版） ── */
-.ki-chat-panel--page .ki-chat-panel__body { padding: 10px 28px 20px; gap: 28px; }
+.ki-chat-panel--page .ki-chat-panel__body { padding: 10px 20px 20px; gap: 28px; }
 .ki-chat-panel--page .ki-chat-panel__foot {
-  gap: 10px; padding: 14px 28px 22px; border-top: 0; background: transparent;
+  gap: 10px; padding: 10px 20px 16px; border-top: 0; background: transparent;
 }
 .ki-chat-panel--page[data-empty="true"] .ki-chat-panel__body { display: none; }
-.ki-chat-panel--page[data-empty="true"] .ki-chat-panel__foot {
-  margin-top: auto; margin-bottom: auto;
-  padding-bottom: 60px;
+.ki-chatpage__welcome {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column;
+  padding: 20px 24px;
 }
-.ki-chatpage__hero { text-align: center; }
+.ki-chatpage__welcome > * { flex: none; }
+.ki-chatpage__hero { margin-top: auto; text-align: center; }
 .ki-chatpage__heroart { width: 92px; height: 78px; display: block; margin: 0 auto; }
 .ki-chatpage__herot {
-  margin: 8px 0 22px;
-  font-size: 32px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25;
+  margin: 8px 0 0;
+  font-size: 30px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25;
   color: var(--ki-color-text);
 }
 /* 输入框：20 圆角 + 轻阴影 + 绿边 */
@@ -10785,12 +10706,12 @@ select.ki-chat-cfg__ta--select {
   border: 1px solid color-mix(in srgb, var(--ki-color-primary) 34%, var(--ki-color-border));
   border-radius: 20px;
   background: var(--ki-color-surface);
-  box-shadow: 0 8px 30px rgba(33, 68, 48, 0.045);
+  box-shadow: 0 5px 22px rgba(33, 68, 48, 0.04);
   transition: border-color 180ms, box-shadow 180ms;
 }
 .ki-chat-panel--page .ki-chat-composer:focus-within {
   border-color: color-mix(in srgb, var(--ki-color-primary) 58%, var(--ki-color-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ki-color-primary) 5%, transparent), 0 10px 36px rgba(33, 68, 48, 0.045);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ki-color-primary) 5%, transparent), 0 6px 24px rgba(33, 68, 48, 0.04);
 }
 .ki-chat-panel--page .ki-chat-composer__ta {
   padding: 0 7px; font-size: 17px; line-height: 1.55;
@@ -10883,14 +10804,14 @@ select.ki-chat-cfg__ta--select {
 
 /* 快捷问题（空态） */
 .ki-chatpage__quick {
-  display: flex; justify-content: center; flex-wrap: wrap; gap: 16px;
-  margin-top: 24px;
+  display: flex; justify-content: center; flex-wrap: wrap; gap: 12px;
+  margin: 24px 0 auto;
 }
 .ki-chatpage__quickbtn {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 10px 22px;
   border: 1px solid var(--ki-color-border); border-radius: 24px;
-  background: var(--ki-color-bg-secondary); color: var(--ki-color-text);
+  background: var(--ki-color-surface); color: var(--ki-color-text);
   font: inherit; font-size: var(--ki-font-size-md); cursor: pointer;
   white-space: nowrap;
 }
@@ -10916,44 +10837,42 @@ select.ki-chat-cfg__ta--select {
 .ki-chat-panel--page .ki-chat-msg__role { font-size: 15px; font-weight: 650; }
 .ki-chat-panel--page .ki-chat-msg__role::after { content: none; }
 
-/* ── 断点：桌面（≥960）常驻左栏 / 折叠为 0 列 ──
+/* ── 断点：桌面（≥960）常驻左栏 / 折叠为 56px 窄栏 ──
    覆盖上方 @media (max-width:1023px) 的抽屉规则（960–1023 区间恢复桌面布局） */
 @media (min-width: 960px) {
   .ki-chat-panel--page { grid-template-columns: var(--ki-chatpage-side-w) minmax(0, 1fr); }
-  .ki-chat-panel--page[data-side-collapsed="true"] { grid-template-columns: 0 minmax(0, 1fr); }
+  .ki-chat-panel--page[data-side-collapsed="true"] { grid-template-columns: 56px minmax(0, 1fr); }
   .ki-chat-panel--page .ki-chatpage__side {
     position: static; inset: auto; z-index: auto; width: auto;
     transform: none; transition: none; box-shadow: none;
   }
-  .ki-chat-panel--page[data-side-collapsed="true"] .ki-chatpage__side {
-    min-width: 0; overflow: hidden; visibility: hidden; border-right: 0;
-  }
+  .ki-chat-panel--page[data-side-collapsed="true"] .ki-chat-convpop--inline { display: none; }
   .ki-chat-panel--page .ki-chatpage__mask { display: none !important; }
 }
-/* 折叠态：主区拿回列宽，宽屏下隐藏滚动条占位无碍 */
 
 /* ── 断点：<960 左栏转抽屉（与旧 1023 规则同语义，断点对齐 demo） ── */
 @media (max-width: 959px) {
-  .ki-chat-panel--page { grid-template-columns: minmax(0, 1fr); }
+  .ki-chat-panel--page { grid-template-columns: minmax(0, 1fr); padding: 0 10px 10px; --ki-chatpage-topbar-h: 52px; }
   .ki-chat-panel--page .ki-chatpage__side {
-    position: fixed; top: 0; left: var(--ki-sidebar-width); bottom: 0; z-index: 990;
-    width: min(315px, calc(88vw - var(--ki-sidebar-width)));
+    position: fixed; top: 10px; left: calc(var(--ki-sidebar-width) + 8px); bottom: 10px; z-index: 990;
+    width: min(315px, calc(100vw - var(--ki-sidebar-width) - 24px));
     border-right: 1px solid var(--ki-color-border-strong);
     box-shadow: var(--ki-shadow-2);
-    transform: translateX(calc(-103% - var(--ki-sidebar-width)));
+    transform: translateX(calc(-100% - var(--ki-sidebar-width) - 32px));
     transition: transform 220ms cubic-bezier(.4, 0, .2, 1);
   }
+  .ki-chat-panel--page .ki-chatpage__side[data-open="false"] { visibility: hidden; transition: transform 220ms ease, visibility 0s 220ms; }
   .ki-chat-panel--page .ki-chatpage__side[data-open="true"] { transform: none; }
   .ki-chat-panel--page .ki-chatpage__mask[data-open="true"] {
     display: block; position: fixed; inset: 0 0 0 var(--ki-sidebar-width); z-index: 980;
     background: rgba(15, 20, 32, .35);
   }
-  .ki-chatpage__nav { height: 56px; padding: 0 12px; gap: 8px; }
+  .ki-chat-panel--page :is(.ki-chat-convpop__top, .ki-chatpage__nav) { padding-inline: 10px; gap: 6px; }
   .ki-chat-panel--page .ki-chat-panel__body { padding: 20px 14px 16px; }
   .ki-chat-panel--page .ki-chat-panel__foot { padding: 10px 14px 16px; }
-  .ki-chat-panel--page[data-empty="true"] .ki-chat-panel__foot { padding-bottom: 42px; }
   /* 全局栏（<960 隐藏「后台任务 / AI 设置」进「•••」；健康徽标保留可点的圆点，明细面板仍可打开） */
-  .ki-chat-topbar { height: 56px; padding: 0 12px; gap: 8px; }
+  .ki-shell--chatpage { --ki-shell-height: 56px; }
+  .ki-chat-topbar { padding: 0 12px; gap: 8px; }
   .ki-chat-topbar__tasks,
   .ki-chat-topbar__btn--desktop { display: none; }
   .ki-chat-topbar .ki-service-badge { width: 34px; padding: 0; justify-content: center; }
@@ -10961,7 +10880,7 @@ select.ki-chat-cfg__ta--select {
   .ki-chat-topbar__btn--more { display: inline-flex; }
 }
 /* 主列宽等效断点（未用 container-type：会改变 fixed 子元素包含块，影响 slash 浮层）。
-   主列宽 = 视口 − 站点侧栏（≥960 展开 196 / <960 窄轨 72；侧栏偏好折叠时不计）− 会话栏（展开 268 / 抽屉 0）。
+   主列宽 = 视口 − 站点侧栏（≥960 展开 220 / <960 窄轨 72；侧栏偏好折叠时不计）− 会话栏（展开 268 / 收起 56 / 抽屉 0）− 卡片边距与间距。
    阈值按 demo：宽度切换需主列 ≥936，模型名需主列 ≥740 */
 @media (min-width: 960px) {
   .ki-chat-panel--page .ki-chatpage__widthseg { display: inline-flex; }
@@ -10969,17 +10888,17 @@ select.ki-chat-cfg__ta--select {
 @media (max-width: 959px) {
   .ki-chat-panel--page .ki-chatpage__widthseg { display: none; }
 }
-@media (min-width: 960px) and (max-width: 1399px) {
+@media (min-width: 960px) and (max-width: 1467px) {
   .ki-chat-panel--page:not([data-side-collapsed="true"]) .ki-chatpage__widthseg { display: none; }
 }
-@media (min-width: 960px) and (max-width: 1131px) {
+@media (min-width: 960px) and (max-width: 1255px) {
   .ki-chat-panel--page[data-side-collapsed="true"] .ki-chatpage__widthseg { display: none; }
 }
-@media (max-width: 811px) {
+@media (max-width: 831px) {
   .ki-chatpage__nav .ki-chat-ctx__model,
   .ki-chatpage__hintkeys { display: none; }
 }
-@media (min-width: 960px) and (max-width: 1203px) {
+@media (min-width: 960px) and (max-width: 1271px) {
   .ki-chat-panel--page:not([data-side-collapsed="true"]) .ki-chatpage__nav .ki-chat-ctx__model { display: none; }
 }
 /* 旧规则在 ≤1023 隐藏 statusText；page 导航条按 demo 常显（<640 缩到 11px） */
@@ -10987,6 +10906,10 @@ select.ki-chat-cfg__ta--select {
 
 /* ── 断点：<640 紧凑（次要操作进「•••」、引用入口合并、快捷问题纵排） ── */
 @media (max-width: 639px) {
+  .ki-chat-panel--page { --ki-chatpage-topbar-h: 48px; }
+  .ki-chatpage__nav .ki-chatpage__heading { font-size: 15px; }
+  .ki-chatpage__nav-spacer { min-width: 0; }
+  .ki-chatpage__nav .ki-chat-cfg__entry { padding-inline: 4px; }
   .ki-chat-topbar { gap: 6px; }
   .ki-chat-topbar__title { font-size: 16px; }
   .ki-chat-topbar__account,
@@ -11000,9 +10923,9 @@ select.ki-chat-cfg__ta--select {
   .ki-chat-topbar__scope .ki-scope-picker__display::before { display: none; }
   .ki-chat-topbar__scope .ki-scope-picker__toggle { right: 2px; }
   .ki-chat-panel--page .ki-chat-panel__body { padding: 16px 14px 12px; gap: 20px; }
-  .ki-chat-panel--page .ki-chat-panel__foot { padding: 8px 14px 6px; }
-  .ki-chat-panel--page[data-empty="true"] .ki-chat-panel__foot { padding-bottom: 24px; }
-  .ki-chatpage__herot { font-size: 23px; margin-bottom: 20px; }
+  .ki-chat-panel--page .ki-chat-panel__foot { padding: 8px 10px 10px; }
+  .ki-chatpage__welcome { padding: 12px 14px; }
+  .ki-chatpage__herot { font-size: 23px; }
   .ki-chatpage__heroart { height: 62px; }
   .ki-chatpage__quick { flex-direction: column; gap: 8px; margin-top: 20px; }
   .ki-chatpage__quickbtn { width: 100%; justify-content: flex-start; padding: 10px 18px; }
@@ -11020,7 +10943,12 @@ select.ki-chat-cfg__ta--select {
   .ki-chat-panel--page .ki-chat-msg--user .ki-chat-msg__body { padding: 9px 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ki-chat-convpop__groupcaret { transition: none; }
+  .ki-chat-convpop__groupcaret, .ki-chat-panel--page .ki-chatpage__side[data-open] { transition: none; }
+}
+
+@media (max-width: 349px) {
+  .ki-chat-panel--page .ki-chatpage__nav { padding-inline: 4px; gap: 2px; }
+  .ki-chat-panel--page .ki-chatpage__nav .ki-chat-cfg__entry { padding-inline: 0; }
 }
 
 /* 审查修复补充（2026-12-31）：空态不显示回到底部；触屏与窄屏抽屉常显「•••」；桌面态不残留「添加引用」菜单 */

@@ -467,14 +467,16 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
       }}
     >
       {inline ? (
-        <div className="ki-chat-convpop__top">
+        <div className="ki-chat-convpop__top ki-card__head">
+          <strong className="ki-card__title">会话目录</strong>
           <button
             type="button"
             className="ki-chat-convpop__new"
+            aria-label="新建会话"
             onClick={() => { setArchiveView(false); setMenuId(null); props.onCreate(); }}
           >
             <IconPlus />
-            <span>新建会话</span>
+            <span>新建</span>
           </button>
           {onCollapse ? (
             <button

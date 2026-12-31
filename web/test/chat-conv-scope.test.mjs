@@ -87,7 +87,7 @@ describe('ChatPanel 生效 scope 与展示', () => {
     assert.ok(ctxStart > 0, 'dock 上下文条仍存在');
     const ctxHead = panel.slice(ctxStart, ctxStart + 2000);
     assert.ok(ctxHead.indexOf('<ScopeSelect') > 0, 'dock 上下文条仍挂受控 ScopeSelect');
-    const navStart = panel.indexOf('<div className="ki-chatpage__nav">');
+    const navStart = panel.indexOf('<div className="ki-chatpage__nav ki-card__head">');
     assert.ok(navStart > 0, 'page 应有自己的导航条');
     const navEnd = panel.indexOf(') : (', navStart);
     const nav = panel.slice(navStart, navEnd > navStart ? navEnd : navStart + 1500);
