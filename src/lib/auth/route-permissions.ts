@@ -96,6 +96,17 @@ function adminRoute(method: string, path: string, capability: Capability): Rule 
   };
 }
 
+/** 仅管理员本人可调的模式路由（动态段） */
+function adminPattern(method: string, regex: RegExp, capability: Capability): Rule {
+  return {
+    method,
+    test: (p) => regex.test(p),
+    kind: 'permission',
+    capability,
+    adminOnly: true,
+  };
+}
+
 /** 仅管理员本人可调且按 `?scope=` 取数的只读路由 */
 function adminQueryScoped(method: string, path: string, capability: Capability): Rule {
   return {
@@ -382,6 +393,19 @@ const RULES: Rule[] = [
   // ── 会话记忆（REQ-20261228-001 · R1/R3/R7/R8/R10）：读 knowledge.read / 写 knowledge.write ──
   // ⚠️ 写路由的 scope 来自 body（非 query），无法标 scopeInQuery：scope 授权由 handler 内的
   //    resolveScopeArg(..., ctx.authScopes) 承担（见 session-memory/http.ts）；mcp-http-api 必须继续透传 authScopes。
+  // 知识治理 · 记忆锚点（事件 #28 · T02）：锚点注册 / 改期 / 停用 / 合并 / 撤销仅管理员；
+  // review（确认 / 驳回待确认记忆）按记忆维护者开放（用户拍板：不升级为仅管理员）。
+  queryScoped('GET', '/governance/anchors', 'knowledge.read'),
+  adminRoute('POST', '/governance/anchors', 'ops.write'),
+  adminPattern('PATCH', /^\/governance\/anchors\/(?!defaults$|memories$|changes$|review$)[^/]+$/, 'ops.write'),
+  queryScoped('GET', '/governance/anchors/memories', 'knowledge.read'),
+  queryScoped('GET', '/governance/anchors/defaults', 'knowledge.read'),
+  adminRoute('PUT', '/governance/anchors/defaults', 'ops.write'),
+  queryScoped('GET', '/governance/anchors/changes', 'knowledge.read'),
+  adminRoute('POST', '/governance/anchors/changes/preview', 'ops.write'),
+  adminRoute('POST', '/governance/anchors/changes/apply', 'ops.write'),
+  adminPattern('POST', /^\/governance\/anchors\/changes\/[^/]+\/undo$/, 'ops.write'),
+  exact('POST', '/governance/anchors/review', 'permission', 'knowledge.write'),
   queryScoped('GET', '/session-memory', 'knowledge.read'),
   queryScoped('GET', '/session-memory/consent', 'knowledge.read'),
   exact('PUT', '/session-memory/consent', 'permission', 'knowledge.write'),

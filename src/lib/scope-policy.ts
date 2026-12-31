@@ -153,6 +153,8 @@ export const BLOCKED_OPS: ReadonlySet<string> = new Set([
   'session-memory',
   'memory-delete',
   'memory-import',
+  // 知识治理 · 记忆锚点（事件 #28 · T02）：锚点注册 / 改期 / 变更与待确认复核
+  'memory-anchor',
 ]);
 
 /** 判定某 op 的归属；`unknown` = 未登记（按拦截处理，并由单测报警） */

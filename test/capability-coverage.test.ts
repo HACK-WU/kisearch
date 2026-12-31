@@ -152,6 +152,10 @@ describe('query scope 路由标记（R-04）', () => {
     '/atlas/status',
     '/atlas/view',
     '/wiki-sync/preview',
+    '/governance/anchors',
+    '/governance/anchors/memories',
+    '/governance/anchors/defaults',
+    '/governance/anchors/changes',
   ];
 
   it('带 ?scope= 的只读路由都打在路由表上，且带能力', () => {

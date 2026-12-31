@@ -36,20 +36,30 @@ export const templates = {
     schema: 'selected: 按优先级排列的记忆编号数组；review: 待复核编号数组；reason: 选择依据。',
   },
   organize: {
-    vars: ['新增轮次', '当前场景', '已有记忆', '关联事件'],
-    prompt: `你负责从 {{新增轮次}} 提炼能在同一知识库复用的结论。结合 {{当前场景}} 和 {{关联事件}} 确认适用范围。
+    vars: ['新增轮次', '当前场景', '已有记忆', '关联事件', '可用锚点'],
+    prompt: `你负责从 {{新增轮次}} 提炼能在同一知识库复用的结论。结合 {{当前场景}} 和 {{关联事件}} 确认适用范围；只能使用 {{可用锚点}} 中已注册的锚点或当前事件锚点。
 
 ## 提炼事实
-为每项结论给出标题、锚点、适用条件、正文和证据轮次。明确决定或可验证的结果列为可生效建议。每条只含一项未来会影响决策的独立事实，脱离对话也应能理解。锚点使用业务短语，禁止使用编号。
-先区分用户决定、助手提议与独立验证结果。仅要求继续、验收、查询、临时操作且无新增事实时必须返回空 items。助手拟做事项、自述完成和推断出的验收标准不能当作用户决定、明确待办或已验证结果。不要为了填满结果而写入。
+为每项结论给出标题、适用条件、正文和证据轮次。明确决定或可验证的结果列为可生效建议。每条只含一项未来会影响决策的独立事实，脱离对话也应能理解。
+先区分用户决定、助手提议与独立验证结果。仅要求继续、验收、查询、临时操作且无新增事实时必须返回空 items。助手拟做事项、自述完成和推断出的验收标准不能当作用户决定、明确待办或已验证结果。系统注入内容、复述已有记忆不能作为新增证据。不要为了填满结果而写入。
+
+## 归属锚点
+明确属于当前事件时使用事件锚点（anchor 可留空，anchorId 留空）。没有事件时只能使用 {{可用锚点}} 中已注册的锚点（写其名称或 id）；找不到合适锚点且证据完整时返回 unclassified（待归类）；证据不足直接跳过。不得用一句结论创建新锚点，不得使用编号作为锚点。
 
 ## 处理确认与纠正
-“按方案二”只有在所指方案唯一时才算确认。用户试探性的长期方案和未解决的冲突进入 review。引用确认时必须同时给出被确认内容和确认所在的轮次，前文缺失或指代不唯一不得生效。区分用户的明确更正和模型猜测。
+“按方案二”只有在所指方案唯一时才算确认。用户试探性的长期方案和未解决的冲突返回 review（仅进行中事件，并用 missingVerification 说明缺什么）。引用确认时必须同时给出被确认内容和确认所在的轮次，前文缺失或指代不唯一不得生效。区分用户的明确更正和模型猜测。
 
-## 合并已有内容
-对照 {{已有记忆}}。语义等价时跳过；明确推翻旧决定时建议替代对应编号，保留证据。只提交建议，不直接写库。`,
+## 对比已有记忆
+对照 {{已有记忆}}（含已生效与待确认）：
+- 同义（主体、条件、结论一致）→ duplicate，targetId 指向该记忆，不新增；
+- 条件互补或同一规则的不同片段 → merge，targetId + mergedBody（合并后的完整正文）；
+- 矛盾 → conflict，targetId + 新结论内容；
+- 过时或被替代 → disable，targetId + reason；
+- 适用环境不同 → 各自 new，不合并；
+- 仅措辞变化不新增版本，实质纠正需新证据。
+只提交建议，不直接写库；不得提交期限、权限或锚点创建。`,
     schema:
-      'items: 数组，每项包含 action（propose | review | replace）、title、anchor、condition、body、turns 与可选 targetId；skipped: 字符串数组，每项为简短原因，禁止对象，允许空数组。',
+      'items: 数组，每项包含 action（new | review | duplicate | merge | conflict | disable | unclassified）、turns（证据轮次数组）与对应字段：new/review/unclassified 需 title、condition、body（可带 anchor / anchorId / missingVerification）；duplicate / disable 需 targetId（disable 可带 reason）；merge 需 targetId 与 mergedBody（可带 mergedCondition）；conflict 需 targetId 与新结论 title / condition / body；skipped: 字符串数组（禁止对象，允许空数组）。',
   },
 };
 
@@ -76,13 +86,18 @@ export const proposals = z
       .array(
         z
           .object({
-            action: z.enum(['propose', 'review', 'replace']),
-            title: short.max(100),
-            anchor: short.max(50).regex(/^[^】\r\n]+$/),
-            condition: short,
-            body: z.string().trim().min(1).max(1200),
+            action: z.enum(['new', 'propose', 'review', 'duplicate', 'merge', 'conflict', 'disable', 'replace', 'unclassified']),
+            title: short.max(100).optional(),
+            anchor: short.max(50).regex(/^[^】\r\n]+$/).optional(),
+            anchorId: z.string().max(160).optional(),
+            condition: short.optional(),
+            body: z.string().trim().min(1).max(1200).optional(),
             turns: z.array(z.number().int().positive()).min(1).max(20),
             targetId: z.string().max(160).optional(),
+            mergedBody: z.string().trim().min(1).max(1200).optional(),
+            mergedCondition: short.optional(),
+            reason: short.optional(),
+            missingVerification: short.optional(),
           })
           .strict(),
       )
@@ -119,9 +134,21 @@ function config(step: Step) {
   }
   return saved;
 }
+/**
+ * 已有自定义模板兼容校验（事件 #28）：模板变量集合变更后，旧自定义模板可能缺少新增变量。
+ * 不兼容时回退到内置默认模板并标 `incompatible: true`，避免运行时抛 MISSING_INPUT 或卡死整理；
+ * 保存新模板仍必须包含全部变量（`validate`）。
+ */
 export function promptView(step: Step) {
   const saved = config(step);
-  return { ...templates[step], ...saved, text: saved.custom ?? templates[step].prompt };
+  const vars = templates[step].vars;
+  const incompatible = saved.custom !== null && vars.some((v) => !saved.custom!.includes('{{' + v + '}}'));
+  return {
+    ...templates[step],
+    ...saved,
+    text: saved.custom !== null && !incompatible ? saved.custom : templates[step].prompt,
+    ...(incompatible ? { incompatible: true } : {}),
+  };
 }
 function validate(step: Step, text: string) {
   const vars = templates[step].vars;
@@ -160,7 +187,7 @@ export function savePrompt(
     persist(privateFile('prompt-' + step), {
       revision: revision + 1,
       custom: next,
-      history: [{ revision, text: old.text, at: Date.now() }, ...old.history].slice(0, 10),
+      history: [{ revision, text: old.custom ?? old.text, at: Date.now() }, ...old.history].slice(0, 10),
     });
     return promptView(step);
   });
@@ -169,7 +196,10 @@ export function assemble(step: Step, values: unknown[], draft?: string) {
   const view = promptView(step),
     text = draft ?? view.text;
   validate(step, text);
-  if (view.vars.length !== values.length) throw Error('MISSING_INPUT');
+  // 兼容旧调用方（预览 / 试运行）：organize 新增第 5 个变量「可用锚点」，旧 4 值调用按空锚点补齐
+  const vals = [...values];
+  if (step === 'organize' && vals.length === view.vars.length - 1) vals.push([]);
+  if (view.vars.length !== vals.length) throw Error('MISSING_INPUT');
   return {
     revision: view.revision,
     system: [
@@ -178,10 +208,10 @@ export function assemble(step: Step, values: unknown[], draft?: string) {
       view.schema,
       '只返回一个符合以下 JSON Schema 的对象，不带 Markdown 或解释。' + contracts[step],
       step === 'organize'
-        ? 'action 仅限 propose、review、replace。turns 为 seq 数组。仅明确决定、已验证结果或明确待办可 propose；仅 replace 提供已有记忆 targetId。没有可写内容时示例 {"items":[],"skipped":["没有新增事实"]}。'
+        ? 'action 仅限 new、review、duplicate、merge、conflict、disable、unclassified（旧值 propose= new、replace=替代）。turns 为 seq 数组。仅明确决定、已验证结果或明确待办可 new；targetId 只能取已有记忆里的 id。没有可写内容时示例 {"items":[],"skipped":["没有新增事实"]}。'
         : '',
     ].join('\n'),
-    user: JSON.stringify(Object.fromEntries(view.vars.map((v, i) => [v, values[i]]))),
+    user: JSON.stringify(Object.fromEntries(view.vars.map((v, i) => [v, vals[i]]))),
   };
 }
 export type Model = (step: Step, input: ReturnType<typeof assemble>) => Promise<unknown>;

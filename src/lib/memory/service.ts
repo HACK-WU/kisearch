@@ -30,6 +30,7 @@ import {
   type MemoryDraft,
   type MemoryListView,
   type MemoryRecord,
+  normalizeSourceThreads,
 } from './model.js';
 import {
   appendMemoryActivity,
@@ -211,6 +212,8 @@ async function writeMemoryToKb(params: {
 export interface MutateOptions {
   actor?: string;
   via?: string;
+  /** 来源会话集合（仅 createMemory 生效；自动记忆转永久时带入；不参与普通人工记忆） */
+  sourceThreads?: string[];
 }
 
 /** 新建记忆（调用方无需持锁；本函数内部取 scope 写锁） */
@@ -242,6 +245,7 @@ export async function createMemory(scopeInput: string, draft: MemoryDraft, opts:
       source: opts.via ?? 'Web 记忆页',
       relationKey,
       history: [],
+      ...(normalizeSourceThreads(opts.sourceThreads).length ? { sourceThreads: normalizeSourceThreads(opts.sourceThreads) } : {}),
     };
     const activity: MemoryActivity = {
       id: `act_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,

@@ -29,6 +29,7 @@ export async function trial(step: Step, values: unknown[], draft: string, model:
     const out = parsed.data;
     const candidates = Array.isArray(values[2]) ? values[2] : [];
     const events = Array.isArray(values[3]) ? values[3] : [];
+    const anchors = Array.isArray(values[4]) ? values[4] : [];
     const turns = Array.isArray(values[0]) ? values[0] : [];
     const errors: string[] = [];
     let effect: string;
@@ -51,11 +52,26 @@ export async function trial(step: Step, values: unknown[], draft: string, model:
       const actions = out.items.map((item) => {
         const rows = item.turns.map((n) => turns.find((r) => r?.seq === n));
         if (rows.some((r) => !r)) errors.push('证据轮次不存在');
-        if (item.action === 'replace' && (!item.targetId || !candidates.some((c) => c?.id === item.targetId)))
-          errors.push('替代目标不存在');
         if (rows.every((r) => typeof r?.prompt === 'string' && navigationOnly(r.prompt)))
           return '跳过续接指令';
-        return { propose: '建议新增', review: '待确认', replace: '建议替代' }[item.action];
+        const needsTarget = ['replace', 'duplicate', 'merge', 'conflict', 'disable'].includes(item.action);
+        if (needsTarget && (!item.targetId || !candidates.some((c) => c?.id === item.targetId)))
+          errors.push('目标记忆不存在');
+        if (item.action === 'merge' && !item.mergedBody) errors.push('merge 缺少 mergedBody');
+        if (['new', 'propose', 'review', 'unclassified', 'replace', 'conflict'].includes(item.action)
+          && (!item.title || !item.condition || !item.body)) errors.push('缺少 title / condition / body');
+        if (item.action === 'new' || item.action === 'propose') {
+          // 事件标题可能为空或被 clean 清洗掉：同时看可用锚点里是否含事件锚点
+          const hasEvent = (values[3] !== null && values[3] !== undefined && values[3] !== '')
+            || anchors.some((a: { kind?: string }) => a?.kind === 'event');
+          const known = anchors.some((a: { id?: string; name?: string }) => a?.id === item.anchorId || a?.name === item.anchor);
+          if (!hasEvent && !known) errors.push('普通锚点未注册（应 unclassified 或跳过）');
+        }
+        return {
+          new: '建议新增', propose: '建议新增', review: '待确认', duplicate: '重复跳过',
+          merge: '建议合并', conflict: '建议冲突', disable: '建议停用', replace: '建议替代',
+          unclassified: '待归类',
+        }[item.action];
       });
       effect = actions.join('、') || '无新增记忆';
     }

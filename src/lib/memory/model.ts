@@ -24,6 +24,22 @@ export interface MemoryAssociation {
 
 export type MemoryActivityKind = 'new' | 'updated' | 'deleted';
 
+/** 来源会话集合归一（trim、去空、去重、上限 50） */
+export function normalizeSourceThreads(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const s = item.trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 export interface MemoryActivity {
   id: string;
   memoryId: string;
@@ -58,6 +74,11 @@ export interface MemoryRecord {
   relationKey: string;
   /** 单条记忆的变动留痕（倒序，最多保留最近 N 条） */
   history: MemoryActivity[];
+  /**
+   * 来源会话集合（自动记忆转永久后仍保留来源限制；事件 #28）：命中这些会话时不自动回推。
+   * 注意：仅 `createMemory` 写入；记忆导入/导出包（`buildMemoryJson`）暂不携带该字段，导出再导入后转为普通人工记忆。
+   */
+  sourceThreads?: string[];
 }
 
 export interface MemoryDraft {

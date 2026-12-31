@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { assemble, infer, proposals, sceneSchema, selection, type Model, type Step } from './prompts.js';
+import { applyOrganizeOutput, navigationOnly, type OrganizeOutput } from './organize.js';
+import { eventAnchorId, readAnchorStore, resolveAnchorId, type AnchorStoreFile } from '../memory/anchors.js';
 import {
   type Actor, SCOPE_OWNER,
   DAY,
@@ -11,8 +12,10 @@ import {
   type Turn,
   type State,
 } from './store.js';
-import { bind, candidates, catalog, clean, current, events, search, usable, authorized } from './domain.js';
+import { bind, candidates, catalog, clean, current, events, search, authorized } from './domain.js';
 import { clearReady, inFlightKeys, publishBatch } from './batch.js';
+
+export const DEDUP_PROBE_TIMEOUT_MS = 1000;
 
 export interface Dependencies {
   check: () => boolean;
@@ -160,9 +163,7 @@ async function selectForScene(j:Job,deps:Dependencies,scene:NonNullable<Thread['
     trace(live, 'prepared', { keys, reason: clean(chosen.reason), seq });
   });
 }
-export function navigationOnly(text: string) {
-  return /^(?:请)?(?:继续|接着)(?:验收|测试|执行|处理|检查|实施)?[。！!\s]*$/.test(text.trim());
-}
+export { navigationOnly };
 function pending(t: Thread) {
   return t.turns.filter(
     (r) => !r.done && !r.interrupted && r.seq <= t.until && r.time > Date.now() - DAY && r.prompt && r.reply,
@@ -173,7 +174,8 @@ type OrganizeOutcome =
   | { status: 'none' }
   | { status: 'stale' }
   | { status: 'busy' }
-  | { status: 'failed'; group: string };
+  | { status: 'failed'; group: string }
+  | { status: 'dedup'; group: string };
 
 /** 按「事件归属（未绑事件为 ''）」分组退避：首次失败 1 分钟，其后 2/4/8/16 分钟递增，封顶 30 分钟 */
 function backoffMinutes(failures: number): number {
@@ -246,17 +248,84 @@ async function organize(
     return ok ? { status: 'done' } : { status: 'stale' };
   }
   const startedAt = Date.now();
+  // 比对 / 候选检索服务存活探测（Q37：结果不参与候选合并，失败/超时 → 本批暂缓并清 timer）
+  const probeTimeoutMs = DEDUP_PROBE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let probeFailed = false;
   try {
-    const previous = snapshot(scope)
-      .memories.filter((m) => m.event === event && usable(m, event))
+    const query = batch.map((r) => r.prompt ?? '').join('\n').slice(0, 2000);
+    probeFailed = (await Promise.race([
+      (deps.lookup ?? search)(scope, query).then(() => false, () => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), probeTimeoutMs);
+      }),
+    ])) as boolean;
+  } catch {
+    probeFailed = true;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (probeFailed) {
+    let backoffSaved = false;
+    try {
+      backoffSaved = await transaction(scope, (db) => {
+        const live = valid(db, j, deps);
+        if (live.revision !== version) return false;
+        live.organizeBackoff = live.organizeBackoff || {};
+        const failures = (live.organizeBackoff[group]?.failures ?? 0) + 1;
+        const nextAt = Date.now() + backoffMinutes(failures) * 60_000;
+        live.organizeBackoff[group] = { failures, nextAt };
+        trace(live, 'failed', {
+          reason: 'dedup',
+          detail: '比对服务不可用（延后重试）',
+          event: event || undefined,
+          seq: batch[0]?.seq ?? anchor.seq,
+          retry: { failures, nextAt, turns: batch.map((r) => r.seq) },
+        });
+        return true;
+      });
+    } catch (txErr) {
+      if ((txErr as { code?: string })?.code === 'SCOPE_OPERATION_BUSY') return { status: 'busy' };
+    }
+    return backoffSaved ? { status: 'dedup', group } : { status: 'stale' };
+  }
+  try {
+    const store: AnchorStoreFile = readAnchorStore(scope);
+    const stateSnap = snapshot(scope);
+    // 候选：事件内 active + review；无事件（未绑事件）只取普通 active（旧普通待确认不参与内部整理）
+    const scopedCandidates = stateSnap.memories
+      .filter((m) => (event ? m.event === event : !m.event)
+        && (m.state === 'active' || (!!event && m.state === 'review')))
       .slice(-20);
+    const previous = scopedCandidates.map((m) => ({
+      id: m.id,
+      title: m.title,
+      anchor: m.anchor,
+      anchorId: resolveAnchorId(store, m),
+      condition: m.condition,
+      body: m.body,
+      state: m.state,
+      sourceThreads: m.sourceThreads ?? [m.thread],
+      updatedAt: m.updatedAt ?? m.created,
+    }));
+    // Q37 / Q55：提示词内只给归属所需字段（不带期限/权限配置），事件标题统一过 clean
+    const cleanEventTitle = summary ? clean(summary.title) : undefined;
+    const anchorsView = [
+      ...store.anchors
+        .filter((a) => a.kind === 'normal' && a.status === 'active')
+        .map((a) => ({ id: a.id, kind: 'normal', name: a.name, aliases: a.aliases })),
+      ...(event && summary
+        ? [{ id: eventAnchorId(event), kind: 'event', name: cleanEventTitle ?? '', aliases: [] as string[] }]
+        : []),
+    ];
     const result = await invoke(j, deps, 'organize', [
       batch.map(excerpt),
       t.task === event ? (t.scene ?? null) : null,
-      previous.map((m) => ({ id: m.id, body: m.body, condition: m.condition })),
-      clean(summary?.title),
+      previous,
+      cleanEventTitle,
+      anchorsView,
     ]);
-    const output = proposals.parse(result.output);
+    const output: OrganizeOutput = proposals.parse(result.output);
     const ok = await transaction(scope, (db) => {
       const live = valid(db, j, deps);
       if (
@@ -276,71 +345,25 @@ async function organize(
       )
         return false;
       const now = Date.now();
-      const created: string[] = [];
-      for (const item of output.items) {
-        const evidence = batch.filter((r) => item.turns.includes(r.seq));
-        if (!evidence.length || item.turns.some((n) => !evidence.some((r) => r.seq === n)))
-          throw Error('INVALID_EVIDENCE');
-        const body = clean(item.body),
-          condition = clean(item.condition);
-        if (
-          !body ||
-          !condition ||
-          [item.title, item.anchor, item.body, item.condition].some(
-            (v) => v.includes('[redacted]') || clean(v) !== v,
-          )
-        )
-          continue;
-        if (
-          db.memories.some(
-            (m) => m.event === event && m.body === body && m.condition === condition && m.state !== 'disabled',
-          )
-        )
-          continue;
-        const prior = previous.find((m) => m.id === item.targetId);
-        const target =
-          prior &&
-          db.memories.find((m) => m.id === prior.id && m.version === prior.version && usable(m, event));
-        const words = evidence.map((r) => r.prompt).join('\n');
-        // A plan invented by the assistant cannot turn a navigation command into a decision.
-        if (evidence.every(r => navigationOnly(r.prompt ?? ''))) continue;
-        const uncertain =
-          /可能|建议|考虑|能否|是否|[?？]/.test(words) && !/确定|确认|决定|就用|明确/.test(words);
-        const replace =
-          item.action === 'replace' &&
-          target &&
-          target.owner === live.owner &&
-          /纠正|改为|取消|推翻|暂缓|不再|更正/.test(words) &&
-          !uncertain;
-        const ambiguous = /^(?:继续|好|确认|可以|按方案.{1,3})[。！!\s]*$/.test(words.trim());
-        const review =
-          item.action === 'review' || uncertain || ambiguous || (item.action === 'replace' && !replace);
-        if (replace && target && !review) {
-          target.state = 'superseded';
-          target.version++;
-        }
-        const id = randomUUID();
-        db.memories.push({
-          id,
-          owner: live.owner,
-          thread: live.threadId,
-          turns: item.turns,
-          event,
-          title: item.title,
-          anchor: item.anchor,
-          body,
-          condition,
-          version: 1,
-          created: now,
-          expiresAt: now + 7 * DAY,
-          state: review ? 'review' : 'active',
-          replaces: replace ? target?.id : undefined,
-        });
-        created.push(id);
-      }
+      const applied = applyOrganizeOutput(
+        {
+          db,
+          live,
+          ...(event ? { event } : {}),
+          ...(cleanEventTitle ? { eventTitle: cleanEventTitle } : {}),
+          batch,
+          now,
+          store,
+        },
+        output,
+      );
       const autoTrigger = t.ended ? 'end' : 'compact';
-      trace(live, 'organized', { seq: anchor.seq, event, keys: created, reason: result.version,
-        batch: { turns: batch.map(r => r.seq), trigger: manual ? 'manual' : autoTrigger } });
+      trace(live, 'organized', {
+        seq: anchor.seq, event, keys: applied.created, reason: result.version,
+        ...(applied.proposalIds.length ? { proposalIds: applied.proposalIds } : {}),
+        ...(applied.skipped.length ? { skippedReasons: applied.skipped } : {}),
+        batch: { turns: batch.map(r => r.seq), trigger: manual ? 'manual' : autoTrigger },
+      });
       for (const r of due)
         if (batch.some((b) => b.seq === r.seq)) {
           r.done = true;
@@ -415,7 +438,7 @@ export function schedule(j: Job, deps: Dependencies) {
             continue;
           }
           if (outcome.status === 'busy') break;
-          if (outcome.status === 'failed') {
+          if (outcome.status === 'failed' || outcome.status === 'dedup') {
             excluded.add(outcome.group);
             continue;
           }

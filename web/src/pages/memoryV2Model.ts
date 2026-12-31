@@ -28,8 +28,9 @@ export function mem2RelTime(ts: number, now: number = Date.now()): string {
   return `${Math.floor(diff / DAY)} 天前`;
 }
 
-/** 剩余天数（向上取整；已过期为 0） */
-export function mem2DaysLeft(expiresAt: number, now: number = Date.now()): number {
+/** 剩余天数（向上取整；已过期为 0；无固定到期返回 null） */
+export function mem2DaysLeft(expiresAt: number | null, now: number = Date.now()): number | null {
+  if (expiresAt === null) return null;
   return Math.max(0, Math.ceil((expiresAt - now) / DAY));
 }
 
@@ -49,8 +50,8 @@ export function mem2DayLabel(ts: number, now: number = Date.now()): string {
 
 export type Mem2Source = 'manual' | 'auto';
 
-/** 列表统一状态：生效中 / 待确认 / 已停用 / 已过期 / 永久 */
-export type Mem2State = 'active' | 'review' | 'disabled' | 'expired' | 'permanent';
+/** 列表统一状态：生效中 / 待确认 / 待归类 / 已停用 / 已过期 / 永久 / 已归档 */
+export type Mem2State = 'active' | 'review' | 'unclassified' | 'disabled' | 'expired' | 'permanent' | 'archived';
 
 export interface Mem2WikiLink {
   group: string;
@@ -82,8 +83,9 @@ export interface Mem2AutoMemory {
   created: number;
   /** 后端 `AutoMemoryApiItem.updatedAt`；缺省（老数据）按 `created` 处理 */
   updatedAt?: number;
-  expiresAt: number;
-  state: 'active' | 'review' | 'disabled' | 'superseded' | 'adopted';
+  expiresAt: number | null;
+  state: 'active' | 'review' | 'unclassified' | 'disabled' | 'superseded' | 'adopted' | 'archived';
+  archivedFrom?: 'active' | 'review';
   replaces?: string;
   permanentId?: string;
   /** `listAutomatic` 派生：已过期 */
@@ -181,13 +183,15 @@ export function buildMem2Rows(
     });
   }
   for (const a of autos) {
-    const expired = a.expiresAt <= now;
+    const expired = a.expired ?? (a.expiresAt !== null && a.expiresAt <= now);
     /** 后端有 `updatedAt` 就用它（否则「最近变动」会永远显示创建时间） */
     const updatedAt = a.updatedAt ?? a.created;
     let state: Mem2State;
     if (a.state === 'review') state = 'review';
+    else if (a.state === 'unclassified') state = 'unclassified';
     else if (a.state === 'disabled') state = 'disabled';
     else if (a.state === 'adopted') state = 'permanent';
+    else if (a.state === 'archived') state = 'archived';
     else if (a.state === 'superseded') state = 'expired';
     else state = expired ? 'expired' : 'active';
     rows.push({
@@ -201,7 +205,7 @@ export function buildMem2Rows(
       eventId: a.event ?? null,
       state,
       expiresAt: a.expiresAt,
-      daysLeft: state === 'active' ? mem2DaysLeft(a.expiresAt, now) : null,
+      daysLeft: state === 'active' && a.expiresAt !== null ? mem2DaysLeft(a.expiresAt, now) : null,
       heat: a.heat,
       createdAt: a.created,
       updatedAt,
@@ -224,17 +228,21 @@ export function mem2StateLabel(state: Mem2State): string {
   switch (state) {
     case 'active': return '生效中';
     case 'review': return '待确认';
+    case 'unclassified': return '待归类';
     case 'disabled': return '已停用';
     case 'expired': return '已过期';
     case 'permanent': return '永久';
+    case 'archived': return '已归档';
   }
 }
 
 /** 有效期文案 */
 export function mem2ExpiryLabel(row: Mem2Row): string {
   if (row.state === 'active' && row.daysLeft !== null) return `剩余 ${row.daysLeft} 天`;
+  if (row.state === 'active' && row.daysLeft === null) return '长期有效';
   if (row.state === 'permanent') return '长期有效';
-  if (row.state === 'review') return '确认后生效 7 天';
+  if (row.state === 'review') return '确认后按策略生效';
+  if (row.state === 'archived') return '不参与召回（重开需确认）';
   return '不参与召回';
 }
 
@@ -696,8 +704,10 @@ export const MEM2_STATE_FILTERS: ReadonlyArray<{ key: Mem2State; label: string }
   { key: 'active', label: '生效中' },
   { key: 'permanent', label: '永久' },
   { key: 'review', label: '待确认' },
+  { key: 'unclassified', label: '待归类' },
   { key: 'disabled', label: '已停用' },
   { key: 'expired', label: '已过期' },
+  { key: 'archived', label: '已归档' },
 ];
 
 /** 统计 tile 计数（与 quick 筛选同源，避免两套口径） */

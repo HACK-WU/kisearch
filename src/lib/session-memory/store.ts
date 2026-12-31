@@ -157,6 +157,10 @@ export interface Trace {
   /** v2 投递：所属批次标识与领取入口（PreToolUse / Stop / UserPromptSubmit / SessionStart） */
   batchId?: string;
   entry?: string;
+  /** 本次整理产生的待批准建议 id（事件 #28 · T03） */
+  proposalIds?: string[];
+  /** 本次整理逐项跳过原因码（事件 #28 review 修复 Q8） */
+  skippedReasons?: string[];
 }
 /** 按事件分组（event 为空串代表未绑事件）记录的整理退避游标，避免失败批次阻塞其它事件 */
 export interface OrganizeBackoff {
@@ -244,10 +248,65 @@ export interface AutoMemory {
   version: number;
   created: number;
   updatedAt?: number;
-  expiresAt: number;
-  state: 'active' | 'review' | 'disabled' | 'superseded' | 'adopted';
+  /** null = 无固定日期（永久 / 事件跟随 / 待确认未确认） */
+  expiresAt: number | null;
+  state: 'active' | 'review' | 'unclassified' | 'disabled' | 'superseded' | 'adopted' | 'archived';
   replaces?: string;
   permanentId?: string;
+  /** 锚点注册表 id（事件锚点 event:<eventId>；旧数据缺省按 anchor 名解析） */
+  anchorId?: string;
+  /** 首次生效时间（期限计算的原始起点） */
+  firstEffectiveAt?: number;
+  /** 首次生效 / 改期时的策略快照 */
+  policySnapshot?: import('../memory/anchors.js').PolicySnapshot;
+  /** 明确业务截止时间（早于策略到期时优先） */
+  hardDeadline?: number | null;
+  /** 人工锁定：改期预演跳过该条 */
+  locked?: boolean;
+  /** 事件关闭归档前的状态（重开不自动恢复；确认 / 驳回按来源状态判定） */
+  archivedFrom?: 'active' | 'review';
+  /** 来源会话集合（事件 #28：同源永不回推；重复 / 合并时补并集；旧数据缺省按 thread 推导） */
+  sourceThreads?: string[];
+  /** 规范化事实键（同范围同条件同正文的幂等 / 并发去重） */
+  factKey?: string;
+  /** 冲突提案批准后生成的待确认条目指向的原事实 */
+  conflictsWith?: string;
+  /** 待确认缺失的验证说明（事件 #28：待确认记录缺什么） */
+  missingVerification?: string;
+  /** 合并历史（保留旧版本、来源与时间） */
+  mergedHistory?: Array<{
+    at: number;
+    proposalId?: string;
+    before: { title: string; body: string; condition: string };
+    sources: string[];
+  }>;
+}
+
+/** 模型建议（待批准）：未批准前不产生可搜索记忆（事件 #28 · T03） */
+export interface AutoProposal {
+  id: string;
+  owner: string;
+  thread: string;
+  event?: string;
+  anchorId?: string;
+  action: 'new' | 'merge' | 'conflict' | 'disable';
+  targetId?: string;
+  expectedVersion?: number;
+  title?: string;
+  anchor?: string;
+  condition?: string;
+  body?: string;
+  mergedBody?: string;
+  reason: string;
+  turns: number[];
+  sourceThreads: string[];
+  status: 'pending' | 'approved' | 'rejected';
+  idempotencyKey: string;
+  missingVerification?: string;
+  created: number;
+  updatedAt?: number;
+  reviewedAt?: number;
+  reviewedBy?: string;
 }
 export interface State {
   format: 1;
@@ -255,6 +314,7 @@ export interface State {
   scopeConsent?: ScopeConsent;
   threads: Thread[];
   memories: AutoMemory[];
+  proposals?: AutoProposal[];
 }
 export function privateFile(name: string) {
   const c = loadConfig();
@@ -286,7 +346,8 @@ function file(scope: string) {
   return privateFile(hash(loadConfig().dataDir, scope));
 }
 export function snapshot(scope: string): State {
-  const db = load<State>(file(scope), { format: 1, grants: [], threads: [], memories: [] });
+  const db = load<State>(file(scope), { format: 1, grants: [], threads: [], memories: [], proposals: [] });
+  if (!Array.isArray(db.proposals)) db.proposals = [];
   if (db.format !== 1) throw Error('SESSION_FORMAT');
   return db;
 }
@@ -321,10 +382,21 @@ export function transaction<T>(scope: string, run: (db: State) => T | Promise<T>
         t.seen = t.seen.slice(-SEEN_CAP);
         t.processed = t.processed.slice(-SEEN_CAP);
       }
-      // 到期 7 天后的自动记忆按写入机会物理清理（已采纳转正式记忆的条目保留）
-      db.memories = db.memories.filter(
-        (m) => m.state === 'adopted' || m.expiresAt > now - 7 * DAY,
-      );
+      // 自动记忆不再按到期时间物理清理（事件 #28：过期 / 停用 / 被替代项保留供管理历史与撤销）；
+      // 仅清理长期停用 / 被替代的旧条目，避免状态文件无限增长。
+      // 保留上限（事件 #28 review 修复 Q41）：停用/替代与过期 active >90 天才清（避免误删仍可撤销 / 人工恢复的条目）；过期未归类与久未动的归档清理；
+      // 已处理的提案只保留 7 天（未处理的不清），避免状态文件无界增长。
+      db.memories = db.memories.filter((m) => {
+        const last = m.updatedAt ?? m.created;
+        if (m.state === 'disabled' || m.state === 'superseded') return last > now - 90 * DAY;
+        if (m.state === 'unclassified') return m.expiresAt === null || m.expiresAt > now;
+        if (m.state === 'archived') return last > now - 30 * DAY;
+        if (m.state === 'active' && m.expiresAt !== null && m.expiresAt <= now - 90 * DAY) return false;
+        return true;
+      });
+      db.proposals = (db.proposals ?? [])
+        .filter((p) => p.status === 'pending' || (p.reviewedAt ?? p.updatedAt ?? p.created) > now - 7 * DAY)
+        .slice(-200);
       const debugKeys = new Set(db.threads.map(t => t.debugKey));
       const result = await run(db);
       for (const t of db.threads) debugKeys.delete(t.debugKey);
@@ -450,7 +522,8 @@ export function snapshotReadonly(scope: string): State {
   }
   const hit = readCache.get(f);
   if (hit && hit.stamp === stamp) return hit.state;
-  const state = load<State>(f, { format: 1, grants: [], threads: [], memories: [] });
+  const state = load<State>(f, { format: 1, grants: [], threads: [], memories: [], proposals: [] });
+  if (!Array.isArray(state.proposals)) state.proposals = [];
   if (state.format !== 1) throw Error('SESSION_FORMAT');
   if (stamp) {
     try {
@@ -482,6 +555,12 @@ export function wipe(t: Thread) {
   if (t.debugKey) clearDebug(t.debugKey);
   delete t.debugKey;
   delete t.sourceHash;
+  // 事件 #28（Q64）：清空批次前把已封存 / 未知批次的键并入 seen，避免 clear / pause 后同版本重投
+  const sealedKeys: string[] = [];
+  for (const b of t.batches ?? []) {
+    if ((b.state === 'sealed' || b.state === 'unknown' || b.state === 'confirmed') && b.sealed) sealedKeys.push(...b.sealed.keys);
+  }
+  if (sealedKeys.length) t.seen = [...new Set([...t.seen, ...sealedKeys])].slice(-SEEN_CAP);
   t.turns = [];
   t.history = [];
   t.ready = [];

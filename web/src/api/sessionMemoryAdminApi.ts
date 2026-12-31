@@ -82,8 +82,9 @@ export interface AutoMemoryApiItem {
   version: number;
   created: number;
   updatedAt?: number;
-  expiresAt: number;
-  state: 'active' | 'review' | 'disabled' | 'superseded' | 'adopted';
+  expiresAt: number | null;
+  state: 'active' | 'review' | 'unclassified' | 'disabled' | 'superseded' | 'adopted' | 'archived';
+  archivedFrom?: 'active' | 'review';
   replaces?: string;
   permanentId?: string;
   expired: boolean;

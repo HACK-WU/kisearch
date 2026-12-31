@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { captureDebug, clearDebug } from './input-debug.js';
-import { authorized, bind, candidates, catalog, clean, current, events, search } from './domain.js';
+import { authorized, bind, candidates, catalog, clean, current, events, isSourceExcluded, memorySources, search } from './domain.js';
 import {
   hash,
   markSeen,
@@ -26,6 +26,7 @@ import {
   invalidateOpenBatches,
   pendingOf,
   pruneBatches,
+  publishBatch,
   settleBatches,
   type ClaimEntry,
 } from './batch.js';
@@ -42,7 +43,8 @@ function receipt(t: Thread, input: Input, retain: boolean) {
   const h = t.history.find((v) => v.kind === 'offered' && v.request === r.requestId && !v.batchId);
   if (!h || t.history.some((v) => v.kind === 'receipt' && v.request === r.requestId)) return;
   const keys = r.keys.filter((k) => h.keys?.includes(k));
-  if (h.epoch === t.epoch) markSeen(t, keys);
+  // 已送事实跨 epoch 保留（事件 #28）：旧代次的回执仍记已见，压缩 / 换代后不重复投递
+  markSeen(t, keys);
   trace(t, 'receipt', { request: r.requestId, epoch: h.epoch, event: h.event, seq: h.seq, keys });
 }
 // Only a controlled intent label and length are shared. No prefix of the original input.
@@ -128,7 +130,7 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
     }
     if (t.epoch !== epoch) t.retired = [...t.retired, t.epoch].slice(-128);
     t.epoch = epoch;
-    t.seen = [];
+    // 事件 #28：压缩 / 清空换代不清空已交付记录（接收键跨 epoch 保留）
     clearReady(t, 'reset');
     delete t.pendingScene;
   }
@@ -263,14 +265,21 @@ export interface DeliveryResponse {
 }
 /** 其它批次已占用（领取/封存/未知）的在途键：本次领取不得再次返回 */
 function otherInFlight(t: Thread, batch: DeliveryBatch): Set<string> {
-  const keys = new Set<string>();
-  for (const b of t.batches ?? []) {
-    if (b === batch || b.epoch !== t.epoch) continue;
-    if (b.state === 'pending' || b.state === 'claimed') for (const k of b.keys) keys.add(k);
-    else if ((b.state === 'sealed' || b.state === 'confirmed' || b.state === 'unknown') && b.sealed)
-      for (const k of b.sealed.keys) keys.add(k);
+  // 与 inFlightKeys 同一实现（Q18），仅排除当前批次自身
+  return inFlightKeys(t, batch);
+}
+
+/** 按 key 查记忆的来源状态：用于领取 / 封存时区分「来源排除」与「已失效」原因码 */
+function keySourceMeta(db: State, threadId: string): Map<string, { sourceExcluded: boolean; missingSource: boolean }> {
+  const meta = new Map<string, { sourceExcluded: boolean; missingSource: boolean }>();
+  for (const m of db.memories) {
+    const sources = memorySources(m);
+    meta.set(hash(m.id, m.version), {
+      sourceExcluded: isSourceExcluded(m, threadId),
+      missingSource: sources.length === 0,
+    });
   }
-  return keys;
+  return meta;
 }
 function claimForEntry(
   db: State,
@@ -309,14 +318,16 @@ function claimForEntry(
   }
   const all = catalog(a.scope, db, t.task, t.threadId);
   const busy = otherInFlight(t, batch);
+  const meta = keySourceMeta(db, t.threadId);
   const items: Item[] = [];
   const skipped: { key: string; reason: string }[] = [];
   let budget = 8000;
   for (const key of batch.keys) {
     const v = all.get(key);
     const cost = v ? Buffer.byteLength(v.text) + 4 : 0;
+    const src = meta.get(key);
     const reason = !v
-      ? 'inactive'
+      ? (src?.sourceExcluded || src?.missingSource ? 'source' : 'inactive')
       : t.seen.includes(key) || busy.has(key)
         ? 'duplicate'
         : v.expiresAt !== undefined && v.expiresAt <= now
@@ -333,7 +344,7 @@ function claimForEntry(
   }
   if (!items.length) {
     batch.state = 'invalid';
-    batch.reason = 'no-valid-items';
+    batch.reason = skipped.some((x) => x.reason === 'source') ? 'source-excluded' : 'no-valid-items';
     delete batch.claim;
     t.ready = [];
     if (g.retain) {
@@ -569,6 +580,22 @@ export async function receiveDelivery(a: Actor, raw: unknown, deps: Dependencies
       }
       const requested = [...new Set(input.keys ?? [])];
       const all = catalog(a.scope, db, t.task, t.threadId);
+      // 事件 #28：领取后接收方成为来源（如合并来源补入）→ 未封存批次直接失效，丢弃未封存项
+      const meta = keySourceMeta(db, t.threadId);
+      const sourceBlocked = requested.filter((k) => {
+        const src = meta.get(k);
+        return !!src && (src.sourceExcluded || src.missingSource);
+      });
+      if (sourceBlocked.length) {
+        // Q46：只丢弃被来源拦截的键；同批其余可投键放回待领取，避免整批被连带丢弃
+        const survivors = (batch.keys ?? []).filter((k) => !sourceBlocked.includes(k) && !t.seen.includes(k));
+        batch.state = 'invalid';
+        batch.reason = 'source-excluded';
+        delete batch.claim;
+        if (survivors.length) publishBatch(t, survivors, batch.seq);
+        if (g.retain) trace(t, 'skipped', { request: input.requestId, reason: 'source', keys: sourceBlocked.slice(0, 3), batchId: batch.id });
+        return { ...base, sealed: false, pending: pendingOf(t) };
+      }
       const valid = requested.filter((k) => {
         if (!batch.keys.includes(k) || t!.seen.includes(k)) return false;
         const v = all.get(k);

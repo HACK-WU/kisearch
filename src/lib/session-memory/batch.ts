@@ -64,14 +64,18 @@ export function pendingOf(t: Thread): boolean {
 }
 
 /** 已领取/已封存/已确认/未知批次的「在途键」：其它入口与新一轮筛选不得再次投递 */
-export function inFlightKeys(t: Thread): Set<string> {
+export function inFlightKeys(t: Thread, excludeBatch?: DeliveryBatch): Set<string> {
   const keys = new Set<string>();
   for (const b of t.batches ?? []) {
-    // 旧 epoch 的批次（压缩/清空换代前的封存记录）不阻塞新上下文重新注入；它们仍保留接收迟到回执
-    if (b.epoch !== t.epoch) continue;
-    if (b.state === 'pending' || b.state === 'claimed') for (const k of b.keys) keys.add(k);
-    else if ((b.state === 'sealed' || b.state === 'confirmed' || b.state === 'unknown') && b.sealed)
+    if (excludeBatch && b === excludeBatch) continue;
+    if (b.state === 'pending' || b.state === 'claimed') {
+      // 旧 epoch 的未封存批次已失效（reset 时 clearReady 置 invalid）；这里只认当前代次
+      if (b.epoch !== t.epoch) continue;
+      for (const k of b.keys) keys.add(k);
+    } else if ((b.state === 'sealed' || b.state === 'confirmed' || b.state === 'unknown') && b.sealed) {
+      // 事件 #28：已送 / 未知事实跨 epoch 保留（压缩 / 清空换代不清空已交付记录）
       for (const k of b.sealed.keys) keys.add(k);
+    }
   }
   return keys;
 }
@@ -172,7 +176,8 @@ export function applyReceipts(
     if (batch.state === 'unknown' && batch.sealed.credential !== r.credential) continue;
     const allowed = new Set(batch.sealed.keys);
     const keys = [...new Set(r.keys.filter((k) => allowed.has(k)))];
-    if (batch.epoch === t.epoch && retain) markSeen(t, keys);
+    // 已送事实跨 epoch 保留（压缩 / 清空换代后仍记已见）
+    if (retain) markSeen(t, keys);
     batch.state = 'confirmed';
     batch.receipt = { at: now, requestId: input.requestId, keys };
     batch.reason = 'confirmed';

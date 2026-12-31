@@ -401,6 +401,25 @@ export const GOVERNANCE_CODE_NUMBERS = {
   MEMORY_DELETE_FAILED: 1436,
   // 记忆导入压缩包超过体积 / 条目 / 解压上限（2026-12-25）
   MEMORY_ARCHIVE_TOO_LARGE: 1437,
+  // ── 知识治理 · 记忆锚点（事件 #28 · T02）──
+  /** 锚点名称 / 别名 / 描述 / AI 模式等入参非法 */
+  ANCHOR_INVALID: 1438,
+  /** 锚点名称或别名在库内已被占用（含改名后保留的旧名别名） */
+  NAME_TAKEN: 1439,
+  /** 锚点不存在 */
+  ANCHOR_NOT_FOUND: 1440,
+  /** 策略非法（普通锚点只允许 inherit / 7|30|90 天 / permanent；库默认不可继承） */
+  INVALID_POLICY: 1441,
+  /** 预演已过期，或预演绑定的对象 / 版本已变化 */
+  PREVIEW_STALE: 1442,
+  /** 撤销冲突（已撤销 / 已被后续修改 / 不可撤销） */
+  UNDO_CONFLICT: 1443,
+  /** 去重比对服务不可用（预留码位；当前去重探测失败降级待确认，未抛出） */
+  DEDUP_UNAVAILABLE: 1444,
+  /** 锚点接口路径存在但 HTTP 方法不支持 */
+  ANCHOR_METHOD_NOT_ALLOWED: 1445,
+  /** 锚点接口请求体超过大小上限 */
+  PAYLOAD_TOO_LARGE: 1446,
 } as const;
 
 export type GovernanceErrorCode = keyof typeof GOVERNANCE_CODE_NUMBERS;
@@ -541,6 +560,16 @@ const HTTP_STATUS: Partial<Record<GovernanceErrorCode, number>> = {
   SINK_DISCLOSURE_REQUIRED: 403,
   SINK_WIKI_EXISTS: 409,
   SINK_DELETE_REQUIRES_EVIDENCE: 400,
+  // ── 知识治理 · 记忆锚点（事件 #28 · T02）──
+  ANCHOR_INVALID: 400,
+  NAME_TAKEN: 409,
+  ANCHOR_NOT_FOUND: 404,
+  INVALID_POLICY: 400,
+  PREVIEW_STALE: 409,
+  UNDO_CONFLICT: 409,
+  DEDUP_UNAVAILABLE: 503,
+  ANCHOR_METHOD_NOT_ALLOWED: 405,
+  PAYLOAD_TOO_LARGE: 413,
   // ── 知识治理 · 记忆（REQ-20261224-004）──
   MEMORY_NOT_FOUND: 404,
   MEMORY_VALIDATION: 400,

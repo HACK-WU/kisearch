@@ -1,8 +1,8 @@
 import { readAllEvents, isEventClosed, isEventTerminated } from '../events/store.js';
-import { readMemories } from '../memory/store.js';
+import { readMemories, writeMemories } from '../memory/store.js';
 import { MEMORY_ERR_NOT_FOUND } from '../memory/constants.js';
 import { buildResolver, createMemory, deleteMemory, searchMemoryHits } from '../memory/service.js';
-import { validateMemoryDraft, type MemoryAssociation, type MemoryDraft } from '../memory/model.js';
+import { normalizeSourceThreads, validateMemoryDraft, type MemoryAssociation, type MemoryDraft } from '../memory/model.js';
 import { z } from 'zod';
 import {
   type Actor,
@@ -25,6 +25,7 @@ import {
   wipe,
 } from './store.js';
 import { clearReady } from './batch.js';
+import { computeExpiresAt, factKeyOf, readAnchorStore, resolveAnchorId, resolveNewMemoryPolicy } from '../memory/anchors.js';
 
 export function events(scope: string) {
   return readAllEvents(scope)
@@ -430,8 +431,31 @@ export function historyScope(scope: string, event?: string) {
     .filter((t) => !event || t.links.some((l) => l.event === event))
     .map((t) => threadView(t, cwdByGrant.get(`${t.owner}|${t.grant}`) ?? null, titles, event));
 }
+/** 自动记忆的来源会话集合：sourceThreads 优先，旧数据回退 thread；空数组 = 来源缺失 */
+export function memorySources(m: Pick<AutoMemory, 'thread' | 'sourceThreads'>): string[] {
+  const list = m.sourceThreads && m.sourceThreads.length ? m.sourceThreads : (m.thread ? [m.thread] : []);
+  return normalizeSourceThreads(list);
+}
+
+/** 正式记忆的有效来源会话集合（自动记忆转永久的旧记录可能未写 sourceThreads，按 source 反查关联自动记忆） */
+function formalSources(r: { source: string; sourceThreads?: string[] }, db: State): string[] {
+  const own = normalizeSourceThreads(r.sourceThreads);
+  if (own.length) return own;
+  if (r.source?.startsWith('session-memory:')) {
+    const autoId = r.source.slice('session-memory:'.length);
+    const auto = db.memories.find((m) => m.id === autoId);
+    if (auto) return memorySources(auto);
+  }
+  return [];
+}
+
+export function isSourceExcluded(m: Pick<AutoMemory, 'thread' | 'sourceThreads'>, threadId: string | undefined): boolean {
+  if (!threadId) return false;
+  return memorySources(m).includes(threadId);
+}
+
 export function usable(m: AutoMemory, task?: string) {
-  return m.state === 'active' && m.expiresAt > Date.now() && (!m.event || m.event === task);
+  return m.state === 'active' && (m.expiresAt === null || m.expiresAt > Date.now()) && (!m.event || m.event === task);
 }
 function automaticView(
   m: AutoMemory,
@@ -449,7 +473,7 @@ function automaticView(
     updatedAt: m.updatedAt ?? m.created,
     associations,
     unresolved: associations.filter((x) => !x.resolved).length,
-    expired: m.expiresAt <= Date.now(),
+    expired: m.expiresAt !== null && m.expiresAt <= Date.now(),
     ...(withPrivate ? { thread, turns } : {}),
   };
 }
@@ -502,13 +526,26 @@ async function applyManage(
       m.state = 'disabled';
       break;
     case 'extend':
-      if (m.state !== 'active' || m.expiresAt <= Date.now()) throw Error('INACTIVE_MEMORY');
+      if (m.state !== 'active' || m.expiresAt === null || m.expiresAt <= Date.now()) throw Error('INACTIVE_MEMORY');
       m.expiresAt += DAY * z.number().int().min(1).max(365).parse(action.days);
       break;
-    case 'approve':
+    case 'approve': {
+      // 允许确认「待确认」、重激活已停用 / 已过期的生效项，以及事件重开后归档来源为 review 的记录；
+      // 待归类须先归类、active 来源归档不自动恢复；所属事件必须仍开放（Q61）。
+      const confirmable = m.state === 'review' || m.state === 'active' || m.state === 'disabled'
+        || (m.state === 'archived' && m.archivedFrom === 'review');
+      if (!confirmable) throw Error('INACTIVE_MEMORY');
+      if (m.event && !events(scope).some((e) => e.id === m.event)) throw Error('INACTIVE_MEMORY');
+      const now = Date.now();
+      const { policy, snapshot: policySnap } = resolveNewMemoryPolicy(scope, { event: m.event, anchor: m.anchor });
       m.state = 'active';
-      m.expiresAt = Date.now() + 7 * DAY;
+      delete m.archivedFrom;
+      m.firstEffectiveAt = now;
+      m.policySnapshot = policySnap;
+      m.expiresAt = computeExpiresAt(now, policy, m.hardDeadline ?? null);
+      m.factKey = factKeyOf(resolveAnchorId(readAnchorStore(scope), m), m.condition, m.body);
       break;
+    }
     case 'edit': {
       const draft: MemoryDraft = {
         title: action.title ?? m.title,
@@ -523,12 +560,15 @@ async function applyManage(
       if (!body || body.length > 1200) throw Error('INVALID_MEMORY');
       const condition = action.condition === undefined ? m.condition : clean(action.condition);
       if (!condition || condition.length > 300) throw Error('INVALID_MEMORY');
+      if (v.normalized.anchor !== m.anchor) delete m.anchorId;
       m.title = v.normalized.title;
       m.anchor = v.normalized.anchor;
       m.body = body;
       m.condition = condition;
       m.keywords = v.normalized.keywords;
       m.associations = v.normalized.associations;
+      // Q40：编辑后刷新规范化事实键（否则后续去重引用旧内容）
+      m.factKey = factKeyOf(resolveAnchorId(readAnchorStore(scope), m), m.condition, m.body);
       break;
     }
     case 'adopt': {
@@ -547,8 +587,17 @@ async function applyManage(
             keywords: m.keywords ?? [],
             associations: m.associations ?? [],
           },
-          { via },
+          { via, sourceThreads: memorySources(m) },
         ));
+      if (!record.sourceThreads?.length && memorySources(m).length) {
+        // 兼容历史 adopt 记录：补写来源会话集合
+        const records = readMemories(scope);
+        const target = records.find((r) => r.id === record.id);
+        if (target) {
+          target.sourceThreads = memorySources(m);
+          writeMemories(scope, records);
+        }
+      }
       m.permanentId = record.id;
       m.state = 'adopted';
       break;
@@ -608,19 +657,25 @@ export function catalog(scope: string, db: State, task?: string, excludeThread?:
   const items = new Map<string, Item & { relation?: string; event?: string; updatedAt: number; source: string }>();
   for (const m of db.memories) {
     if (!usable(m, effective)) continue;
-    // 来源会话不回推（#28 已确认原则）：自动记忆不自动投递给产出它的同一会话线程
-    if (excludeThread && m.thread === excludeThread) continue;
+    const sources = memorySources(m);
+    // 来源缺失（无任何可信来源）：只允许授权主动查阅，不参与自动投递
+    if (!sources.length) continue;
+    // 来源会话永不自动回推（#28）：接收方属于来源集合（含合并后的多来源）即排除
+    if (excludeThread && isSourceExcluded(m, excludeThread)) continue;
     const key = hash(m.id, m.version);
     items.set(key, {
       key,
       text: clean('【' + m.anchor + '】' + m.condition + '：' + m.body).slice(0, 1600),
-      expiresAt: m.expiresAt,
+      ...(m.expiresAt !== null ? { expiresAt: m.expiresAt } : {}),
       updatedAt: m.updatedAt ?? m.created, source: 'automatic',
       event: m.event,
       ref: { id: m.id, title: m.title },
     });
   }
   for (const r of readMemories(scope)) {
+    // 自动记忆转永久后仍保留来源限制：命中来源会话时不自动回推（兼容未写 sourceThreads 的旧 adopt 记录）
+    const fs = formalSources(r, db);
+    if (excludeThread && fs.includes(excludeThread)) continue;
     const key = hash(r.id, r.updatedAt, r.content);
     items.set(key, {
       key,
@@ -632,11 +687,11 @@ export function catalog(scope: string, db: State, task?: string, excludeThread?:
   }
   return items;
 }
-function autoTerms(query: string): string[] {
+export function autoTerms(query: string): string[] {
   return query.toLowerCase().match(/[\p{Script=Han}]{2,}|[a-z0-9_-]{2,}/gu) ?? [];
 }
 
-function autoScore(terms: string[], text: string): number {
+export function autoScore(terms: string[], text: string): number {
   let raw = 0;
   for (const term of terms) {
     if (text.includes(term)) {
@@ -660,7 +715,7 @@ export interface AutomaticSearchHit {
   anchor: string;
   content: string;
   score: number;
-  expiresAt: number;
+  expiresAt?: number;
   event?: string;
 }
 
@@ -679,9 +734,17 @@ export function searchAutomaticMemories(
   if (!terms.length) return { items: [], total: 0 };
   const db: State = snapshotReadonly(scope);
   const now = Date.now();
+  // 事件 #28（T04）：普通语义 / 全文检索只返回仍开放事件下的生效记忆；关闭 / 终止 / 删除事件的记忆立即排除
+  // （不依赖状态文件缓存刷新；事件目录每次读取）。
+  const openEvents = new Set(
+    readAllEvents(scope)
+      .filter((e) => e.scope === scope && !isEventClosed(e) && !isEventTerminated(e))
+      .map((e) => e.id),
+  );
   const scored: AutomaticSearchHit[] = [];
   for (const m of db.memories) {
-    if (m.state !== 'active' || m.expiresAt <= now) continue;
+    if (m.state !== 'active' || (m.expiresAt !== null && m.expiresAt <= now)) continue;
+    if (m.event && !openEvents.has(m.event)) continue;
     const text = `${m.anchor} ${m.title} ${m.condition} ${m.body} ${(m.keywords ?? []).join(' ')}`.toLowerCase();
     const score = autoScore(terms, text);
     if (score <= 0) continue;
@@ -691,11 +754,11 @@ export function searchAutomaticMemories(
       anchor: m.anchor,
       content: `${m.condition}\n${m.body}`.trim(),
       score,
-      expiresAt: m.expiresAt,
+      ...(m.expiresAt !== null ? { expiresAt: m.expiresAt } : {}),
       ...(m.event ? { event: m.event } : {}),
     });
   }
-  scored.sort((a, b) => b.score - a.score || b.expiresAt - a.expiresAt || a.title.localeCompare(b.title, 'zh-CN'));
+  scored.sort((a, b) => b.score - a.score || (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity) || a.title.localeCompare(b.title, 'zh-CN'));
   const limit = Math.max(1, Math.min(50, Math.floor(opts.limit ?? 10)));
   return { items: scored.slice(0, limit), total: scored.length };
 }

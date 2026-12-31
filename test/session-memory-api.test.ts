@@ -700,7 +700,7 @@ describe('F. 只检索模式（retain=false）去重', () => {
     const now = Date.now();
     await store.transaction(SCOPE, (db) => {
       db.memories.push({
-        id: 'mem-retrieve', owner: 'scope', thread: '', turns: [],
+        id: 'mem-retrieve', owner: 'scope', thread: 'source-other', turns: [],
         title: '只检索去重', anchor: '只检索', body: '确认去重规则', condition: '通用',
         version: 1, created: now, expiresAt: now + 86400000, state: 'active',
       });

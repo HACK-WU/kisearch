@@ -859,6 +859,19 @@ function notifyEventClosed(scope: string, outcome: TransitionOutcome, batchClose
     });
 }
 
+/** 事件关闭 / 终止后归档其下会话记忆；失败不阻断主流程，但返回告警文本供响应透出 */
+async function archiveEventMemoriesQuiet(scope: string, eventId: string, now: number): Promise<string | null> {
+  try {
+    const { archiveEventMemories } = await import('../memory/anchors.js');
+    await archiveEventMemories(scope, eventId, now);
+    return null;
+  } catch (err) {
+    const msg = (err as Error)?.message ?? String(err);
+    console.warn(`[events] 归档会话记忆失败 (${scope}/${eventId})：${msg}`);
+    return `会话记忆归档失败：${msg}`;
+  }
+}
+
 export async function transitionEvent(scope: string, input: TransitionInput): Promise<TransitionOutcome> {
   const outcome = await withScopeWriteLock(scope, 'event-transition', async () => {
     const event = mustFindEvent(scope, input.event);
@@ -904,6 +917,11 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
 
     // 事务边界：事件先落盘，再回写文档（文档失败不回滚事件）
     writeEvent(scope, next);
+
+    // 事件关闭：归档其下会话记忆（active / review → archived；重开不自动恢复，需人工复核）
+    const memoryArchiveWarning = isEventClosed(next)
+      ? await archiveEventMemoriesQuiet(scope, next.id, now)
+      : null;
 
     const members = collectMembers(scope, next.id);
     /*
@@ -995,7 +1013,9 @@ export async function transitionEvent(scope: string, input: TransitionInput): Pr
       ...(overridden.length > 0 ? { skippedOverridden: overridden.length } : {}),
       ...(visibilityFailed.length > 0 ? { visibilityFailed } : {}),
       logWarning: logged.warning ?? null,
-      ...(changeRes.warning ? { changeWarning: changeRes.warning } : {}),
+      ...(([changeRes.warning, memoryArchiveWarning].filter(Boolean) as string[]).length > 0
+        ? { changeWarning: ([changeRes.warning, memoryArchiveWarning].filter(Boolean) as string[]).join('；') }
+        : {}),
       ...(isTerminal ? { terminalAction: type.terminalAction } : {}),
     };
   });
@@ -1634,7 +1654,7 @@ export interface TerminateOutcome {
  * 语义：写 `closedAt = now` 与 `terminatedAt = now`，**不改 `stageKey`**、**不动文档可见性**、
  * **不调用 `notifyEventClosed`**（AI 沉淀自动触发的唯一挂点，故终止不会触发沉淀）。
  * 写入 `closedAt` 后，删除事件的权限、列表筛选与收口锁（挂/删文档、流转、移动）
- * 自动按「已收口」生效。
+ * 自动按「已收口」生效，并归档其下会话记忆（失败在 `hint` 透出告警）。
  */
 export async function terminateEvent(scope: string, eventRef: string): Promise<TerminateOutcome> {
   return withScopeWriteLock(scope, 'event-terminate', async () => {
@@ -1657,6 +1677,7 @@ export async function terminateEvent(scope: string, eventRef: string): Promise<T
       updatedAt: now,
     };
     writeEvent(scope, next);
+    const memoryArchiveWarning = await archiveEventMemoriesQuiet(scope, next.id, now);
     appendStageLog(scope, {
       eventId: next.id,
       fromKey: event.stageKey,
@@ -1674,7 +1695,7 @@ export async function terminateEvent(scope: string, eventRef: string): Promise<T
       event: next,
       hint: withChangeWarning(
         `事件「#${next.shortId} ${next.title}」已终止；未触发 AI 沉淀，可随时点「继续事件」或删除该事件`,
-        changeRes,
+        { ok: changeRes.ok, warning: [changeRes.warning, memoryArchiveWarning].filter(Boolean).join('；') || undefined },
       ),
     };
   });

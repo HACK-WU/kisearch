@@ -719,7 +719,7 @@ test('批次淘汰优先丢终态，保留 sealed/unknown 等待迟到回执；R
   assert.equal(threadOf('G').batches?.find((b) => b.id === c2.claim!.batchId)?.state, 'unknown');
 });
 
-test('压缩换代后同键可重新投递；Stop 封存遇轮次推进释放回待领取；unknown 淘汰记已见；PreToolUse 不触发后台调度', async () => {
+test('压缩换代后已送事实保留（同键不重投）；新版本才有新资格；Stop 封存遇轮次推进释放回待领取；unknown 淘汰记已见；PreToolUse 不触发后台调度', async () => {
   await fresh();
   const key = addMemory('m-epoch', 'source-other', '压缩换代重新投递测试');
   await prepare('E');
@@ -736,13 +736,20 @@ test('压缩换代后同键可重新投递；Stop 封存遇轮次推进释放回
     receipts: [{ credential: c1.claim.credential, keys: [key] }],
   });
   assert.ok(threadOf('E').seen.includes(key));
-  // 压缩换代：seen 清空、旧 epoch 封存批次不得继续封锁同键
+  // 事件 #28：已交付记录跨 epoch 保留（压缩 / 恢复不清空），同一版本不再发布
   await send('E', 'SessionStart', { source: 'compact', epoch: 'epoch-2', delivery: 2 });
-  assert.ok(!threadOf('E').seen.includes(key));
+  assert.ok(threadOf('E').seen.includes(key), '压缩不清空已送记录');
+  const pendingFor = (k: string) => (threadOf('E').batches ?? []).some((b) => b.state === 'pending' && b.keys.includes(k));
   await send('E', 'UserPromptSubmit', { turnId: 't2', text: '继续 #23 导出格式', delivery: 2, epoch: 'epoch-2' });
-  const reborn = threadOf('E').batches?.at(-1);
-  assert.ok(reborn?.keys.includes(key), '新 epoch 下同一记忆应可重新发布');
-  assert.equal(reborn?.epoch, 'epoch-2');
+  assert.equal(pendingFor(key), false, '新 epoch 下同一版本不得重新发布');
+  // 新证据形成新版本 → 新资格
+  transaction(scope, (d) => {
+    const m = d.memories.find((x) => x.id === 'm-epoch')!;
+    m.version += 1;
+    m.updatedAt = Date.now();
+  });
+  await send('E', 'UserPromptSubmit', { turnId: 't3', text: '继续 #23 导出格式', delivery: 2, epoch: 'epoch-2' });
+  assert.equal(pendingFor(hash('m-epoch', 2)), true, '新版本形成新键后才有投递资格');
 
   // Stop 封存前轮次被简短输入推进：释放领取回 pending，下一入口可再领取
   await fresh();

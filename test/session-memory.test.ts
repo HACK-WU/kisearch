@@ -170,7 +170,9 @@ test('checkpoint is not compression; incremental evidence and duplicate end', as
   const list = api.listAutomatic(a);
   assert.equal(list.length, 1);
   assert.equal(list[0].event, 'evt_23');
-  assert.equal(list[0].expiresAt - list[0].created, 7 * 86400000);
+  // 事件锚点默认跟随事件（事件 #28 期限策略）：无固定到期时间，策略快照记录 follow_event
+  assert.equal(list[0].expiresAt, null);
+  assert.equal(list[0].policySnapshot?.kind, 'follow_event');
   assert.equal(snapshot(scope).threads[0].turns[0].prompt, undefined);
 });
 test('event handoff, acknowledgments, side tasks and epoch isolation', async () => {
@@ -183,7 +185,8 @@ test('event handoff, acknowledgments, side tasks and epoch isolation', async () 
   assert.equal((await send('B', 'UserPromptSubmit', { turnId: '2', text: '去重' })).items.length, 0);
   assert.equal((await send('C', 'UserPromptSubmit', { text: '继续 #25 去重' })).items.length, 0);
   assert.equal((await send('B', 'SessionStart', { source: 'resume' })).items.length, 0);
-  assert.equal((await send('B', 'SessionStart', { source: 'compact', epoch: 'new' })).items.length, 1);
+  // 事件 #28：已送事实跨 epoch 保留（压缩 / 恢复不解除同版本去重），压缩后同一版本不重投
+  assert.equal((await send('B', 'SessionStart', { source: 'compact', epoch: 'new' })).items.length, 0);
   assert.equal((await send('B', 'UserPromptSubmit', { turnId: '3', text: '去重' })).items.length, 0);
   assert(api.history(a).some((t) => t.history.some((h) => h.kind === 'receipt')));
   assert(!JSON.stringify(api.history(a, 'evt_25')).includes(item.body));
@@ -196,8 +199,13 @@ test('short input can consume a prepared result; expiry checked again', async ()
   assert.equal((await send('D', 'UserPromptSubmit', { turnId: '2', text: '继续' })).items.length, 1);
   const m = api.listAutomatic(a)[0];
   await api.manage(a, m.id, { kind: 'edit', body: '新规则', condition: '仅限当前场景' });
+  // 事件锚点默认跟随事件（无固定到期）；显式写入到期时间后验证延期与过期复核
+  await transaction(scope, (d) => {
+    d.memories[0].expiresAt = Date.now() + 86400000;
+  });
+  const beforeExtend = snapshot(scope).memories[0].expiresAt!;
   await api.manage(a, m.id, { kind: 'extend', days: 2 });
-  assert.equal(api.listAutomatic(a)[0].expiresAt, m.expiresAt + 2 * 86400000);
+  assert.equal(api.listAutomatic(a)[0].expiresAt, beforeExtend + 2 * 86400000);
   await transaction(scope, (d) => {
     d.memories[0].expiresAt = Date.now();
   });

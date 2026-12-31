@@ -38,6 +38,9 @@ import { readJsonBody } from '../http-body.js';
 import { isAdminPrincipal, type WebPrincipal } from '../web-auth.js';
 import { sessionMemoryErrorCode, sessionMemoryHttpStatus } from './error-status.js';
 import { SCOPE_OWNER, clearScopeConsent, consentScope, DAY, hash, snapshot } from './store.js';
+
+/** 即将到期窗口：与前端 `mem2ExpiringSoon` 的 `daysLeft <= 2` 对齐 */
+export const EXPIRING_SOON_MS = 2 * DAY;
 import {
   controlScope,
   historyScope,
@@ -274,7 +277,7 @@ export async function handleSessionMemoryApi(
           memories: auto.length,
           review: auto.filter((m) => m.state === 'review').length,
           expiringSoon: auto.filter(
-            (m) => m.state === 'active' && m.expiresAt > nowMs && m.expiresAt - nowMs <= 2 * DAY,
+            (m) => m.state === 'active' && m.expiresAt !== null && m.expiresAt > nowMs && m.expiresAt - nowMs <= EXPIRING_SOON_MS,
           ).length,
           unresolved: auto.reduce((n, m) => n + (m.unresolved ?? 0), 0),
         },

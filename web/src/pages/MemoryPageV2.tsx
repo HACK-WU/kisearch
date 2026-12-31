@@ -31,6 +31,7 @@ import { HEAT_LEGEND, heatTitle } from '@/lib/heatDisplay';
 import { MEMORY_LIMITS, buildMemoryJson, buildMemoryMarkdown, validateMemoryDraft, type MemoryDraft, type MemoryListView } from '@/lib/memoryModel';
 import { MemoryContextPreview } from '@/components/memory/MemoryContextPreview';
 import { MemoryMappingPanel } from '@/components/memory/MemoryMappingPanel';
+import { AnchorManagementPanel } from '@/components/memory/AnchorManagementPanel';
 import { DocSearchList } from '@/components/DocSearchList';
 import { ModuleDrawer } from '@/components/ModuleDrawer';
 import { getDocContent } from '@/api/httpApi';
@@ -94,7 +95,7 @@ import {
 } from './memoryV2Model';
 import type { HeatLevel } from '@/api/httpApi';
 
-export type Mem2Tab = 'list' | 'sessions' | 'context' | 'workspace';
+export type Mem2Tab = 'list' | 'sessions' | 'anchors' | 'context' | 'workspace';
 export type Mem2SubTab = 'records' | 'auto' | 'events';
 export type Mem2Status = 'ready' | 'loading' | 'error';
 export type Mem2Origin = 0 | 1 | 2;
@@ -505,7 +506,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
     const tab = q.get('tab');
     const sub = q.get('sub');
     return {
-      tab: tab === 'list' || tab === 'sessions' || tab === 'context' || tab === 'workspace' ? (tab as Mem2Tab) : null,
+      tab: tab === 'list' || tab === 'sessions' || tab === 'anchors' || tab === 'context' || tab === 'workspace' ? (tab as Mem2Tab) : null,
       sub: sub === 'records' || sub === 'auto' || sub === 'events' ? (sub as Mem2SubTab) : null,
     };
   }, []);
@@ -548,6 +549,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
   );
   const [manualItems, setManualItems] = useState<MemoryListView[]>([]);
   const [isView, setIsView] = useState(false);
+  const [viewFlagInfo, setViewFlagInfo] = useState<{ scope: string; isView: boolean } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [status, setStatus] = useState<Mem2Status>(props.initialStatus ?? (isBrowser ? 'loading' : 'ready'));
@@ -779,6 +781,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
       const nextSessions = sessionsFromApi(threads, ts);
       setNow(ts);
       setIsView(mem.isView);
+      setViewFlagInfo({ scope, isView: mem.isView });
       setManualItems(mem.items);
       setEvents(evs);
       setRows(nextRows);
@@ -793,7 +796,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
         deepAppliedRef.current = true;
         const rq = rawQuery;
         if (rq) {
-          if (rq.tab === 'list' || rq.tab === 'sessions' || rq.tab === 'context' || rq.tab === 'workspace') setTab(rq.tab);
+          if (rq.tab === 'list' || rq.tab === 'sessions' || rq.tab === 'anchors' || rq.tab === 'context' || rq.tab === 'workspace') setTab(rq.tab);
           if (rq.sub === 'records' || rq.sub === 'auto' || rq.sub === 'events') setSubTab(rq.sub);
           if (rq.session && nextSessions.some((s) => s.threadId === rq.session)) {
             setSessionId(rq.session);
@@ -2350,6 +2353,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
       {([
         { key: 'list', icon: 'layers', label: '记忆列表', count: rows.length },
         { key: 'sessions', icon: 'chat', label: '会话记录', count: liveSessions.length },
+        { key: 'anchors', icon: 'tag', label: '锚点管理', count: null },
         { key: 'context', icon: 'file', label: '上下文预览', count: null },
         { key: 'workspace', icon: 'folder', label: '本地工作空间', count: mappingCount },
       ] as Array<{ key: Mem2Tab; icon: string; label: string; count: number | null }>).map((t) => (
@@ -2410,6 +2414,19 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
 
       {listPane}
       {sessionsPane}
+
+      {tab === 'anchors' ? (
+        <div className="mem2-pane" role="tabpanel" aria-label="锚点管理">
+          <AnchorManagementPanel
+            scope={scope}
+            readOnly={readOnly}
+            authReady={!authLoading}
+            viewFlag={viewFlagInfo && viewFlagInfo.scope === scope ? viewFlagInfo.isView : 'pending'}
+            canManageAnchors={!isView && (auth ? auth.isAdmin && auth.can('ops.write') : true)}
+            canReviewMemories={!isView && (auth ? auth.can('knowledge.write') : true)}
+          />
+        </div>
+      ) : null}
 
       {tab === 'context' ? (
         <div className="mem2-pane" role="tabpanel" aria-label="上下文预览">

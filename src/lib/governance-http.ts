@@ -1104,6 +1104,13 @@ export async function handleGovernanceRoutes(
   };
 
   try {
+    // ─── 记忆锚点（事件 #28 · T02）───────────────────────
+    if (segs[0] === 'anchors') {
+      const handled = await handleAnchorRoutes(req, res, url, ctx);
+      if (handled) return true;
+      throw new GovernanceError('ANCHOR_NOT_FOUND', `未找到锚点接口：${method} ${url.pathname}`);
+    }
+
     // ─── 分类 ───────────────────────────────────────────
     if (segs[0] === 'lifecycle') {
       if (segs[1] === 'list' && method === 'GET') {
