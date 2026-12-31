@@ -10,7 +10,7 @@
  * 这不是"隐藏了按钮"，而是根本没有对应入口 —— 与需求 N1 一致。
  *
  * ═══ 与 ConversationList 的刻意差异 ═══
- * 1. 分组头是 `<button>`（要可折叠、可键盘操作）；`ConversationList` 的分组标题是 `<p>`（纯标签）。
+ * 1. 分组头是可折叠 `<button>`（图标 + 名称 + 右侧箭头）；人工「最近会话」也是 `<button>`（inline），popover 为 `<p>`。
  * 2. 行内没有操作按钮，所以行可以是 `<button>`；`ConversationList` 因「按钮不能嵌按钮」只能用
  *    `div[role=menuitem]`。这里仍沿用 div 方案，保持两处键盘行为一致。
  * 3. 折叠态存 `sessionStorage`（浏览态），不写用户配置。
@@ -71,10 +71,10 @@ const CaretIcon = () => (
     <path d="m4 6 4 4 4-4" />
   </svg>
 );
-/** 本地连接：本机图标（与 Token 的钥匙图标区分来源类型） */
+/** 本地连接：显示器图标（对齐 2026-12-30 布局 demo 的「本地连接」图标） */
 const LocalIcon = () => (
-  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-    <path d="M8 2.4 13 6v7.2H3V6l5-3.6Z" />
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="M2 4h20v13H2ZM12 17v4M8 21h8" />
   </svg>
 );
 /** Token 分组：钥匙图标 */
@@ -99,6 +99,7 @@ function AskRow(props: {
   if (item.corrupted) {
     return (
       <div className="ki-chat-conv" role="menuitem" aria-disabled="true" data-src={source} title="该问答文件已损坏，无法打开">
+        <span className="ki-chat-conv__ic" aria-hidden="true">!</span>
         <span className="ki-chat-conv__main">
           <span className="ki-chat-conv__name">（损坏）</span>
           <span className="ki-chat-conv__time">文件损坏</span>
@@ -128,11 +129,16 @@ function AskRow(props: {
         }
       }}
     >
+      <span className="ki-chat-conv__ic" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 4h12q3 0 3 3v8q0 3-3 3H9l-6 3V7q0-3 3-3Z" />
+        </svg>
+      </span>
       <span className="ki-chat-conv__main">
         <span className="ki-chat-conv__name">{item.title}</span>
-        <span className="ki-chat-conv__time">{formatConvTime(item.lastActiveAt)}</span>
       </span>
-      <span className="ki-chat-conv__count">{soon}{item.messageCount} 条</span>
+      {soon}
+      <span className="ki-chat-conv__time">{formatConvTime(item.lastActiveAt)}</span>
     </div>
   );
 }
@@ -193,7 +199,7 @@ export function AgentAskGroups(props: AgentAskGroupsProps): JSX.Element | null {
               aria-expanded={open}
               onClick={toggle}
             >
-              <span className="ki-ask-grp__caret"><CaretIcon /></span>
+              {/* 顺序对齐 2026-12-30 布局 demo：图标 → 名称 →（占位）→ 右侧折叠箭头；徽标/计数保留在 DOM 由 CSS 隐藏 */}
               <span className="ki-ask-grp__ic" aria-hidden="true">
                 {g.kind === 'local' ? <LocalIcon /> : <TokenIcon />}
               </span>
@@ -201,6 +207,7 @@ export function AgentAskGroups(props: AgentAskGroupsProps): JSX.Element | null {
               <span className="ki-ask-grp__badge">{g.kind === 'local' ? '本机' : 'Token'}</span>
               {g.tokenDeleted ? <span className="ki-ask-grp__badge ki-ask-grp__badge--del">已删除</span> : null}
               <span className="ki-ask-grp__count">{g.count}</span>
+              <span className="ki-ask-grp__caret"><CaretIcon /></span>
             </button>
             {open ? g.items.map((item) => (
               <AskRow

@@ -7,6 +7,13 @@
 import type { JSX } from 'react';
 
 const PATHS: Record<string, JSX.Element> = {
+  image: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="m4 18 5-5 3 3 5-6 4 4" />
+      <circle cx="8.5" cy="8" r="1.5" />
+    </>
+  ),
   grid: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="1" />
@@ -303,6 +310,12 @@ const PATHS: Record<string, JSX.Element> = {
   filter: <path d="M3 4h18l-7 9v6l-4 2v-8z" />,
   compare: <path d="M4 7h16l-4-4M20 17H4l4 4" />,
   archive: <path d="M3 4h18v5H3zM5 9v11h14V9m-9 5h4" />,
+  tag: (
+    <>
+      <path d="M3 3h9l10 10-9 9L3 12z" />
+      <circle cx="8" cy="8" r="1" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS;

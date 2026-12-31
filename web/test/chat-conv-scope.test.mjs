@@ -22,6 +22,7 @@ const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(webRoot, rel), 'utf8');
 
 const panel = read('src/chat/ChatPanel.tsx');
+const shell = read('src/layouts/AppShell.tsx');
 const storeSrc = read('src/chat/chatStore.ts');
 const scopeSelect = read('src/components/ScopeSelect.tsx');
 const eventsPage = read('src/pages/EventsPage.tsx');
@@ -74,17 +75,23 @@ describe('ChatPanel 生效 scope 与展示', () => {
     assert.match(panel, /type: 'setConvScope', scope: null/);
   });
 
-  it('/chat 独立页只读展示 scope 名称、无切换控件', () => {
-    assert.match(panel, /ki-chat-ctx__scope ki-chat-ctx__scope--readonly/);
-    // 受控 ScopeSelect 只在非 page 分支（isPage ? ... : <ScopeSelect>）
+  it('/chat 独立页：scope 切换在全局栏（AppShell 对话页顶栏），ChatPanel page 分支不内嵌 scope 控件', () => {
+    // 2026-12-30 布局改版：独立页铺满全屏，scope 由页面全局栏的 ScopeSelect 承担（与全站顶栏同一组件/同一全局 scope）；
+    // 原「上下文条只读展示 scope 名称」已随布局移除。
+    const chatBar = shell.slice(shell.indexOf('const chatTopbar = ('), shell.indexOf('const chatTopbar = (') + 2000);
+    assert.match(chatBar, /<ScopeSelect[\s\S]{0,40}locked=\{chatStreaming\}[\s\S]{0,700}className="ki-chat-topbar__scope"/,
+      '对话页全局栏应挂 ScopeSelect（生成中锁定，受控跟随对话实际 scope）');
+    assert.doesNotMatch(panel, /ki-chat-ctx__scope--readonly/, 'page 不再内嵌只读 scope（已上提全局栏）');
+    // 受控 ScopeSelect 只在 dock 的上下文条（page 主列改用 .ki-chatpage__nav，不含 ScopeSelect）
     const ctxStart = panel.indexOf('<div className="ki-chat-ctx">');
-    const ctxHead = panel.slice(ctxStart, ctxStart + 6000);
-    const iPageBranch = ctxHead.indexOf('{isPage ? (');
-    const iScope = ctxHead.indexOf('<ScopeSelect');
-    assert.ok(iPageBranch > 0, '上下文条应有 isPage 分支');
-    assert.ok(iScope > iPageBranch, 'ScopeSelect 不在 page 分支内');
-    const between = ctxHead.slice(iPageBranch, iScope);
-    assert.match(between, /\)\s*:\s*\(/, 'ScopeSelect 应在 isPage 的 false 分支');
+    assert.ok(ctxStart > 0, 'dock 上下文条仍存在');
+    const ctxHead = panel.slice(ctxStart, ctxStart + 2000);
+    assert.ok(ctxHead.indexOf('<ScopeSelect') > 0, 'dock 上下文条仍挂受控 ScopeSelect');
+    const navStart = panel.indexOf('<div className="ki-chatpage__nav">');
+    assert.ok(navStart > 0, 'page 应有自己的导航条');
+    const navEnd = panel.indexOf(') : (', navStart);
+    const nav = panel.slice(navStart, navEnd > navStart ? navEnd : navStart + 1500);
+    assert.ok(!nav.includes('<ScopeSelect'), 'page 导航条不内嵌 scope 控件');
   });
 
   it('讨论请求仅 dock 消费，等 readyScope 对齐，先建会话再预置引用', () => {
@@ -112,9 +119,10 @@ describe('ChatPanel 生效 scope 与展示', () => {
     assert.ok(body.indexOf('setConvScope') < body.indexOf('await openConversation(id)') || !body.includes('await openConversation(id)'));
   });
 
-  it('样式覆盖：对话 scope 控件与只读展示均有定义', () => {
+  it('样式覆盖：对话 scope 控件样式仍有定义（dock / 全局栏共用类名）', () => {
     assert.ok(css.includes('.ki-chat-ctx__scope--readonly'));
     assert.ok(css.includes('.ki-chat-ctx__scopeName'));
+    assert.ok(css.includes('.ki-chat-topbar__scope'), '对话页全局栏的 scope 选择器样式应存在');
   });
 });
 

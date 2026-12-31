@@ -268,10 +268,23 @@ export function AppShell(): JSX.Element {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  /** 独立对话页（/chat）移动端「更多」菜单开合：<640px 时次要操作收进这里（对齐 2026-12-30 布局 demo） */
+  const [chatExtrasOpen, setChatExtrasOpen] = useState(false);
+  const chatExtrasRef = useRef<HTMLDivElement>(null);
   /*
    * 当前路径：导航高亮与页面分支（合并页 / 聊天 / 图集 / 设置）都按它判断。
    */
   const location = useLocation();
+  /**
+   * 独立对话页（/chat）全局栏的「返回」：回到本次会话中进入 /chat 前的上一个站内页面，没有则回总览。
+   *
+   * ⚠️ 不用 `location.key === 'default'` 判断：page 会自动 `replace` 到当前会话深链（生成新 key），
+   *   `navigate(-1)` 会退回浏览器前一条外部历史（如 about:blank）或无反应。
+   */
+  const lastPageBeforeChatRef = useRef<string | null>(null);
+  const chatBack = (): void => {
+    navigate(lastPageBeforeChatRef.current ?? '/', { replace: false });
+  };
   // 顶栏 scope 必须在计数 effect 之前声明（deps 里要引用它）
   const scope = useScopeValue();
   // 知识治理三项的计数（REQ-20261113-004 · S-07）：与页面同源，避免侧栏与表格口径漂移
@@ -490,9 +503,18 @@ export function AppShell(): JSX.Element {
   }, [scope, govCounts?.docsMaxCreatedAt, govCounts?.docsMaxUpdatedAt]);
   const displayName = user?.username ?? (source === 'token' ? 'Token' : '未登录');
   const roleLabel = formatRole(user?.role);
-  const initial = displayName.trim().slice(0, 1).toUpperCase() || 'U';
+  /** 头像字：本机管理员显示「管」（昵称是「本机管理员」，首字「本」看不出身份）；其余取昵称首字 */
+  const initial = source === 'local' ? '管' : displayName.trim().slice(0, 1).toUpperCase() || 'U';
 
   useDismissOnOutside(userMenuRef, userMenuOpen, () => setUserMenuOpen(false));
+  useDismissOnOutside(chatExtrasRef, chatExtrasOpen, () => setChatExtrasOpen(false));
+  /** 路由变化时收起移动端更多菜单；离开 /chat 前记录来源页供「返回」使用 */
+  useEffect(() => {
+    setChatExtrasOpen(false);
+    if (!location.pathname.startsWith('/chat')) {
+      lastPageBeforeChatRef.current = `${location.pathname}${location.search}`;
+    }
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     if (!userMenuOpen) return undefined;
@@ -502,6 +524,15 @@ export function AppShell(): JSX.Element {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [userMenuOpen]);
+
+  useEffect(() => {
+    if (!chatExtrasOpen) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setChatExtrasOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chatExtrasOpen]);
 
   const handleLogout = async (): Promise<void> => {
     setUserMenuOpen(false);
@@ -608,6 +639,8 @@ export function AppShell(): JSX.Element {
    *   AppShell 不会随 chunk 重渲染（与上面 `open` 同款写法）。
    */
   const chatStreaming = useSyncExternalStore(chatStore.subscribe, () => hasAnyStreaming(chatStore.getState()));
+  /** 对话独立 scope（convScope）：非 null 时表示对话脱离全局 scope 独立（深链 / dock 切换），全局栏需如实显示 */
+  const chatConvScope = useSyncExternalStore(chatStore.subscribe, () => chatStore.getState().convScope);
   /**
    * 生成中禁止切换 scope（REQ-20261130-001）：把锁注册到全局写入口。
    *
@@ -947,15 +980,149 @@ export function AppShell(): JSX.Element {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
+  /* ════════ 独立对话页（/chat）全局栏节点（2026-12-30 布局改版）════════
+     保留工作台左侧功能栏（2026-12-31 用户裁决）；工作台顶栏替换为对话页全局栏。
+     后台任务徽标、服务健康、账户菜单复用工作台顶栏同一套节点/状态。 */
+  const taskLinkNode = (
+    <>
+      <Link to="/tasks" className={`ki-global-task-link ki-global-task-link--${taskTone}`} aria-live="polite" title={failedTasks[0]?.error ?? partialTasks[0]?.error ?? taskStatus}>
+        {taskTone === 'running' ? <span className="ki-task-spinner" aria-hidden="true" /> : <span aria-hidden="true">{taskTone === 'failed' ? '!' : <Icon name="clock" className="ki-icon ki-icon--sm" />}</span>}
+        <span>{taskStatus}</span>
+      </Link>
+      {/* 手动忽略失败 / 部分完成提示：独立按钮（徽章本体是 Link，button 不能嵌进去） */}
+      {(failedTasks.length > 0 || partialTasks.length > 0) && (
+        <button
+          className="ki-global-task-dismiss"
+          type="button"
+          onClick={dismissTaskNotices}
+          title="忽略失败 / 部分完成提示；之后出现的新提示会再次提醒，任务页仍可查历史"
+          aria-label="忽略任务提示"
+        >
+          ×
+        </button>
+      )}
+    </>
+  );
+
+  /** 账户菜单内容（普通顶栏下拉与移动端「更多」菜单共用同一组动作） */
+  const renderUserMenuBody = (): JSX.Element => (
+    <>
+      <div className="ki-user-menu__meta">
+        <strong>{displayName}</strong>
+        <span>{roleLabel}{source === 'local' ? ' · 本机' : ''}</span>
+      </div>
+      <button type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); setChatExtrasOpen(false); navigate('/profile'); }}>
+        个人中心
+      </button>
+      {can('users.manage') ? (
+        <button type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); setChatExtrasOpen(false); navigate('/users'); }}>
+          用户管理
+        </button>
+      ) : null}
+      {source === 'session' ? (
+        <button type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); setChatExtrasOpen(false); setPasswordOpen(true); }}>
+          修改密码
+        </button>
+      ) : null}
+      {source === 'session' ? (
+        <button type="button" role="menuitem" onClick={() => { setChatExtrasOpen(false); void handleLogout(); }}>
+          退出登录
+        </button>
+      ) : null}
+      {source === 'local' ? (
+        <p className="ki-user-menu__note">本机管理员 · 无需登录</p>
+      ) : null}
+    </>
+  );
+
+  const userMenuNode = (
+    <div className="ki-user-menu" ref={userMenuRef}>
+      <button
+        type="button"
+        className="ki-user-menu__trigger"
+        aria-haspopup="menu"
+        aria-expanded={userMenuOpen}
+        onClick={() => setUserMenuOpen((open) => !open)}
+        title={`${displayName} · ${roleLabel}`}
+      >
+        <span className="ki-user-menu__avatar" aria-hidden="true">{initial}</span>
+        <span className="ki-user-menu__name">{displayName}</span>
+        <span className="ki-user-menu__caret" aria-hidden="true">▾</span>
+      </button>
+      {userMenuOpen ? (
+        <div className="ki-user-menu__pop" role="menu">
+          {renderUserMenuBody()}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  /** 独立对话页全局栏（64px）：返回 · AI 对话 · 对话 scope（受控，跟随 convScope ?? 全局） · 后台任务 · AI 设置 · 健康 · 账户 · 更多 */
+  const chatTopbar = (
+    <header className="ki-chat-topbar">
+      <button type="button" className="ki-chat-topbar__back" onClick={chatBack} aria-label="返回" title="返回">
+        <Icon name="chevron-left" />
+      </button>
+      <strong className="ki-chat-topbar__title">AI 对话</strong>
+      <span className="ki-chat-topbar__spacer" />
+      <ScopeSelect
+        locked={chatStreaming}
+        value={chatConvScope ?? scope}
+        onChange={(next) => {
+          // 写对话 scope（与 page 实际检索 / 列表同源）；不写全局顶栏 scope，避免跨页联动
+          chatStore.dispatch({ type: 'setConvScope', scope: next });
+        }}
+        followLabel={chatConvScope !== null ? `↩ 跟随全局（${scope}）` : undefined}
+        onFollow={() => chatStore.dispatch({ type: 'setConvScope', scope: null })}
+        className="ki-chat-topbar__scope"
+      />
+      <span className="ki-chat-topbar__tasks">{taskLinkNode}</span>
+      <button
+        type="button"
+        className="ki-chat-topbar__btn ki-chat-topbar__btn--desktop"
+        onClick={toggleAiSettings}
+        title={aiSettingsActive ? '关闭 AI 设置（返回上一页）' : 'AI 设置：提示词 / Skill / 工具 / 预算'}
+        aria-pressed={aiSettingsActive}
+      >
+        <Icon name="sliders" />
+        <span>AI 设置</span>
+      </button>
+      <ServiceBadge />
+      <span className="ki-chat-topbar__account">{userMenuNode}</span>
+      <div className="ki-chat-topbar__more" ref={chatExtrasRef}>
+        <button
+          type="button"
+          className="ki-chat-topbar__btn ki-chat-topbar__btn--more"
+          aria-label="更多"
+          aria-haspopup="menu"
+          aria-expanded={chatExtrasOpen}
+          onClick={() => setChatExtrasOpen((v) => !v)}
+        >•••</button>
+        {chatExtrasOpen ? (
+          <div className="ki-chat-topbar__extras" role="menu">
+            <Link to="/tasks" role="menuitem" className="ki-chat-topbar__extra-link" onClick={() => setChatExtrasOpen(false)}>
+              <Icon name="clock" /> 后台任务
+            </Link>
+            <button type="button" role="menuitem" onClick={() => { setChatExtrasOpen(false); toggleAiSettings(); }}>
+              <Icon name="sliders" /> AI 设置
+            </button>
+            <div className="ki-chat-topbar__extras-user">{renderUserMenuBody()}</div>
+          </div>
+        ) : null}
+      </div>
+    </header>
+  );
+
   return (
     <ChatStoreContext.Provider value={chatStore}>
     <DocumentEditorProvider value={{ isOpen: editorRequest !== null, open: setEditorRequest }}>
     <>
     {/* data-chat-open：全屏阅读器让位的唯一依据（REQ-20261009-002 需求 A，
         规则见 ki.css「E. 全屏阅读器与 AI 面板共存」段）——纯 CSS 派生，不做跨组件通信 */}
-    <div className="ki-shell" data-chat-open={chatOpen ? 'true' : 'false'}>
+    <div className={`ki-shell${isChatRoute ? ' ki-shell--chatpage' : ''}`} data-chat-open={chatOpen ? 'true' : 'false'}>
       {/* ════════ 侧边栏 ════════ */}
-      <aside className={`ki-sidebar${sidebarHidden ? ' ki-sidebar--hidden' : ''}`}>
+      {/* /chat 下忽略 sidebarHidden：对话全局栏没有展开工作台侧栏的按钮，若隐藏将无处可恢复 */}
+      <aside className={`ki-sidebar${sidebarHidden && !isChatRoute ? ' ki-sidebar--hidden' : ''}`}>
         <div className="ki-sidebar__header">
           <div className="ki-logo" aria-hidden="true">ki</div>
           <span className="ki-sidebar__brand">
@@ -1073,6 +1240,7 @@ export function AppShell(): JSX.Element {
       <div className="ki-main">
         <main className="ki-content">
           <div className="ki-content-inner">
+            {isChatRoute ? chatTopbar : (
             <header className="ki-topbar ki-workspace-header">
               <div className="ki-workspace-header__heading">
                 <button
@@ -1122,69 +1290,13 @@ export function AppShell(): JSX.Element {
                   <Icon name="sliders" />
                   <span className="ki-topbar__chat-label">AI 设置</span>
                 </button>
-                <Link to="/tasks" className={`ki-global-task-link ki-global-task-link--${taskTone}`} aria-live="polite" title={failedTasks[0]?.error ?? partialTasks[0]?.error ?? taskStatus}>
-                  {taskTone === 'running' ? <span className="ki-task-spinner" aria-hidden="true" /> : <span aria-hidden="true">{taskTone === 'failed' ? '!' : <Icon name="clock" className="ki-icon ki-icon--sm" />}</span>}
-                  <span>{taskStatus}</span>
-                </Link>
-                {/* 手动忽略失败 / 部分完成提示：独立按钮（徽章本体是 Link，button 不能嵌进去） */}
-                {(failedTasks.length > 0 || partialTasks.length > 0) && (
-                  <button
-                    className="ki-global-task-dismiss"
-                    type="button"
-                    onClick={dismissTaskNotices}
-                    title="忽略失败 / 部分完成提示；之后出现的新提示会再次提醒，任务页仍可查历史"
-                    aria-label="忽略任务提示"
-                  >
-                    ×
-                  </button>
-                )}
+                {taskLinkNode}
                 <ScopeSelect locked={chatStreaming} />
                 <ServiceBadge />
-                <div className="ki-user-menu" ref={userMenuRef}>
-                  <button
-                    type="button"
-                    className="ki-user-menu__trigger"
-                    aria-haspopup="menu"
-                    aria-expanded={userMenuOpen}
-                    onClick={() => setUserMenuOpen((open) => !open)}
-                    title={`${displayName} · ${roleLabel}`}
-                  >
-                    <span className="ki-user-menu__avatar" aria-hidden="true">{initial}</span>
-                    <span className="ki-user-menu__name">{displayName}</span>
-                    <span className="ki-user-menu__caret" aria-hidden="true">▾</span>
-                  </button>
-                  {userMenuOpen ? (
-                    <div className="ki-user-menu__pop" role="menu">
-                      <div className="ki-user-menu__meta">
-                        <strong>{displayName}</strong>
-                        <span>{roleLabel}{source === 'local' ? ' · 本机' : ''}</span>
-                      </div>
-                      <button type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); navigate('/profile'); }}>
-                        个人中心
-                      </button>
-                      {can('users.manage') ? (
-                        <button type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); navigate('/users'); }}>
-                          用户管理
-                        </button>
-                      ) : null}
-                      {source === 'session' ? (
-                        <button type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); setPasswordOpen(true); }}>
-                          修改密码
-                        </button>
-                      ) : null}
-                      {source === 'session' ? (
-                        <button type="button" role="menuitem" onClick={() => void handleLogout()}>
-                          退出登录
-                        </button>
-                      ) : null}
-                      {source === 'local' ? (
-                        <p className="ki-user-menu__note">本机管理员 · 无需登录</p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
+                {userMenuNode}
               </div>
             </header>
+            )}
             {!can('knowledge.write') ? (
               <div className="ki-readonly-banner" role="status">
                 <strong>当前账号为只读</strong>

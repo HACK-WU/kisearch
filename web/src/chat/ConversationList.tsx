@@ -1,5 +1,8 @@
 /**
- * ConversationList —— 会话切换器浮层（最近 / 已归档）
+ * ConversationList —— 会话切换器浮层（popover）+ 独立对话页常驻会话栏（inline）
+ *
+ * inline（`/chat` 左栏）结构：顶部「新建会话 + 折叠」→ 搜索 → 「最近会话」（可折叠）+
+ * `bodyExtra`（agent 问答「本地连接 / Token」分组，与最近会话并列）+ 底部「已归档」切换与刷新。
  *
  * ═══ 为什么是浮层而不是折叠条 ═══
  * 上一版把会话列表做成面板头部的 `<details>` 折叠栏，与来源引用、思考块叠在一起，
@@ -24,6 +27,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ConversationSummary } from '@/api/chatContract';
 // 时间口径与 agent 问答分组共用一份实现（2026-11-16 提出；本文件行为不变）
 import { formatConvTime } from './format';
+import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 
 export interface ConversationListProps {
   open: boolean;
@@ -72,6 +76,15 @@ export interface ConversationListProps {
    * 用于空态判定：人工会话为空但 agent 分组非空时，不该显示「还没有会话」。
    */
   hasExtra?: boolean;
+  /**
+   * inline 变体专用（2026-12-30 独立对话页新布局）：顶部「新建会话」右侧的折叠按钮回调。
+   * 不传则不渲染该按钮（popover 变体不传）。
+   */
+  onCollapse?: () => void;
+  /** 折叠按钮的无障碍名称（宽屏「折叠会话列表」/ 窄屏「收起会话列表」） */
+  collapseLabel?: string;
+  /** inline 变体：切到「已归档」视图或刷新归档时通知上层拉取（可返回 Promise 供调用方维持加载态） */
+  onShowArchived?: () => Promise<void> | void;
 }
 
 /** 列表项标题：标题为空时用末条预览兜底 */
@@ -120,13 +133,37 @@ const IconRefresh = () => (
     <path d="M13 2.8v3.4H9.6" />
   </svg>
 );
+/** inline 会话行：会话气泡图标（对齐布局 demo 的行首图标） */
+const IconChat = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M6 4h12q3 0 3 3v8q0 3-3 3H9l-6 3V7q0-3 3-3Z" />
+  </svg>
+);
+const IconCaret = () => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <path d="m4 6 4 4 4-4" />
+  </svg>
+);
 
 export function ConversationList(props: ConversationListProps): JSX.Element | null {
-  const { open, items, activeId, loading, error, variant = 'popover', bodyExtra, hasExtra = false, streamingIds } = props;
+  const {
+    open, items, activeId, loading, error, variant = 'popover', bodyExtra, hasExtra = false, streamingIds,
+    onCollapse, collapseLabel, onShowArchived,
+  } = props;
   const inline = variant === 'inline';
   const [keyword, setKeyword] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  /** inline：行内「•••」更多菜单当前展开的会话（null = 全收起） */
+  const [menuId, setMenuId] = useState<string | null>(null);
+  /** inline：行内菜单的视口坐标（position: fixed 锚定触发钮，避开列表滚动容器的 overflow 裁切） */
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  /** inline：底部「已归档」视图开关（false = 最近会话，true = 归档会话） */
+  const [archiveView, setArchiveView] = useState(false);
+  /** inline：「最近会话」分组折叠态（对齐布局 demo 的可折叠分组头） */
+  const [recentCollapsed, setRecentCollapsed] = useState(false);
+  /** inline：归档列表加载中（与主列表 convLoading 独立，避免切到归档先闪「暂无」再蹦数据） */
+  const [archiveLoading, setArchiveLoading] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const { recent, archived } = useMemo(() => {
@@ -140,8 +177,24 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
 
   // 每次重新打开都回到「未编辑 / 未确认」态，避免上次的瞬时态残留
   useEffect(() => {
-    if (open) { setRenamingId(null); setConfirmingId(null); }
+    if (open) { setRenamingId(null); setConfirmingId(null); setMenuId(null); }
   }, [open]);
+
+  // 行内更多菜单：点列表外部（含其它页面区域）收起
+  useDismissOnOutside(rootRef, menuId !== null, () => setMenuId(null));
+  useEffect(() => {
+    if (menuId === null) return undefined;
+    const close = (): void => setMenuId(null);
+    window.addEventListener('resize', close);
+    return () => window.removeEventListener('resize', close);
+  }, [menuId]);
+
+  /** inline：切到 / 刷新归档视图（维持本地加载态） */
+  const loadArchiveView = (): void => {
+    if (!onShowArchived) return;
+    setArchiveLoading(true);
+    void Promise.resolve(onShowArchived()).finally(() => setArchiveLoading(false));
+  };
 
   if (!open && !inline) return null;
 
@@ -189,6 +242,7 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
               if (next && next !== c.title) props.onRename(c.id, next);
             }}
             onKeyDown={(e) => {
+              e.stopPropagation();
               if (e.key === 'Enter') { e.currentTarget.blur(); }
               else if (e.key === 'Escape') { e.currentTarget.value = c.title; e.currentTarget.blur(); }
             }}
@@ -259,14 +313,146 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
     );
   });
 
+  /** inline 会话行（2026-12-30 布局改版）：气泡图标 + 标题 + 时间；悬停/选中/聚焦出现「•••」更多菜单 */
+  const renderInlineRow = (c: ConversationSummary): JSX.Element => {
+    const active = c.id === activeId;
+    const title = itemTitle(c);
+    const streaming = streamingIds?.has(c.id) === true;
+    const menuOpen = menuId === c.id;
+    return (
+      <div
+        key={c.id}
+        className={`ki-chat-conv ki-chat-conv--inline${confirmingId === c.id ? ' ki-chat-conv--row' : ''}`}
+        role="menuitem"
+        tabIndex={0}
+        aria-current={active ? 'true' : undefined}
+        /* 不给整行挂 aria-disabled：会把行内「删除」按钮一并暴露成禁用；不可打开由 onClick/onKeyDown 拦截 + 文案说明 */
+        aria-label={`${title}，${c.messageCount} 条${c.corrupted ? '（文件损坏，不可打开）' : ''}${c.archived ? '，已归档' : ''}${streaming ? '，正在生成' : ''}`}
+        title={c.corrupted ? '该会话文件已损坏，无法打开' : streaming ? `${title}（正在生成回答）` : title}
+        onClick={() => {
+          setMenuId(null);
+          if (c.corrupted || renamingId === c.id || confirmingId === c.id) return;
+          props.onSelect(c.id);
+        }}
+        onKeyDown={(e) => {
+          // 只承接行自身按键：内部 input / 按钮 / 菜单项的 Enter 与空格不得冒泡成「选中会话」
+          if (e.target !== e.currentTarget || c.corrupted || renamingId === c.id || confirmingId === c.id) return;
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onSelect(c.id); }
+        }}
+      >
+        {streaming ? <span className="ki-chat-conv__busy" aria-hidden="true" /> : null}
+        <span className="ki-chat-conv__ic" aria-hidden="true"><IconChat /></span>
+        {renamingId === c.id ? (
+          <input
+            className="ki-chat-conv__input"
+            defaultValue={c.title}
+            maxLength={48}
+            aria-label="会话名称"
+            autoFocus
+            onClick={(e) => e.stopPropagation()}
+            onBlur={(e) => {
+              const next = e.target.value.trim();
+              setRenamingId(null);
+              if (next && next !== c.title) props.onRename(c.id, next);
+            }}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') { e.currentTarget.blur(); }
+              else if (e.key === 'Escape') { e.currentTarget.value = c.title; e.currentTarget.blur(); }
+            }}
+          />
+        ) : (
+          <span className="ki-chat-conv__main">
+            <span className="ki-chat-conv__name">{title}</span>
+          </span>
+        )}
+        <span className="ki-chat-conv__time">
+          {c.corrupted ? '文件损坏' : formatConvTime(c.updatedAt)}
+        </span>
+        {c.corrupted ? (
+          /* 契约「损坏 → 不可打开，只给删除入口」：直接给可点的删除入口（不进更多菜单） */
+          <button
+            type="button"
+            className="ki-chat-conv__more ki-chat-conv__more--del"
+            aria-label="删除损坏会话"
+            title="删除损坏会话"
+            onClick={(e) => { e.stopPropagation(); setConfirmingId(c.id); }}
+          >删除</button>
+        ) : (
+          <button
+            type="button"
+            className="ki-chat-conv__more"
+            aria-label="会话操作"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (menuOpen) { setMenuId(null); return; }
+              // 按按钮在视口中的位置 fixed 定位：下方空间不够才向上翻，避免被滚动容器裁切
+              const rect = e.currentTarget.getBoundingClientRect();
+              const menuH = 108;
+              const below = rect.bottom + 4 + menuH <= window.innerHeight - 8;
+              setMenuPos({
+                left: Math.max(8, rect.right - 120),
+                top: below ? rect.bottom + 4 : Math.max(8, rect.top - menuH - 4),
+              });
+              setMenuId(c.id);
+            }}
+          >•••</button>
+        )}
+        {menuOpen ? (
+          <div
+            className="ki-chat-conv__menu"
+            role="menu"
+            style={menuPos ? { top: menuPos.top, left: menuPos.left } : undefined}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button type="button" role="menuitem" onClick={() => { setMenuId(null); setRenamingId(c.id); }}>重命名</button>
+            <button type="button" role="menuitem" onClick={() => { setMenuId(null); props.onArchive(c.id, !c.archived); }}>
+              {c.archived ? '恢复会话' : '归档会话'}
+            </button>
+            <button type="button" role="menuitem" className="ki-chat-conv__menu-del" onClick={() => { setMenuId(null); setConfirmingId(c.id); }}>删除</button>
+          </div>
+        ) : null}
+        {confirmingId === c.id ? (
+          <span className="ki-chat-conv__confirm">
+            <span className="ki-chat-conv__confirm-msg">
+              <span className="ki-chat-conv__confirm-tip">删除后不可恢复</span>
+              <b>{title}</b>
+            </span>
+            <span className="ki-chat-conv__confirm-acts">
+              <button
+                type="button"
+                className="ki-chat-btn ki-chat-btn--ghost"
+                onClick={() => setConfirmingId(null)}
+              >取消</button>
+              <button
+                type="button"
+                className="ki-chat-btn ki-chat-btn--danger"
+                onClick={() => { setConfirmingId(null); props.onDelete(c.id); }}
+              >确认删除</button>
+            </span>
+          </span>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div
       ref={rootRef}
       className={`ki-chat-convpop${inline ? ' ki-chat-convpop--inline' : ''}`}
       role="dialog"
       aria-label="会话列表"
+      onClick={() => { if (menuId !== null) setMenuId(null); }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') { if (!inline) props.onClose(); return; }
+        if (e.key === 'Escape') {
+          // inline：先关行内菜单 / 二次确认，不动整个侧栏；popover 才触发关闭
+          if (menuId !== null) { setMenuId(null); return; }
+          if (confirmingId !== null) { setConfirmingId(null); return; }
+          if (!inline) props.onClose();
+          return;
+        }
         // 重命名进行中不抢焦点：方向键会让输入框 blur，从而静默提交一次改名
         if (renamingId) return;
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -280,6 +466,32 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
         next.focus();
       }}
     >
+      {inline ? (
+        <div className="ki-chat-convpop__top">
+          <button
+            type="button"
+            className="ki-chat-convpop__new"
+            onClick={() => { setArchiveView(false); setMenuId(null); props.onCreate(); }}
+          >
+            <IconPlus />
+            <span>新建会话</span>
+          </button>
+          {onCollapse ? (
+            <button
+              type="button"
+              className="ki-chat-convpop__collapse"
+              onClick={onCollapse}
+              aria-label={collapseLabel ?? '收起会话列表'}
+              title={collapseLabel ?? '收起会话列表'}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 4h18v16H3ZM9 4v16" />
+              </svg>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="ki-chat-convpop__search">
         <div className="ki-chat-convpop__searchbox">
           <span className="ki-chat-convpop__searchic" aria-hidden="true"><IconSearch /></span>
@@ -291,7 +503,7 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
             onChange={(e) => { setKeyword(e.target.value); props.onKeywordChange?.(e.target.value); }}
           />
         </div>
-        {inline ? (
+        {inline ? null : (
           <button
             type="button"
             className="ki-chat-convpop__newicon"
@@ -299,14 +511,46 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
             aria-label="新建会话"
             title="新建会话"
           ><IconPlus /></button>
-        ) : null}
+        )}
       </div>
 
-      <div className="ki-chat-convpop__body" role="menu">
+      <div className="ki-chat-convpop__body" role="menu" onScroll={() => { if (menuId !== null) setMenuId(null); }}>
         {error ? <p className="ki-chat-convpop__err">{error}</p> : null}
 
-        {loading ? (
+        {loading || (inline && archiveView && archiveLoading) ? (
           <div className="ki-chat-convpop__skel"><i /><i /><i /></div>
+        ) : inline ? (
+          archiveView ? (
+            <>
+              {archived.length > 0 ? (
+                <p className="ki-chat-convpop__group">已归档<span className="ki-chat-convpop__group-count">{archived.length}</span></p>
+              ) : null}
+              {archived.map(renderInlineRow)}
+              {archived.length === 0 && !error ? (
+                <p className="ki-chat-convpop__empty">{keyword ? '没有匹配的会话' : '暂无已归档会话'}</p>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ki-chat-convpop__group ki-chat-convpop__groupbtn"
+                aria-expanded={!recentCollapsed}
+                onClick={() => setRecentCollapsed((v) => !v)}
+              >
+                <span>最近会话</span>
+                <span className="ki-chat-convpop__groupcaret" aria-hidden="true"><IconCaret /></span>
+              </button>
+              {recentCollapsed ? null : recent.map(renderInlineRow)}
+              {recent.length === 0 && !hasExtra ? (
+                <p className="ki-chat-convpop__empty">
+                  {keyword ? '没有匹配的会话' : '还没有会话，发送第一条消息即可开始'}
+                </p>
+              ) : null}
+              {/* agent 问答（本地连接 / Token）与「最近会话」并列，不随它一起折叠 */}
+              {bodyExtra}
+            </>
+          )
         ) : (
           <>
             {recent.length > 0 ? (
@@ -325,27 +569,57 @@ export function ConversationList(props: ConversationListProps): JSX.Element | nu
           </>
         )}
         {/*
-          agent 问答分区（REQ-20261116-003）**不放在 loading 三元里**：
-          它有自己的请求与加载态，挂在人工列表的骨架分支下会导致
-          「主列表还在转圈时 agent 分区凭空消失」，切 scope 时尤其明显。
+          agent 问答分区（REQ-20261116-003）：popover 变体挂在人工列表末尾（共用搜索框与滚动容器）；
+          inline 变体已在上方「最近会话」之后并列渲染（「已归档」视图下不显示）。
         */}
-        {bodyExtra}
+        {inline ? null : bodyExtra}
       </div>
 
       <div className="ki-chat-convpop__foot">
-        <button type="button" className="ki-chat-btn ki-chat-convpop__new" onClick={props.onCreate}>
-          <IconPlus />
-          <span>新建会话</span>
-        </button>
-        <button
-          type="button"
-          className="ki-chat-btn ki-chat-btn--ghost ki-chat-convpop__refresh"
-          onClick={props.onRefresh}
-          disabled={loading}
-          aria-label="刷新会话列表"
-          title="刷新会话列表"
-        ><IconRefresh /></button>
-        <span className="ki-chat-convpop__hint">按 (updatedAt, id) 倒序</span>
+        {inline ? (
+          <>
+            <button
+              type="button"
+              className="ki-chat-convpop__footbtn"
+              aria-pressed={archiveView}
+              onClick={() => {
+                const next = !archiveView;
+                setArchiveView(next);
+                setMenuId(null);
+                setConfirmingId(null);
+                if (next) loadArchiveView();
+              }}
+            >
+              {archiveView ? <IconUnarchive /> : <IconArchive />}
+              <span>{archiveView ? '返回最近会话' : '已归档'}</span>
+            </button>
+            <span className="ki-chat-convpop__footsp" />
+            <button
+              type="button"
+              className="ki-chat-convpop__refresh"
+              onClick={() => { if (archiveView) loadArchiveView(); else props.onRefresh(); }}
+              disabled={loading || archiveLoading}
+              aria-label="刷新会话列表"
+              title="刷新会话列表"
+            ><IconRefresh /></button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="ki-chat-btn ki-chat-convpop__new" onClick={props.onCreate}>
+              <IconPlus />
+              <span>新建会话</span>
+            </button>
+            <button
+              type="button"
+              className="ki-chat-btn ki-chat-btn--ghost ki-chat-convpop__refresh"
+              onClick={props.onRefresh}
+              disabled={loading}
+              aria-label="刷新会话列表"
+              title="刷新会话列表"
+            ><IconRefresh /></button>
+            <span className="ki-chat-convpop__hint">按 (updatedAt, id) 倒序</span>
+          </>
+        )}
       </div>
     </div>
   );

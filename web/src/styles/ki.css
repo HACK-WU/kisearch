@@ -10355,3 +10355,684 @@ select.ki-chat-cfg__ta--select {
   .ki-write-dropzone .ki-dropzone__title { font-size: 16px; }
   .ki-write-dropzone .ki-dropzone__actions .ki-btn { padding: 0 12px; font-size: var(--ki-font-size-sm); }
 }
+
+/* ════════════════════════════════════════════════════════════════
+   G. 独立对话页新布局（2026-12-30 · demo/ai-chat-layout，事件 #31）
+   ────────────────────────────────────────────────────────────────
+   纯追加段（文件末尾，同特异性靠后覆盖上方旧 page 规则）：
+   · /chat 保留工作台左侧功能栏（2026-12-31 用户裁决），工作台顶栏替换为对话页 64px 全局栏（.ki-chat-topbar）
+   · 会话侧栏 268 / 导航条 64 / 正文 880 / 输入框 20 圆角 + 轻阴影
+   · 断点：<960 会话栏转抽屉（从工作台窄轨右侧弹出）；<640 次要操作进「•••」、引用入口合并、快捷问题纵排
+   ════════════════════════════════════════════════════════════════ */
+
+/* ── 对话页内容区容器（不隐藏工作台侧栏） ── */
+.ki-shell--chatpage .ki-content-inner { gap: 0; }
+.ki-content.ki-content--chatpage { padding: 0; overflow: hidden; }
+
+/* ── 全局栏（64px）：返回 · AI 对话 · 知识库 · 后台任务 · AI 设置 · 健康 · 账户 · 更多 ── */
+.ki-chat-topbar {
+  flex: none;
+  height: 64px;
+  display: flex; align-items: center; gap: 16px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--ki-color-border);
+  background: var(--ki-color-surface);
+  min-width: 0;
+}
+.ki-chat-topbar__back {
+  display: inline-grid; place-items: center; flex: none;
+  width: 36px; height: 36px; padding: 0;
+  border: 0; border-radius: 9px; background: transparent;
+  color: var(--ki-color-text); cursor: pointer;
+}
+.ki-chat-topbar__back:hover { background: var(--ki-color-hover); }
+.ki-chat-topbar__back .ki-icon { width: 20px; height: 20px; }
+.ki-chat-topbar__title {
+  font-size: 21px; font-weight: 680; letter-spacing: -0.02em; white-space: nowrap;
+  color: var(--ki-color-text);
+}
+.ki-chat-topbar__spacer { flex: 1; min-width: 4px; }
+.ki-chat-topbar__tasks { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ki-chat-topbar__account { display: inline-flex; }
+
+/* 知识库选择器（复用 ScopeSelect，套全局栏外观：圆角 10 / 浅底 / 库图标） */
+.ki-chat-topbar__scope { width: max-content; min-width: 0; max-width: 220px; flex: 0 1 auto; }
+.ki-chat-topbar__scope .ki-scope-picker__display,
+.ki-chat-topbar__scope .ki-scope-picker__input {
+  height: 38px; min-height: 38px;
+  padding: 0 34px 0 13px;
+  border: 1px solid var(--ki-color-border);
+  border-radius: 10px;
+  background: var(--ki-color-bg-secondary);
+  color: var(--ki-color-text);
+  font-size: var(--ki-font-size-md);
+}
+.ki-chat-topbar__scope .ki-scope-picker__display {
+  display: flex; align-items: center; gap: 8px;
+  overflow: hidden;
+}
+.ki-chat-topbar__scope .ki-scope-picker__display::before {
+  content: "";
+  width: 16px; height: 16px; flex: none;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cellipse cx='12' cy='5.5' rx='8' ry='3'/%3E%3Cpath d='M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13'/%3E%3Cpath d='M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cellipse cx='12' cy='5.5' rx='8' ry='3'/%3E%3Cpath d='M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13'/%3E%3Cpath d='M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
+  color: var(--ki-color-text-muted);
+}
+.ki-chat-topbar__scope .ki-scope-picker__toggle {
+  right: 8px; padding: 4px 4px; color: var(--ki-color-text-subtle);
+}
+.ki-chat-topbar__scope .ki-scope-picker__panel { min-width: 240px; }
+
+/* 顶栏按钮（后台任务 / AI 设置 / 更多）与健康徽标 */
+.ki-chat-topbar__btn {
+  display: inline-flex; align-items: center; gap: 8px; flex: none;
+  height: 36px; padding: 0 8px;
+  border: 0; border-radius: 9px; background: transparent;
+  color: var(--ki-color-text-muted);
+  font: inherit; font-size: var(--ki-font-size-md); cursor: pointer; white-space: nowrap;
+}
+.ki-chat-topbar__btn:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chat-topbar__btn .ki-icon { width: 17px; height: 17px; }
+.ki-chat-topbar__btn--more { display: none; font-size: 18px; letter-spacing: 1px; padding: 0 10px; }
+.ki-chat-topbar .ki-global-task-link {
+  border: 0; background: transparent; color: var(--ki-color-text-muted);
+  font-weight: 500; font-size: var(--ki-font-size-md);
+  height: 36px; padding: 0 8px; max-width: 260px;
+  border-radius: 9px;
+}
+.ki-chat-topbar .ki-global-task-link:hover { background: var(--ki-color-hover); color: var(--ki-color-text); border-color: transparent; }
+.ki-chat-topbar .ki-service-badge {
+  width: auto; height: 36px; padding: 0 8px;
+  border: 0; background: transparent;
+  font-size: var(--ki-font-size-md); font-weight: 500;
+  color: var(--ki-color-text-muted);
+}
+.ki-chat-topbar .ki-service-badge:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chat-topbar .ki-user-menu__trigger { padding: 0; border: 0; background: transparent; border-radius: 50%; min-height: 0; }
+.ki-chat-topbar .ki-user-menu__avatar {
+  width: 36px; height: 36px; font-size: 14px;
+  background: var(--ki-color-primary-soft); color: var(--ki-color-primary);
+}
+.ki-chat-topbar .ki-user-menu__name,
+.ki-chat-topbar .ki-user-menu__caret { display: none; }
+
+/* 移动端「更多」菜单 */
+.ki-chat-topbar__more { position: relative; }
+.ki-chat-topbar__extras {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
+  min-width: 200px; padding: 6px;
+  display: flex; flex-direction: column;
+  background: var(--ki-color-surface);
+  border: 1px solid var(--ki-color-border);
+  border-radius: 10px;
+  box-shadow: var(--ki-shadow-2);
+}
+.ki-chat-topbar__extras > button,
+.ki-chat-topbar__extras > a {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 10px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--ki-color-text); text-align: left; text-decoration: none;
+  font: inherit; font-size: var(--ki-font-size-sm); cursor: pointer; white-space: nowrap;
+}
+.ki-chat-topbar__extras > button:hover,
+.ki-chat-topbar__extras > a:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chat-topbar__extras .ki-icon { width: 16px; height: 16px; }
+.ki-chat-topbar__extras-user { display: none; flex-direction: column; border-top: 1px solid var(--ki-color-border); margin-top: 4px; padding-top: 4px; }
+.ki-chat-topbar__extras-user button {
+  display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ki-color-text); text-align: left;
+  font: inherit; font-size: var(--ki-font-size-sm); cursor: pointer;
+}
+.ki-chat-topbar__extras-user button:hover { background: var(--ki-color-hover); }
+.ki-chat-topbar__extras-user .ki-user-menu__meta { padding: 8px 10px 6px; border-bottom: 0; margin-bottom: 0; }
+.ki-chat-topbar__extras-user .ki-user-menu__note { margin: 2px 4px; padding: 6px 6px 2px; }
+
+/* ── 对话页容器：左栏 268 / 顶栏 64 ── */
+.ki-chat-panel--page {
+  --ki-chatpage-side-w: 268px;
+  --ki-chatpage-main-max: 880px;
+  --ki-chatpage-topbar-h: 64px;
+  background: var(--ki-color-surface);
+}
+.ki-chat-panel--page .ki-chatpage__side {
+  background: var(--ki-color-bg);
+  border-right: 1px solid var(--ki-color-border);
+}
+.ki-chat-panel--page .ki-chatpage__main {
+  background: var(--ki-color-surface);
+  background-image: none;
+}
+
+/* ── 左栏：ConversationList（inline）新外观 ── */
+.ki-chat-convpop--inline { padding: 20px 16px 10px; }
+
+/* 顶部：新建会话（主色 42px）+ 折叠 */
+.ki-chat-convpop--inline .ki-chat-convpop__top {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__top .ki-chat-convpop__new {
+  flex: 1; height: 36px; padding: 0 12px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 0; border-radius: 8px;
+  background: var(--ki-color-primary); color: var(--ki-chat-on-primary, #fff);
+  font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__top .ki-chat-convpop__new:hover:not(:disabled) {
+  background: var(--ki-color-primary-hover); color: var(--ki-chat-on-primary, #fff);
+}
+.ki-chat-convpop__top .ki-chat-convpop__new svg { width: 16px; height: 16px; flex: none; }
+.ki-chat-convpop--inline .ki-chat-convpop__collapse {
+  flex: none; width: 32px; height: 32px; padding: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: 9px; background: transparent;
+  color: var(--ki-color-text-muted); cursor: pointer;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__collapse:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chat-convpop--inline .ki-chat-convpop__collapse svg { width: 20px; height: 20px; }
+
+/* 搜索框：白底圆角 10 */
+.ki-chat-convpop--inline .ki-chat-convpop__search {
+  height: auto; min-height: 0; padding: 0; margin: 0 0 13px;
+  border-bottom: 0; background: transparent;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__searchbox {
+  height: 38px; padding: 0 11px; gap: 8px;
+  border: 1px solid var(--ki-color-border); border-radius: 10px;
+  background: var(--ki-color-surface);
+}
+.ki-chat-convpop--inline .ki-chat-convpop__searchbox:focus-within {
+  border-color: color-mix(in srgb, var(--ki-color-primary) 45%, var(--ki-color-border));
+  background: var(--ki-color-surface); box-shadow: none;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__searchbox input { font-size: var(--ki-font-size-md); }
+.ki-chat-convpop--inline .ki-chat-convpop__searchic { width: 16px; height: 16px; }
+.ki-chat-convpop--inline .ki-chat-convpop__searchic svg { width: 16px; height: 16px; }
+
+/* 列表体 */
+.ki-chat-convpop--inline .ki-chat-convpop__body { padding: 0; scrollbar-width: thin; }
+.ki-chat-convpop--inline .ki-chat-convpop__groupbtn {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 4px 6px; margin: 4px 0;
+  border: 0; background: transparent; cursor: pointer; text-align: left;
+  font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--ki-color-text-muted);
+}
+.ki-chat-convpop--inline .ki-chat-convpop__groupbtn:hover { color: var(--ki-color-text); }
+.ki-chat-convpop__groupcaret { display: inline-grid; place-items: center; color: var(--ki-color-text-subtle); transition: transform 140ms ease; }
+.ki-chat-convpop__groupcaret svg { width: 12px; height: 12px; }
+.ki-chat-convpop__groupbtn[aria-expanded="false"] .ki-chat-convpop__groupcaret { transform: rotate(-90deg); }
+
+/* 会话行：单选行（图标 + 标题 + 时间；hover/选中/聚焦换「•••」） */
+.ki-chat-convpop--inline .ki-chat-conv--inline {
+  position: relative;
+  display: flex; flex-wrap: nowrap; align-items: center;
+  gap: 10px; width: 100%; height: 41px; padding: 0 8px 0 10px;
+  margin: 3px 0; border-radius: 9px;
+  font-size: 14px; color: var(--ki-color-text);
+}
+.ki-chat-convpop--inline .ki-chat-conv--inline:hover { background: color-mix(in srgb, var(--ki-color-primary) 7%, transparent); }
+.ki-chat-convpop--inline .ki-chat-conv--inline[aria-current="true"] {
+  background: var(--ki-color-primary-soft); box-shadow: none;
+}
+.ki-chat-convpop--inline .ki-chat-conv--inline[aria-current="true"]::before { display: none; }
+.ki-chat-convpop--inline .ki-chat-conv--inline[aria-current="true"] .ki-chat-conv__name {
+  color: var(--ki-color-primary); font-weight: 600;
+}
+.ki-chat-convpop--inline .ki-chat-conv__ic {
+  flex: none; width: 16px; height: 16px; display: grid; place-items: center;
+  color: var(--ki-color-text-subtle);
+}
+.ki-chat-convpop--inline .ki-chat-conv__ic svg { width: 16px; height: 16px; }
+.ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__main {
+  flex: 1; min-width: 0; display: block;
+}
+.ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__name {
+  display: block; padding-right: 0; font-size: 14px; font-weight: 400; color: inherit;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__time {
+  flex: none; font-family: var(--ki-font-mono); font-size: 11px;
+  color: var(--ki-color-text-subtle); font-variant-numeric: tabular-nums;
+}
+.ki-chat-convpop--inline .ki-chat-conv__more {
+  flex: none; display: none; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--ki-color-text-subtle); cursor: pointer;
+  font: inherit; font-size: 14px; letter-spacing: 1px; line-height: 1;
+}
+.ki-chat-convpop--inline .ki-chat-conv__more:hover { background: var(--ki-color-hover-strong); color: var(--ki-color-text); }
+.ki-chat-convpop--inline .ki-chat-conv__more--del {
+  display: inline-flex; width: auto; padding: 0 6px;
+  color: var(--ki-color-danger); font-size: 12px; letter-spacing: 0;
+}
+.ki-chat-convpop--inline .ki-chat-conv__more--del:hover {
+  color: var(--ki-color-danger);
+  background: color-mix(in srgb, var(--ki-color-danger) 14%, transparent);
+}
+.ki-chat-convpop--inline .ki-chat-conv--inline:is(:hover, :focus-within, [aria-current="true"]) .ki-chat-conv__more,
+.ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__more[aria-expanded="true"] { display: inline-flex; }
+.ki-chat-convpop--inline .ki-chat-conv--inline:is(:hover, :focus-within, [aria-current="true"]) .ki-chat-conv__time { display: none; }
+/* 删除二次确认条：整行换行展开 */
+.ki-chat-convpop--inline .ki-chat-conv--inline.ki-chat-conv--row { flex-wrap: wrap; height: auto; padding-bottom: 8px; }
+.ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__input { margin-left: 6px; }
+
+/* 行内更多菜单 */
+.ki-chat-conv__menu {
+  /* fixed + 触发钮视口坐标（top/left 由内联样式给出）：既不被底部裁切，也不被顶部裁切 */
+  position: fixed; z-index: 1200;
+  min-width: 110px; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--ki-color-surface);
+  border: 1px solid var(--ki-color-border); border-radius: 8px;
+  box-shadow: var(--ki-shadow-2);
+}
+.ki-chat-conv__menu button {
+  display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ki-color-text); text-align: left;
+  font: inherit; font-size: var(--ki-font-size-sm); cursor: pointer; white-space: nowrap;
+}
+.ki-chat-conv__menu button:hover { background: var(--ki-color-hover); }
+.ki-chat-conv__menu .ki-chat-conv__menu-del { color: var(--ki-color-danger); }
+
+/* 底部：已归档 + 刷新 */
+.ki-chat-convpop--inline .ki-chat-convpop__foot {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+  padding: 10px 0 0; margin-top: 8px;
+  border-top: 1px solid var(--ki-color-border);
+}
+.ki-chat-convpop--inline .ki-chat-convpop__footbtn {
+  display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--ki-color-text-muted); font: inherit; font-size: 13px; cursor: pointer;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__footbtn:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chat-convpop--inline .ki-chat-convpop__footbtn svg { width: 16px; height: 16px; flex: none; }
+.ki-chat-convpop--inline .ki-chat-convpop__footsp { flex: 1; }
+.ki-chat-convpop--inline .ki-chat-convpop__refresh {
+  flex: none; width: 32px; height: 32px; padding: 0;
+  display: inline-grid; place-items: center;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--ki-color-text-muted); cursor: pointer;
+}
+.ki-chat-convpop--inline .ki-chat-convpop__refresh:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chat-convpop--inline .ki-chat-convpop__refresh svg { width: 16px; height: 16px; }
+
+/* agent 问答分组（本地连接 / 各 Token）：对齐 demo —— 图标 + 名称在左、折叠箭头在右；
+   徽标 / 计数保留在 DOM 但不展示；分组行与人工会话行同款 41px 单行（图标 + 标题 + 时间） */
+.ki-chat-convpop--inline .ki-ask-groups { margin-top: 0; }
+.ki-chat-convpop--inline .ki-ask-grp {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 4px 6px; margin: 14px 0 4px;
+  border: 0; border-top: 1px solid var(--ki-color-border);
+  border-radius: 0; background: transparent;
+  font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--ki-color-text-muted);
+}
+.ki-chat-convpop--inline .ki-ask-grp:hover { background: transparent; color: var(--ki-color-text); }
+.ki-chat-convpop--inline .ki-ask-groups__one:first-child .ki-ask-grp {
+  margin-top: 12px; padding-top: 14px;
+}
+.ki-chat-convpop--inline .ki-ask-groups__one + .ki-ask-groups__one .ki-ask-grp {
+  margin-top: 10px;
+}
+.ki-chat-convpop--inline .ki-ask-grp__name {
+  font-weight: 600; font-size: 13px; color: var(--ki-color-text-muted);
+}
+.ki-chat-convpop--inline .ki-ask-grp__badge,
+.ki-chat-convpop--inline .ki-ask-grp__count { display: none; }
+/* Token 已删除属来源异常，必须保留提示（不能被「隐藏普通徽标」一刀切掉） */
+.ki-chat-convpop--inline .ki-ask-grp .ki-ask-grp__badge--del { display: inline-block; }
+.ki-chat-convpop--inline .ki-ask-grp__ic { width: 16px; height: 16px; flex: none; color: var(--ki-color-text-muted); }
+.ki-chat-convpop--inline .ki-ask-grp__ic svg { width: 16px; height: 16px; }
+.ki-chat-convpop--inline .ki-ask-grp__caret {
+  order: 10; margin-left: auto; width: 16px; height: 16px; flex: none;
+  color: var(--ki-color-text-subtle); transform: none !important;
+}
+.ki-chat-convpop--inline .ki-ask-grp__caret svg { width: 13px; height: 13px; transition: transform 140ms ease; }
+.ki-chat-convpop--inline .ki-ask-grp[aria-expanded="false"] .ki-ask-grp__caret svg { transform: rotate(-90deg); }
+
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 10px;
+  height: 41px; padding: 0 8px 0 10px; margin: 3px 0; border-radius: 9px;
+  font-size: 14px; color: var(--ki-color-text);
+}
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv::before { content: none; }
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv:hover { background: color-mix(in srgb, var(--ki-color-primary) 7%, transparent); }
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv[aria-current="true"] { background: var(--ki-color-primary-soft); }
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv__main { flex: 1; min-width: 0; display: block; }
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv__name {
+  display: block; padding-right: 0; font-size: 14px; font-weight: 400; color: inherit;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv[aria-current="true"] .ki-chat-conv__name {
+  color: var(--ki-color-primary); font-weight: 600;
+}
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv__time {
+  flex: none; font-family: var(--ki-font-mono); font-size: 11px; color: var(--ki-color-text-subtle);
+}
+.ki-chat-convpop--inline .ki-ask-groups .ki-chat-conv__soon { flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .ki-chat-convpop--inline .ki-ask-grp__caret svg { transition: none; }
+}
+
+/* ── 主区导航条（64px）：[展开] 标题 …… 状态 · 模型 · 宽度 · 配置 ── */
+.ki-chatpage__nav {
+  flex: none;
+  height: var(--ki-chatpage-topbar-h);
+  display: flex; align-items: center; gap: 16px;
+  padding: 0 24px; min-width: 0;
+}
+.ki-chatpage__heading {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 16px; font-weight: 680; color: var(--ki-color-text);
+  letter-spacing: -0.01em;
+}
+.ki-chatpage__nav-spacer { flex: 1; min-width: 8px; }
+.ki-chatpage__nav .ki-chat-ctx__status {
+  height: auto; padding: 0; border: 0; background: transparent;
+  font-size: 13px; color: var(--ki-color-text-muted); gap: 6px;
+}
+.ki-chatpage__nav .ki-chat-ctx__dot { width: 8px; height: 8px; }
+.ki-chatpage__nav .ki-chat-ctx__model {
+  font-family: var(--ki-font-mono); font-size: 13px; font-weight: 400;
+  color: var(--ki-color-text-muted);
+}
+.ki-chatpage__nav .ki-chatpage__widthseg {
+  margin-right: 0; gap: 2px; padding: 3px;
+  border: 0; border-radius: 999px;
+  background: transparent;
+}
+.ki-chatpage__nav .ki-chatpage__widthsegb { height: 28px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
+.ki-chatpage__nav .ki-chatpage__widthsegb[aria-pressed="true"] {
+  background: var(--ki-color-bg-secondary); box-shadow: none; color: var(--ki-color-text);
+}
+.ki-chatpage__nav .ki-chat-cfg__entry {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--ki-color-text-muted);
+  font-size: 13px;
+}
+.ki-chatpage__nav .ki-chat-cfg__entry:hover { background: var(--ki-color-hover); color: var(--ki-color-text); }
+.ki-chatpage__nav .ki-chat-cfg__entry svg { width: 16px; height: 16px; }
+.ki-chat-panel--page .ki-chatpage__nav .ki-chatpage__convbtn {
+  width: 32px; height: 32px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--ki-color-text-muted);
+}
+.ki-chat-panel--page .ki-chatpage__nav .ki-chatpage__convbtn:hover {
+  background: var(--ki-color-hover); color: var(--ki-color-text);
+}
+
+/* ── 消息区 / 空态 / 输入区（page 版） ── */
+.ki-chat-panel--page .ki-chat-panel__body { padding: 10px 28px 20px; gap: 28px; }
+.ki-chat-panel--page .ki-chat-panel__foot {
+  gap: 10px; padding: 14px 28px 22px; border-top: 0; background: transparent;
+}
+.ki-chat-panel--page[data-empty="true"] .ki-chat-panel__body { display: none; }
+.ki-chat-panel--page[data-empty="true"] .ki-chat-panel__foot {
+  margin-top: auto; margin-bottom: auto;
+  padding-bottom: 60px;
+}
+.ki-chatpage__hero { text-align: center; }
+.ki-chatpage__heroart { width: 92px; height: 78px; display: block; margin: 0 auto; }
+.ki-chatpage__herot {
+  margin: 8px 0 22px;
+  font-size: 32px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25;
+  color: var(--ki-color-text);
+}
+/* 输入框：20 圆角 + 轻阴影 + 绿边 */
+.ki-chat-panel--page .ki-chat-composer {
+  padding: 18px 16px 14px;
+  border: 1px solid color-mix(in srgb, var(--ki-color-primary) 34%, var(--ki-color-border));
+  border-radius: 20px;
+  background: var(--ki-color-surface);
+  box-shadow: 0 8px 30px rgba(33, 68, 48, 0.045);
+  transition: border-color 180ms, box-shadow 180ms;
+}
+.ki-chat-panel--page .ki-chat-composer:focus-within {
+  border-color: color-mix(in srgb, var(--ki-color-primary) 58%, var(--ki-color-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ki-color-primary) 5%, transparent), 0 10px 36px rgba(33, 68, 48, 0.045);
+}
+.ki-chat-panel--page .ki-chat-composer__ta {
+  padding: 0 7px; font-size: 17px; line-height: 1.55;
+  min-height: 70px; max-height: 18dvh;
+}
+.ki-chat-panel--page .ki-chat-composer__bar {
+  position: relative;
+  padding: 10px 0 0; gap: 12px; border-top: 0;
+}
+.ki-chat-panel--page .ki-chat-composer > .ki-chat-refbar {
+  padding: 0 0 10px; gap: 8px; max-height: 110px; overflow-y: auto;
+}
+.ki-chat-panel--page .ki-chat-composer > .ki-chat-refbar:empty { display: none; }
+.ki-chat-panel--page .ki-chat-refbar--tools {
+  flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; position: relative;
+  padding: 0; margin: 0; gap: 4px;
+}
+.ki-chatpage__toolsdesktop { display: contents; }
+.ki-chat-panel--page .ki-chat-refbar--tools .ki-chat-refbar__add {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 8px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--ki-color-text-muted); font-size: 13px; white-space: nowrap;
+}
+.ki-chat-panel--page .ki-chat-refbar--tools .ki-chat-refbar__add:hover:not(:disabled) {
+  background: var(--ki-color-hover); color: var(--ki-color-text); border-color: transparent;
+}
+.ki-chat-panel--page .ki-chat-refbar--tools .ki-chat-refbar__add--armed {
+  background: var(--ki-color-primary-soft); color: var(--ki-color-primary);
+}
+.ki-chat-panel--page .ki-chat-refbar--tools .ki-chat-refbar__add svg { width: 16px; height: 16px; color: var(--ki-color-primary); }
+/* 窄屏合并入口（<640 显示） */
+.ki-chatpage__toolsmobile {
+  display: none; align-items: center; gap: 6px;
+  height: 28px; padding: 0 8px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--ki-color-text-muted); font: inherit; font-size: 13px; cursor: pointer;
+}
+.ki-chatpage__toolsmobile .ki-icon { width: 16px; height: 16px; color: var(--ki-color-primary); }
+.ki-chatpage__toolsmenu {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30;
+  min-width: 120px; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--ki-color-surface);
+  border: 1px solid var(--ki-color-border); border-radius: 8px;
+  box-shadow: var(--ki-shadow-2);
+}
+.ki-chatpage__toolsmenu button {
+  display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ki-color-text); text-align: left;
+  font: inherit; font-size: var(--ki-font-size-sm); cursor: pointer;
+}
+.ki-chatpage__toolsmenu button:hover:not(:disabled) { background: var(--ki-color-hover); }
+.ki-chatpage__toolsmenu button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 输入区右侧：字数 / 发送（43px 圆钮；禁用为浅绿灰） */
+.ki-chat-panel--page .ki-chat-composer__count { font-size: 12px; color: var(--ki-color-text-subtle); }
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send {
+  width: 43px; height: 43px; min-width: 43px; padding: 0;
+  border: 0; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--ki-color-bg-muted); color: var(--ki-color-text-subtle);
+}
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send:enabled {
+  background: var(--ki-color-primary); color: var(--ki-chat-on-primary, #fff);
+}
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send:enabled:hover { background: var(--ki-color-primary-hover); }
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send:disabled {
+  background: var(--ki-color-bg-muted); color: var(--ki-color-text-subtle); cursor: not-allowed;
+}
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send svg { width: 22px; height: 22px; }
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send--stop {
+  background: var(--ki-color-surface); color: var(--ki-color-danger);
+  border: 1px solid color-mix(in srgb, var(--ki-color-danger) 45%, transparent);
+}
+.ki-chat-panel--page .ki-chat-composer__bar .ki-chat-send--stop:hover:not(:disabled) {
+  background: var(--ki-color-danger-soft);
+}
+
+/* 提示行（输入框下方）：左 = 检索范围，右 = 键盘提示 */
+.ki-chatpage__hintrow {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 2px 20px 0;
+  font-size: 13px; color: var(--ki-color-text-subtle);
+}
+.ki-chatpage__hintscope { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ki-chatpage__hintscope .ki-icon { width: 15px; height: 15px; color: var(--ki-color-text-muted); }
+.ki-chatpage__hintscope span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ki-chatpage__hintkeys { flex: none; font-size: 12px; color: var(--ki-color-text-subtle); white-space: nowrap; }
+
+/* 快捷问题（空态） */
+.ki-chatpage__quick {
+  display: flex; justify-content: center; flex-wrap: wrap; gap: 16px;
+  margin-top: 24px;
+}
+.ki-chatpage__quickbtn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 22px;
+  border: 1px solid var(--ki-color-border); border-radius: 24px;
+  background: var(--ki-color-bg-secondary); color: var(--ki-color-text);
+  font: inherit; font-size: var(--ki-font-size-md); cursor: pointer;
+  white-space: nowrap;
+}
+.ki-chatpage__quickbtn:hover {
+  background: var(--ki-color-primary-soft);
+  border-color: color-mix(in srgb, var(--ki-color-primary) 24%, var(--ki-color-border));
+}
+.ki-chatpage__quickbtn .ki-icon { width: 16px; height: 16px; color: var(--ki-color-primary); }
+
+/* 消息（page 版）：用户气泡软绿、助手徽标书页 */
+.ki-chat-panel--page .ki-chat-msg--user .ki-chat-msg__body {
+  border: 0; border-radius: 17px;
+  background: var(--ki-color-primary-soft);
+  padding: 11px 20px; max-width: 85%;
+}
+.ki-chat-panel--page .ki-chat-msg__text { font-size: 15px; line-height: 1.75; }
+.ki-chat-panel--page .ki-chat-avatar--page {
+  width: 34px; height: 34px; border: 0; border-radius: 10px;
+  background: var(--ki-color-primary); color: var(--ki-chat-on-primary, #fff);
+  font-size: 15px;
+}
+.ki-chat-panel--page .ki-chat-avatar--page svg { width: 20px; height: 20px; }
+.ki-chat-panel--page .ki-chat-msg__role { font-size: 15px; font-weight: 650; }
+.ki-chat-panel--page .ki-chat-msg__role::after { content: none; }
+
+/* ── 断点：桌面（≥960）常驻左栏 / 折叠为 0 列 ──
+   覆盖上方 @media (max-width:1023px) 的抽屉规则（960–1023 区间恢复桌面布局） */
+@media (min-width: 960px) {
+  .ki-chat-panel--page { grid-template-columns: var(--ki-chatpage-side-w) minmax(0, 1fr); }
+  .ki-chat-panel--page[data-side-collapsed="true"] { grid-template-columns: 0 minmax(0, 1fr); }
+  .ki-chat-panel--page .ki-chatpage__side {
+    position: static; inset: auto; z-index: auto; width: auto;
+    transform: none; transition: none; box-shadow: none;
+  }
+  .ki-chat-panel--page[data-side-collapsed="true"] .ki-chatpage__side {
+    min-width: 0; overflow: hidden; visibility: hidden; border-right: 0;
+  }
+  .ki-chat-panel--page .ki-chatpage__mask { display: none !important; }
+}
+/* 折叠态：主区拿回列宽，宽屏下隐藏滚动条占位无碍 */
+
+/* ── 断点：<960 左栏转抽屉（与旧 1023 规则同语义，断点对齐 demo） ── */
+@media (max-width: 959px) {
+  .ki-chat-panel--page { grid-template-columns: minmax(0, 1fr); }
+  .ki-chat-panel--page .ki-chatpage__side {
+    position: fixed; top: 0; left: var(--ki-sidebar-width); bottom: 0; z-index: 990;
+    width: min(315px, calc(88vw - var(--ki-sidebar-width)));
+    border-right: 1px solid var(--ki-color-border-strong);
+    box-shadow: var(--ki-shadow-2);
+    transform: translateX(calc(-103% - var(--ki-sidebar-width)));
+    transition: transform 220ms cubic-bezier(.4, 0, .2, 1);
+  }
+  .ki-chat-panel--page .ki-chatpage__side[data-open="true"] { transform: none; }
+  .ki-chat-panel--page .ki-chatpage__mask[data-open="true"] {
+    display: block; position: fixed; inset: 0 0 0 var(--ki-sidebar-width); z-index: 980;
+    background: rgba(15, 20, 32, .35);
+  }
+  .ki-chatpage__nav { height: 56px; padding: 0 12px; gap: 8px; }
+  .ki-chat-panel--page .ki-chat-panel__body { padding: 20px 14px 16px; }
+  .ki-chat-panel--page .ki-chat-panel__foot { padding: 10px 14px 16px; }
+  .ki-chat-panel--page[data-empty="true"] .ki-chat-panel__foot { padding-bottom: 42px; }
+  /* 全局栏（<960 隐藏「后台任务 / AI 设置」进「•••」；健康徽标保留可点的圆点，明细面板仍可打开） */
+  .ki-chat-topbar { height: 56px; padding: 0 12px; gap: 8px; }
+  .ki-chat-topbar__tasks,
+  .ki-chat-topbar__btn--desktop { display: none; }
+  .ki-chat-topbar .ki-service-badge { width: 34px; padding: 0; justify-content: center; }
+  .ki-chat-topbar .ki-service-badge__text { display: none; }
+  .ki-chat-topbar__btn--more { display: inline-flex; }
+}
+/* 主列宽等效断点（未用 container-type：会改变 fixed 子元素包含块，影响 slash 浮层）。
+   主列宽 = 视口 − 站点侧栏（≥960 展开 196 / <960 窄轨 72；侧栏偏好折叠时不计）− 会话栏（展开 268 / 抽屉 0）。
+   阈值按 demo：宽度切换需主列 ≥936，模型名需主列 ≥740 */
+@media (min-width: 960px) {
+  .ki-chat-panel--page .ki-chatpage__widthseg { display: inline-flex; }
+}
+@media (max-width: 959px) {
+  .ki-chat-panel--page .ki-chatpage__widthseg { display: none; }
+}
+@media (min-width: 960px) and (max-width: 1399px) {
+  .ki-chat-panel--page:not([data-side-collapsed="true"]) .ki-chatpage__widthseg { display: none; }
+}
+@media (min-width: 960px) and (max-width: 1131px) {
+  .ki-chat-panel--page[data-side-collapsed="true"] .ki-chatpage__widthseg { display: none; }
+}
+@media (max-width: 811px) {
+  .ki-chatpage__nav .ki-chat-ctx__model,
+  .ki-chatpage__hintkeys { display: none; }
+}
+@media (min-width: 960px) and (max-width: 1203px) {
+  .ki-chat-panel--page:not([data-side-collapsed="true"]) .ki-chatpage__nav .ki-chat-ctx__model { display: none; }
+}
+/* 旧规则在 ≤1023 隐藏 statusText；page 导航条按 demo 常显（<640 缩到 11px） */
+.ki-chat-panel--page .ki-chatpage__nav .ki-chat-ctx__statusText { display: inline; }
+
+/* ── 断点：<640 紧凑（次要操作进「•••」、引用入口合并、快捷问题纵排） ── */
+@media (max-width: 639px) {
+  .ki-chat-topbar { gap: 6px; }
+  .ki-chat-topbar__title { font-size: 16px; }
+  .ki-chat-topbar__account,
+  .ki-chat-topbar .ki-service-badge-wrap { display: none; }
+  .ki-chat-topbar__extras-user { display: flex; }
+  .ki-chat-topbar__scope { max-width: 170px; }
+  .ki-chat-topbar__scope .ki-scope-picker__display,
+  .ki-chat-topbar__scope .ki-scope-picker__input {
+    height: 32px; min-height: 32px; padding: 0 26px 0 8px; font-size: 12px;
+  }
+  .ki-chat-topbar__scope .ki-scope-picker__display::before { display: none; }
+  .ki-chat-topbar__scope .ki-scope-picker__toggle { right: 2px; }
+  .ki-chat-panel--page .ki-chat-panel__body { padding: 16px 14px 12px; gap: 20px; }
+  .ki-chat-panel--page .ki-chat-panel__foot { padding: 8px 14px 6px; }
+  .ki-chat-panel--page[data-empty="true"] .ki-chat-panel__foot { padding-bottom: 24px; }
+  .ki-chatpage__herot { font-size: 23px; margin-bottom: 20px; }
+  .ki-chatpage__heroart { height: 62px; }
+  .ki-chatpage__quick { flex-direction: column; gap: 8px; margin-top: 20px; }
+  .ki-chatpage__quickbtn { width: 100%; justify-content: flex-start; padding: 10px 18px; }
+  .ki-chatpage__hintrow { padding: 9px 2px 0; font-size: 12px; }
+  .ki-chat-panel--page .ki-chat-composer { padding: 12px; }
+  .ki-chat-panel--page .ki-chat-composer__ta { min-height: 54px; font-size: 16px; }
+  .ki-chat-panel--page .ki-chat-composer__bar { gap: 6px; }
+  .ki-chatpanel--page .ki-chatpage__toolsdesktop,
+  .ki-chatpage__toolsdesktop { display: none; }
+  .ki-chatpage__toolsmobile { display: inline-flex; }
+  .ki-chat-panel--page .ki-chat-composer__count { display: none; }
+  .ki-chat-panel--page .ki-chat-msg__text { font-size: 15px; }
+  .ki-chatpage__nav .ki-chat-ctx__status { font-size: 11px; }
+  .ki-chatpage__nav .ki-chat-ctx__statusText { font-size: 11px; }
+  .ki-chat-panel--page .ki-chat-msg--user .ki-chat-msg__body { padding: 9px 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ki-chat-convpop__groupcaret { transition: none; }
+}
+
+/* 审查修复补充（2026-12-31）：空态不显示回到底部；触屏与窄屏抽屉常显「•••」；桌面态不残留「添加引用」菜单 */
+.ki-chat-panel--page[data-empty="true"] .ki-chat-jump { display: none; }
+@media (pointer: coarse) {
+  .ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__more { display: inline-flex; }
+  .ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__time { display: none; }
+}
+@media (max-width: 959px) {
+  .ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__more { display: inline-flex; }
+  .ki-chat-convpop--inline .ki-chat-conv--inline .ki-chat-conv__time { display: none; }
+}
+@media (min-width: 640px) {
+  .ki-chatpage__toolsmenu { display: none; }
+}

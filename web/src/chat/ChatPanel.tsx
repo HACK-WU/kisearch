@@ -80,6 +80,7 @@ import {
   shouldShowContextWarn,
 } from '@/lib/contextUsage';
 import { useScopeValue } from '@/lib/scopeContext';
+import { useDismissOnOutside } from '@/lib/useDismissOnOutside';
 import { useScopeList } from '@/lib/hooks';
 import { SCOPE_SWITCH_LOCKED_REASON, canSwitchScope } from '@/lib/scopeSwitchLock';
 import { ScopeSelect } from '@/components/ScopeSelect';
@@ -114,6 +115,7 @@ import { AgentAskDetail } from './AgentAskDetail';
 import type { AgentAskDetail as AgentAskDetailData, AgentAskGroup } from '@/api/chatContract';
 import { aiSettingsHref } from '@/lib/aiSettingsUrl';
 import { onChatConfigSaved } from '@/lib/chatConfigEvents';
+import { Icon } from '@/components/icons';
 
 /**
  * agent 问答详情的失败文案（REQ-20261116-003 · S-03 §4）。
@@ -135,8 +137,9 @@ export interface ChatPanelProps {
   /**
    * 呈现变体（REQ-20261008-001）：
    * · `dock`（默认）：右侧 380px 常驻面板（窄屏转浮层），头部含标题/会话胶囊/关闭钮
-   * · `page`：独立对话页（/chat）——双栏（左：常驻会话列表；右：对话区限宽 880px 居中），
-   *   头部裁掉（页面 H1 已承担），配置入口移至上下文条；会话深链 /chat/:convId 由本组件同步
+   * · `page`：独立对话页（/chat）——保留工作台侧栏；页面自带 64px 全局栏（在 AppShell），
+   *   内部双栏（左：常驻会话列表 268px；右：导航条 + 对话区限宽 880px 居中），配置入口在导航条；
+   *   会话深链 /chat/:convId 由本组件同步
    */
   variant?: 'dock' | 'page';
 }
@@ -151,15 +154,22 @@ export interface ChatPanelProps {
 const CHAT_DOCK_MIN_VIEWPORT = 1400;
 
 /**
- * 独立对话页左栏「常驻 / 抽屉」的断点（REQ-20261016-004）。
+ * 独立对话页左栏「常驻 / 抽屉」的断点（REQ-20261016-004；2026-12-30 布局改版对齐 demo：1024 → 960）。
  *
- * ⚠️ **必须与 ki.css 的 `@media (min-width: 1024px)` / `(max-width: 1023px)` 一致**：
- * ≥ 此宽度左栏常驻在 grid 里，`☰` 切换折叠；< 此宽度左栏转 fixed 抽屉，`☰` 只打开抽屉
+ * ⚠️ **必须与 ki.css 的 `@media (min-width: 960px)` / `(max-width: 959px)` 一致**：
+ * ≥ 此宽度左栏常驻在 grid 里，折叠按钮收起/展开；< 此宽度左栏转 fixed 抽屉，按钮只打开抽屉
  * （**不回写折叠偏好** —— 把窗口缩小不该静默丢掉桌面上的选择）。
  */
-const CHAT_PAGE_SIDE_MIN_VIEWPORT = 1024;
+const CHAT_PAGE_SIDE_MIN_VIEWPORT = 960;
 
 const MAX_SEND_CHARS = 20000;
+
+/** 空态快捷提问（2026-12-30 布局 demo .quick）：点击只把问题填入草稿，不自动发送 */
+const CHAT_QUICK_PROMPTS: ReadonlyArray<{ icon: string; text: string }> = [
+  { icon: 'hash', text: '总结最近的事件' },
+  { icon: 'search', text: '查找相关文档' },
+  { icon: 'file', text: '梳理技术方案' },
+];
 
 /**
  * 单条消息最多几张图片（REQ-20261123-006）。
@@ -228,7 +238,6 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
    * 一律读这份派生值，不各自读顶栏。
    */
   const scope = state.convScope ?? topScope;
-  const scopeIsView = (scopeList.data?.views ?? []).some((v) => v.view === scope);
   const streamingAny = hasAnyStreaming(state);
 
   const [config, setConfig] = useState<ChatConfigOk | null>(null);
@@ -360,6 +369,16 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   /** 事件选择器（REQ-20261217-003）：与文档引用选择器并列，关文件选择器时互不影响 */
   const [eventPickerOpen, setEventPickerOpen] = useState(false);
+  /** page 窄屏（<640）合并后的「添加引用」菜单开关（2026-12-30 布局：引用入口合并） */
+  const [addRefMenuOpen, setAddRefMenuOpen] = useState(false);
+  const addRefMenuRef = useRef<HTMLDivElement | null>(null);
+  useDismissOnOutside(addRefMenuRef, addRefMenuOpen, () => setAddRefMenuOpen(false));
+  useEffect(() => {
+    if (!addRefMenuOpen) return undefined;
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') setAddRefMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [addRefMenuOpen]);
   /** 「+ 整篇」读取正文中（纯瞬时 UI 态；读取失败要能在原地看到原因，不静默） */
   const [docRefBusy, setDocRefBusy] = useState(false);
   /**
@@ -499,7 +518,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [isPage, isChatRoute, open, store, addRefFromSelection]);
-  /** 左栏会话抽屉开合（page 窄屏 <1024px 专用，瞬时 UI 态） */
+  /** 左栏会话抽屉开合（page 窄屏 <960px 专用，瞬时 UI 态） */
   const [sideOpen, setSideOpen] = useState(false);
   const chipRef = useRef<HTMLDivElement>(null);
   /** T12 确认请求进行中（防重复点击） */
@@ -835,10 +854,13 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       const r = await listConversations(reqScope, { archived: true, limit: 50 });
       if (scopeRef.current !== reqScope) return;
       setArchivedConvs(r.items);
-    } catch {
-      /* 归档分组拉取失败不阻塞主列表，静默保持空分组 */
+    } catch (err) {
+      // fail-loud：归档视图会把这个错误显示在左栏（而不是假报「暂无已归档会话」）
+      if (scopeRef.current !== reqScope) return;
+      const msg = err instanceof Error ? err.message : '未知错误';
+      showConvError(`已归档会话读取失败：${msg}`, 6000);
     }
-  }, [scope]);
+  }, [scope, showConvError]);
 
   /**
    * 生成结束后**以服务端落盘为准**重取当前会话。
@@ -1354,7 +1376,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
    * 三层口径与面板宽度同款（偏好 → 实际 → 下发）：
    * · `contentWidth` / `sideCollapsed` 是用户偏好，持久化在 localStorage（lib/chatLayoutPrefs）；
    * · 下发给 `.ki-chat-panel--page` 的 `data-width` / `data-side-collapsed`，**样式只认属性**；
-   * · 窄屏（< 1024）由 CSS 关掉它们，JS 也**不回写偏好**（见 CHAT_PAGE_SIDE_MIN_VIEWPORT）。
+   * · 窄屏（< 960）由 CSS 关掉它们，JS 也**不回写偏好**（见 CHAT_PAGE_SIDE_MIN_VIEWPORT）。
    */
   const [contentWidth, setContentWidth] = useState<ChatContentWidth>(() => readChatContentWidth());
   const [sideCollapsed, setSideCollapsed] = useState<boolean>(() => readChatpageSideCollapsed());
@@ -1381,8 +1403,8 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
 
   /**
    * `☰` 一个按钮、两种语义（按当前视口自适应，不引入第二处真相）：
-   * · 桌面（≥1024）：切换左栏折叠 —— 展开态是折叠入口，折叠态是**唯一的展开入口**；
-   * · 窄屏（<1024）：只打开抽屉，**不写折叠偏好**（负向 #5：缩窗口不改写用户选择）。
+   * · 桌面（≥960）：切换左栏折叠 —— 左栏顶部折叠钮收起、导航条最左展开钮展开；
+   * · 窄屏（<960）：只打开抽屉，**不写折叠偏好**（负向 #5：缩窗口不改写用户选择）。
    */
   const handleSideToggle = useCallback((): void => {
     if (window.innerWidth >= CHAT_PAGE_SIDE_MIN_VIEWPORT) {
@@ -1396,7 +1418,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     setSideOpen(true);
   }, []);
 
-  /** `☰` 的语义随视口分流：宽屏是「折叠 / 展开左栏」，窄屏是「打开抽屉」 */
+  /** 会话列表开关的语义随视口分流：宽屏是「折叠 / 展开左栏」，窄屏是「打开抽屉」 */
   const isWideSide = viewportW >= CHAT_PAGE_SIDE_MIN_VIEWPORT;
   const sideToggleLabel = isWideSide
     ? sideCollapsed
@@ -2321,11 +2343,9 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
   );
 
   /**
-   * 切换会话列表按钮（REQ-20261116-003 · D3）。
-   *
-   * 2026-11-16 从上下文条**最左**移到「居中 / 铺满」右侧：
-   * · 宽屏：折叠 / 展开左栏，图标随折叠态在 `«` / `»` 间翻转；
-   * · 窄屏：`«` 语义不成立（左栏是抽屉），改汉堡图标 + 「打开会话列表」。
+   * 展开会话列表按钮（2026-12-30 布局：仅在**导航条最左**、且折叠态或窄屏时渲染）。
+   * · 宽屏折叠态：点它展开左栏（`»` 图标）；展开态的收起按钮在左栏「新建会话」右侧；
+   * · 窄屏：汉堡图标「打开会话列表」。
    */
   const convBtnNode = isPage ? (
     <button
@@ -2348,88 +2368,226 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
     </button>
   ) : null;
 
-  /* ── 主列：上下文条 + 横幅 + 消息流 + 输入区（dock / page 共用；page 在 ctx 注入抽屉钮与配置入口） ── */
+  /* ════════ 独立对话页（/chat）新布局（2026-12-30，demo/ai-chat-layout）════════
+     引用 / 整篇 / 事件 / 图片四个入口：dock 与引用 chip 同行（输入框上方，保持原样）；
+     page 放在输入框下方工具行（demo .tools）。同一份节点按 `isPage` 放到两处。 */
+  /** 「引用」按钮点击：armed 取消 / 有打开的文档则进入划选 / 否则打开选择器（dock 与 page 共用） */
+  const toggleRefArmed = (): void => {
+    if (refArmed) {
+      setRefArmed(false);
+      return;
+    }
+    // 有打开的文档 → 直接在正文里划选（用户口径）；没有可划选的内容时才回退到选择器弹层
+    if (document.querySelector('.ki-drawer')) {
+      setRefArmed(true);
+      setRefToast('在正文中划选要引用的内容（再点按钮取消）；也可选中后按 Ctrl+L 直接加入');
+    } else {
+      setRefPickerOpen(true);
+    }
+  };
+  const refAddDocNodes = (
+    <>
+      {/* hover 说明卡：与「来源文档」chip 的预览卡同款（用户口径：原生 title 不够精致）。
+          hover 挂在**包装元素**上 —— 按钮 disabled 时不派发鼠标事件，挂在按钮上会连说明一起消失 */}
+      <span className="ki-chat-refbar__addwrap">
+        <button
+          type="button"
+          className={`ki-chat-refbar__add${refArmed ? ' ki-chat-refbar__add--armed' : ''}`}
+          onClick={toggleRefArmed}
+          disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
+          aria-label={
+            refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
+              ? `加入引用（已达上限 ${CHAT_REF_MAX_COUNT} 条，请先移除一条）`
+              : refArmed
+                ? '退出引用模式'
+                : '加入引用（也可选中文档内容后按 Ctrl+L）'
+          }
+        >{isPage ? (
+          <><Icon name="link" /><span>{refArmed ? '划选中…' : '引用'}</span></>
+        ) : (refArmed ? '在正文中划选…' : '+ 加入引用')}</button>
+        <span className="ki-chat-refbar__pop" role="tooltip" aria-hidden="true">
+          <b>加入引用{refArmed ? '（进行中）' : ''}</b>
+          <em>选中文档正文 → 按 Ctrl+L 一步加入</em>
+          {/* 说明用普通描述而非 <q>：`<q>` 自带引号（来源卡片的 <q> 是"摘要原文"，
+              语义是引用；本卡这句是操作说明，加引号既不语义也不够干净）。
+              达上限分支不可省：按钮 disabled 时用户只能靠卡片知道"为什么点不了"
+              （旧的原生 title 有该分支，卡片化时若丢掉就是信息回归） */}
+          <span className="ki-chat-refbar__pop-note">
+            {refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
+              ? '已达引用上限，请先移除一条再继续。'
+              : refArmed
+                ? '回到文档正文里划选要引用的内容；再点一次按钮即退出引用模式。'
+                : '点击本按钮后，在打开的文档正文里划选要引用的内容；要引用整篇文档请点右侧「+ 整篇」。'}
+          </span>
+          <u>一次提问最多 {CHAT_REF_MAX_COUNT} 段，合计不超过 {CHAT_REF_TOTAL_MAX} 字</u>
+        </span>
+      </span>
+      {/* 整篇入口（2026-11-20）：有打开的文档时一步引用整篇；没有时打开选择器（那里也能整篇） */}
+      <button
+        type="button"
+        className="ki-chat-refbar__add"
+        onClick={addWholeDoc}
+        disabled={!(config?.enabled ?? false) || docRefBusy || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
+        aria-label="引用整篇文档（当前打开的文档；超长会按预算截断）"
+        title="把当前打开的文档整篇加入引用；没有打开的文档时会打开选择器"
+      >{isPage ? (
+        <><Icon name="file" /><span>{docRefBusy ? '读取中…' : '整篇'}</span></>
+      ) : (docRefBusy ? '读取中…' : '+ 整篇')}</button>
+    </>
+  );
+  const refAddEventNodes = (
+    <>
+      {/* 事件入口：选择当前库（视图含成员库）的事件加入引用 */}
+      <button
+        type="button"
+        className="ki-chat-refbar__add"
+        onClick={() => setEventPickerOpen(true)}
+        disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT || state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT}
+        aria-label={
+          refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
+            ? `加入事件引用（引用已达上限 ${CHAT_REF_MAX_COUNT} 条，请先移除一条）`
+            : state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT
+              ? `加入事件引用（事件引用已达上限 ${CHAT_EVENT_REF_MAX_COUNT} 个）`
+              : '加入事件引用（选择当前库的事件）'
+        }
+        title="引用当前库（视图含成员库）的事件，让 AI 了解事件上下文并操作其关联/参考/沉淀文档"
+      >{isPage ? (<><Icon name="hash" /><span>事件</span></>) : '+ 事件'}</button>
+      {/* 图片入口（REQ-20261123-006）：也可以直接 Ctrl+V 粘贴截图 */}
+      <button
+        type="button"
+        className="ki-chat-refbar__add"
+        onClick={() => imageInputRef.current?.click()}
+        disabled={
+          !(config?.enabled ?? false)
+          || !imageInputEnabled
+          || imageUploading
+          || pendingImages.length >= maxPendingImages
+        }
+        aria-label={
+          pendingImages.length >= maxPendingImages
+            ? `图片已达上限 ${maxPendingImages} 张，请先移除一张`
+            : '添加图片（PNG / JPEG / WebP，单张 ≤4MB；也可 Ctrl+V 粘贴）'
+        }
+        title="添加图片；截图可直接 Ctrl+V 粘贴"
+      >{isPage ? (
+        <><Icon name="image" /><span>{imageUploading ? '上传中…' : '图片'}</span></>
+      ) : (imageUploading ? '上传中…' : '+ 图片')}</button>
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          // 清空 value：否则连续选同一个文件不会再触发 onChange
+          e.target.value = '';
+          void addImages(files);
+        }}
+      />
+    </>
+  );
+
+  /* ── 主列：页面导航条（page）/ 上下文条（dock）+ 横幅 + 工作区 + 输入区 ── */
+  /**
+   * page 会话空态（无消息且未在生成，**且不是 agent 问答只读详情**）：
+   * 决定 `data-empty`（隐藏消息体 + 居中输入区）、hero 与快捷问题。
+   * ⚠️ 必须排除 `agentAskId`：agent 详情复用 `.ki-chat-panel__body` 容器，空会话下点进详情
+   *   若 `data-empty="true"` 会把详情正文一起隐藏成白屏。
+   */
+  const isEmptyChat = !agentAskId && state.messages.length === 0 && !activeStreamingActive;
+  /** page 导航条标题：agent 问答 / 当前会话 / 新会话（2026-12-30 布局：会话标题上提到导航条） */
+  const pageHeading = agentAskId
+    ? (agentGroups.flatMap((g) => g.items).find((i) => i.id === agentAskId)?.title ?? 'Agent 问答')
+    : state.activeConvId ? activeConvTitle : '新会话';
+  /** 模型 / 状态 / 宽度 / 配置（page 导航条与 dock 上下文条共用节点，仅排列顺序不同） */
+  const modelNode = <span className="ki-chat-ctx__model">{config?.model ?? '未配置模型'}</span>;
+  const statusNode = (
+    <span className={`ki-chat-ctx__status${activeStreamingActive ? ' ki-chat-ctx__status--live' : ''}${!config || !config.enabled ? ' ki-chat-ctx__status--off' : config.ackRequired ? ' ki-chat-ctx__status--warn' : ''}`}>
+      <span className={`ki-chat-ctx__dot${!config || !config.enabled ? ' ki-chat-ctx__dot--off' : config.ackRequired ? ' ki-chat-ctx__dot--warn' : ''}`} />
+      {config && config.enabled ? (
+        <span className="ki-chat-ctx__statusText">
+          {activeStreamingActive ? '生成中' : config.ackRequired ? '外发未确认' : config.supportsTools ? '工具检索就绪' : '预检索模式'}
+        </span>
+      ) : null}
+    </span>
+  );
+  const widthSegNode = (
+    /* 内容宽度：居中 / 铺满（REQ-20261016-004）。
+       窄屏由 CSS 隐藏 —— 该区间两种模式等价（可用宽度 < 880），不存在可切换的差异。 */
+    <div className="ki-chatpage__widthseg" role="group" aria-label="对话内容宽度">
+      <button
+        type="button"
+        className="ki-chatpage__widthsegb"
+        aria-pressed={contentWidth === 'center'}
+        title="内容居中（880px）：长文阅读更舒适"
+        onClick={() => chooseContentWidth('center')}
+      >
+        居中
+      </button>
+      <button
+        type="button"
+        className="ki-chatpage__widthsegb"
+        aria-pressed={contentWidth === 'full'}
+        title="内容铺满可用宽度：正文、代码块与表格都用满整行"
+        onClick={() => chooseContentWidth('full')}
+      >
+        铺满
+      </button>
+    </div>
+  );
+  const cfgEntryNode = (
+    <button
+      type="button"
+      className="ki-chat-cfg__entry"
+      title="AI 设置（提示词 / Skill / 工具）"
+      aria-expanded={cfgOpen}
+      onClick={openAiSettings}
+    >
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <path d="M2.6 5.4h10.8M2.6 10.6h10.8" />
+        <circle cx="6.2" cy="5.4" r="1.7" />
+        <circle cx="9.8" cy="10.6" r="1.7" />
+      </svg>
+      <span>配置</span>
+    </button>
+  );
   const mainColumn = (
     <>
-      {/* ── 上下文条：模型 / 状态（取代原先只读地挂在标题右侧的模型名）── */}
+      {isPage ? (
+        /* ── 页面导航条（2026-12-30 布局）：[展开] 会话标题 …… 状态 · 模型 · 宽度 · 配置 ── */
+        <div className="ki-chatpage__nav">
+          {(!isWideSide || sideCollapsed) ? convBtnNode : null}
+          <strong className="ki-chatpage__heading" title={pageHeading}>{pageHeading}</strong>
+          <span className="ki-chatpage__nav-spacer" />
+          {statusNode}
+          {modelNode}
+          {widthSegNode}
+          {cfgEntryNode}
+        </div>
+      ) : (
+      /* ── 上下文条：模型 / 状态（dock）── */
       <div className="ki-chat-ctx">
-        <span className="ki-chat-ctx__model">{config?.model ?? '未配置模型'}</span>
-        <span className={`ki-chat-ctx__status${activeStreamingActive ? ' ki-chat-ctx__status--live' : ''}${!config || !config.enabled ? ' ki-chat-ctx__status--off' : config.ackRequired ? ' ki-chat-ctx__status--warn' : ''}`}>
-          <span className={`ki-chat-ctx__dot${!config || !config.enabled ? ' ki-chat-ctx__dot--off' : config.ackRequired ? ' ki-chat-ctx__dot--warn' : ''}`} />
-          {config && config.enabled ? (
-            <span className="ki-chat-ctx__statusText">
-              {activeStreamingActive ? '生成中' : config.ackRequired ? '外发未确认' : config.supportsTools ? '工具检索就绪' : '预检索模式'}
-            </span>
-          ) : null}
-        </span>
-        {isPage ? (
-          <>
-            <span className="ki-chatpage__ctx-spacer" />
-            {/* 对话 scope 只读展示（REQ-20261224-003）：独立页不是侧边栏，不做切换控件 */}
-            <span className="ki-chat-ctx__scope ki-chat-ctx__scope--readonly" title={`对话 scope：${scopeLabel(scope)}`}>
-              <span className="ki-chat-ctx__scopeName">{scope}</span>
-              {scopeIsView ? <span className="ki-chat-ctx__scopeKind">· 视图</span> : null}
-            </span>
-            {/* 内容宽度：居中 / 铺满（REQ-20261016-004）。
-                窄屏由 CSS 隐藏 —— 该区间两种模式等价（可用宽度 < 880），不存在可切换的差异。 */}
-            <div className="ki-chatpage__widthseg" role="group" aria-label="对话内容宽度">
-              <button
-                type="button"
-                className="ki-chatpage__widthsegb"
-                aria-pressed={contentWidth === 'center'}
-                title="内容居中（880px）：长文阅读更舒适"
-                onClick={() => chooseContentWidth('center')}
-              >
-                居中
-              </button>
-              <button
-                type="button"
-                className="ki-chatpage__widthsegb"
-                aria-pressed={contentWidth === 'full'}
-                title="内容铺满可用宽度：正文、代码块与表格都用满整行"
-                onClick={() => chooseContentWidth('full')}
-              >
-                铺满
-              </button>
-            </div>
-            {/* 切换会话列表（REQ-20261116-003 · D3）：从上下文条**最左**移到「居中 / 铺满」右侧 ——
-                用户指出原位置离它控制的左栏太远、且与「配置」这类全局入口混在一起。
-                宽屏 = 折叠左栏；窄屏 = 汉堡开抽屉（图标与 aria-label 随视口切换）。 */}
-            {convBtnNode}
-            <button
-              type="button"
-              className="ki-chat-cfg__entry"
-              title="AI 设置（提示词 / Skill / 工具）"
-              aria-expanded={cfgOpen}
-              onClick={openAiSettings}
-            >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-                <path d="M2.6 5.4h10.8M2.6 10.6h10.8" />
-                <circle cx="6.2" cy="5.4" r="1.7" />
-                <circle cx="9.8" cy="10.6" r="1.7" />
-              </svg>
-              <span>配置</span>
-            </button>
-          </>
-        ) : (
-          /* 对话 scope 切换（REQ-20261224-003，仅 dock）：复用公共 ScopeSelect 的受控模式，
-             不写回全局顶栏；生成中由 locked 与 canSwitchScope 双重拦截 */
-          <ScopeSelect
-            className="ki-chat-ctx__scope"
-            value={scope}
-            locked={streamingAny}
-            onChange={(next) => {
-              if (!canSwitchScope()) return;
-              store.dispatch({ type: 'setConvScope', scope: next });
-            }}
-            followLabel={state.convScope === null ? undefined : `↩ 跟随顶栏（${topScope}）`}
-            onFollow={() => {
-              if (!canSwitchScope()) return;
-              store.dispatch({ type: 'setConvScope', scope: null });
-            }}
-          />
-        )}
+        {modelNode}
+        {statusNode}
+        {/* 对话 scope 切换（REQ-20261224-003，仅 dock）：复用公共 ScopeSelect 的受控模式，
+            不写回全局顶栏；生成中由 locked 与 canSwitchScope 双重拦截 */}
+        <ScopeSelect
+          className="ki-chat-ctx__scope"
+          value={scope}
+          locked={streamingAny}
+          onChange={(next) => {
+            if (!canSwitchScope()) return;
+            store.dispatch({ type: 'setConvScope', scope: next });
+          }}
+          followLabel={state.convScope === null ? undefined : `↩ 跟随顶栏（${topScope}）`}
+          onFollow={() => {
+            if (!canSwitchScope()) return;
+            store.dispatch({ type: 'setConvScope', scope: null });
+          }}
+        />
       </div>
+      )}
 
         {/* 未配置模型 → fail-loud（R12/N3：不静默失败、不伪装成"模型没答"） */}
         {config && !config.enabled ? (
@@ -2501,7 +2659,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           }}
         >
           <div className="ki-chat-panel__content">
-          {state.messages.length === 0 && !activeStreamingActive ? (
+          {!isPage && state.messages.length === 0 && !activeStreamingActive ? (
             <div className="ki-chat-empty">
               <span className="ki-chat-empty__ic" aria-hidden="true">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M8 3.2c-1.2-.9-2.7-1.3-4.6-1.3-.4 0-.7.3-.7.7v8.2c0 .4.3.7.7.7 1.9 0 3.4.4 4.6 1.3 1.2-.9 2.7-1.3 4.6-1.3.4 0 .7-.3.7-.7V2.6c0-.4-.3-.7-.7-.7-1.9 0-3.4.4-4.6 1.3Z" /><path d="M8 3.2v9.6" /></svg>
@@ -2517,6 +2675,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               message={m}
               convId={state.activeConvId ?? ''}
               onPreviewImage={openImagePreview}
+              page={isPage}
               live={live}
               // 兜底：meta/done 校正真实 id 引发重挂载时不播入场动画（防"闪一下"）
               instant={state.lastStreamedIds.includes(m.id)}
@@ -2681,6 +2840,24 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
             </div>
           ) : null}
 
+          {/* 空态 hero（2026-12-30 布局）：书页插图 + 引导标题；page 无消息时出现在输入区上方 */}
+          {isPage && isEmptyChat ? (
+            <div className="ki-chatpage__hero">
+              <svg className="ki-chatpage__heroart" viewBox="-46 -42 92 78" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ki-chatpage-hero-jade" x2="1" y2="1">
+                    <stop stopColor="#51b798" />
+                    <stop offset="1" stopColor="#15563f" />
+                  </linearGradient>
+                </defs>
+                <path fill="#b9e3cd" d="M-37-14Q-15-13 0 3Q15-13 37-14V17Q18 16 0 26Q-18 16-37 17Z" />
+                <path fill="url(#ki-chatpage-hero-jade)" d="M-31-23Q-13-22-2-9V21Q-12 10-31 9ZM2-5Q12-16 29-17V10Q14 11 2 21Z" />
+                <path fill="#e3aa44" d="M16-38Q17-28 27-27Q17-26 16-16Q15-26 5-27Q15-28 16-38" />
+              </svg>
+              <h2 className="ki-chatpage__herot">想从知识库了解什么？</h2>
+            </div>
+          ) : null}
+
           <div className="ki-chat-composer">
             {/* 引用区（REQ-20261009-002 需求 B）：入口常驻可见，已加入的以标签呈现、点标签即移除。
                 交互范式对齐文档编辑器「添加链接」：先点按钮 → **在当前打开的文档正文里划选** → 自动加入。
@@ -2689,6 +2866,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
             {refToast ? (
               <div className="ki-chat-refbar__toast" role="status">{refToast}</div>
             ) : null}
+            {/* 待发送引用区（chips）。入口按钮：dock 同行渲染（原样）；page 在下方工具行渲染（2026-12-30 布局） */}
             <div className="ki-chat-refbar">
               {state.pendingRefs.map((r, i) => (
                 <button
@@ -2708,60 +2886,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                   <RefPreview item={r} hint="点击移除该引用" />
                 </button>
               ))}
-              {/* hover 说明卡：与「来源文档」chip 的预览卡同款（用户口径：原生 title 不够精致）。
-                  hover 挂在**包装元素**上 —— 按钮 disabled 时不派发鼠标事件，挂在按钮上会连说明一起消失 */}
-              <span className="ki-chat-refbar__addwrap">
-                <button
-                  type="button"
-                  className={`ki-chat-refbar__add${refArmed ? ' ki-chat-refbar__add--armed' : ''}`}
-                  onClick={() => {
-                    if (refArmed) {
-                      setRefArmed(false);
-                      return;
-                    }
-                    // 有打开的文档 → 直接在正文里划选（用户口径）；没有可划选的内容时才回退到选择器弹层
-                    if (document.querySelector('.ki-drawer')) {
-                      setRefArmed(true);
-                      setRefToast('在正文中划选要引用的内容（再点按钮取消）；也可选中后按 Ctrl+L 直接加入');
-                    } else {
-                      setRefPickerOpen(true);
-                    }
-                  }}
-                  disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
-                  aria-label={
-                    refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
-                      ? `加入引用（已达上限 ${CHAT_REF_MAX_COUNT} 条，请先移除一条）`
-                      : refArmed
-                        ? '退出引用模式'
-                        : '加入引用（也可选中文档内容后按 Ctrl+L）'
-                  }
-                >{refArmed ? '在正文中划选…' : '+ 加入引用'}</button>
-                <span className="ki-chat-refbar__pop" role="tooltip" aria-hidden="true">
-                  <b>加入引用{refArmed ? '（进行中）' : ''}</b>
-                  <em>选中文档正文 → 按 Ctrl+L 一步加入</em>
-                  {/* 说明用普通描述而非 <q>：`<q>` 自带引号（来源卡片的 <q> 是"摘要原文"，
-                      语义是引用；本卡这句是操作说明，加引号既不语义也不够干净）。
-                      达上限分支不可省：按钮 disabled 时用户只能靠卡片知道"为什么点不了"
-                      （旧的原生 title 有该分支，卡片化时若丢掉就是信息回归） */}
-                  <span className="ki-chat-refbar__pop-note">
-                    {refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
-                      ? '已达引用上限，请先移除一条再继续。'
-                      : refArmed
-                        ? '回到文档正文里划选要引用的内容；再点一次按钮即退出引用模式。'
-                        : '点击本按钮后，在打开的文档正文里划选要引用的内容；要引用整篇文档请点右侧「+ 整篇」。'}
-                  </span>
-                  <u>一次提问最多 {CHAT_REF_MAX_COUNT} 段，合计不超过 {CHAT_REF_TOTAL_MAX} 字</u>
-                </span>
-              </span>
-              {/* 整篇入口（2026-11-20）：有打开的文档时一步引用整篇；没有时打开选择器（那里也能整篇） */}
-              <button
-                type="button"
-                className="ki-chat-refbar__add"
-                onClick={addWholeDoc}
-                disabled={!(config?.enabled ?? false) || docRefBusy || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
-                aria-label="引用整篇文档（当前打开的文档；超长会按预算截断）"
-                title="把当前打开的文档整篇加入引用；没有打开的文档时会打开选择器"
-              >{docRefBusy ? '读取中…' : '+ 整篇'}</button>
+              {isPage ? null : refAddDocNodes}
               {/* 事件引用（REQ-20261217-003）：chip 与文档 chip 同行；点击移除；不用 RefPreview（避免与文档引用的 2 处断言冲突） */}
               {state.pendingEventRefs.map((r, i) => (
                 <button
@@ -2777,52 +2902,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
                   <span className="ki-chat-refbar__x" aria-hidden="true">✕</span>
                 </button>
               ))}
-              {/* 事件入口：选择当前库（视图含成员库）的事件加入引用 */}
-              <button
-                type="button"
-                className="ki-chat-refbar__add"
-                onClick={() => setEventPickerOpen(true)}
-                disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT || state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT}
-                aria-label={
-                  refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT
-                    ? `加入事件引用（引用已达上限 ${CHAT_REF_MAX_COUNT} 条，请先移除一条）`
-                    : state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT
-                      ? `加入事件引用（事件引用已达上限 ${CHAT_EVENT_REF_MAX_COUNT} 个）`
-                      : '加入事件引用（选择当前库的事件）'
-                }
-                title="引用当前库（视图含成员库）的事件，让 AI 了解事件上下文并操作其关联/参考/沉淀文档"
-              >+ 事件</button>
-              {/* 图片入口（REQ-20261123-006）：也可以直接 Ctrl+V 粘贴截图 */}
-              <button
-                type="button"
-                className="ki-chat-refbar__add"
-                onClick={() => imageInputRef.current?.click()}
-                disabled={
-                  !(config?.enabled ?? false)
-                  || !imageInputEnabled
-                  || imageUploading
-                  || pendingImages.length >= maxPendingImages
-                }
-                aria-label={
-                  pendingImages.length >= maxPendingImages
-                    ? `图片已达上限 ${maxPendingImages} 张，请先移除一张`
-                    : '添加图片（PNG / JPEG / WebP，单张 ≤4MB；也可 Ctrl+V 粘贴）'
-                }
-                title="添加图片；截图可直接 Ctrl+V 粘贴"
-              >{imageUploading ? '上传中…' : '+ 图片'}</button>
-              <input
-                ref={imageInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                multiple
-                hidden
-                onChange={(e) => {
-                  const files = [...(e.target.files ?? [])];
-                  // 清空 value：否则连续选同一个文件不会再触发 onChange
-                  e.target.value = '';
-                  void addImages(files);
-                }}
-              />
+              {isPage ? null : refAddEventNodes}
             </div>
             {pendingImages.length > 0 ? (
               <div className="ki-chat-imgbar" aria-label={`待发送 ${pendingImages.length} 张图片`}>
@@ -2853,7 +2933,14 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               ref={bindComposer}
               value={draft}
               maxLength={MAX_SEND_CHARS}
-              placeholder={blocked ?? '请输入内容…'}
+              placeholder={
+                isPage
+                  // 2026-12-30 布局 demo：空态「输入问题，或添加引用作为上下文…」/ 对话中「继续追问…」
+                  ? (blocked && blocked !== '请输入内容'
+                    ? blocked
+                    : isEmptyChat ? '输入问题，或添加引用作为上下文…' : '继续追问…')
+                  : blocked ?? '请输入内容…'
+              }
               disabled={Boolean(config && !config.enabled)}
               /* `/` 候选浮层：高亮项由这里指认（候选本身 `tabIndex={-1}`，不进 Tab 序） */
               aria-expanded={slash !== null}
@@ -2936,7 +3023,55 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
               />
             ) : null}
             <div className="ki-chat-composer__bar">
-              {slash !== null ? (
+              {isPage ? (
+                /* page（2026-12-30 布局）：输入框下方工具行 = 引用 / 整篇 / 事件 / 图片（demo .tools）。
+                   <640px 时四个入口合并为「添加引用」菜单（demo：.tools .attach 隐藏 + 添加引用）。 */
+                <div className="ki-chat-refbar ki-chat-refbar--tools" ref={addRefMenuRef}>
+                  <span className="ki-chatpage__toolsdesktop">
+                    {refAddDocNodes}
+                    {refAddEventNodes}
+                  </span>
+                  <button
+                    type="button"
+                    className="ki-chatpage__toolsmobile"
+                    aria-haspopup="menu"
+                    aria-expanded={addRefMenuOpen}
+                    onClick={() => setAddRefMenuOpen((v) => !v)}
+                  >
+                    <Icon name="link" />
+                    <span>添加引用</span>
+                  </button>
+                  {addRefMenuOpen ? (
+                    <div
+                      className="ki-chatpage__toolsmenu"
+                      role="menu"
+                      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setAddRefMenuOpen(false); } }}
+                    >
+                      {/* disabled 条件与上方桌面按钮逐项一致：菜单项少了守卫会绕过模型不支持读图 / 引用上限 */}
+                      <button
+                        type="button" role="menuitem"
+                        disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
+                        onClick={() => { setAddRefMenuOpen(false); toggleRefArmed(); }}
+                      >引用</button>
+                      <button
+                        type="button" role="menuitem"
+                        disabled={!(config?.enabled ?? false) || docRefBusy || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT}
+                        onClick={() => { setAddRefMenuOpen(false); addWholeDoc(); }}
+                      >整篇</button>
+                      <button
+                        type="button" role="menuitem"
+                        disabled={!(config?.enabled ?? false) || refTotalCount(state.pendingRefs, state.pendingEventRefs) >= CHAT_REF_MAX_COUNT || state.pendingEventRefs.length >= CHAT_EVENT_REF_MAX_COUNT}
+                        onClick={() => { setAddRefMenuOpen(false); setEventPickerOpen(true); }}
+                      >事件</button>
+                      <button
+                        type="button" role="menuitem"
+                        disabled={!(config?.enabled ?? false) || !imageInputEnabled || imageUploading || pendingImages.length >= maxPendingImages}
+                        onClick={() => { setAddRefMenuOpen(false); imageInputRef.current?.click(); }}
+                      >图片</button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : slash !== null ? (
                 // 浮层打开期间临时替换底栏提示：此刻 Enter 是"选候选"而不是"发送"
                 <span className="ki-chat-composer__hint ki-chat-composer__hint--keys">
                   <kbd>Enter</kbd><span>选择</span><kbd>↑</kbd><kbd>↓</kbd><span>切换</span><kbd>Esc</kbd><span>关闭</span>
@@ -3186,6 +3321,37 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
 
 
           </div>
+
+          {/* 输入区下方提示行 + 快捷问题（2026-12-30 布局，page 专用） */}
+          {isPage ? (
+            <div className="ki-chatpage__hintrow">
+              <span className="ki-chatpage__hintscope">
+                <Icon name="database" />
+                <span>检索 {scopeLabel(scope)}，回答附来源</span>
+              </span>
+              <span className="ki-chatpage__hintkeys">
+                {hint === 'Enter 发送 · Shift+Enter 换行' ? 'Enter 发送　Shift + Enter 换行' : hint}
+              </span>
+            </div>
+          ) : null}
+          {isPage && isEmptyChat ? (
+            <div className="ki-chatpage__quick">
+              {CHAT_QUICK_PROMPTS.map((p) => (
+                <button
+                  key={p.text}
+                  type="button"
+                  className="ki-chatpage__quickbtn"
+                  onClick={() => {
+                    setDraft(p.text);
+                    composerEl?.focus();
+                  }}
+                >
+                  <Icon name={p.icon} />
+                  <span>{p.text}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
       </footer>
         </>
         )}
@@ -3218,6 +3384,13 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
       onRename={handleRename}
       onArchive={handleArchive}
       onDelete={handleDelete}
+      /* 2026-12-30 布局：顶部「新建会话」右侧的折叠入口 + 底部「已归档」切换按需拉归档列表 */
+      onCollapse={() => {
+        if (isWideSide) handleSideToggle();
+        else setSideOpen(false);
+      }}
+      collapseLabel={isWideSide ? sideToggleLabel : '收起会话列表'}
+      onShowArchived={() => loadArchived()}
       /* ── agent 问答来源分组（REQ-20261116-003）：挂在列表体末尾，
             与人工会话共用顶部搜索框（同一个 keyword）与同一个滚动容器 ── */
       hasExtra={agentGroups.length > 0}
@@ -3250,6 +3423,7 @@ export function ChatPanel({ store, open, onClose, variant = 'dock' }: ChatPanelP
           aria-label="AI 对话页面"
           data-width={contentWidth}
           data-side-collapsed={sideCollapsed ? 'true' : 'false'}
+          data-empty={isEmptyChat ? 'true' : 'false'}
         >
           <div className="ki-chatpage__side" data-open={sideOpen ? 'true' : 'false'}>
             {sideList}
@@ -3408,6 +3582,7 @@ function ImageLightbox({ url, onClose }: { url: string; onClose: () => void }): 
 function MessageBubble({
   message,
   convId,
+  page = false,
   live,
   degraded,
   progress,
@@ -3432,6 +3607,8 @@ function MessageBubble({
   message: ChatMessage;
   /** 所属会话 id：用户图片的字节地址要它（`/conversations/:id/images/:imgId`） */
   convId: string;
+  /** 独立对话页（page 变体，2026-12-30 布局）：角色显示「AI 助手」+ 书页徽标（dock 保持原样） */
+  page?: boolean;
   /** 生成中的虚拟消息（store.streaming 直读）：与完成态共用本组件，收尾仅换数据源 */
   live?: boolean;
   /** N17：本条的降级标记（来自 store.degradedByMessage；生成结束后仍保留，回看历史可见） */
@@ -3469,8 +3646,8 @@ function MessageBubble({
     <div className={`ki-chat-msg ki-chat-msg--${message.role}${live ? ' ki-chat-msg--streaming' : ''}${instant ? ' ki-chat-msg--instant' : ''}`}>
       {/* 元信息行：角色 / 时间 / 状态徽标（原先只有气泡，看不出谁说的、什么时候、是否完整） */}
       <div className="ki-chat-msg__meta">
-        {!isUser ? <span className="ki-chat-avatar" aria-hidden="true">k</span> : null}
-        {!isUser ? <span className="ki-chat-msg__role">kisearch</span> : null}
+        {!isUser ? <span className={`ki-chat-avatar${page ? ' ki-chat-avatar--page' : ''}`} aria-hidden="true">{page ? <Icon name="book" /> : 'k'}</span> : null}
+        {!isUser ? <span className="ki-chat-msg__role">{page ? 'AI 助手' : 'kisearch'}</span> : null}
         {/* startedAt 未注入（如纯 reducer 场景）时兜底"刚刚"；落盘消息恒为真实时间 */}
         <span className="ki-chat-msg__at">{formatMsgTime(message.at) || '刚刚'}</span>
         {message.id.startsWith('local-assistant-') ? <span className="ki-chat-msg__badge ki-chat-msg__badge--abort">未保存的部分回答</span> : null}

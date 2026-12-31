@@ -114,7 +114,8 @@ describe('ChatPanel / chatStore 事件引用接入', () => {
   });
 
   it('引用栏有 + 事件 按钮、事件 chip 渲染、事件选择器挂载', () => {
-    assert.match(panel, /\+ 事件<\/button>/);
+    // 2026-12-30 布局改版：dock 按钮文字仍是「+ 事件」；page 工具行改为「事件」+ 图标（按 isPage 分支）
+    assert.match(panel, /'\+ 事件'/);
     assert.match(panel, /state\.pendingEventRefs\.map/);
     assert.match(panel, /ki-chat-refbar__chip--event/);
     assert.match(panel, /<EventPickerModal/);
@@ -122,10 +123,13 @@ describe('ChatPanel / chatStore 事件引用接入', () => {
   });
 
   it('按钮顺序按已确认基线：+ 加入引用 → + 整篇 → + 事件 → + 图片；EventPickerModal 经 createPortal 挂 body', () => {
-    const iWhole = panel.indexOf("+ 整篇'}</button>");
-    const iEvent = panel.indexOf('+ 事件</button>');
-    const iImage = panel.indexOf("+ 图片'}</button>");
-    assert.ok(iWhole > 0 && iEvent > 0 && iImage > 0, '三个按钮都要在');
+    // 按钮节点拆为 refAddDocNodes（引用 / 整篇）+ refAddEventNodes（事件 / 图片），两段在源码中保持基线顺序
+    const iRef = panel.indexOf("'+ 加入引用'");
+    const iWhole = panel.indexOf("'+ 整篇'");
+    const iEvent = panel.indexOf("'+ 事件'");
+    const iImage = panel.indexOf("'+ 图片'");
+    assert.ok(iRef > 0 && iWhole > 0 && iEvent > 0 && iImage > 0, '四个按钮都要在');
+    assert.ok(iRef < iWhole, '整篇在 引用 之后');
     assert.ok(iWhole < iEvent, '+ 整篇 在 + 事件 之前（S-04 §3.3 基线）');
     assert.ok(iEvent < iImage, '+ 事件 在 + 图片 之前');
     assert.match(panel, /<EventPickerModal[\s\S]*document\.body/, 'EventPickerModal 必须 createPortal 到 document.body');
