@@ -113,6 +113,7 @@ export function sessionFromApi(t: ThreadApiItem, now: number): Mem2Session {
     // 后端不下发 host（用户已要求删除 CLI / Desktop 筛选，界面也不再展示宿主维度）；
     // 字段仅为兼容视图模型类型保留，恒为 desktop，不参与渲染
     host: 'desktop',
+    ...(t.host ? { sourceHost: t.host } : {}),
     updatedAt: t.updatedAt || now,
     paused: t.paused,
     ended: t.ended,

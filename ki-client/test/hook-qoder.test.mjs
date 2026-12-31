@@ -20,6 +20,7 @@ import { readInstallConfig } from '../dist/hook/core/runtime.js';
 import {
   qoderModule,
   qoderAdapter,
+  QODER_PROFILE,
   buildQoderHooksJson,
   buildQoderMarketplaceFiles,
   mergeQoderSettingsHooks,
@@ -193,9 +194,9 @@ describe('Qoder 适配器', () => {
 });
 
 describe('Qoder 包模板', () => {
-  it('POSIX hooks.json：3 事件、无 matcher、${QODER_PLUGIN_ROOT} 双引号、timeout 10/8/5', () => {
+  it('POSIX hooks.json：5 事件（含 Stop/SessionEnd）、无 matcher、${QODER_PLUGIN_ROOT} 双引号、timeout 10/8/5', () => {
     const obj = buildQoderHooksJson();
-    assert.deepEqual(Object.keys(obj.hooks), ['SessionStart', 'UserPromptSubmit', 'PreCompact']);
+    assert.deepEqual(Object.keys(obj.hooks), ['SessionStart', 'UserPromptSubmit', 'PreCompact', 'Stop', 'SessionEnd']);
     const ss = obj.hooks.SessionStart[0];
     assert.equal('matcher' in ss, false);
     assert.equal(ss.hooks[0].command, 'node "${QODER_PLUGIN_ROOT}/hook.mjs" session-start');
@@ -235,7 +236,7 @@ describe('Qoder 包模板', () => {
 
   it('qoder-cn 与 qoder 的 hooks 模板共用且 agentId 注入正确', () => {
     const obj = buildQoderCnHooksJson();
-    assert.deepEqual(Object.keys(obj.hooks), ['SessionStart', 'UserPromptSubmit', 'PreCompact']);
+    assert.deepEqual(Object.keys(obj.hooks), ['SessionStart', 'UserPromptSubmit', 'PreCompact', 'Stop', 'SessionEnd']);
     const map = buildQoderMarketplaceFiles(QODER_CN_PROFILE, '/tmp/x/runtime-api.js');
     assert.ok(map.get('plugins/ki-context/hook.mjs').includes('"qoder-cn"'));
     const mapIntl = buildQoderMarketplaceFiles(qoderModule.adapter === qoderAdapter ? { id: 'qoder', defaultBin: 'qodercli', envBinKey: 'QODER_BIN', configEnvKey: 'QODER_CONFIG_DIR', homeDirName: '.qoder', pluginListedKey: 'x' } : {}, '/tmp/x/runtime-api.js');
@@ -482,5 +483,55 @@ describe('Qoder install / uninstall / status', () => {
     assert.ok(r4.hookSpecificOutput.additionalContext.includes('QODER_RULE_8842'), 'IDE type=startup 应直注');
     const r5 = JSON.parse(await run('session-start', { session_id: 'q2', hook_event_name: 'SessionStart', type: 'compact' }));
     assert.deepEqual(r5, {}, 'IDE type=compact 应只记欠账');
+  });
+});
+
+describe('Qoder 轮次上报通用流程（事件 #27）', () => {
+  it('settings 合并包含 Stop 与 SessionEnd；串行唯一候选配对成功，并发多候选放弃', async (t) => {
+    const merged = mergeQoderSettingsHooks(QODER_PROFILE, '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"other.sh"}]}]}}', '/tmp/k/hook.mjs');
+    const parsed = JSON.parse(merged.text);
+    assert.ok(parsed.hooks.Stop && parsed.hooks.SessionEnd, 'settings 合并必须包含 Stop 与 SessionEnd');
+    assert.equal(parsed.hooks.PreToolUse[0].hooks[0].command, 'other.sh');
+
+    const requests = [];
+    const server = http.createServer(async (req, res) => {
+      let raw = '';
+      for await (const c of req) raw += c;
+      requests.push({ url: req.url, body: raw ? JSON.parse(raw) : null });
+      res.setHeader('content-type', 'application/json');
+      if (req.url.startsWith('/open/v1/context')) {
+        res.end(JSON.stringify({
+          ok: true, scope: 'qs', source: 'cwd', sessionProtocol: 1, sessionDelivery: 2,
+          sessionHosts: ['qoder'], block: '## 上下文\nQ', sections: {},
+        }));
+        return;
+      }
+      const b = raw ? JSON.parse(raw) : {};
+      res.end(JSON.stringify({ ok: true, scope: 'qs', requestId: b.requestId || 'r', items: [] }));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    t.after(() => server.close());
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ki-qturn-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const cfg = path.join(dir, 'c.yaml');
+    writeConfig(cfg, { version: 1, remotes: { default: { url: `http://127.0.0.1:${server.address().port}`, token: 't' } } });
+    const home = path.join(dir, 'hooks', 'qoder');
+    fs.mkdirSync(home, { recursive: true });
+    const { runHookForAgent } = await import('../dist/hook/runtime-api.js');
+    const work = path.join(dir, 'w');
+    fs.mkdirSync(path.join(work, '.git'), { recursive: true });
+    const run = (hint, p) => runHookForAgent('qoder', hint, JSON.stringify({ session_id: 'qs-sess-1', cwd: work, ...p }), { configPath: cfg, homeDir: path.dirname(home) });
+
+    await run('start', { hook_event_name: 'SessionStart', source: 'startup' });
+    await run('user-prompt-submit', { hook_event_name: 'UserPromptSubmit', prompt: 'Qoder 提问' });
+    await run('stop', { hook_event_name: 'Stop', last_assistant_message: 'Qoder 回答' });
+    const turns = requests.filter((r) => r.url.startsWith('/open/v1/session/turn'));
+    const stops = requests.filter((r) => r.url.startsWith('/open/v1/session/observe') && r.body.event === 'Stop');
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0].body.host, 'qoder');
+    assert.equal(stops.length, 1);
+    assert.equal(stops[0].body.text, 'Qoder 回答');
+    assert.equal(stops[0].body.turnId, turns[0].body.turnId);
   });
 });

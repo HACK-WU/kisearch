@@ -19,6 +19,9 @@ const MARKET = 'ki-client';
 const NAME = 'ki-context';
 const ID = `${NAME}@${MARKET}`;
 const REVIEW = '信任状态未知，请在 CLI 的 /hooks 或 Desktop 设置 → Hooks 审阅，开启新会话后用 status 查看执行记录';
+function installStopContinueStatus(_state: { installed: boolean; enabled: boolean }): string {
+  return process.env.KI_HOOK_STOP_CONTINUE === '0' ? 'disabled（KI_HOOK_STOP_CONTINUE=0）' : 'supported（默认开启，可设 KI_HOOK_STOP_CONTINUE=0 关闭）';
+}
 const cli = createSpawnCliRunner('codex', 'CODEX_BIN');
 
 async function run(call: CliRunner, ...args: string[]) {
@@ -205,6 +208,12 @@ export const codexModule: AgentHookModule = {
           ? { doctorBlocked: '已安装插件但找不到安装记录，请检查 KI_HOOK_HOME 或重新安装' } : {}),
         configRoot: state.root, pluginListedInCodex: state.installed,
         pluginEnabled: state.enabled, hookReview: state.enabled ? REVIEW : '请先安装并启用插件',
+        capabilities: {
+          contextInjection: 'supported',
+          sessionMemory: 'supported（需服务端授权与 sessionHosts 声明）',
+          preToolDelivery: 'supported（协商到 sessionDelivery=2 时启用）',
+          stopContinue: installStopContinueStatus(state),
+        },
       };
     } catch (err) {
       const hint = (err as ClientError).hint;

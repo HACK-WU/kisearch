@@ -336,6 +336,12 @@ export const codebuddyModule: AgentHookModule = {
     const res = await cli(['plugin', 'list']);
     return {
       pluginListedInCodebuddy: res.code === 0 && res.stdout.includes(PLUGIN_NAME),
+      capabilities: {
+        contextInjection: 'supported',
+        sessionMemory: 'limited（官方 Stop 回调不带回答正文，未验证前不读取 transcript 文件；仅保留基础三阶段注入）',
+        preToolDelivery: 'not-enabled（三期未开放）',
+        stopContinue: 'not-enabled（三期未开放）',
+      },
     };
   },
 };

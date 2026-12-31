@@ -168,6 +168,8 @@ export interface ThreadTraceApi {
 
 export interface ThreadApiItem {
   threadId: string;
+  /** 来源 Hook 宿主（事件 #27）；旧记录缺省为 codex */
+  host?: string;
   name: string;
   paused: boolean;
   ended: boolean;

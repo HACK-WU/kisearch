@@ -8,8 +8,39 @@
 
 export type HookStage = 'start' | 'prompt' | 'pre-compact';
 
+/** 会话记忆轮次上报的宿主差异化描述（公共引擎 core/session-memory.ts 消费） */
+export interface SessionMemorySpec {
+  readonly host: string;
+  /** 为 true 时兼容未下发 sessionHosts 字段的旧服务端（默认 false = 必须显式声明） */
+  readonly allowUnknownHosts?: boolean;
+  /** Hook 事件名列表（不含基础三阶段，例如 Stop/SessionEnd/Interrupt/TurnStarted/PreToolUse） */
+  readonly extraEvents: readonly string[];
+  /** 宿主导出的 argv hint 到内部 hint（start/prompt/stop/end 等）的映射 */
+  readonly hints?: Readonly<Record<string, string>>;
+  /** 三阶段中是否参与轮次上报 */
+  readonly participateStart?: boolean;
+  readonly participatePreCompact?: boolean;
+  readonly requireTranscriptPath?: boolean;
+  readonly supportsPreTool?: boolean;
+  readonly supportsStopContinue?: boolean;
+  isMainAgent(payload: Record<string, unknown>): boolean;
+  extractPromptText(payload: Record<string, unknown>): unknown;
+  extractReplyText(payload: Record<string, unknown>): unknown;
+  /** 返回稳定字符串回合 ID（同步解析原生 ID）；解析失败返回 undefined */
+  resolveTurnId?(kind: 'prompt' | 'stop' | 'other', payload: Record<string, unknown>): string | undefined;
+  /** 仅本地更新配对状态、不请求服务端的事件（例如先于 Stop 到达的回合开始信号） */
+  readonly localOnlyEvents?: readonly string[];
+  /** 在会话状态文件锁内维护未配对候选，返回本次事件配对到的 turnId 与最新候选列表（不支持配对应返回 turnId: undefined） */
+  updateTurnPairs?(turnPairs: import('./state.js').TurnPair[], ctx: {
+    kind: 'prompt' | 'turn-start' | 'stop' | 'other';
+    payload: Record<string, unknown>;
+  }): { turnId?: string; turnPairs: import('./state.js').TurnPair[] };
+  classifyReset(payload: Record<string, unknown>): 'compact' | 'clear' | null;
+}
+
 export interface HostHookAdapter {
   readonly id: string;
+  readonly session?: SessionMemorySpec;
   emptyOutputObj(): Record<string, unknown>;
   contextOutputObj(hookEventName: string, contextText: string): Record<string, unknown>;
   resolveStage(argvHint: string, payload: Record<string, unknown>): HookStage | null;

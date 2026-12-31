@@ -36,7 +36,7 @@ function jobConsent(db: State, j: Job) {
 function valid(db: State, j: Job, deps: Dependencies) {
   const g = jobConsent(db,j);
   const t = 'web' in j.a ? db.threads.find(x => x.owner === SCOPE_OWNER && x.threadId === j.threadId && x.grant === j.grant)
-    : current(db, j.a, j.threadId);
+    : current(db, j.a, j.threadId, j.a.host);
   if (!t) throw Error('UNKNOWN_THREAD');
   if (!deps.check() || g.revision !== j.grant || !g.model || t.paused) throw Error('SESSION_STALE');
   return t;

@@ -18,11 +18,19 @@ export const BATCH_CAP = 8;
 export const hash = (...values: unknown[]) =>
   createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const id = z.string().regex(ID_RE);
+/** 会话记忆支持的来源宿主（ki-client 各 Hook 宿主；与投递协议版本独立） */
+export const SESSION_HOSTS = ['codex', 'kimi', 'qoder', 'qoder-cn'] as const;
+export type SessionHost = (typeof SESSION_HOSTS)[number];
+export const sessionHostSchema = z.enum(SESSION_HOSTS);
+/** 存储键：Codex 保持裸 threadId（存量数据零迁移），其它宿主加 `host:` 前缀防跨端同号相撞 */
+export function storedThreadId(threadId: string, host: SessionHost = 'codex'): string {
+  return host === 'codex' ? threadId : `${host}:${threadId}`;
+}
 /** v2 投递协议的确认回执：按批次凭据幂等确认（不覆盖其他批次回执） */
 const receipts = z.array(z.object({ credential: id, keys: z.array(id).max(3) })).max(8);
 export const request = z
   .object({
-    host: z.literal('codex'),
+    host: sessionHostSchema,
     scope: z.string().min(1).max(128),
     cwd: z.string().min(1).max(4096),
     threadId: id,
@@ -49,7 +57,7 @@ export type Input = z.infer<typeof request>;
 /** 封存 / 释放领取（领取由事件请求本身完成；封存前客户端可复核本地条件） */
 export const deliveryRequest = z
   .object({
-    host: z.literal('codex'),
+    host: sessionHostSchema,
     scope: z.string().min(1).max(128),
     cwd: z.string().min(1).max(4096),
     threadId: id,
@@ -85,6 +93,7 @@ export interface Actor {
   scope: string;
   tokenId: string;
   cwd: string;
+  host?: SessionHost;
 }
 
 /** 库级会话记忆授权：Web 面按 scope 开关，不再绑定到具体 token（token 只是 ki-client 上报凭据） */
@@ -205,6 +214,8 @@ export interface DeliveryBatch {
   reason?: string;
 }
 export interface Thread {
+  /** 来源宿主；旧记录缺省视为 codex（threadId 对非 codex 为带前缀的存储键） */
+  host?: SessionHost;
   debugKey?: string;
   sourceHash?: string;
   owner: string;
@@ -537,11 +548,15 @@ export function snapshotReadonly(scope: string): State {
   return state;
 }
 
-export function thread(db: State, g: Grant, threadId: string) {
+/** storedOrRaw 传存储键（非 codex 为 `host:rawId`） */
+export function threadByStoredId(db: State, g: Grant, storedId: string) {
   return db.threads.find(
     (t) =>
-      t.owner === g.owner && t.grant === g.revision && t.threadId === (g.retain ? threadId : hash(threadId)),
+      t.owner === g.owner && t.grant === g.revision && t.threadId === (g.retain ? storedId : hash(storedId)),
   );
+}
+export function thread(db: State, g: Grant, threadId: string, host: SessionHost = 'codex') {
+  return threadByStoredId(db, g, storedThreadId(threadId, host));
 }
 export function trace(t: Thread, kind: string, extra: Partial<Trace> = {}) {
   t.history.push({ kind, time: Date.now(), seq: t.seq, event: t.task, ...extra });

@@ -20,6 +20,8 @@ import {
   type State,
   type Thread,
   thread,
+  threadByStoredId,
+  type SessionHost,
   trace,
   transaction,
   wipe,
@@ -65,8 +67,15 @@ export function authorized(db: State, a: Actor) {
   if (!g || !a.tokenId) throw Error('SESSION_NOT_AUTHORIZED');
   return g;
 }
-export function current(db: State, a: Actor, threadId: string) {
-  const t = thread(db, authorized(db, a), threadId);
+/** threadId 为 Hook 原始会话号；传了 host 按宿主存储键定位，缺省按 codex */
+export function current(db: State, a: Actor, threadId: string, host?: SessionHost) {
+  const t = thread(db, authorized(db, a), threadId, host ?? a.host ?? 'codex');
+  if (!t) throw Error('UNKNOWN_THREAD');
+  return t;
+}
+/** storedId 为存储键（非 codex 为 `host:rawId`），供 Job / Web 按存储键定位 */
+export function currentByStoredId(db: State, a: Actor, storedId: string) {
+  const t = threadByStoredId(db, authorized(db, a), storedId);
   if (!t) throw Error('UNKNOWN_THREAD');
   return t;
 }
@@ -100,7 +109,7 @@ export async function linkThreads(
   return transaction(scope, (db) => {
     const g = grantForToken(db, scope, tokenId);
     if (!g?.retain || !events(scope).some((e) => e.id === eventId)) return false;
-    const threads = [...new Set(ids)].map((key) => thread(db, g, key));
+    const threads = [...new Set(ids)].map((key) => threadByStoredId(db, g, key));
     if (threads.some((t) => !t || t.paused || (origin && t.blocked.includes(eventId)))) return false;
     for (const t of threads) if (t && !bind(t, eventId, role, origin ? 'mcp' : 'manual')) return false;
     return true;
@@ -357,6 +366,7 @@ function threadView(
   const taskTitle = t.task ? titles.get(t.task) : undefined;
   return {
     threadId: t.threadId,
+    host: t.host ?? 'codex',
     /** 会话名：任务事件标题 → 场景目标 → 线程 id */
     name: (taskTitle || t.scene?.goal || t.threadId).slice(0, 120),
     paused: !!t.paused,

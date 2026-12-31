@@ -21,6 +21,7 @@ import type { ResolvedRemote } from '../remote.js';
 export interface ContextReadResponse {
   sessionProtocol?: number;
   sessionDelivery?: number;
+  sessionHosts?: string[];
   ok: boolean;
   scope?: string;
   source?: 'scope' | 'cwd';
@@ -239,4 +240,3 @@ async function postScopeWithCompat(
     throw mapContextCallError(err, remote.name, 'mapping');
   }
 }
-

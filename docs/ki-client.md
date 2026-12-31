@@ -330,7 +330,7 @@ ki-client context --cwd /root/project --create-scope <新库> --set-scope <新�
 ### 命令一览
 
 ```bash
-# <agent> 必填：codebuddy | codex | qoder | qoder-cn；省略或不支持的名字报 USAGE，不写任何文件
+# <agent> 必填：codebuddy | codex | kimi | qoder | qoder-cn；省略或不支持的名字报 USAGE，不写任何文件
 ki-client hook install codebuddy --remote local        # 安装（首选：本地插件市场，不改用户 settings.json）
 ki-client hook install qoder --remote local            # Qoder 国际版（qodercli → ~/.qoder）
 ki-client hook install qoder-cn --remote local         # Qoder CN（qoderclicn → ~/.qoder-cn；缺失时回退 qodercli --config-dir）
@@ -362,6 +362,7 @@ ki-client hook install-settings qoder-cn --remote local   # 写 ~/.qoder-cn/sett
 | `codex` | `codex`（`CODEX_BIN`） | `~/.codex`（`CODEX_HOME`） | 本地插件市场 | 会话工作目录 | CLI 和 Desktop 均需检查 Hook 信任状态 |
 | `qoder` | `qodercli`（`QODER_BIN`） | `~/.qoder`（`QODER_CONFIG_DIR`） | 插件市场（CLI 主通道） | `source`（`startup`/`resume`/`clear`/`new`/`compact`）+ `cwd`/`session_id` | 国际版 |
 | `qoder-cn` | `qoderclicn`（`QODERCN_BIN`），缺失回退 `qodercli --config-dir` | `~/.qoder-cn`（`QODERCN_CONFIG_DIR`） | IDE：`install-settings`；CLI：插件市场 | CLI 用 `source`；CN IDE 用 `type`（当前传 `startup`）+ `cwd`/`session_id` | 与 `qoder` 共享实现，独立配置根与状态目录 |
+| `kimi` | Kimi Code CLI / Desktop（共用配置根） | `~/.kimi-code`（`KIMI_CODE_HOME`） | `config.toml` 托管块 | `source`（`startup`/`resume`）+ 提问文本块 + 结束回答 | 不支持 `install-settings`；CLI / Desktop 不区分 |
 
 ```bash
 ki-client hook install qoder --remote local          # Qoder 国际版：qodercli 插件市场
@@ -399,12 +400,39 @@ Codex 仅提供插件安装方式，不支持 `install-settings`。卸载使用 
 ### Qoder / Qoder CN 适配（`qoder` / `qoder-cn`）
 
 - **双构建**：`qoder` → CLI `qodercli`（`QODER_BIN` 可覆盖），配置根 `~/.qoder`（`QODER_CONFIG_DIR` 可覆盖）；`qoder-cn` → CLI `qoderclicn`（`QODERCN_BIN` 可覆盖），配置根 `~/.qoder-cn`（`QODERCN_CONFIG_DIR` 可覆盖）。`qoderclicn` 不在 PATH 时自动回退 `qodercli --config-dir <CN 配置根>`（实测 `qodercli` 不识别 `QODERCN_CONFIG_DIR`，因此所有调用都显式带 `--config-dir`）。
-- **插件通道（CLI 主通道）**：在 `~/.ki-client/hook/<agent>/marketplace/` 生成 `.qoder-plugin/marketplace.json`（`name: ki`、`owner`、`plugins[].source: ./plugins/ki-context`）、`plugins/ki-context/.qoder-plugin/plugin.json`、`hooks/hooks.json` 与 `hook.mjs`，然后依次调 `--config-dir <root> plugins marketplace add <dir>`（已存在不阻断）→ `plugins marketplace update ki` → `plugins install ki-context@ki -s user --json`（已装改 `plugins update`）→ `plugins enable ki-context@ki -s user`。`hooks/hooks.json` 保留外层 `hooks` 键，事件固定 `SessionStart` / `UserPromptSubmit` / `PreCompact`，`SessionStart`/`PreCompact` 不写 `matcher`（全收），命令为 `node "${QODER_PLUGIN_ROOT}/hook.mjs" <event>`（`${QODER_PLUGIN_ROOT}` 由 shell 展开、必须双引号），显式 `timeout` 10 / 8 / 5 秒（IDE 默认 30s、CLI 默认 600s 都偏大）。Windows 下 CLI ≥ 1.1.88 用 exec form（`command: node` + `args`），更旧版本走 shell 形式（Windows 实机未验证）。
-- **settings 通道（Qoder CN IDE 主路径 / 回退）**：Qoder 官方 IDE 文档（`docs.qoder.cn/user-guide/hooks`）只列 `~/.qoder-cn/settings.json` 与项目 `.qoder/settings*.json` 作为 Hook 配置来源，**未说明 IDE 是否加载 `~/.qoder-cn/plugins` 下的插件 Hook**；两入口共用同一份 `settings.json`、各入口只执行自身支持的事件。`install-settings qoder|qoder-cn` 用绝对路径写入三个事件（settings 里没有 `${QODER_PLUGIN_ROOT}`），写前备份，卸载时只摘除 command 指向本 agent `hook.mjs` 的组，保留 `mcpServers` / `enabledPlugins` / 其它 hooks。**插件通道与 settings 通道会重复注入，二选一**（先 `uninstall` 再切）。
+- **插件通道（CLI 主通道）**：在 `~/.ki-client/hook/<agent>/marketplace/` 生成 `.qoder-plugin/marketplace.json`（`name: ki`、`owner`、`plugins[].source: ./plugins/ki-context`）、`plugins/ki-context/.qoder-plugin/plugin.json`、`hooks/hooks.json` 与 `hook.mjs`，然后依次调 `--config-dir <root> plugins marketplace add <dir>`（已存在不阻断）→ `plugins marketplace update ki` → `plugins install ki-context@ki -s user --json`（已装改 `plugins update`）→ `plugins enable ki-context@ki -s user`。`hooks/hooks.json` 保留外层 `hooks` 键，事件为 `SessionStart` / `UserPromptSubmit` / `PreCompact` / `Stop` / `SessionEnd` 五个，命令为 `node "${QODER_PLUGIN_ROOT}/hook.mjs" <event>`（`${QODER_PLUGIN_ROOT}` 由 shell 展开、必须双引号），显式设置秒级超时。从旧版升级后需重跑一次 `hook install`（或 `hook install-settings`）并开启新会话，宿主才会加载新增的 `Stop` / `SessionEnd` 事件。Windows 下 CLI ≥ 1.1.88 用 exec form（`command: node` + `args`），更旧版本走 shell 形式（Windows 实机未验证）。
+- **settings 通道（Qoder CN IDE 主路径 / 回退）**：Qoder 官方 IDE 文档（`docs.qoder.cn/user-guide/hooks`）只列 `~/.qoder-cn/settings.json` 与项目 `.qoder/settings*.json` 作为 Hook 配置来源，**未说明 IDE 是否加载 `~/.qoder-cn/plugins` 下的插件 Hook**；两入口共用同一份 `settings.json`、各入口只执行自身支持的事件。`install-settings qoder|qoder-cn` 用绝对路径写入上述五个事件（settings 里没有 `${QODER_PLUGIN_ROOT}`），写前备份，卸载时只摘除 command 指向本 agent `hook.mjs` 的组，保留 `mcpServers` / `enabledPlugins` / 其它 hooks。**插件通道与 settings 通道会重复注入，二选一**（先 `uninstall` 再切）。
 - **事件入参差异**：CLI `SessionStart` 用 `source`（`startup`/`resume`/`clear`/`new`/`compact`）；Qoder CN IDE `SessionStart` 用 `type`（当前传 `startup`）。适配器两种字段都读：`compact`/`resume` 只记欠账，其余直注。两入口都必有 `cwd` 与 `session_id`；目录归一链为 `payload.cwd` → `QODER_PROJECT_DIR` → `QODER_CWD` → `process.cwd()`，再向上找 `.git` 根。Qoder 没有 `is_internal_continuation` 字段，`UserPromptSubmit` 按真人提问处理。
 - **输出形状**：只用 `hookSpecificOutput: { hookEventName, additionalContext }`（必须带 `hookEventName`），不带顶层 `continue`/`decision`；恒 exit 0（Qoder 对 `UserPromptSubmit` exit 2 会阻断本轮提交）。
 - **卸载**：`plugins uninstall ki-context@ki -s user` → 仅当 `plugins marketplace list --json` 中 `ki` 的来源路径精确等于本 agent `marketplaceDir` 时 `plugins marketplace remove ki` → 清理 `<configRoot>/plugins/cache/ki`（宿主只打 `.orphaned_at` 不删，且仅当 `ki` 市场确认是本 agent 自有时才清）与 agentHome 内自有文件；不碰其它市场（如 `qoder-plugins`）和另一 Qoder agent 目录。
 - **已实测行为（2026-12-25，本机 `qodercli 1.2.5`，默认根 `~/.qoder` 已登录）**：`hook install qoder` 后 `qodercli -p` 首轮模型能复述绑定库 scope；transcript（`~/.qoder/projects/<cwd-slug>/<session_id>.jsonl`）出现 `attachment` 记录 `hookEventName: SessionStart` 与 `<ki-context scope="…">` 全文；`/compact` 只生成 `<state>/<sid>.json.debt` 不注入，下一次 `-p -c` 提问自动补投并清欠账；`hook status/doctor` 显示 `pluginListedInQoder=true` 与注入字节；`hook uninstall qoder` 后插件、市场、缓存零残留。**注意**：`qodercli -p -c` 每一轮都会被宿主当作 resume 触发一次 prompt 补投（交互式 TUI 下应只在恢复/压缩后触发一次，需以 TUI 实测为准）。Qoder CN 根（`~/.qoder-cn`）已验安装/清单/卸载与 settings 写入，真机会话注入因本机该根未登录未验（`qodercli --config-dir ~/.qoder-cn -p` 返回 `Not logged in`）。
+
+### Kimi Code 适配（`kimi`）
+
+```bash
+ki-client hook install kimi --remote local
+ki-client hook doctor kimi --cwd /path/to/project
+ki-client hook status kimi --json
+ki-client hook uninstall kimi
+```
+
+- **安装方式**：Kimi 没有非交互的插件安装命令，因此 `hook install kimi` 会在 `KIMI_CODE_HOME/config.toml`（默认 `~/.kimi-code/config.toml`）末尾写入一段带起止注释的托管 Hook 块；段外的其它配置和你自己写的 Hook 一字不动。卸载只删除这段托管块。
+- **生效时机**：文件监听开启（默认开启）时保存即对运行中的会话生效；若你设置了 `KIMI_CODE_WATCH=false`，需在 Kimi 里执行 `/reload` 或新建会话。
+- **切换配置目录**：`status` 和 `doctor` 会核对当前 `KIMI_CODE_HOME` 是否与安装时一致；不一致时返回 `doctorBlocked` 并退出 1。请先恢复原 `KIMI_CODE_HOME` 卸载，再在新目录下安装。
+- **异常保护**：若文件里残留半段 ki-client 标记或标记重复，安装会拒绝写入并提示先修复，不会覆盖原文件。
+
+### 各宿主会话记忆能力对照
+
+会话记忆轮次上报由各端共用一套上报流程，但需要同时满足：远端 ki 为支持多宿主会话记忆的版本、目录已绑定且已开启会话记忆授权。未满足时仅执行基础三阶段注入，不上报对话轮次。各端 `status --json` 的 `capabilities` 字段会列出当前档位与受限原因。
+
+| 宿主 | 基础三阶段注入 | 问答轮次上报 | 工具前尽早投递 / 结束续跑 |
+|---|---|---|---|
+| `codex` | 支持 | 支持 | 支持（沿用既有设置与开关） |
+| `kimi` | 支持 | 支持（提问、回答自动配对；归属不清时不猜配） | 不支持工具前注入（宿主未开放该事件上下文注入）；续跑默认不启用 |
+| `qoder` / `qoder-cn` | 支持 | 支持（仅在无歧义时配对） | 暂不启用（需逐端验证后再开放） |
+| `codebuddy` | 支持 | **受限**：官方结束事件不提供回答正文，不读取本地完整会话记录补造回答 | 暂不启用 |
+
+服务端按来源宿主隔离会话：同一个会话编号在不同客户端下互不影响，已整理生效的记忆可在授权范围内跨客户端检索召回，原始对话保留在各自的来源会话中。
 
 ### 注入行为（三阶段闭环）与预算参数
 

@@ -3,6 +3,7 @@ import { captureDebug, clearDebug } from './input-debug.js';
 import { authorized, bind, candidates, catalog, clean, current, events, isSourceExcluded, memorySources, search } from './domain.js';
 import {
   hash,
+  storedThreadId,
   markSeen,
   request,
   deliveryRequest,
@@ -59,17 +60,18 @@ function inputSummary(text: string) {
 function accept(db: State, a: Actor, input: Input, text: string, deps: Dependencies) {
   const g = authorized(db, a);
   if (!deps.check()) throw Error('SESSION_DENIED');
-  const { event, epoch, source, threadId, turnId, requestId } = input;
+  const { event, epoch, source, threadId, turnId, requestId, host } = input;
   const start = event === 'SessionStart',
     prompt = event === 'UserPromptSubmit',
-    reset = start && (source === 'compact' || source === 'clear');
-  let t = thread(db, g, threadId);
+    reset = (start && (source === 'compact' || source === 'clear')) || (event === 'PreCompact' && host !== 'codex');
+  let t = thread(db, g, threadId, host);
   if (!t) {
     if (!start && !prompt) return;
     t = {
       owner: g.owner,
       grant: g.revision,
-      threadId: g.retain ? threadId : hash(threadId),
+      host,
+      threadId: g.retain ? storedThreadId(threadId, host) : hash(storedThreadId(threadId, host)),
       retired: [],
       epoch,
       seq: 0,
@@ -122,7 +124,7 @@ function accept(db: State, a: Actor, input: Input, text: string, deps: Dependenc
     return;
   }
   if (reset) {
-    if (source === 'compact') t.until = t.seq;
+    if (event === 'PreCompact' || source === 'compact') t.until = t.seq;
     else {
       wipe(t);
       delete t.task;
@@ -291,7 +293,7 @@ function claimForEntry(
   const g = authorized(db, a);
   let t: Thread;
   try {
-    t = current(db, a, input.threadId);
+    t = current(db, a, input.threadId, input.host);
   } catch {
     return { pending: false };
   }
@@ -406,7 +408,7 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
     if (modern) response.pending = false;
     return { response };
   }
-  const job = { a, threadId, grant: work.grant };
+  const job = { a: { ...a, host: input.host }, threadId: input.threadId, grant: work.grant };
   const background = work.work ? () => schedule(job, deps) : undefined;
   let searchOnlyDelivered: string[] = [];
   let pending = work.pending;
@@ -415,7 +417,7 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
     const result = await transaction(
       scope,
       (db) => {
-        const t = current(db, a, threadId),
+        const t = current(db, a, threadId, input.host),
           g = authorized(db, a);
         if (
           !deps.check() ||
@@ -508,7 +510,7 @@ export async function receive(a: Actor, raw: unknown, deps: Dependencies) {
         scope,
         (db) => {
           if (!deps.check()) return;
-          const t = current(db, a, threadId);
+          const t = current(db, a, threadId, input.host);
           if (authorized(db, a).retain) return;
           markSeen(t, searchOnlyDelivered);
         },
@@ -534,7 +536,7 @@ export async function receiveDelivery(a: Actor, raw: unknown, deps: Dependencies
       const now = Date.now();
       let t: Thread | undefined;
       try {
-        t = current(db, a, input.threadId);
+        t = current(db, a, input.threadId, input.host);
       } catch {
         t = undefined;
       }

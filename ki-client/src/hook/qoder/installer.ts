@@ -54,6 +54,7 @@ import type {
   HostHookAdapter,
 } from '../core/types.js';
 import { qoderAdapter } from './adapter.js';
+import { createSessionMemoryRunner } from '../core/session-memory.js';
 
 export const QODER_PLUGIN_NAME = 'ki-context';
 export const QODER_MARKET_NAME = 'ki';
@@ -64,12 +65,16 @@ export const QODER_HOOK_SPECS: readonly HookEventSpec[] = [
   { key: 'SessionStart', timeout: 10 },
   { key: 'UserPromptSubmit', timeout: 8 },
   { key: 'PreCompact', timeout: 5 },
+  { key: 'Stop', timeout: 8 },
+  { key: 'SessionEnd', timeout: 5 },
 ];
 
 const SPEC_ARG: Record<string, string> = {
   SessionStart: 'session-start',
   UserPromptSubmit: 'user-prompt-submit',
   PreCompact: 'pre-compact',
+  Stop: 'stop',
+  SessionEnd: 'end',
 };
 
 /** Windows 下 exec form（command + args）需 Qoder CLI ≥ 1.1.88；更旧版本走 shell 形式 */
@@ -535,6 +540,7 @@ export function createQoderModule(profile: QoderHostProfile, adapter: HostHookAd
   return {
     id: profile.id,
     adapter,
+    runHook: adapter.session ? createSessionMemoryRunner(adapter, adapter.session) : undefined,
     install: (ctx, via) => installQoder(profile, ctx, via),
     uninstall: (ctx) => uninstallQoder(profile, ctx),
     async statusExtra({ runCli }) {
@@ -559,6 +565,12 @@ export function createQoderModule(profile: QoderHostProfile, adapter: HostHookAd
       return {
         [profile.pluginListedKey]: listed,
         configRoot,
+        capabilities: {
+          contextInjection: 'supported',
+          sessionMemory: 'supported（需重装插件/重跑 install-settings 使 Stop、SessionEnd 生效，且服务端 sessionHosts 声明包含本宿主）',
+          preToolDelivery: 'not-enabled（三期：未验证回执与打断）',
+          stopContinue: 'not-enabled（三期：未验证续跑防循环）',
+        },
       };
     },
   };

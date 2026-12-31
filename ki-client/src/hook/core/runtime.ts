@@ -73,7 +73,7 @@ export function bindingKey(remote: ReturnType<typeof hookRemote>, cwd: string, s
 }
 
 type FetchOutcome =
-  | { kind: 'matched'; text: string; scope: string; binding?: string; deliveryV2?: boolean }
+  | { kind: 'matched'; text: string; scope: string; binding?: string; deliveryV2?: boolean; sessionHosts?: string[] }
   | { kind: 'unmatched' }
   | { kind: 'error'; code: string; message: string };
 
@@ -94,7 +94,10 @@ async function doFetchOutsideLock(
     const binding = fetched.raw.sessionProtocol === 1 && fetched.raw.ok && fetched.raw.source === 'cwd' && fetched.scope
       ? bindingKey(remote, cwd, fetched.scope) : undefined;
     const deliveryV2 = binding !== undefined && fetched.raw.sessionDelivery === 2;
-    return { kind: 'matched', text, scope: fetched.scope, binding, ...(deliveryV2 ? { deliveryV2 } : {}) };
+    const rawHosts = fetched.raw.sessionHosts;
+    const sessionHosts = binding !== undefined && Array.isArray(rawHosts)
+      ? rawHosts.filter((x): x is string => typeof x === 'string') : undefined;
+    return { kind: 'matched', text, scope: fetched.scope, binding, ...(deliveryV2 ? { deliveryV2 } : {}), ...(sessionHosts ? { sessionHosts } : {}) };
   } catch (err) {
     // DOMException（如读 body 阶段 abort）的 code 可能是数字（legacy code 20），归一成字符串契约
     const rawCode = (err as { code?: unknown })?.code;
@@ -263,12 +266,17 @@ export async function runHookEventWithAdapter(
       const nextDelivery = res.binding
         ? (() => {
             if (prevDelivery) {
-              const { version: _v, ...rest } = prevDelivery;
-              return res.deliveryV2 ? { ...rest, version: 2 as const } : rest;
+              const { version: _v, hosts: _h, ...rest } = prevDelivery;
+              return {
+                ...rest,
+                ...(res.deliveryV2 ? { version: 2 as const } : {}),
+                ...(res.sessionHosts ? { hosts: res.sessionHosts } : {}),
+              };
             }
             return {
               scope: res.scope, binding: res.binding, epoch: 'initial', hashes: [],
               ...(res.deliveryV2 ? { version: 2 as const } : {}),
+              ...(res.sessionHosts ? { hosts: res.sessionHosts } : {}),
             };
           })()
         : undefined;

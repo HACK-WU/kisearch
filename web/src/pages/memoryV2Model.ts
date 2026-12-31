@@ -304,8 +304,9 @@ export interface Mem2Session {
   threadId: string;
   /** 视图补充：后端 Thread 没有会话名（接入缺口） */
   name: string;
-  /** 视图补充：后端 request.host 恒为 'codex'，CLI / Desktop 区分是接入缺口 */
   host: 'cli' | 'desktop';
+  /** 真实来源宿主（codex / kimi / qoder / qoder-cn），仅作元数据透传 */
+  sourceHost?: string;
   updatedAt: number;
   paused: boolean;
   ended: boolean;

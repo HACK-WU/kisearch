@@ -7,8 +7,49 @@
  * - OpenViking examples/agent-hook-plugin/hosts/qoder/DESIGN.md 的 CLI 实测记录
  */
 
+import { randomUUID } from 'node:crypto';
 import { findGitRootDir } from '../core/paths.js';
-import type { HostHookAdapter, HookStage } from '../core/types.js';
+import type { HostHookAdapter, HookStage, SessionMemorySpec } from '../core/types.js';
+import type { TurnPair } from '../core/state.js';
+
+/** Qoder UserPromptSubmit / Stop 均无 turn_id：仅在候选唯一且无歧义时配对 */
+function pairQoderTurns(pairs: TurnPair[], ctx: { kind: string; payload: Record<string, unknown> }): { turnId?: string; turnPairs: TurnPair[] } {
+  if (ctx.kind === 'prompt') {
+    const id = 'u' + randomUUID().replace(/-/g, '').slice(0, 22);
+    return { turnId: id, turnPairs: [...pairs, { turnId: id, at: Date.now() }].slice(-16) };
+  }
+  if (ctx.kind === 'stop') {
+    if (ctx.payload.stop_hook_active === true) return { turnPairs: pairs };
+    const open = pairs.filter((p) => !p.steer);
+    if (open.length !== 1) return { turnPairs: pairs };
+    return { turnId: open[0]!.turnId, turnPairs: pairs.filter((p) => p !== open[0]) };
+  }
+  return { turnPairs: pairs };
+}
+
+function buildQoderSessionSpec(id: string): SessionMemorySpec {
+  return {
+    host: id,
+    allowUnknownHosts: false,
+    extraEvents: ['Stop', 'SessionEnd'],
+    hints: { 'session-start': 'start', 'user-prompt-submit': 'prompt', 'pre-compact': 'pre-compact' },
+    participateStart: true,
+    participatePreCompact: true,
+    requireTranscriptPath: false,
+    supportsPreTool: false,
+    supportsStopContinue: false,
+    isMainAgent: payload => payload.agent_id === undefined,
+    extractPromptText: payload => payload.prompt,
+    extractReplyText: payload => payload.last_assistant_message,
+    updateTurnPairs: pairQoderTurns,
+    classifyReset: payload => {
+      const src = typeof payload.source === 'string' ? payload.source
+        : typeof payload.type === 'string' ? payload.type : '';
+      if (payload.hook_event_name === 'SessionStart' && (src === 'compact' || src === 'clear')) return src;
+      return null;
+    },
+  };
+}
 
 const ARGV_STAGE_MAP: Record<string, HookStage> = {
   'session-start': 'start',
@@ -34,6 +75,7 @@ const STAGE_EVENT_NAME: Record<HookStage, string> = {
 export function createQoderAdapter(id: string): HostHookAdapter {
   return {
     id,
+    session: buildQoderSessionSpec(id),
 
     emptyOutputObj(): Record<string, unknown> {
       return {};

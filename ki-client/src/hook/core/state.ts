@@ -33,6 +33,15 @@ export interface HookLastRunInfo {
   detail?: string;
 }
 
+/** 未配对提问候选（无原生提问 ID 的宿主用） */
+export interface TurnPair {
+  turnId: string;
+  nativeId?: string;
+  promptHash?: string;
+  steer?: boolean;
+  at: number;
+}
+
 export interface HookSessionState {
   profileStale: boolean;
   lastStartupAt: number;
@@ -48,6 +57,8 @@ export interface HookSessionState {
     receipt?: { requestId: string; keys: string[] };
     /** 已协商 v2 投递（服务端 /open/v1/context 声明 sessionDelivery=2） */
     version?: 2;
+    /** 服务端 /open/v1/context 声明支持的会话记忆宿主列表（独立协商字段） */
+    hosts?: string[];
     /** 封存后待确认回执：凭据 + 实际选入键（随下一次任意请求带上幂等确认） */
     receipts?: { credential: string; keys: string[] }[];
     /** 服务端提示：存在未结场景判断或可领取就绪批次（PreToolUse 本地短路依据） */
@@ -59,6 +70,8 @@ export interface HookSessionState {
     /** 用户最近中断的轮次（不参与 Stop 续跑） */
     interrupted?: { turnId?: string; at: number };
   };
+  /** 宿主自管未配对回合候选（公共引擎锁内维护） */
+  turnPairs?: TurnPair[];
 }
 
 const MAX_STATE_FILES = 200;
@@ -245,6 +258,7 @@ export async function withSessionState<T>(
       ...(typeof stored?.startupInflightAt === 'number' ? { startupInflightAt: stored.startupInflightAt } : {}),
       ...(stored?.delivery ? { delivery: stored.delivery } : {}),
       ...(stored?.lastRun && typeof stored.lastRun === 'object' ? { lastRun: stored.lastRun } : {}),
+      ...(Array.isArray(stored?.turnPairs) ? { turnPairs: stored.turnPairs } : {}),
     };
     const { next, value } = await fn(current);
     writeJsonAtomic(statePath, next);

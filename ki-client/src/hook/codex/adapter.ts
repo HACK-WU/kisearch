@@ -29,4 +29,21 @@ export const codexAdapter: HostHookAdapter = {
     // Codex 的命令工作目录也是会话 cwd。只归一到当前工作树，不继承其他工作树绑定。
     return findGitRootDir(typeof cwd === 'string' && cwd.trim() ? cwd : process.cwd());
   },
+  session: {
+    host: 'codex',
+    allowUnknownHosts: true,
+    extraEvents: ['Stop', 'SessionEnd', 'Interrupt', 'PreToolUse'],
+    participateStart: true,
+    participatePreCompact: true,
+    requireTranscriptPath: true,
+    supportsPreTool: true,
+    supportsStopContinue: true,
+    isMainAgent: payload => !payload.agent_id,
+    extractPromptText: payload => payload.prompt,
+    extractReplyText: payload => payload.last_assistant_message,
+    classifyReset: payload => {
+      const s = payload.source;
+      return s === 'compact' || s === 'clear' ? s : null;
+    },
+  },
 };

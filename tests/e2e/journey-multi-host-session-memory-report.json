@@ -1,0 +1,52 @@
+{
+  "requirement_ref": "REQ-20261229-002",
+  "result": "PASS",
+  "steps": [
+    {
+      "id": "start_daemon",
+      "ok": true,
+      "evidence": "隔离新版 daemon 就绪，sessionHosts 声明含 kimi"
+    },
+    {
+      "id": "install_kimi_hook",
+      "ok": true,
+      "evidence": "隔离 KIMI_CODE_HOME 下 hook install 成功"
+    },
+    {
+      "id": "kimi_p_bound",
+      "ok": true,
+      "evidence": "绑定目录 kimi -p 模型输出含 scope=smacc（长度 7）"
+    },
+    {
+      "id": "server_turn_paired",
+      "ok": true,
+      "evidence": "服务端 kimi 线程已落库同轮提问与回答（turns=1）"
+    },
+    {
+      "id": "host_isolation_l3",
+      "ok": true,
+      "evidence": "真实 daemon 上 codex 与 kimi 同一 sessionId 各自独立线程互不串轮"
+    },
+    {
+      "id": "kimi_p_unbound",
+      "ok": true,
+      "evidence": "未绑定目录 kimi -p 输出未含 scope（模型回复摘要长度 6），服务端 kimi 线程数不变"
+    }
+  ],
+  "snapshotSummary": {
+    "totalThreads": 2,
+    "kimiThreads": 1,
+    "pairedTurns": 1
+  },
+  "hookLogTailOutcomes": [
+    {
+      "outcome": "injected",
+      "event": "start"
+    },
+    {
+      "outcome": "unmatched",
+      "event": "start"
+    }
+  ],
+  "cleaned": true
+}

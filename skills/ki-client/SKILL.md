@@ -8,7 +8,7 @@ description: 用 ki-client 完成远端 ki 的取件、上传、图集部署、�
 ## 概述
 
 - **目的**：远端 ki 的命令行通道封装——MCP 只给图片清单与正文指针，**字节要靠 HTTP 取**；本地文件上传、会话启动 Hook 安装、提交记录上报同走此通道。多源管理类比 git remote，凭据集中在 `~/.ki-client/config.yaml`。
-- **功能**：`remote`（多源）、`ping`（连通/鉴权/能力）、`asset get` / `doc get`（取件）、`upload` / `upload-dir`（上传）、`events`（挂事件预检）、`commit add`（提交上报）、`atlas upload|status|get`（图集）、`context`（读启动注入上下文 + 目录↔库映射）、`hook`（宿主会话启动 Hook 安装/卸载/自检，支持 codebuddy / codex / qoder / qoder-cn）。
+- **功能**：`remote`（多源）、`ping`（连通/鉴权/能力）、`asset get` / `doc get`（取件）、`upload` / `upload-dir`（上传）、`events`（挂事件预检）、`commit add`（提交上报）、`atlas upload|status|get`（图集）、`context`（读启动注入上下文 + 目录↔库映射）、`hook`（宿主会话启动 Hook 安装/卸载/自检，支持 codebuddy / codex / kimi / qoder / qoder-cn）。
 - **使用场景**：看图的像素内容；跨机取回正文+附件；把本地文档/目录传到远端 ki；图集装机核对基线；提交上报到事件；**让 CodeBuddy 对话窗打开就自动带上项目上下文**（"装启动 Hook"、"把 /path/to/repo 绑到某库"、"这个目录会注入什么上下文"、"hook doctor"、"ki hook"）。
 - **不适用**：单条知识读写 → `use_skill("ki-memories")` 的 MCP 工具；文件与 ki 同机 → `ki import --source`；只是提问 → `ki_ask`；事件/可见性判据 → `use_skill("event-report")`。
 
@@ -105,7 +105,7 @@ ki-client context --cwd /path --create-scope <新库> --set-scope <新库>   # �
 
 ## 会话启动 Hook：hook
 
-`hook` 把 `context` 的启动上下文（当前知识库声明 + 五块）经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。支持 `codebuddy` / `codex` / `qoder` / `qoder-cn`；**`<agent>` 必填位置参数**。Qoder 两构建：`qoder` = `qodercli` + `~/.qoder`，`qoder-cn` = `qoderclicn`（缺失回退 `qodercli --config-dir`）+ `~/.qoder-cn`；Qoder CN IDE 只保证读 settings.json，IDE 用 `install-settings qoder-cn`（与插件通道二选一）。
+`hook` 把 `context` 的启动上下文（当前知识库声明 + 五块）经宿主 Hook 机制在会话打开时自动注入，压缩/恢复后靠本地「欠账」在下一次真人提问补投。支持 `codebuddy` / `codex` / `kimi` / `qoder` / `qoder-cn`（`kimi` 走 `KIMI_CODE_HOME/config.toml` 托管块，不支持 `install-settings`）；**`<agent>` 必填位置参数**。Qoder 两构建：`qoder` = `qodercli` + `~/.qoder`，`qoder-cn` = `qoderclicn`（缺失回退 `qodercli --config-dir`）+ `~/.qoder-cn`；Qoder CN IDE 只保证读 settings.json，IDE 用 `install-settings qoder-cn`（与插件通道二选一）。
 
 ```bash
 # 前提：目标目录已 --set-scope 绑定（见上节），否则 Hook 静默跳过
@@ -130,7 +130,8 @@ ki-client hook install-settings qoder-cn --remote <源>  # Qoder CN IDE 通道�
 - **预算与超时**：默认 9000 UTF-8 字节（超限按优先级裁剪并附完整查询提示，先保当前知识库声明）、单次请求 3000ms；改 `~/.ki-client/hook/<agent>/install.json` 的 `maxBytes` / `timeoutMs`（50–6000ms）即生效，无需重装
 - **凭据**：日常注入只调只读 `GET /open/v1/context`，只读 Token 即可；Hook 永不自动 `--set-scope`/`--create-scope`；源与 Token 只认 `~/.ki-client/` 与环境变量，不读工作区配置
 - **已知边界**：Windows 未实机验证（命令为 POSIX 前缀语法）；`/compact` 是客户端本地按钮，无法跨会话文字触发；CLI `<2.185.0` 的 headless `-p` 不触发 `UserPromptSubmit`（补投失效，IDE 对话不受影响）
-- **排障**：`hook status` 看最近结果；明细在 `~/.ki-client/hook/<agent>/logs/hook.log`（不记 token）。三阶段状态机、A1 回退细节、注入验证方法：`docs/ki-client.md`「会话启动 Hook：hook」节（实现级细节见其文内指引）
+- **会话记忆轮次上报**：Codex / Kimi / Qoder（及 Qoder CN）在服务端声明支持该宿主时共用一套轮次上报流程（无原生提问轮次号的宿主按唯一无歧义候选配对，歧义不猜配）；CodeBuddy 官方 Stop 不带回答正文，维持基础注入并标受限（`status` 的 `capabilities` 字段列明原因）。非 Codex 宿主的工具前投递与结束续跑暂不开放
+- **排障**：`hook status` 看最近结果与 `capabilities`；明细在 `~/.ki-client/hook/<agent>/logs/hook.log`（不记 token）。三阶段状态机、A1 回退细节、注入验证方法：`docs/ki-client.md`「会话启动 Hook：hook」节（实现级细节见其文内指引）
 
 ## 上报提交记录：commit add
 

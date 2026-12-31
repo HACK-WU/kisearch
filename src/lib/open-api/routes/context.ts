@@ -24,7 +24,7 @@ import { loadConfig, isScopeReadonly } from '../../config.js';
 import { isViewName } from '../../scope-view.js';
 import { assertDaemonIdentityCurrent } from '../../scope-collection.js';
 import { resolveOpenApiPrincipal } from '../auth.js';
-import { deliveryRequest, request, snapshot, permission, type Actor } from '../../session-memory/store.js';
+import { SESSION_HOSTS, deliveryRequest, request, snapshot, permission, type Actor } from '../../session-memory/store.js';
 import { receive, receiveDelivery } from '../../session-memory/service.js';
 import { sessionMemoryErrorCode, sessionMemoryHttpStatus } from '../../session-memory/error-status.js';
 import path from 'node:path';
@@ -233,7 +233,7 @@ async function handleContextRead(input: RouteInput): Promise<void> {
       ok: true,
       scope,
       source,
-      ...(source === 'cwd' && sessionActor(input, scope, rawCwd) ? { sessionProtocol: 1, sessionDelivery: 2 } : {}),
+      ...(source === 'cwd' && sessionActor(input, scope, rawCwd) ? { sessionProtocol: 1, sessionDelivery: 2, sessionHosts: [...SESSION_HOSTS] } : {}),
       block: pkg.block,
       views: pkg.views,
       sections: pkg.sections,
@@ -477,7 +477,7 @@ export async function handleSession(input: RouteInput): Promise<void> {
       !!sessionActor({ ...input, principal: auth.principal }, scope, cwd);
   };
   try {
-    const { response, background } = await receive(a, parsed.data, { check });
+    const { response, background } = await receive({ ...a, host: parsed.data.host }, parsed.data, { check });
     if (!check()) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
     sendJson(res, 200, response);
     if (background) setImmediate(() => { void background().catch(() => {}); });
@@ -504,7 +504,7 @@ export async function handleSessionDelivery(input: RouteInput): Promise<void> {
       !!sessionActor({ ...input, principal: auth.principal }, scope, cwd);
   };
   try {
-    const response = await receiveDelivery(a, parsed.data, { check });
+    const response = await receiveDelivery({ ...a, host: parsed.data.host }, parsed.data, { check });
     if (!check()) return sendOpenApiError(res, 403, 'OPEN_API_SCOPE_FORBIDDEN', '会话授权已变化');
     sendJson(res, 200, response);
   } catch (err) {
