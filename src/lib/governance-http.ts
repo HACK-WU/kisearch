@@ -36,9 +36,10 @@ import {
   type GovernanceConfig, type LifecyclePreset,
 } from './governance-store.js';
 import { changeLifecycle } from './relation-lifecycle.js';import { resolveLifecycle } from './lifecycle.js';
-import { resolveVisibilityOfRelation, applyVisibility } from './visibility-index.js';
+import { resolveVisibilityOfRelation, applyVisibility, resolveVisibility } from './visibility-index.js';
 import { readAllGroupCaches, loadGroupCache, writeGroupCache } from './group-cache.js';
 import { isMemoryGroup, MEMORY_DIR_NAME, MEMORY_DIR_MARKER_FILE } from './memory/constants.js';
+import { handleAnchorRoutes } from './memory/anchors-http.js';
 import { getSharedOperationCoordinator } from './operation-coordinator.js';
 import type { MemoryDraft } from './memory/model.js';
 import {
@@ -464,13 +465,23 @@ function buildDocsPayload(
   docsMaxUpdatedAt: number;
 } {
   // 事件与阶段名：列表要显示「#3 登录页白屏 · 排查中」，逐个查会变成 N+1
+  const allEvents = readAllEvents(scope);
+  const allTypes = listTypes(scope);
   const eventIndex = new Map(
-    readAllEvents(scope).map((e) => [e.id, e] as const),
+    allEvents.map((e) => [e.id, e] as const),
   );
   const typeStageNames = new Map<string, string>();
-  for (const type of listTypes(scope)) {
+  for (const type of allTypes) {
     for (const stage of type.stages) typeStageNames.set(`${type.id}\u0000${stage.key}`, stage.name);
   }
+
+  // 循环外只建一次 lookups：逐篇调 resolveVisibilityOfRelation 会每篇都 buildLookups 全量重读事件文件
+  const visLookups = {
+    events: new Map(allEvents.map((e) => [e.id, { stageKey: e.stageKey, typeId: e.typeId }])),
+    types: new Map(allTypes.map((t) => [t.id, { stages: t.stages.map((s) => ({ key: s.key, visibility: s.visibility })) }])),
+  };
+  const lookupEvent = (id: string) => visLookups.events.get(id) ?? null;
+  const lookupType = (id: string) => visLookups.types.get(id) ?? null;
 
   const since = timeFilter?.since;
   const change = timeFilter?.change;
@@ -499,7 +510,7 @@ function buildDocsPayload(
         if (matchDocQuery(searchable, normalizedKeyword) === null) continue;
       }
       const lifecycle = resolveLifecycle(rel);
-      const visibility = resolveVisibilityOfRelation(scope, rel).mode;
+      const visibility = resolveVisibility({ relation: rel, lookupEvent, lookupType }).mode;
       /*
        * 计数口径（2026-12-14 用户口径）：与「列表可见集合」一致 ——
        *   · 人工屏蔽（blockedAt）不进 all/wiki/temp/event，只计 `blocked`（「已屏蔽」tab）；

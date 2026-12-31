@@ -313,6 +313,12 @@ describe('⑩ 列表行改版：缩略 / 编号 / 刷新 / 撑满视口（2026-1
     assert.doesNotMatch(css, /\.gov-pane--list \{ position: sticky/);
   });
 
+  it('切换事件列表 / 事件类型时下方卡片顶边对齐（同 6px 容器间距 + 页头到卡片 8px）', () => {
+    assert.match(page, /gov-page gov-page--events/);
+    assert.match(css, /\.ki-content-inner:has\(> \.gov-page--events\) \{ gap: 6px; \}/);
+    assert.match(css, /\.gov-head--events \+ \.gov-card,[\s\S]*?margin-top: calc\(var\(--ki-space-2\) \* -1\)/);
+  });
+
   it('「事件类型」视图与单列断点必须摘掉 noscroll（否则页面滚不动、下半页看不到）', () => {
     assert.match(page, /tab !== 'list' \|\| narrowLayout/);
     assert.match(page, /matchMedia\('\(max-width: 1080px\)'\)/);

@@ -417,6 +417,64 @@ describe('会话追溯', () => {
   });
 });
 
+describe('会话记录列表：最近活跃降序与状态徽标', () => {
+  const localNoon = new Date(2026, 11, 29, 12, 0, 0).getTime();
+
+  it('groupMem2Sessions：跨组与组内均按 updatedAt 降序、同刻按 threadId、过滤已删与搜索词、不改原数组', () => {
+    const list = [
+      session({ threadId: 'th_a', name: 'alpha', updatedAt: localNoon - 5 * HOUR }),
+      session({ threadId: 'th_c', name: 'charlie', updatedAt: localNoon - 26 * HOUR }),
+      session({ threadId: 'th_e', name: 'echo', updatedAt: localNoon - HOUR }),
+      session({ threadId: 'th_b', name: 'bravo', updatedAt: localNoon - HOUR, eventId: 'evt_2' }),
+      session({ threadId: 'th_d', name: 'delta', updatedAt: localNoon - 25 * HOUR }),
+      session({ threadId: 'th_old', name: 'removed-newest', updatedAt: localNoon, removed: true }),
+    ];
+    const snapshot = list.map((s) => s.threadId);
+    const groups = model.groupMem2Sessions(list, '', localNoon, (id) => `事件-${id}`);
+    assert.deepEqual(groups.map((g) => g.label), ['今天', '昨天']);
+    assert.deepEqual(groups[0].items.map((s) => s.threadId), ['th_b', 'th_e', 'th_a']);
+    assert.deepEqual(groups[1].items.map((s) => s.threadId), ['th_d', 'th_c']);
+    assert.deepEqual(list.map((s) => s.threadId), snapshot, '不得原地修改 sessions 顺序');
+
+    const byEventLabel = model.groupMem2Sessions(list, 'evt_2', localNoon, (id) => `标签${id}`);
+    assert.equal(byEventLabel.length, 1);
+    assert.deepEqual(byEventLabel[0].items.map((s) => s.threadId), ['th_b']);
+    const byId = model.groupMem2Sessions(list, 'th_d', localNoon);
+    assert.deepEqual(byId.map((g) => g.items.map((s) => s.threadId)), [['th_d']]);
+  });
+
+  it('列表项展示进行中/已结束/已暂停徽标，侧栏 DOM 顺序为最近活跃在前，详情徽标口径一致', () => {
+    const html = render({
+      initialTab: 'sessions',
+      initialData: {
+        ...baseData(),
+        now: localNoon,
+        sessions: [
+          session({ threadId: 'th_live', name: '会话甲-活跃', updatedAt: localNoon - 2 * HOUR, paused: false, ended: false }),
+          session({ threadId: 'th_end', name: '会话乙-结束', updatedAt: localNoon - HOUR, paused: false, ended: true }),
+          session({ threadId: 'th_pause', name: '会话丙-暂停', updatedAt: localNoon - 3 * HOUR, paused: true, ended: false }),
+        ],
+      },
+    });
+    const start = html.indexOf('全部会话');
+    const end = html.indexOf('mem2-sessions__main');
+    assert.ok(start > 0 && end > start);
+    const aside = html.slice(start, end);
+    assert.ok(aside.indexOf('会话乙-结束') < aside.indexOf('会话甲-活跃'));
+    assert.ok(aside.indexOf('会话甲-活跃') < aside.indexOf('会话丙-暂停'));
+
+    const cards = [...aside.matchAll(/<button[^>]*class="mem2-entry"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1]);
+    assert.equal(cards.length, 3);
+    assert.match(cards[0], /mem2-tag--muted">已结束<\/span>/);
+    assert.doesNotMatch(cards[0], /mem2-live-dot/);
+    assert.match(cards[1], /mem2-tag">([^<]*<i[^>]*mem2-live-dot[^>]*><\/i>)?进行中<\/span>/);
+    assert.match(cards[1], /mem2-live-dot/);
+    assert.match(cards[2], /mem2-tag--warn">已暂停<\/span>/);
+    assert.doesNotMatch(cards[2], /mem2-live-dot/);
+    assert.match(html.slice(end), /mem2-sessions__title"><h1>会话甲-活跃<\/h1><span class="mem2-tag"><i class="mem2-live-dot"[^>]*><\/i>进行中<\/span>/);
+  });
+});
+
 describe('会话时间线失败节点', () => {
   it('区分自动整理失败与检索失败，并透出脱敏 detail', () => {
     const session = { history: [

@@ -167,6 +167,7 @@
 .mem2-entry__body { flex: 1; min-width: 0; display: grid; gap: 5px; }
 .mem2-entry__name { font-size: var(--ki-font-size-md); font-weight: 650; }
 .mem2-entry__meta { display: flex; align-items: center; gap: 6px; font-size: var(--ki-font-size-sm); color: var(--ki-color-text-subtle); }
+.mem2-entry__meta .mem2-tag { flex: none; }
 .mem2-entry__time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .mem2-live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ki-color-success); }
 .mem2-sessions__title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }

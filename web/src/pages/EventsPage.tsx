@@ -2387,7 +2387,7 @@ export function EventsPage(): JSX.Element {
 
   return (
     // `--fill` 只在列表视图挂：它让高度链一路撑到视口底（见上方 `--noscroll` 的注释）
-    <div className={`gov-page${tab === 'list' ? ' gov-page--fill' : ''}`}>
+    <div className={`gov-page gov-page--events${tab === 'list' ? ' gov-page--fill' : ''}`}>
       {/*
        * 页头只剩两组页级入口（事件 #30 · 2026-12-30）：
        * 左侧「事件列表 / 事件类型」视图切换，右侧「导入 / 导出」「＋ 新建事件」；

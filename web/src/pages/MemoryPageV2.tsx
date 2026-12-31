@@ -78,6 +78,8 @@ import {
   mem2EventLabel,
   mem2ExpiryLabel,
   mem2ExpiringSoon,
+  groupMem2Sessions,
+  mem2SessionStatus,
   mem2QuickCount,
   mem2QuickMatch,
   mem2RelTime,
@@ -160,6 +162,13 @@ const ACTIVITY_WINDOW_HOURS = [24, 168, 720, Number.POSITIVE_INFINITY];
 
 function Mem2Tag({ tone, children }: { tone?: 'warn' | 'muted' | 'info' | 'danger'; children: ReactNode }): JSX.Element {
   return <span className={`mem2-tag${tone ? ` mem2-tag--${tone}` : ''}`}>{children}</span>;
+}
+
+function Mem2SessionStatusTag({ s }: { s: Pick<Mem2Session, 'paused' | 'ended'> }): JSX.Element {
+  const status = mem2SessionStatus(s);
+  if (status === 'paused') return <Mem2Tag tone="warn">已暂停</Mem2Tag>;
+  if (status === 'ended') return <Mem2Tag tone="muted">已结束</Mem2Tag>;
+  return <Mem2Tag><i className="mem2-live-dot" aria-hidden="true" />进行中</Mem2Tag>;
 }
 
 /** 冷热徽标：复用既有 `ki-doc-heat-badge` + `ki-heat-*`，颜色只走 --ki-heat-* */
@@ -648,27 +657,11 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
     return e ? `#${e.shortId}` : (id ? '#' : '');
   };
   const liveSessions = useMemo(() => sessions.filter((s) => !s.removed), [sessions]);
-  const filteredSessions = useMemo(() => {
-    const q = sessionQuery.trim().toLowerCase();
-    return liveSessions.filter((s) => {
-      if (q) {
-        const ev = s.eventId ? eventLabelOf(s.eventId) : '';
-        if (![s.name, s.threadId, ev].join(' ').toLowerCase().includes(q)) return false;
-      }
-      return true;
-    });
-  }, [liveSessions, sessionQuery, events]);
 
-  const sessionGroups = useMemo(() => {
-    const out: Array<{ label: string; items: Mem2Session[] }> = [];
-    for (const s of filteredSessions) {
-      const label = mem2DayLabel(s.updatedAt, now);
-      const last = out[out.length - 1];
-      if (last && last.label === label) last.items.push(s);
-      else out.push({ label, items: [s] });
-    }
-    return out;
-  }, [filteredSessions]);
+  const sessionGroups = useMemo(
+    () => groupMem2Sessions(liveSessions, sessionQuery, now, eventLabelOf),
+    [liveSessions, sessionQuery, now, events],
+  );
 
   const currentSession = sessionById.get(sessionId) ?? liveSessions[0] ?? null;
   const timeline = useMemo(
@@ -1466,17 +1459,12 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
       return <Mem2Empty icon="chat" title="暂无会话记录" desc="该会话的历史已删除。" />;
     }
     const ev = eventOf(s.eventId);
-    const statusTag = s.paused
-      ? <Mem2Tag tone="warn">已暂停</Mem2Tag>
-      : s.ended
-        ? <Mem2Tag tone="muted">已结束</Mem2Tag>
-        : <Mem2Tag><i className="mem2-live-dot" aria-hidden="true" />进行中</Mem2Tag>;
 
     return (
       <>
         <div className="mem2-sessions__title">
           <h1>{s.name}</h1>
-          {statusTag}
+          <Mem2SessionStatusTag s={s} />
           <span className="mem2-title-actions">
             {s.ended ? null : (
               s.paused ? (
@@ -1743,7 +1731,7 @@ export function MemoryPageV2(props: MemoryPageV2Props = {}): JSX.Element {
                         <span className="mem2-entry__body">
                           <span className="mem2-entry__name">{s.name}</span>
                           <span className="mem2-entry__meta">
-                            {!s.ended && !s.paused ? <i className="mem2-live-dot" aria-hidden="true" /> : null}
+                            <Mem2SessionStatusTag s={s} />
                             {s.eventId ? eventShortOf(s.eventId) : '未关联'}
                             <time className="mem2-entry__time">{mem2Clock(s.updatedAt)}</time>
                           </span>

@@ -159,11 +159,11 @@ describe('过滤归属：真分类也走服务端，前端不再二次筛', () =
     // 兜底分支必须真的按分类筛（且只在旧后端 + 真分类时才走）
     assert.match(
       lifecycle,
-      /lifecycleUnsupported && filter !== 'all' && !isTimeFilter\(filter\)\s*\n\s*\? docs\.filter\(\(d\) => d\.lifecycle === filter\)/,
+      /lifecycleUnsupported && docsFilter !== 'all' && !isTimeFilter\(docsFilter\)\s*\n\s*\? docs\.filter\(\(d\) => d\.lifecycle === docsFilter\)/,
       '旧后端下必须前端兜底筛，否则会把整库文档列在「事件」tab 下',
     );
     // sortByRemain 之后仍要能重新触发（依赖数组不能漏 lifecycleUnsupported）
-    assert.match(lifecycle, /\}, \[docs, filter, sortByRemain, lifecycleUnsupported\]\)/);
+    assert.match(lifecycle, /\}, \[docs, docsFilter, sortByRemain, lifecycleUnsupported\]\)/);
   });
 
   it('截断提示不再说「未加载的部分不参与筛选」（分类已由服务端筛完）', () => {
@@ -226,7 +226,7 @@ describe('旧 daemon 兼容：伪分类视角自动回落 wiki，不把全库当
     assert.ok(!branch.includes('setDocs([])'), '不得再清空列表（回落时该响应就是全库列表）');
     assert.ok(!/tone: 'err'/.test(branch), '回落是能力降级不是故障，不该用红色错误横幅');
     // 回落瞬间先把本次响应当 wiki 列表用，避免闪一帧空表
-    assert.match(branch, /setDocs\(list\.items\)/);
+    assert.match(branch, /setDataView\(\{ items: list\.items, filter: 'wiki' \}\)/);
   });
 
   it('wiki/临时/事件 视角不因后端不支持而回落（那些视角本来就是全库）', () => {
@@ -256,7 +256,7 @@ describe('旧 daemon 兼容：伪分类视角自动回落 wiki，不把全库当
   });
 
   it('后端不支持时，时间窗提示条不渲染（否则与回落说明互相矛盾）', () => {
-    assert.match(lifecycle, /isTimeFilter\(filter\) && !timeUnsupported \?/,
+    assert.match(lifecycle, /isTimeFilter\(docsFilter\) && !timeUnsupported \?/,
       '不支持时时间窗提示条应整条隐藏');
   });
 
@@ -300,7 +300,7 @@ describe('计数常驻：切分类时「新增/变更」数字不消失（用户
   it('回退路径仍只在伪分类视角成立（wiki 下 docs 是全库，算出来是假数字）', () => {
     assert.match(
       lifecycle,
-      /if \(!isTimeFilter\(filter\)\) return null;/,
+      /if \(!isTimeFilter\(docsFilter\)\) return null;/,
       '无服务端计数时，非伪分类视角宁可不显示数字也不显示错的',
     );
   });
@@ -338,24 +338,32 @@ describe('时间选择器位置：占用排序按钮的位置，伪分类下隐�
 });
 
 describe('呈现：表头与提示', () => {
-  it('表头跟着伪分类走：新增 →「新增时间」、变更 →「变更时间」（2026-12-07 用户要求）', () => {
-    // 原先两处都写死「变更时间」，在「新增」视角下列的其实是 createdAt —— 文案与事实不符
-    assert.match(lifecycle, /isTimeFilter\(filter\) \? \(filter === 'new' \? '新增时间' : '变更时间'\) : '最后活跃'/);
+  it('表头跟着已加载数据的伪分类走：新增 →「新增时间」、变更 →「变更时间」', () => {
+    assert.match(lifecycle, /isTimeFilter\(docsFilter\) \? \(docsFilter === 'new' \? '新增时间' : '变更时间'\) : '最后活跃'/);
   });
 
   it('真分类视角仍是「最后活跃」（本次未动）', () => {
     assert.match(lifecycle, /: '最后活跃'/);
   });
 
-  it('时间格显示绝对日期时间，取哪个字段跟着 tab 变', () => {
-    // 新增看 createdAt、变更看 updatedAt —— 不能用 max()：
-    // 那会显示一个与本 tab 筛选窗口无关的时间
-    assert.match(lifecycle, /formatDateTime\(filter === 'new' \? doc\.createdAt : doc\.updatedAt\)/);
+  it('时间格显示绝对日期时间，取哪个字段跟着已加载数据视角变', () => {
+    assert.match(lifecycle, /formatDateTime\(docsFilter === 'new' \? doc\.createdAt : doc\.updatedAt\)/);
+  });
+
+  it('切 tab 防闪帧：docs 与所属视角 docsFilter 同一 state 同帧提交，表格展示层全部跟 docsFilter', () => {
+    assert.match(lifecycle, /const \[dataView, setDataView\] = useState<\{ items: GovernanceDocItem\[\]; filter: Filter \}>/);
+    assert.match(lifecycle, /const \{ items: docs, filter: docsFilter \} = dataView;/);
+    assert.equal((lifecycle.match(/setDataView\(\{ items: list\.items, filter \}\)/g) || []).length, 1);
+    assert.doesNotMatch(lifecycle, /setDocs\(/);
+    assert.match(lifecycle, /const kind = isTimeFilter\(docsFilter\) \? docsFilter : docChangeKind\(doc\);/);
+    assert.match(lifecycle, /\}, \[docsFilter, rowWatermark\]\);/);
+    assert.match(lifecycle, /isTimeFilter\(docsFilter\) && !timeUnsupported \?/);
+    assert.match(lifecycle, /内没有\{docsFilter === 'new' \? '新增' : '变更'\}的文档/);
   });
 
   it('时间格不再带「新增 / 更新」徽标（表头已说明是哪类时间，徽标只是重复列名）', () => {
     const cell = lifecycle.slice(
-      lifecycle.indexOf('{isTimeFilter(filter) ? (\n                    <span className="gov-days'),
+      lifecycle.indexOf('{isTimeFilter(docsFilter) ? (\n                    <span className="gov-days'),
       lifecycle.indexOf('<td>\n                  <button\n                    className="gov-btn gov-btn--ghost'),
     );
     assert.ok(cell.length > 0, '应能截出时间格');
@@ -369,7 +377,7 @@ describe('呈现：表头与提示', () => {
   });
 
   it('空态区分「时间窗内没有」与泛化的「没有匹配」', () => {
-    assert.match(lifecycle, /内没有\{filter === 'new' \? '新增' : '变更'\}的文档/);
+    assert.match(lifecycle, /内没有\{docsFilter === 'new' \? '新增' : '变更'\}的文档/);
   });
 
   it('时间选择器有独立样式类', () => {

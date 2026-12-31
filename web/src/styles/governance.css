@@ -59,6 +59,12 @@
  */
 .gov-head--events { justify-content: space-between; }
 .gov-head--events .gov-head__actions { flex-wrap: wrap; }
+/* 切换「事件列表 / 事件类型」时下方卡片顶边不动：列表态 noscroll 会把 .ki-content-inner 间距收成 6px，
+   事件页两个视图统一用 6px；页头分隔线到类型卡统一 8px（抵消 .gov-page 默认 16px gap 里的 8px），
+   与列表态 .gov-page--fill 的 8px 对齐，不改类型页内部卡片之间的间距 */
+.ki-content-inner:has(> .gov-page--events) { gap: 6px; }
+.gov-head--events + .gov-card,
+.gov-head--events + .gov-hint { margin-top: calc(var(--ki-space-2) * -1); }
 /* 页头「导入 / 导出」共用入口（事件 #30）：下拉在页头右侧，菜单向右对齐避免溢出视口 */
 .gov-pack-dd .gov-dd__menu { left: auto; right: 0; }
 /* 页头说明跟全站页头副标题对齐：12px + 弱化色（表格里的 `.gov-cell-muted` 不受影响，仍是 12px subtle） */

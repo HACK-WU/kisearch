@@ -318,6 +318,38 @@ export interface Mem2Session {
   revision?: number;
 }
 
+export type Mem2SessionStatus = 'paused' | 'ended' | 'active';
+
+export function mem2SessionStatus(s: Pick<Mem2Session, 'paused' | 'ended'>): Mem2SessionStatus {
+  return s.paused ? 'paused' : s.ended ? 'ended' : 'active';
+}
+
+/** 会话列表：按最近活跃 updatedAt 降序（同刻按 threadId 稳定兜底）后按日期相邻分组，组序同为新→旧 */
+export function groupMem2Sessions(
+  sessions: readonly Mem2Session[],
+  query: string,
+  now: number = Date.now(),
+  eventLabelOf: (eventId: string) => string = (id) => id,
+): Array<{ label: string; items: Mem2Session[] }> {
+  const q = query.trim().toLowerCase();
+  const sorted = sessions
+    .filter((s) => !s.removed)
+    .filter((s) => {
+      if (!q) return true;
+      const ev = s.eventId ? eventLabelOf(s.eventId) : '';
+      return [s.name, s.threadId, ev].join(' ').toLowerCase().includes(q);
+    })
+    .sort((a, b) => (b.updatedAt - a.updatedAt) || a.threadId.localeCompare(b.threadId));
+  const out: Array<{ label: string; items: Mem2Session[] }> = [];
+  for (const s of sorted) {
+    const label = mem2DayLabel(s.updatedAt, now);
+    const last = out[out.length - 1];
+    if (last && last.label === label) last.items.push(s);
+    else out.push({ label, items: [s] });
+  }
+  return out;
+}
+
 
 
 export interface Mem2SideFragment {

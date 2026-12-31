@@ -159,7 +159,12 @@ export function LifecyclePage(): JSX.Element {
    */
   const [since, setSince] = useState<SinceKey>(SINCE_DEFAULT);
   const [sortByRemain, setSortByRemain] = useState(false);
-  const [docs, setDocs] = useState<GovernanceDocItem[]>([]);
+  /**
+   * 列表数据与它所属的视角绑定在同一 state：切 tab 时 `filter` 先变，但表格仍按上一视角 `docsFilter`
+   * 渲染旧数据，直到新数据到位时一次渲染同时替换 docs + docsFilter —— 避免「新表头/新高亮套旧行」的中间帧闪烁。
+   */
+  const [dataView, setDataView] = useState<{ items: GovernanceDocItem[]; filter: Filter }>({ items: [], filter });
+  const { items: docs, filter: docsFilter } = dataView;
   /** 服务端返回的**过滤后全量篇数**：`docs` 一次只取前 200 篇，两者不等即被截断 */
   const [total, setTotal] = useState(0);
   const [types, setTypes] = useState<EventTypeView[]>([]);
@@ -363,11 +368,11 @@ export function LifecyclePage(): JSX.Element {
          * **就是**全库列表（与 wiki 视角同一份数据）。先填上再重取，避免回落瞬间
          * 闪一帧空表；随后的重取只会把同一份数据再确认一次。
          */
-        setDocs(list.items);
+        setDataView({ items: list.items, filter: 'wiki' });
         setTotal(list.total);
         setFilter('wiki');
       } else {
-        setDocs(list.items);
+        setDataView({ items: list.items, filter });
         setTotal(list.total);
         /*
          * 计数**不再限定伪分类视角**：`since` 现在总是下发，服务端总返回 `changeCounts`，
@@ -452,7 +457,8 @@ export function LifecyclePage(): JSX.Element {
      *   → 高亮被自己抹掉。这也是第一版真机 13 行 0 高亮的直接原因。
      * ★ 换 tab / 换 scope 时 key 变 → 重新拍，语义正好是「这个视角上次看到哪」。
      */
-    const rowKey = `${scope}\u0000${filter}`;
+    const rowKey = `${scope}\u0000${docsFilter}`;
+    // 按已展示数据的视角去重：数据还没换过来时保持旧高亮水位，等新数据与 docsFilter 同帧到位再重拍
     if (rowSnapshotKeyRef.current !== rowKey) {
       rowSnapshotKeyRef.current = rowKey;
       setRowWatermark({
@@ -512,7 +518,7 @@ export function LifecyclePage(): JSX.Element {
       notifyDocsReadChanged(scope);
       setTabUnread((prev) => ({ ...prev, updated: false }));
     }
-  }, [scope, filter, docsTime.maxCreatedAt, docsTime.maxUpdatedAt, initialTabState]);
+  }, [scope, filter, docsFilter, docsTime.maxCreatedAt, docsTime.maxUpdatedAt, initialTabState]);
 
   /**
    * 分档计数：**优先用服务端全量统计**。
@@ -541,8 +547,8 @@ export function LifecyclePage(): JSX.Element {
      *   列表，这里必须退回前端筛兜底 —— 虽然只能筛前 200 条（结果可能偏少），
      *   但总好过把整库文档都列在「事件」tab 下（类别都不对）。
      */
-    const list = lifecycleUnsupported && filter !== 'all' && filter !== 'blocked' && !isTimeFilter(filter)
-      ? docs.filter((d) => d.lifecycle === filter)
+    const list = lifecycleUnsupported && docsFilter !== 'all' && docsFilter !== 'blocked' && !isTimeFilter(docsFilter)
+      ? docs.filter((d) => d.lifecycle === docsFilter)
       : docs;
     if (!sortByRemain) return list;
     return [...list].sort((a, b) => {
@@ -550,7 +556,7 @@ export function LifecyclePage(): JSX.Element {
       const bv = b.remainDays ?? Number.POSITIVE_INFINITY;
       return av - bv;
     });
-  }, [docs, filter, sortByRemain, lifecycleUnsupported]);
+  }, [docs, docsFilter, sortByRemain, lifecycleUnsupported]);
 
   /**
    * 行级高亮判据（2026-12-08 方案 A：整行浅底 + 左侧 3px 色条）。
@@ -569,10 +575,10 @@ export function LifecyclePage(): JSX.Element {
    *   "这些是我没看过的"，不是告警；具体是新增还是变更由当前 tab 承担。
    */
   const isRowUnread = useCallback((doc: GovernanceDocItem): boolean => {
-    const kind = isTimeFilter(filter) ? filter : docChangeKind(doc);
+    const kind = isTimeFilter(docsFilter) ? docsFilter : docChangeKind(doc);
     const at = kind === 'new' ? doc.createdAt : doc.updatedAt;
     return isDocRowUnread(at, rowWatermark[kind]);
-  }, [filter, rowWatermark]);
+  }, [docsFilter, rowWatermark]);
 
   /**
    * 伪分类计数：优先用服务端全量值（不受 200 条截断影响）。
@@ -592,7 +598,7 @@ export function LifecyclePage(): JSX.Element {
      * wiki/临时/事件 视角下 `docs` 是全库，拿它当"窗口内计数"会算出一个假数字 ——
      * 宁可不显示数字（标签退化为纯文字），也不显示错的。
      */
-    if (!isTimeFilter(filter)) return null;
+    if (!isTimeFilter(docsFilter)) return null;
     const base = { new: 0, updated: 0 };
     for (const doc of docs) {
       /*
@@ -607,7 +613,7 @@ export function LifecyclePage(): JSX.Element {
       base[docChangeKind(doc)] += 1;
     }
     return base;
-  }, [docs, filter, changeCounts]);
+  }, [docs, docsFilter, changeCounts]);
 
   /**
    * 客户端分页：**筛选 → 排序 → 切页**，三步顺序不可换。
@@ -916,9 +922,9 @@ export function LifecyclePage(): JSX.Element {
         时间维度提示条。**后端不支持时不渲染**这条 —— 它与那条「后端不支持」说明会互相矛盾：
         一边说「当前显示…共 N 篇」，一边说「该筛选不可用」。
       */}
-      {isTimeFilter(filter) && !timeUnsupported ? (
+      {isTimeFilter(docsFilter) && !timeUnsupported ? (
         <p className="gov-hint">
-          当前显示{sinceLabel(since)}内{filter === 'new' ? '新增' : '变更'}的 <strong>{total}</strong> 篇；
+          当前显示{sinceLabel(since)}内{docsFilter === 'new' ? '新增' : '变更'}的 <strong>{total}</strong> 篇；
           右侧 wiki / 临时 / 事件 的数字是<strong>整库</strong>口径，切换过去会看到该分类全部文档。
           {undatedExcluded > 0
             ? `另有 ${undatedExcluded} 篇历史文档没有时间记录，已排除（本次升级前写入的文档不参与时间筛选）。`
@@ -959,11 +965,11 @@ export function LifecyclePage(): JSX.Element {
       <div className="gov-card">
         {/*
           首屏 tab 未定前不画表格（2026-12-07「落第一个有红点的分类」，用户选「等决定完再渲染」）。
-          
+
           为什么是整块占位而不是只换 tbody：红点要等服务端回 `docsMaxCreatedAt/UpdatedAt`
           才知道落哪一类，先按「新增」画一屏再跳到「变更」是明显的闪变；
           而表格高度骤变会连带下方说明块一起跳。占位撑住同样高度即可。
-          
+
           ★ 只在 `pending` 时出现，且 `pending` 只在首屏（`docsTime` 拿到就转 `done`），
             不会在切 tab / 刷新后反复闪。
         */}
@@ -1014,7 +1020,7 @@ export function LifecyclePage(): JSX.Element {
                 （填 updatedAt）。原先两处都写死「变更时间」，在「新增」视角下会让人
                 以为看到的是修改时间 —— 那是错的，新增视角列的是创建时间。
               */}
-              <th>{isTimeFilter(filter) ? (filter === 'new' ? '新增时间' : '变更时间') : '最后活跃'}</th>
+              <th>{isTimeFilter(docsFilter) ? (docsFilter === 'new' ? '新增时间' : '变更时间') : '最后活跃'}</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -1028,7 +1034,7 @@ export function LifecyclePage(): JSX.Element {
               <tr key={keyOf(doc)} className={isRowUnread(doc) ? 'gov-row-hl' : undefined}>
                 <td><input type="checkbox" aria-label={`选择 ${doc.name}`} checked={selected.has(keyOf(doc))} onChange={() => toggle(doc)} /></td>
                 <td>
-                  {filter === 'blocked' ? (
+                  {docsFilter === 'blocked' ? (
                     /*
                      * 已屏蔽文档：文档名可点开正文核对（走管理员接口 `docs/content`，
                      * 普通 `/api/doc/get` 对 Agent 与普通读仍拒绝）；行内同时展示原因。
@@ -1135,9 +1141,9 @@ export function LifecyclePage(): JSX.Element {
                     重复一遍（用户 2026-12-07 要求去掉）。缺时间显示「—」而不是「今天」——
                     老数据没有时间戳被排除在外，不该假装有。
                   */}
-                  {isTimeFilter(filter) ? (
+                  {isTimeFilter(docsFilter) ? (
                     <span className="gov-days gov-days--calm">
-                      {formatDateTime(filter === 'new' ? doc.createdAt : doc.updatedAt)}
+                      {formatDateTime(docsFilter === 'new' ? doc.createdAt : doc.updatedAt)}
                     </span>
                   ) : (
                     <span className="gov-days gov-days--calm">{seenText(doc.lastUsedTime)}</span>
@@ -1166,7 +1172,7 @@ export function LifecyclePage(): JSX.Element {
                   >
                     {doc.imported ? '锁定' : '编辑'}
                   </button>
-                  {filter === 'blocked' ? (
+                  {docsFilter === 'blocked' ? (
                     <button
                       type="button"
                       className="gov-btn gov-btn--sm"
@@ -1195,9 +1201,9 @@ export function LifecyclePage(): JSX.Element {
                   */}
                   {timeUnsupported
                     ? '当前后端不支持按时间筛选，已切换为 wiki 全量列表。'
-                    : isTimeFilter(filter) ? (
+                    : isTimeFilter(docsFilter) ? (
                       <>
-                        {sinceLabel(since)}内没有{filter === 'new' ? '新增' : '变更'}的文档。
+                        {sinceLabel(since)}内没有{docsFilter === 'new' ? '新增' : '变更'}的文档。
                         {undatedExcluded > 0
                           ? `另有 ${undatedExcluded} 篇历史文档无时间记录，已排除。`
                           : ''}
